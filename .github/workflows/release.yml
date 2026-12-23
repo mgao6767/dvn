@@ -1,0 +1,98 @@
+# Builds the packages of every platform. A tag such as v0.1.0 also publishes them.
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+          - os: macos-latest
+          # The tests of every change do not cover the next two.
+          - os: macos-15-intel
+            test: true
+          - os: ubuntu-24.04-arm
+            test: true
+            image: quay.io/pypa/manylinux_2_28_aarch64
+          - os: ubuntu-latest
+            image: quay.io/pypa/manylinux_2_28_x86_64
+    runs-on: ${{ matrix.os }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag is the version
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: rustup update stable
+      - if: matrix.test
+        run: cargo +stable test --locked --workspace
+      - if: ${{ !matrix.image }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - if: ${{ !matrix.image }}
+        run: python scripts/package.py
+      # An old system library, so that the program also runs on older servers.
+      - if: matrix.image
+        run: |
+          docker run --rm -v "$PWD:/work/source" -w /work/source -e HOME=/work/home ${{ matrix.image }} bash -ec '
+            mkdir -p /work/home
+            curl --proto "=https" -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            . /work/home/.cargo/env
+            /opt/python/cp312-cp312/bin/python scripts/package.py'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.os }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish with the section of this version in CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v head="## $version " 'index($0, head) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md
+          printf '\n[How to install](https://github.com/%s#install)\n' "$GITHUB_REPOSITORY" >> notes.md
+          cp scripts/install.sh scripts/install.ps1 dist/
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "rdv $version" --notes-file notes.md
+
+  install:
+    needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      RDV_VERSION: ${{ github.ref_name }}
+    steps:
+      - if: runner.os != 'Windows'
+        run: |
+          curl -LsSf "https://github.com/$GITHUB_REPOSITORY/releases/download/$RDV_VERSION/install.sh" | sh
+          ~/.local/bin/rdv --version
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          irm "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:RDV_VERSION/install.ps1" | iex
+          rdv --version
+          if ($LASTEXITCODE) { exit 1 }

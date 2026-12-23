@@ -101,6 +101,7 @@ def main():
     metadata = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", host))
     package = next(p for p in metadata["packages"] if p["name"] == "rdv-cli")
     name = f"rdv-{package['version']}-{host}"
+    # The archive has no version in its name, so that a link to the latest one stays the same.
     exe = binary.name
     with tempfile.TemporaryDirectory(prefix=".rdv-package-", dir=output) as temp:
         scratch = Path(temp)
@@ -120,7 +121,7 @@ def main():
         shutil.copytree(ROOT / cli_fixtures, folder / cli_fixtures)
         copy_notices(metadata, package["id"], folder / "third-party")
         if os.name == "nt":
-            archive = scratch / (name + ".zip")
+            archive = scratch / f"rdv-{host}.zip"
             with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zipped:
                 for entry in sorted(folder.rglob("*")):
                     if entry.is_file():
@@ -128,7 +129,7 @@ def main():
             with zipfile.ZipFile(archive) as zipped:
                 zipped.extractall(scratch / "unpacked")
         else:
-            archive = scratch / (name + ".tar.gz")
+            archive = scratch / f"rdv-{host}.tar.gz"
             with tarfile.open(archive, "w:gz") as tar:
                 tar.add(folder, arcname=name)
             with tarfile.open(archive) as tar:

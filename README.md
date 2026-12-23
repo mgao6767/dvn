@@ -35,13 +35,30 @@ rdv gives a folder of data files what Git gives source code: a history, and an I
 
 ## Install
 
+**Windows**, in PowerShell:
+
+```powershell
+irm https://github.com/mgao6767/rdv/releases/latest/download/install.ps1 | iex
+```
+
+**Linux and macOS:**
+
+```sh
+curl -LsSf https://github.com/mgao6767/rdv/releases/latest/download/install.sh | sh
+```
+
+Run the same line again to update. You can also take the program from the [latest release](https://github.com/mgao6767/rdv/releases/latest) and put it anywhere: it is a single file. Packages exist for Windows on x86-64, and for Linux (glibc 2.28 or later) and macOS on x86-64 and ARM.
+
+<details>
+<summary>Build it yourself</summary>
+
 With stable Rust 1.100 or later and a C compiler:
 
 ```sh
 cargo install --locked --git https://github.com/mgao6767/rdv rdv-cli
 ```
 
-rdv is tested on Windows x86-64. Continuous integration also runs the tests on Linux and macOS.
+</details>
 
 ## Quick start
 

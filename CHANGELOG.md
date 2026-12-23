@@ -2,7 +2,7 @@
 
 rdv follows [semantic versioning](https://semver.org). Before 1.0, a minor version may add a repository format. New versions keep reading the older formats.
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-24)
 
 The first version.
 

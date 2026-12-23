@@ -42,4 +42,10 @@ Continuous integration runs the same commands on Windows, Linux and macOS.
 
 For a larger change, please open an issue first. Keep a pull request to one topic, and add an entry to [CHANGELOG.md](CHANGELOG.md) if users will notice it.
 
+## Releases
+
+1. Set the version in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and date its section in [CHANGELOG.md](CHANGELOG.md), which becomes the release notes.
+2. Run the Release workflow by hand if packaging changed. It builds every package and publishes nothing.
+3. Push a tag such as `v0.1.0`. The workflow builds the packages, publishes them and installs them on Windows, Linux and macOS.
+
 By contributing you agree that your work is licensed under the [MIT License](LICENSE).

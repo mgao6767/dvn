@@ -1,0 +1,129 @@
+# Guide
+
+The [README](../README.md) shows the everyday commands. This page explains how they behave and what the options do.
+
+New repositories use content-defined chunking, deduplicate across paths and revisions, compress suitable chunks with Zstandard, and store sparse edits against an earlier block when that saves space. Each delta chain has at most two links, and a long run of small edits keeps reusing the same nearby base. Fixed 256 KiB blocks are also available for aligned workloads. The repository records that choice at initialisation.
+
+## Commands
+
+**Checkout keeps HEAD at the latest commit.** A whole-tree checkout restores the selected revision's tracked set. A path-limited checkout changes only those paths. Commit the restored bytes to record another revision. `revert HEAD` on a clean tree creates a new commit with the parent's tree.
+
+- `add` registers paths. Commit reads the bytes then present on disk. `rm --cached` schedules untracking and preserves working bytes.
+- `status` compares size, identity and timestamp hints. `status --exact` and commit read file contents.
+- `diff` shows the rows that differ as a table, for delimited text, SAS, Stata and Parquet files. [How to read it](#reading-a-diff). Without revisions it compares the working files with the last commit, and `diff A B` compares two commits. [Any two files](#comparing-any-two-files) can be compared as well. An old row and a new row at the same place count as one changed row if their first fields are equal or if at least half of their fields are. The first line of each file counts the rows and names the columns that were added or removed. The first line gives the column names if none of its fields is a number and the row below it has one. Otherwise columns go by number. Rows of which only the line break changed are counted and not listed. Lines without columns, such as JSON lines, are shown whole.
+- If the columns of a table have other names or another order than before, rows are compared by the names both versions share. A renamed column counts as one removed and one added: `diff` does not guess. SAS and Stata files are compared in the same way, with dates and numbers written out. What was not compared is said: the long strings of a Stata file, for example, or that a SAS file holds rows marked as deleted, which `diff` does not tell from the others. Compressed SAS files (`COMPRESS=CHAR` or `BINARY`) are unpacked while they are compared, also against a version that is not compressed or compressed in the other way.
+- For Parquet, `diff` unpacks the columns whose stored bytes differ and compares their values. Columns that are only stored in another way, for example after a change of the compression level, are named as such. Columns that hold lists or structures are not compared, and `diff` says whether their stored bytes differ. Where the values of a column cannot be read, because it is packed with Brotli or has pages above 16 MiB, `diff` shows no table. It names the columns whose stored bytes differ and gives the reason.
+- What lies between two listed rows was compared and is the same in every column that both versions have. The list is not always the shortest one: a block of rows that moved a long way shows as removed and added. `--limit N` caps the rows listed per file, 100 unless you say otherwise, and the counts stay exact.
+- In text files each row has the number of its line, counting from 1. A quoted value with a line break makes a row take several lines. In SAS, Stata and Parquet files the first row of data is row 1. A removed row has the number it had in the old version. Numbering means counting the line breaks before a row, so `diff` does it by itself only if that reads at most 1 GiB of the file, and gives the byte where the row starts otherwise. In a compressed SAS file the rows on the pages before a row have to be counted, with the same limit. `--numbers` counts in any case.
+- A file with a zero byte or a line longer than 4 MiB where it is compared is not taken for lines. `diff` then gives its sizes and how many bytes its changed chunks hold.
+- `diff --stat` prints one line per file from repository metadata and reads no content. `--regions` describes chunk alignment. `--bytes` narrows each unmatched region to a list of byte edits. Copying the unchanged bytes and substituting the listed ranges turns the old file into the new one. It also counts `positional_bytes_changed`, which compares equal offsets and so counts nearly everything after an insertion. Neither list is a minimal edit script. `--limit N` caps each list per file, and the counts stay exact. `--json` includes truncation indicators.
+- `checkout --force REV -- PATH` can recover a missing tracked file in place or discard pending bytes. Export refuses an existing destination. Checkout and export both protect untracked files.
+- `gc --dry-run` reports reclaimable apparent file lengths. `gc` verifies reachable history before collecting obsolete state, abandoned objects and recognised temporary files. GC also combines adjacent small packs, leaves packs of 256 MiB or more alone while everything in them is in use, verifies their complete history, and publishes the new catalogue before collecting superseded packs.
+- `rdv --help` lists commands and revision syntax. Exit codes are 0 for success, 1 for differences with `diff --exit-code`, 2 for usage, 3 for conflicts, 4 for integrity and 5 for I/O or unsupported operations.
+
+## Comparing any two files
+
+```console
+$ rdv diff --files old.csv new.csv               # two files on the disk, no repository needed
+$ rdv diff HEAD~3:prices.csv HEAD:prices_v2.csv  # two files in the history
+```
+
+- The output is the same as for two versions of one file, with both names in the first line, and `--stat`, `--regions`, `--bytes`, `--json`, `--limit` and `--exit-code` work as usual. `--json` gives the old name as `old_path` and has no `repository_misses`.
+- `--files` reads both files whole, also with `--stat`, because nothing is recorded about them. It writes nothing, and it stops with an error if a file changes while it is read.
+- In `REV:PATH` the path is relative to the current folder, as everywhere in rdv.
+- The order of rows matters, because a dataset in another order is another file. Rows are paired in the order of the files. Added columns, filtered rows and dropped years do not disturb that: rows without an equal partner are paired by the columns that stayed the same. Two files that are sorted differently show most rows as removed and added, so sort both in the same way first.
+- Delimited text is compared with delimited text, Parquet with Parquet, and SAS and Stata files also with each other, by the names of their columns. For other pairs, such as CSV and Parquet, `diff` says that the formats differ. If two text files separate their columns with different characters, whole lines are compared.
+
+## Storage and CPU options
+
+- `rdv init` selects compact storage and the pinned Gear scanner with a 64 KiB minimum and 1 MiB maximum. In the 64 MiB insertion test, this used 8,453 additional repository bytes. Fixed blocks used 44,536. Select `rdv init --profile fixed` for faster first commits of aligned data. `--storage raw` selects the independent-block control. Both choices apply for the life of the repository.
+- `rdv help COMMAND` or `rdv COMMAND --help` lists the options of a command. Options come before `--` and file names after it, so a file may have a name that looks like an option. A value follows its option after a space or `=`. Whatever rdv does not understand changes nothing and ends with exit code 2.
+- `--threads`, `--memory` and `--drive` work with every command that opens a repository and with `diff --files`, before or after its name. `RDV_THREADS`, `RDV_MEMORY` and `RDV_DRIVE` set the same things, and options win over them. By default, rdv uses one worker per logical CPU, up to 64. Its default memory follows from the threads and from the memory of the computer: what the threads can use, at least 128 MiB, but no more than an eighth of the computer's memory or of the container's limit, and not below 64 MiB. With 20 threads that is 288 MiB. More than 20 workers have not been measured on a machine with that many processors.
+- `--memory 64MiB` limits buffers, queues, read-ahead and caches together. The least is 32 MiB. rdv counts the bytes on their way through the workers, so long chunks slow it down instead of exceeding the limit. Lists that grow with the number of files and chunks come on top: file lists, diff alignment and the marks for verification.
+- `--drive auto|ssd|hdd` says what holds the repository. An SSD gets two packs side by side for commits over 32 MiB if memory allows. A hard disk gets one, written in long pieces. Windows and Linux report the kind of drive. macOS and some virtual machines do not, and such a drive is treated like a hard disk, so use `--drive ssd` there if it is one. On an SSD, the hard disk setting made first commits 10 to 46% slower.
+- Workers read, hash, compress and search for Gear boundaries. Other threads write, checksum and sync the packs. Boundaries from the previous commit are checked in parallel and reused, which `status --exact` and working-tree diffs also do. Small files are shared out whole. IDs and restored files do not depend on any of these settings. The size of the packs can differ slightly, by less than 0.1% in a test, because the choice of delta bases depends on what is already stored. `--device auto` and `cpu` both select the CPU.
+- Rows are compared only where chunks differ, through windows of at most 4 MiB on each side, so memory does not grow with the file. A changed stretch of 16 MiB or more is cut into parts where both versions hold the same lines, rows with the same first fields, or rows that agree in every column but the ones that changed, and workers compare the parts side by side. The cuts are looked for where the old lines should be in the new version. If they are not there, because a long block came or went, both versions are read once more and a sample of their rows, the same for every run, shows where they belong together. A cut in the wrong place can make the list longer, never wrong, and the output does not depend on the number of workers or on the memory limit. Where hardly any rows pair, as in a table whose rows came in another order, there are few places to cut, so few workers do the comparing. A zero byte where the versions first differ ends the comparison, so a changed binary file costs what `--stat` costs.
+- `diff --stat` between two commits opens only the manifest pages that differ, plus the old snapshot's leaf pages to count new object IDs. Diff aligns unique anchors and refines repeated-chunk gaps with a bounded Myers search. Byte comparison and sparse patches select a supported CPU vector kernel at runtime. On large, ambiguous gaps the alignment may contain a single replacement. The positional count remains exact.
+- `python scripts/package.py` in a source checkout builds a native archive in `dist`, includes third-party notices and verifies the extracted executable by restoring two revisions. Packaging requires Python 3.12 or later.
+
+## Reading a diff
+
+```console
+$ rdv diff
+modified  loans.csv  rows: 0 added, 1 removed, 1 changed; columns: start added; grade removed (72 -> 85 bytes)
+        !                 ---                +++
+  line  @@   loan  state  grade  rate        start
+     3  ->     42  NY     B      4.16->9.99  2021-03-01
+     4  ---   100  TX     C      3.95
+  line 1 was taken as the column names; values in columns that came or went are not compared
+```
+
+The marks are those of the [Tabular Diff Format](https://specs.frictionlessdata.io/tabular-diff), with a column of row numbers in front:
+
+| Mark | Meaning |
+|---|---|
+| `@@` | The column names |
+| `!` | What happened to the columns: `+++` added, `---` removed, `:` moved. This line is there only if something did |
+| `+++` | An added row |
+| `---` | A removed row, with the number it had in the old version |
+| `->` | A changed row. A changed cell reads `old->new`. The arrow gets longer if the row already holds one |
+| `...` | Columns that are left out |
+
+- **Width.** The table is as wide as the terminal, or 120 characters in a pipe. `--width N` sets it. Where not all columns fit, the first one and those with changes come first, long values are shortened to the part that differs, and a line says how many columns with changes are missing.
+- **Colour.** Added is green, removed is red. `--color always` or `never` overrides the choice that rdv makes by itself, which is no colour in a pipe or with `NO_COLOR` set.
+- **A column that changed in every row** is shown by its first five rows and one line that says so.
+- The output is for reading. It is not a patch and leaves out unchanged rows. For programs there is `--json`, which describes the changed bytes.
+
+## What a new version takes
+
+rdv reuses whole chunks and small edits at the same place. Where rows were inserted or removed, or columns were added, removed, moved or recomputed, a commit compresses a chunk against the chunks that held the same rows before, so only what is new takes space. In a generated table of 79 MB that takes 15 MB to store, 100 inserted rows added 0.03 MB and all columns in another order 1.4 MB. [Measurements](../benchmarks/README.md#tables)
+
+- **Where a commit looks.** Only where the same rows should be in the last version of the same file, and it gives up early on data that does not resemble it. The place follows from the length of the rows in both versions, and every few chunks a commit checks where the content really was. In a file that is no table it wants stretches of 48 bytes that the old and the new chunk both hold. Content that moved far within the file, or that came from another file, is stored again unless whole chunks of it still match. Random or already compressed bytes are stored as they are.
+- **A chunk builds only on chunks that are stored whole,** at most four of them. That keeps reading fast, and it has a price: what a chunk holds beyond the chunks it builds on is stored again when a later version changes that chunk once more. When more than half of a chunk, or two thirds in a table, would be stored that way, the chunk is stored whole instead and later versions build on it. So a file that grows by a little with every commit pays for the rows of its last chunk more than once: in a test of twelve such commits, less than three times the new rows. What a commit pays beyond the new rows is never more than that one chunk.
+- **The same commands store the same bytes.** A commit with other limits may try other chunks against their old places, so its packs can differ a little in size. IDs, the log and exported files never differ.
+
+## Tables
+
+Nothing needs to be set. rdv looks at the header of a file, or at its lines, and packs the columns of a table together. A file that it does not recognise, or recognises wrongly, is stored and restored exactly as well and only takes more space.
+
+| Format | Recognised | Stored by its bytes only |
+|---|---|---|
+| Delimited text: comma, tab, semicolon or bar | Lines with the same number of fields. Quoted values may hold the delimiter | Text without delimiters, JSON lines, and lines that a quoted line break splits |
+| SAS `sas7bdat` | Files written without compression, 32 and 64 bit | Files written with `COMPRESS=`. Their rows have no fixed places |
+| Stata `dta` | Versions 114 to 119 | Long strings (`strL`) |
+| Parquet, `csv.gz`, zip and other packed files | | All of them: their bytes are already packed |
+
+**Packed files hide what stayed the same.** After one more row, most programs write nearly every byte of a packed file differently, and then every version costs as much as the first. If you can choose, keep the file that rdv tracks unpacked: rdv packs it anyway. Where you want packed files, these settings keep the change small:
+
+- **Parquet from Python:** `pq.write_table(table, path, compression="snappy", use_dictionary=[...text columns...], use_content_defined_chunking=True)` with pyarrow 21 or later. A few inserted rows then change a few pages and not all of them. The file gets a little longer. Keep the size of the row groups the same from one version to the next.
+- **Gzip:** `gzip --rsyncable`. An edit of a packed CSV file then cost 0.01 MB instead of 4.9 MB.
+- **SAS:** `options compress=no;` for the datasets that rdv tracks.
+
+## Publication and recovery
+
+Commit publishes an immutable state through a final atomic HEAD replacement. Readers take a shared OS lock and writers take an exclusive lock. A checkout or revert reconstructs and validates changed files before moving any working file. Its journal records the expected old and new contents, backup locations and intended state. Checkout preflights free space on each affected filesystem. On a separate Unix mount it stages replacements and backups beside the destination, so each rename stays on its filesystem. Recovery also works when the old and new tracked sets differ.
+
+The next repository open recovers an interrupted checkout under the writer lock. `rdv recover` runs this explicitly. Files edited after the interruption keep their new contents.
+
+One case needs your help: the checkout moved a file aside, stopped before publishing, and another program then wrote a different file in its place. Recovery changes nothing and names the file. Move that file to a new name and run `rdv recover` to put the original back. Until then `log`, `diff`, `verify` and `checkout ... --output` still work with a warning, and commands that change the repository exit with code 3.
+
+Keep external writers closed during operations. The scanner checks file identity, length and timestamps before and after reading and once more before commit publication. Several independent files still require a quiescent dataset for a coherent snapshot. The portable path checks assume other processes cooperate during the final rename window.
+
+The repository preserves regular file bytes and relative UTF-8 names. Filesystem metadata, alternate streams, link topology and sparse allocation are outside the stored identity. Historical bytes remain readable after untracking. A separate backup is required for device loss.
+
+## Verification and measurements
+
+The CLI tests drive real processes in disposable directories. They cover the four-commit workflow, overwrite/delete/export, cross-file reuse, concurrent commits, corrupt payloads, dirty worktrees, missing files, untracked collisions, read-only files, replayed byte edits, recovery after individual checkout renames and edits made between a crash and recovery. Test builds enable a fault-injection feature through a dev dependency. Normal release builds omit it.
+
+Core tests feed mutated records to every parser, flip each byte of a pack and its index, check fixed and Gear boundaries against fragmented reads, page sharing across multiple levels, malformed records and patches, SIMD tails, and alignment against an independent LCS oracle. CLI tests recover sparse delta chains across interrupted compaction, and check that changing worker count or storage encoding preserves file IDs.
+
+The workspace has been tested on Windows x86-64 on NTFS and Ubuntu x86-64 under WSL. The 1,000-generation history benchmark recovered four sampled revisions after compaction. A metadata-only test built and traversed a logical 1 TiB manifest. Additional tests restored two revisions beyond 4 GiB and exercised low-space refusal and interrupted checkout across Linux mounts. Apple arm64 has a cross-target compilation check and a native CI job. Files are synced before publication, Unix syncs directory entries and Windows requests write-through renames. Power-cut durability and network filesystems require separate validation.
+
+Every repository has format 1. Its header records the chunk profile and whether storage is compact or raw, both chosen at `init` and kept for the life of the repository. Repositories stream manifests as immutable 256-way pages. The lookup cache takes about a twentieth of `--memory` and at most 64 MiB, plus a prefix table per active pack. Up to eight open pack handles serve interleaved delta and base reads. Verification marks reachable objects and delta bases with one bit per pack entry. 
+
+## Experimental and missing parts
+
+- **CUDA backend.** `cargo build --release -p rdv-cli --features cuda` adds `commit --device cuda`. It loads the installed NVIDIA driver at run time and gives the same IDs as the CPU. It did not make commits meaningfully faster, so `auto` uses the CPU and the packaged release leaves it out. After changing `rdv-cuda/src/kernel.cu`, run `python scripts/build-ptx.py PATH_TO_NVRTC_LIBRARY`.
+- **Clone-backed storage** is not built. `rdv-bench clone` compares it with copies and rdv on a volume that supports block cloning. None was available.
+- **Packed patch descriptors and content-defined manifest pages** are not built. Storage growth meets its target without them.
+- **Whole-tree checkout across a file-to-directory change**, such as `data` becoming `data/part.csv`, is refused. Export the files you need with `--output`.

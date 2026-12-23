@@ -1,0 +1,29 @@
+name: Bug report
+description: Something does not work as described
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: If committed data is damaged or missing, copy the whole `.rdv` directory before you try anything else.
+  - type: textarea
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include the commands and their complete output. Remove private names and paths.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: How can someone else reproduce it?
+      description: Describe the size and kind of the files. Please do not attach private data.
+  - type: input
+    attributes:
+      label: Version
+      description: Output of `rdv --version`
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: System
+      description: Operating system, processor, and the kind of drive and file system
+    validations:
+      required: true

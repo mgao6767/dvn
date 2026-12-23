@@ -1,0 +1,2037 @@
+//! The changed rows and columns of two versions of a table with fixed rows.
+//!
+//! Columns are matched by name. If all of them are where they were, only the rows within
+//! the stretches that differ are read. Otherwise equal bytes say nothing about equal
+//! values, and every row is compared by the columns that both versions have.
+//!
+//! Whatever is not compared is named: long strings, rows marked as deleted, and what the
+//! file holds outside its rows.
+use super::{
+    layout::{Column, Format, Kind, Layout, uint},
+    show::{self, Both, Cell, Kept, Look, Mark, Table},
+};
+use crate::{
+    Result, bad,
+    diff::{Gap, Span},
+    guide::{self, Ask, Fields, Known, Notes},
+    rows::{self, EXAMPLES, Step, Text, VALUE, group},
+};
+use std::{collections::BTreeMap, io::Write, ops::Range};
+
+/// One version of a table, as rows that take equally many bytes each. The walker compares
+/// those bytes and never asks where they come from.
+///
+/// A source may count only the rows that can differ: the walker sees row numbers from 0 on
+/// that have no gaps, reads only the rows of `Plan::parts`, and gets the numbers for a
+/// person from the plan. What a cell shows need not be in its bytes: a source may put a hash
+/// there and look up the text by the row.
+pub(crate) trait Rows {
+    fn columns(&self) -> &[Column];
+    /// Bytes of a row. Every column is within them.
+    fn width(&self) -> usize;
+    /// Rows of the whole table.
+    fn count(&self) -> u64;
+    /// The format and whether numbers are big-endian. Where this, the kind and the width of
+    /// a column agree in two versions, equal bytes are equal values.
+    fn coding(&self) -> (Format, bool);
+    /// Replace what is in `into` by whole rows, one after another. False if they are not
+    /// where they should be or their bytes make no sense.
+    fn read(&mut self, rows: Range<u64>, into: &mut Vec<u8>) -> Result<bool>;
+    /// Bytes that are equal for equal values, whatever the coding, kind and width.
+    fn value(&self, column: usize, cell: &[u8]) -> Vec<u8>;
+    /// A cell of this row as text for a person.
+    fn show(&mut self, row: u64, column: usize, cell: &[u8]) -> Result<String>;
+    /// The same in full, for a value that reads like another one.
+    fn exact(&mut self, row: u64, column: usize, cell: &[u8]) -> Result<String>;
+    /// Where a row starts in the file. Only asked if the plan has no numbers.
+    fn offset(&mut self, row: u64) -> Result<Option<u64>>;
+    /// Whether a page that was compared marks rows as deleted.
+    fn marked(&self) -> bool {
+        false
+    }
+    /// What to say below the table about all that is not in it, given how many rows differ.
+    /// None if it is what a table of fixed rows needs.
+    fn notes(&self, _rows: u64) -> Option<Vec<String>> {
+        None
+    }
+}
+/// What the rows themselves do not tell the walker.
+pub(crate) struct Plan<'a> {
+    /// The rows that may differ, old and new, in order. All others are equal.
+    pub parts: Vec<Span>,
+    /// Whether the files differ before their rows, and after them.
+    pub outside: (bool, bool),
+    /// The numbers, from 1, of the rows that are listed. None if it takes too long to count
+    /// them, and then the list says where they start in the file.
+    pub numbers: &'a mut Numbers<'a>,
+}
+pub(crate) type Numbers<'a> = dyn FnMut(&[Entry]) -> Result<Answer<Option<Vec<u64>>>> + 'a;
+/// The numbers where a source counts all rows from the first one on.
+pub(crate) fn counted(entries: &[Entry]) -> Result<Answer<Option<Vec<u64>>>> {
+    Ok(Ok(Some(entries.iter().map(|e| own(e) + 1).collect())))
+}
+/// The number that a listed row has in the version that it is from.
+pub(crate) fn own(&(mark, (old, new)): &Entry) -> u64 {
+    if mark == Mark::Removed { old } else { new }
+}
+
+/// Describe what changed below the line that names the file. `ranges` are the stretches,
+/// old and new, in which the two versions may differ. Outside them they are equal. At
+/// most `limit` rows are shown, as `look` says. Returns what belongs on the line that names the file, or
+/// why the tables cannot be compared, in which case nothing was written.
+pub(crate) fn describe<T: Text>(
+    old: (&Layout, &mut T),
+    new: (&Layout, &mut T),
+    ranges: &[Span],
+    (limit, look): (usize, &Look),
+    memory: usize,
+    readers: Option<&Readers<'_, T>>,
+    out: &mut impl Write,
+) -> Result<Answer<String>> {
+    let (mut old, mut new) = (Version::new(old.0, old.1), Version::new(new.0, new.1));
+    if let Err(why) = filled(&old, &new) {
+        return Ok(Err(why));
+    }
+    if !old.sound() || !new.sound() {
+        return Ok(Err(ASTRAY));
+    }
+    let parts = match still(&old, &new) {
+        true => {
+            for (x, y) in ranges {
+                old.edges(x)?;
+                new.edges(y)?
+            }
+            suspects(old.layout, new.layout, ranges)
+        }
+        false => vec![(0..old.layout.rows, 0..new.layout.rows)],
+    };
+    let plan = Plan {
+        parts,
+        outside: outside(&mut old, &mut new)?,
+        numbers: &mut counted,
+    };
+    let show = (limit, look);
+    let Some(readers) = readers else {
+        return compare(&mut old, &mut new, plan, show, memory, None, out);
+    };
+    let (a, b) = (old.layout, new.layout);
+    let bytes = |layout: &Layout, rows: &Range<u64>| {
+        let start = |row| Some(layout.block(row, 1)?.offset);
+        match (start(rows.start), rows.end.checked_sub(1).and_then(start)) {
+            (Some(from), Some(last)) if !rows.is_empty() && from <= last => {
+                from..last + u64::from(layout.row)
+            }
+            _ => 0..0,
+        }
+    };
+    let crew = Crew {
+        limits: readers.limits,
+        cost: &|(x, y)| (readers.cost)(&(bytes(a, x), bytes(b, y))),
+        run: &|job| {
+            let (mut x, mut y) = ((readers.open)(false)?, (readers.open)(true)?);
+            job(&mut Version::new(a, &mut x), &mut Version::new(b, &mut y))
+        },
+    };
+    compare(&mut old, &mut new, plan, show, memory, Some(&crew), out)
+}
+/// How several workers read both versions, each for itself.
+pub(crate) struct Readers<'a, T> {
+    /// Workers, and the bytes they may have on their way.
+    pub limits: (usize, usize),
+    /// Another view of the old or, if true, of the new version.
+    pub open: &'a (dyn Fn(bool) -> Result<T> + Sync),
+    /// Memory for reading these stretches of bytes, old and new.
+    pub cost: &'a dyn Fn(&Span) -> usize,
+}
+type Job<'a> = dyn FnMut(&mut dyn Rows, &mut dyn Rows) -> Result<bool> + 'a;
+/// The same for sources of rows, whatever they are.
+pub(crate) struct Crew<'a> {
+    limits: (usize, usize),
+    /// Memory for reading these rows, old and new.
+    cost: &'a dyn Fn(&Span) -> usize,
+    /// Do a job with a view of its own of both versions.
+    run: &'a (dyn Fn(&mut Job<'_>) -> Result<bool> + Sync),
+}
+/// What was asked for, or the reason why there is none.
+pub(crate) type Answer<T> = std::result::Result<T, &'static str>;
+pub(crate) const ASTRAY: &str = "the rows are not where the header says";
+
+/// A version whose rows are where arithmetic finds them.
+pub(crate) struct Version<'a, T> {
+    layout: &'a Layout,
+    text: &'a mut T,
+    marked: bool,
+}
+impl<'a, T: Text> Version<'a, T> {
+    pub fn new(layout: &'a Layout, text: &'a mut T) -> Self {
+        Self {
+            layout,
+            text,
+            marked: false,
+        }
+    }
+    /// Whether every cell is within its row, and all rows are within the file.
+    pub fn sound(&self) -> bool {
+        let t = self.layout;
+        let ends = |c: &Column| u64::from(c.start) + u64::from(c.width);
+        let widths: u64 = t.columns.iter().map(|c| u64::from(c.width)).sum();
+        t.rows != 0
+            && t.row != 0
+            && !t.columns.is_empty()
+            && widths <= u64::from(t.row)
+            && t.columns.iter().all(|c| ends(c) <= u64::from(t.row))
+            && t.rows
+                .checked_mul(u64::from(t.row))
+                .is_some_and(|n| n <= t.size)
+    }
+    /// Note whether the page of this row marks rows as deleted. SAS leaves such rows where
+    /// they are and sets a bit in the type of the page.
+    fn marks(&mut self, row: u64) -> Result<()> {
+        let t = self.layout;
+        let page = match row.checked_sub(t.start_row) {
+            Some(past) => past
+                .checked_div(t.per_page.into())
+                .and_then(|n| n.checked_mul(t.page.into())?.checked_add(t.start)),
+            // The rows before the regular pages are on the page before those.
+            None => t.start.checked_sub(t.page.into()),
+        };
+        let kind = page.and_then(|page| (page + u64::from(t.lead)).checked_sub(8));
+        let Some(kind) = kind else {
+            return Ok(());
+        };
+        if self.marked || t.format != Format::Sas || t.page == 0 || kind + 2 > t.size {
+            return Ok(());
+        }
+        let mut bytes = Vec::with_capacity(2);
+        while bytes.len() < 2 {
+            let part = self.text.after(kind + bytes.len() as u64, kind + 2)?;
+            if part.is_empty() {
+                return Ok(());
+            }
+            bytes.extend_from_slice(part)
+        }
+        self.marked = uint(t.big_endian, &bytes, 0, 2).is_some_and(|kind| kind & 0x80 != 0);
+        Ok(())
+    }
+    /// The same for the pages at both ends of a stretch. The mark of such a page may have
+    /// changed while its rows are outside the stretch.
+    fn edges(&mut self, bytes: &Range<u64>) -> Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        for at in [bytes.start, bytes.end - 1] {
+            // Behind the rows of a page, where SAS notes which are deleted, this is the
+            // first row of the next page. The one before it is on the page itself.
+            let row = self.layout.row_at(at);
+            self.marks(row.saturating_sub(1))?;
+            if row < self.layout.rows {
+                self.marks(row)?
+            }
+        }
+        Ok(())
+    }
+    /// Where the first row starts and where the last one ends.
+    fn rows(&self) -> Option<Range<u64>> {
+        let first = self.layout.block(0, 1)?.offset;
+        let last = self.layout.block(self.layout.rows - 1, 1)?.offset;
+        Some(first..last + u64::from(self.layout.row))
+    }
+}
+impl<T: Text> Rows for Version<'_, T> {
+    fn columns(&self) -> &[Column] {
+        &self.layout.columns
+    }
+    fn width(&self) -> usize {
+        self.layout.row as usize
+    }
+    fn count(&self) -> u64 {
+        self.layout.rows
+    }
+    fn coding(&self) -> (Format, bool) {
+        (self.layout.format, self.layout.big_endian)
+    }
+    fn read(&mut self, rows: Range<u64>, into: &mut Vec<u8>) -> Result<bool> {
+        into.clear();
+        let mut row = rows.start;
+        while row < rows.end {
+            let Some(block) = self.layout.block(row, rows.end - row) else {
+                return Ok(false);
+            };
+            let n = block.rows.min(rows.end - row);
+            let end = n
+                .checked_mul(u64::from(self.layout.row))
+                .and_then(|bytes| block.offset.checked_add(bytes))
+                .filter(|&end| n != 0 && end <= self.layout.size);
+            let Some(end) = end else {
+                return Ok(false);
+            };
+            self.marks(row)?;
+            let mut at = block.offset;
+            while at < end {
+                let part = self.text.after(at, end)?;
+                if part.is_empty() {
+                    return Ok(false);
+                }
+                into.extend_from_slice(part);
+                at += part.len() as u64;
+            }
+            row += n;
+        }
+        Ok(true)
+    }
+    fn value(&self, column: usize, cell: &[u8]) -> Vec<u8> {
+        self.layout.value(&self.layout.columns[column], cell)
+    }
+    fn show(&mut self, _: u64, column: usize, cell: &[u8]) -> Result<String> {
+        Ok(self.layout.show(&self.layout.columns[column], cell))
+    }
+    fn exact(&mut self, _: u64, column: usize, cell: &[u8]) -> Result<String> {
+        Ok(self.layout.exact(&self.layout.columns[column], cell))
+    }
+    fn offset(&mut self, row: u64) -> Result<Option<u64>> {
+        Ok(self.layout.block(row, 1).map(|block| block.offset))
+    }
+    fn marked(&self) -> bool {
+        self.marked
+    }
+}
+/// One value of a changed cell, as text of any length.
+fn full(from: &mut dyn Rows, row: u64, column: usize, cell: &[u8]) -> Result<String> {
+    Ok(match plain(from, row, column, cell)? {
+        value if value.is_empty() => "\"\"".into(),
+        value => value,
+    })
+}
+fn plain(from: &mut dyn Rows, row: u64, column: usize, cell: &[u8]) -> Result<String> {
+    match from.columns()[column].kind {
+        Kind::Other => Ok("(not compared)".into()),
+        _ => from.show(row, column, cell),
+    }
+}
+fn place(column: &Column) -> Range<usize> {
+    column.start as usize..column.start as usize + column.width as usize
+}
+fn name(column: &Column) -> String {
+    rows::show(column.name.as_bytes(), VALUE)
+}
+/// A column that both versions have.
+struct Pair {
+    old: usize,
+    new: usize,
+    /// Where it is in an old and in a new row.
+    was: Range<usize>,
+    now: Range<usize>,
+    /// Whether the bytes are compared. Otherwise, as after a change of the width or the
+    /// type, they are decoded first.
+    exact: bool,
+}
+struct Columns {
+    /// In the order of the old version.
+    shared: Vec<Pair>,
+    /// Exact columns that are next to each other in both versions, as one: where they
+    /// start in an old and in a new row, and their bytes.
+    spans: Vec<(usize, usize, usize)>,
+    /// Places in `shared` of the columns that are not exact.
+    loose: Vec<usize>,
+    /// Where all columns are that have the same name in both versions, whether or not they
+    /// can be compared, in the order of the old one.
+    places: Vec<(usize, usize)>,
+    /// Columns of both versions, by their place in the new one, that changed their type or
+    /// only their width.
+    types: Vec<usize>,
+    widths: Vec<usize>,
+    /// Columns of both versions that hold references to long strings. Those are kept
+    /// elsewhere, and a reference changes when a row before it comes or goes.
+    skipped: Vec<usize>,
+    /// Whether every shared column is where it was, in rows of the same length. Only then
+    /// do equal bytes at the same place in a row hold equal values.
+    still: bool,
+}
+impl Columns {
+    /// Match columns by name. A file should not use a name twice. If it does,
+    /// the first one goes with the first one, and so on.
+    fn find(old: &dyn Rows, new: &dyn Rows) -> Self {
+        let (all, others) = (old.columns(), new.columns());
+        fn numbered(columns: &[Column]) -> impl Iterator<Item = (&str, usize)> {
+            let mut seen = BTreeMap::new();
+            columns.iter().map(move |c| {
+                let count = seen.entry(c.name.as_str()).or_insert(0);
+                *count += 1;
+                (c.name.as_str(), *count)
+            })
+        }
+        let places: BTreeMap<_, _> = numbered(others)
+            .enumerate()
+            .map(|(n, name)| (name, n))
+            .collect();
+        let alike = old.coding() == new.coding();
+        let mut found = Self {
+            shared: Vec::new(),
+            spans: Vec::new(),
+            loose: Vec::new(),
+            places: Vec::new(),
+            types: Vec::new(),
+            widths: Vec::new(),
+            skipped: Vec::new(),
+            still: alike && old.width() == new.width(),
+        };
+        for (i, name) in numbered(all).enumerate() {
+            let a = &all[i];
+            let Some(&j) = places.get(&name) else {
+                continue;
+            };
+            let b = &others[j];
+            found.places.push((i, j));
+            if a.kind != b.kind {
+                found.types.push(j)
+            } else if a.width != b.width {
+                found.widths.push(j)
+            }
+            if a.kind == Kind::Other || b.kind == Kind::Other {
+                found.skipped.push(j);
+                continue;
+            }
+            let same = alike && a.width == b.width && a.kind == b.kind;
+            found.still &= same && a.start == b.start;
+            // A layout does not tell whether a Stata date of four bytes is an integer.
+            let vague = old.coding().0 == Format::Stata && a.kind == Kind::Date && a.width == 4;
+            let exact = same && !vague;
+            if exact {
+                let (x, y, n) = (a.start as usize, b.start as usize, a.width as usize);
+                match found.spans.last_mut() {
+                    Some(last) if last.0 + last.2 == x && last.1 + last.2 == y => last.2 += n,
+                    _ => found.spans.push((x, y, n)),
+                }
+            } else {
+                found.loose.push(found.shared.len())
+            }
+            found.shared.push(Pair {
+                old: i,
+                new: j,
+                was: place(a),
+                now: place(b),
+                exact,
+            });
+        }
+        found
+    }
+}
+
+/// The parts of both tables in which rows may differ. Between them, rows lie at the
+/// same places within stretches of equal bytes.
+fn suspects(old: &Layout, new: &Layout, ranges: &[Span]) -> Vec<Span> {
+    let mut out = Vec::new();
+    let mut push = |x: Range<u64>, y: Range<u64>| {
+        if !x.is_empty() || !y.is_empty() {
+            out.push((x, y))
+        }
+    };
+    let end = (old.size..old.size, new.size..new.size);
+    let (mut p, mut q) = (0, 0);
+    let mut from = (0, 0);
+    for (x, y) in ranges.iter().chain([&end]) {
+        if let Some((u, v)) = same(old, new, from.0..x.start, from.1..y.start)
+            && u.start >= p
+            && v.start >= q
+        {
+            push(p..u.start, q..v.start);
+            (p, q) = (u.end, v.end)
+        }
+        from = (x.end, y.end)
+    }
+    push(p..old.rows.max(p), q..new.rows.max(q));
+    out
+}
+/// The rows within two stretches that hold the same bytes. None if there are none, or
+/// if the rows are not at the same places in both, so that their bytes differ in
+/// meaning.
+fn same(old: &Layout, new: &Layout, x: Range<u64>, y: Range<u64>) -> Option<Span> {
+    fn within(layout: &Layout, bytes: &Range<u64>) -> Range<u64> {
+        let first = layout.row_at(bytes.start);
+        let cut = layout.block(first, 1);
+        let cut = cut.is_some_and(|block| block.offset < bytes.start);
+        first + u64::from(cut)..layout.row_at(bytes.end).min(layout.rows)
+    }
+    if x.start > x.end || y.start > y.end || x.end - x.start != y.end - y.start {
+        return None;
+    }
+    let (u, v) = (within(old, &x), within(new, &y));
+    if u.is_empty() || v.is_empty() || u.end - u.start != v.end - v.start {
+        return None;
+    }
+    let mut done = 0;
+    while done < u.end - u.start {
+        let left = u.end - u.start - done;
+        let a = old.block(u.start + done, left)?;
+        let b = new.block(v.start + done, left)?;
+        let n = a.rows.min(b.rows);
+        if n == 0 || a.offset.checked_sub(x.start)? != b.offset.checked_sub(y.start)? {
+            return None;
+        }
+        done += n
+    }
+    Some((u, v))
+}
+/// Whether the files differ before their rows, and after them.
+fn outside<T: Text>(old: &mut Version<'_, T>, new: &mut Version<'_, T>) -> Result<(bool, bool)> {
+    let (Some(a), Some(b)) = (old.rows(), new.rows()) else {
+        return Ok((true, true));
+    };
+    let ends = (old.layout.size, new.layout.size);
+    let mut differ = |x: Range<u64>, y: Range<u64>| differ(old.text, new.text, x, y);
+    Ok((
+        differ(0..a.start, 0..b.start)?,
+        differ(a.end..ends.0, b.end..ends.1)?,
+    ))
+}
+/// Whether two stretches hold other bytes.
+pub(super) fn differ<T: Text>(
+    old: &mut T,
+    new: &mut T,
+    x: Range<u64>,
+    y: Range<u64>,
+) -> Result<bool> {
+    let len = x.end.saturating_sub(x.start);
+    Ok(len != y.end.saturating_sub(y.start) || rows::lead(old, new, x, y)? != len)
+}
+/// Whether equal bytes at the same place in a row hold equal values in both versions.
+pub(crate) fn still(old: &dyn Rows, new: &dyn Rows) -> bool {
+    Columns::find(old, new).still
+}
+
+/// Two versions and the columns by which their rows are compared.
+struct Tables<'a> {
+    old: &'a mut dyn Rows,
+    new: &'a mut dyn Rows,
+    columns: &'a Columns,
+}
+impl Tables<'_> {
+    fn agree(&self, pair: &Pair, a: &[u8], b: &[u8]) -> bool {
+        match pair.exact {
+            true => a[pair.was.clone()] == b[pair.now.clone()],
+            false => self.alike(pair, a, b),
+        }
+    }
+    /// Whether the values of a column are equal, however they are stored.
+    fn alike(&self, pair: &Pair, a: &[u8], b: &[u8]) -> bool {
+        self.old.value(pair.old, &a[pair.was.clone()])
+            == self.new.value(pair.new, &b[pair.now.clone()])
+    }
+    fn equal(&self, a: &[u8], b: &[u8]) -> bool {
+        let columns = self.columns;
+        let mut spans = columns.spans.iter();
+        spans.all(|&(x, y, n)| a[x..x + n] == b[y..y + n])
+            && columns
+                .loose
+                .iter()
+                .all(|&k| self.agree(&columns.shared[k], a, b))
+    }
+    /// How many shared columns differ.
+    fn differing(&self, a: &[u8], b: &[u8]) -> usize {
+        if self.equal(a, b) {
+            return 0;
+        }
+        let shared = &self.columns.shared;
+        shared.iter().filter(|pair| !self.agree(pair, a, b)).count()
+    }
+    /// Hashes that are equal for rows with equal values in all shared columns.
+    fn hashes(&self, window: &Window, new: bool) -> Vec<u64> {
+        let columns = self.columns;
+        let read = |pair: &Pair, row: &[u8]| {
+            let value = match new {
+                true => self.new.value(pair.new, &row[pair.now.clone()]),
+                false => self.old.value(pair.old, &row[pair.was.clone()]),
+            };
+            rows::mix(&value)
+        };
+        let all = |row: &[u8]| {
+            let join =
+                |h: u64, next: u64| (h.rotate_left(23) ^ next).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let h = columns.spans.iter().fold(0, |h, &(x, y, n)| {
+                let at = if new { y } else { x };
+                join(h, rows::mix(&row[at..at + n]))
+            });
+            let loose = columns.loose.iter();
+            loose.fold(h, |h, &k| join(h, read(&columns.shared[k], row)))
+        };
+        window.iter().map(all).collect()
+    }
+    /// Pair the rows of two windows by their values. Rows without an equal partner are
+    /// paired by the columns that stayed the same, or with the row most like them. Also
+    /// tells how many steps are settled, whatever comes after the windows.
+    fn pair(&self, was: &Window, now: &Window, known: &mut Known) -> (Vec<Step>, usize) {
+        let (a, b) = (self.hashes(was, false), self.hashes(now, true));
+        let mut steps = Vec::with_capacity(a.len().max(b.len()));
+        let mut sure = 0;
+        // Equal hashes are a guess. The rows themselves decide.
+        let one = |steps: &mut Vec<Step>, i: usize, j: usize| {
+            steps.push(match self.equal(was.row(i), now.row(j)) {
+                true => Step::Same(1),
+                false => Step::Changed,
+            })
+        };
+        let apart = |steps: &mut Vec<Step>, removed: usize, added: usize| {
+            steps.extend(std::iter::repeat_n(Step::Removed, removed));
+            steps.extend(std::iter::repeat_n(Step::Added, added))
+        };
+        between(&rows::pairs(&a, &b), (a.len(), b.len()), |part| {
+            let (x, y) = match part {
+                Part::Paired(i, j) => {
+                    one(&mut steps, i, j);
+                    sure = steps.len();
+                    return;
+                }
+                Part::Gap(x, y) if x.is_empty() || y.is_empty() => {
+                    return apart(&mut steps, x.len(), y.len());
+                }
+                Part::Gap(x, y) => (x, y),
+            };
+            let fields = |window: &Window, rows: Range<usize>, new: bool| {
+                let mut all = Fields::default();
+                rows.for_each(|n| all.push(self.values_of(window.row(n), new)));
+                all
+            };
+            let (a, b) = (fields(was, x.clone(), false), fields(now, y.clone(), true));
+            let (mut i, mut j) = (0, 0);
+            for pair in guide::partners(&a, &b, known) {
+                apart(&mut steps, pair.old - i, pair.new - j);
+                one(&mut steps, x.start + pair.old, y.start + pair.new);
+                if pair.sure {
+                    sure = steps.len()
+                }
+                (i, j) = (pair.old + 1, pair.new + 1)
+            }
+            apart(&mut steps, x.len() - i, y.len() - j)
+        });
+        (steps, sure)
+    }
+    /// Values that a list of steps reports. A row that came or went counts with all.
+    fn cost(&self, was: &Window, now: &Window, steps: &[Step]) -> usize {
+        let (mut i, mut j) = (0, 0);
+        let mut cost = 0;
+        for step in steps {
+            let (old, new) = taken(step);
+            cost += match step {
+                Step::Same(_) => 0,
+                Step::Changed => self.differing(was.row(i), now.row(j)),
+                _ => self.columns.shared.len(),
+            };
+            i += old;
+            j += new
+        }
+        cost
+    }
+    /// Hashes of all shared values of some rows.
+    fn values(&self, window: &Window, new: bool) -> rows::Values {
+        let shared = &self.columns.shared;
+        let mut values = rows::Values::new(shared.len());
+        for row in window.iter() {
+            values.push(Some(self.values_of(row, new)))
+        }
+        values
+    }
+    fn values_of(&self, row: &[u8], new: bool) -> impl Iterator<Item = u64> {
+        let shared = self.columns.shared.iter();
+        shared.map(move |pair| match (pair.exact, new) {
+            (true, true) => rows::mix(&row[pair.now.clone()]),
+            (true, false) => rows::mix(&row[pair.was.clone()]),
+            (false, true) => rows::mix(&self.new.value(pair.new, &row[pair.now.clone()])),
+            (false, false) => rows::mix(&self.old.value(pair.old, &row[pair.was.clone()])),
+        })
+    }
+    /// Note the rows of one version, up to `most` at a time. None if they cannot be read.
+    fn note(
+        &mut self,
+        mut rows: Range<u64>,
+        most: usize,
+        new: bool,
+        ask: &Ask,
+    ) -> Result<Option<Notes>> {
+        let side = if new { &self.new } else { &self.old };
+        let mut window = Window::new(side.width());
+        let mut notes = Notes::new(ask);
+        let mut values = Vec::new();
+        while !rows.is_empty() {
+            let next = rows.start..rows.end.min(rows.start + most as u64);
+            let side = if new { &mut self.new } else { &mut self.old };
+            if !side.read(next.clone(), &mut window.bytes)? {
+                return Ok(None);
+            }
+            for (at, row) in next.clone().zip(window.iter()) {
+                values.clear();
+                values.extend(self.values_of(row, new));
+                notes.take(ask, at, &values)
+            }
+            rows.start = next.end
+        }
+        Ok(Some(notes))
+    }
+    /// Compare the rows of one part. If the versions lose each other, all rows that are left
+    /// are searched for those that belong together. `by` are columns that told rows apart all
+    /// over both versions, if they are known. False if they cannot be read.
+    fn walk(
+        &mut self,
+        part: Span,
+        (most, by): (usize, &[usize]),
+        tally: &mut Tally,
+    ) -> Result<bool> {
+        let (x, y) = match self.pass(part, (most, true, by), tally)? {
+            End::Lost(rest) => rest,
+            end => return Ok(end == End::Done),
+        };
+        let mut sound = true;
+        let steps = steps(most, (STRIDE / self.old.width().max(1)) as u64);
+        let (cuts, by) = guide::cuts((&x, &y), self.columns.shared.len(), steps, |ask| {
+            let mut read = |rows: &Range<u64>, new| -> Result<Notes> {
+                let notes = self.note(rows.clone(), most, new, ask)?;
+                sound &= notes.is_some();
+                Ok(notes.unwrap_or_else(|| Notes::new(ask)))
+            };
+            Ok((read(&x, false)?, read(&y, true)?))
+        })?;
+        for part in guide::parts((x, y), cuts) {
+            sound = sound && self.pass(part, (most, false, &by), tally)? == End::Done
+        }
+        Ok(sound)
+    }
+    /// Cut a long part into parts of about `stride` rows that can be compared side by
+    /// side. A cut is a place where a few rows of both versions agree in all columns but the
+    /// ones that changed, at most `reach` rows from where they should be. A cut that chance
+    /// puts in the wrong place makes the report longer. It cannot make it wrong, because
+    /// every part is compared in full. Returns what is left where no cut was found.
+    fn cut(
+        &mut self,
+        (x, y): Span,
+        (stride, reach): (u64, u64),
+        push: &mut dyn FnMut(Span) -> Result<()>,
+    ) -> Result<Option<Span>> {
+        let mut was = Window::new(self.old.width());
+        let mut now = Window::new(self.new.width());
+        let (mut p, mut q) = (x.start, y.start);
+        let mut target = p + stride;
+        while target + stride / 2 < x.end && q < y.end {
+            let few = target..x.end.min(target + NEEDLE);
+            let found = match self.old.read(few, &mut was.bytes)? {
+                true => self.resume((target - p, x.end - p), q..y.end, reach, &was, &mut now)?,
+                // Whoever compares these rows finds out as well.
+                false => None,
+            };
+            match found {
+                Some(to) => {
+                    push((p..target, q..to))?;
+                    (p, q) = (target, to)
+                }
+                None => return Ok(Some((p..x.end, q..y.end))),
+            }
+            target += stride
+        }
+        let (old, new) = (x.end - p, y.end - q);
+        if old != 0 && new != 0 && old.abs_diff(new) > stride {
+            return Ok(Some((p..x.end, q..y.end)));
+        }
+        push((p..x.end, q..y.end))?;
+        Ok(None)
+    }
+    /// Where in `y` the rows of `was` are, which come after `gone` of `all` old ones.
+    fn resume(
+        &mut self,
+        (gone, all): (u64, u64),
+        y: Range<u64>,
+        reach: u64,
+        was: &Window,
+        now: &mut Window,
+    ) -> Result<Option<u64>> {
+        let left = y.end - y.start;
+        // With as many rows on both sides they are most likely where they were.
+        let still = left == all;
+        if still {
+            let at = y.start + gone;
+            let rows = was.iter().count() as u64;
+            if !self.new.read(at..at + rows, &mut now.bytes)? {
+                return Ok(None);
+            }
+            if was.iter().zip(now.iter()).all(|(a, b)| self.equal(a, b)) {
+                return Ok(Some(at));
+            }
+        }
+        // Either nothing came or went since the last cut, or it did so evenly.
+        let even = (u128::from(gone) * u128::from(left) / u128::from(all)) as u64;
+        let old = self.values(was, false);
+        for guess in [gone, even] {
+            let at = y.start + guess;
+            let lo = at.saturating_sub(reach).clamp(y.start, y.end);
+            let hi = y.end.min(at + reach + NEEDLE);
+            if lo < hi && self.new.read(lo..hi, &mut now.bytes)? {
+                let expected = still.then_some((at - lo) as usize);
+                if let Some(n) = rows::resume(&old, &self.values(now, true), expected) {
+                    return Ok(Some(lo + n as u64));
+                }
+            }
+            if even == gone {
+                break;
+            }
+        }
+        Ok(None)
+    }
+    /// The same, which gives up if `seek` is set and no row finds its partner nearby.
+    fn pass(
+        &mut self,
+        (mut x, mut y): Span,
+        (most, seek, by): (usize, bool, &[usize]),
+        tally: &mut Tally,
+    ) -> Result<End> {
+        let mut was = Window::new(self.old.width());
+        let mut now = Window::new(self.new.width());
+        let mut known = Known::new(by);
+        while !x.is_empty() || !y.is_empty() {
+            let next = |r: &Range<u64>| r.start..r.end.min(r.start + most as u64);
+            let (u, v) = (next(&x), next(&y));
+            if !self.old.read(u.clone(), &mut was.bytes)?
+                || !self.new.read(v.clone(), &mut now.bytes)?
+            {
+                return Ok(End::Astray);
+            }
+            let whole = u.end == x.end && v.end == y.end;
+            // As many rows as before: they are compared in place, unless a row came and
+            // another one went, which shows in how much differs.
+            let mut settled = Vec::new();
+            let mut changed = 0;
+            if x.end - x.start == y.end - y.start {
+                settled.extend(was.iter().zip(now.iter()).map(|(a, b)| {
+                    let same = self.equal(a, b);
+                    changed += usize::from(!same);
+                    if same { Step::Same(1) } else { Step::Changed }
+                }))
+            }
+            if settled.is_empty() || changed > 1 {
+                let (steps, sure) = self.pair(&was, &now, &mut known);
+                let place = self.cost(&was, &now, &settled);
+                // Rows that share less than half with what is in their place are others.
+                let others = place * 2 > changed * self.columns.shared.len();
+                let lost = sure == 0 && !whole && (settled.is_empty() || others);
+                if seek && lost && u.end != x.end && v.end != y.end {
+                    return Ok(End::Lost((x, y)));
+                }
+                if settled.is_empty() || self.cost(&was, &now, &steps) < place {
+                    settled = steps;
+                    if !whole {
+                        let rows = (was.iter().count(), now.iter().count());
+                        defer(&mut settled, sure, (x.end - x.start, y.end - y.start), rows)
+                    }
+                }
+            }
+            let (mut i, mut j) = (0, 0);
+            for step in &settled {
+                let (old, new) = taken(step);
+                let place = (x.start + i as u64, y.start + j as u64);
+                match step {
+                    Step::Same(_) => {}
+                    Step::Changed => self.changed(was.row(i), now.row(j), place, tally),
+                    Step::Removed => {
+                        tally.removed += 1;
+                        tally.keep(Mark::Removed, place)
+                    }
+                    Step::Added => {
+                        tally.added += 1;
+                        tally.keep(Mark::Added, place)
+                    }
+                }
+                i += old;
+                j += new
+            }
+            if i + j == 0 {
+                // Every round takes a row. Never loop on a mistake.
+                return Ok(End::Astray);
+            }
+            x.start += i as u64;
+            y.start += j as u64;
+        }
+        Ok(End::Done)
+    }
+    fn changed(&self, a: &[u8], b: &[u8], place: (u64, u64), tally: &mut Tally) {
+        for (n, pair) in self.columns.shared.iter().enumerate() {
+            tally.columns[n] += u64::from(!self.agree(pair, a, b))
+        }
+        tally.changed += 1;
+        tally.keep(Mark::Changed, place)
+    }
+    fn print(
+        &mut self,
+        tally: &mut Tally,
+        (outside, numbers): ((bool, bool), &mut Numbers<'_>),
+        look: &Look,
+        out: &mut impl Write,
+    ) -> Result<Answer<String>> {
+        let rows = tally.added + tally.removed + tally.changed;
+        let all = tally.added + tally.removed == 0
+            && (tally.changed, tally.changed) == (self.old.count(), self.new.count())
+            && rows::throughout(&tally.columns, tally.changed);
+        if all {
+            tally.entries.truncate(EXAMPLES)
+        }
+        let (label, places) = match numbers(&tally.entries)? {
+            Ok(Some(numbers)) => ("row", numbers),
+            Ok(None) => ("byte", self.offsets(&tally.entries)?),
+            Err(why) => return Ok(Err(why)),
+        };
+        let counts = (self.old.columns().len(), self.new.columns().len());
+        let shown = show::columns(counts, &self.columns.places);
+        let mut same = !shown.iter().any(show::Column::differs);
+        let (mut stored, mut complete) = (false, true);
+        if !same || !tally.entries.is_empty() {
+            let mut listed = Listed::new(self, shown, &tally.entries, places);
+            complete = show::print(&mut listed, label, look, out)?;
+            stored = listed.stored
+        }
+        let columns = self.columns;
+        let new = self.new.columns();
+        let list = |which: &[usize]| rows::listed(which.iter().map(|&n| new[n].name.as_bytes()));
+        for (what, names) in [
+            ("of another type", list(&columns.types)),
+            ("of another width", list(&columns.widths)),
+        ] {
+            if let Some(names) = names {
+                look.note(out, &format!("columns {what}: {names}"))?;
+                same = false
+            }
+        }
+        if stored {
+            look.note(
+                out,
+                "values that read the same before and after an arrow are equal, but stored in another way",
+            )?
+        }
+        let own = match (self.new.notes(rows), self.old.notes(rows)) {
+            (Some(new), Some(old)) => Some([new, old].concat()),
+            _ => None,
+        };
+        for text in own.iter().flatten() {
+            look.note(out, text)?
+        }
+        if let Some(names) = list(&columns.skipped).filter(|_| own.is_none()) {
+            let s = if columns.skipped.len() == 1 { "" } else { "s" };
+            // Value labels are kept there as well.
+            let text = match outside.1 {
+                true => ", and the part of the file that holds them differs",
+                false => "",
+            };
+            let what = format!("the long strings in column{s} {names} are not compared{text}");
+            look.note(out, &what)?
+        }
+        let marks = tally.marked;
+        let marked = match (self.old.marked() || marks.0, self.new.marked() || marks.1) {
+            (true, true) => Some("both versions mark"),
+            (true, false) => Some("the old version marks"),
+            (false, true) => Some("the new version marks"),
+            _ => None,
+        };
+        if let Some(who) = marked {
+            let what =
+                format!("{who} rows as deleted, and diff does not tell those from the others");
+            look.note(out, &what)?
+        }
+        let plain = same && columns.skipped.is_empty() && marked.is_none();
+        if rows == 0 && own.is_none() {
+            // Labels, for example, are kept outside the rows.
+            let text = match plain {
+                true => "no row differs, but other parts of the file do",
+                false => "all other values in the rows are unchanged",
+            };
+            look.note(out, text)?
+        }
+        if (outside.0 || outside.1) && !(rows == 0 && plain) {
+            look.note(
+                out,
+                "the file also differs outside its rows (labels, dates), which is not compared",
+            )?
+        }
+        let rest = rows - tally.entries.len() as u64;
+        let name = |n: usize| name(&new[columns.shared[n].new]);
+        if all {
+            let text = rows::everywhere(&tally.columns, tally.changed, name);
+            look.note(out, &text)?
+        } else {
+            if rest != 0 {
+                let rest = group(rest);
+                look.note(out, &format!("and {rest} more rows, which --limit shows"))?
+            }
+            // The table says it, unless rows or columns are missing from it.
+            if tally.changed != 0 && (rest != 0 || !complete) {
+                let parts = rows::frequent(&tally.columns, name).join(", ");
+                look.note(out, &format!("changed rows differ in: {parts}"))?
+            }
+        }
+        let only = |all: &[Column], shared: Vec<usize>| {
+            let names = all.iter().enumerate().filter(|(n, _)| !shared.contains(n));
+            rows::listed(names.map(|(_, c)| c.name.as_bytes()))
+        };
+        let places = &columns.places;
+        let told = rows::came_and_went(
+            only(new, places.iter().map(|p| p.1).collect()),
+            only(self.old.columns(), places.iter().map(|p| p.0).collect()),
+        );
+        Ok(Ok(format!(
+            "rows: {} added, {} removed, {} changed; {} rows, {} columns{told}",
+            group(tally.added),
+            group(tally.removed),
+            group(tally.changed),
+            group(self.new.count()),
+            group(new.len() as u64)
+        )))
+    }
+    fn offsets(&mut self, entries: &[Entry]) -> Result<Vec<u64>> {
+        let offset = |entry: &Entry| {
+            let from = match entry.0 {
+                Mark::Removed => &mut *self.old,
+                _ => &mut *self.new,
+            };
+            let offset = from.offset(own(entry))?;
+            offset.ok_or_else(|| bad("a row cannot be read again"))
+        };
+        entries.iter().map(offset).collect()
+    }
+}
+
+/// The rows that are listed, read again from both versions.
+struct Listed<'a, 't> {
+    tables: &'a mut Tables<'t>,
+    columns: Vec<show::Column>,
+    /// For each of them the place in `shared`, if it is compared.
+    pairs: Vec<Option<usize>>,
+    entries: &'a [Entry],
+    /// What stands in front of each row.
+    places: Vec<u64>,
+    kept: Kept,
+    /// The row that was loaded, and its numbers.
+    at: (u64, u64),
+    row: Both,
+    mark: Mark,
+    /// Whether an equal value was stored in another way.
+    stored: bool,
+}
+impl<'a, 't> Listed<'a, 't> {
+    fn new(
+        tables: &'a mut Tables<'t>,
+        columns: Vec<show::Column>,
+        entries: &'a [Entry],
+        places: Vec<u64>,
+    ) -> Self {
+        let shared = tables.columns.shared.iter().enumerate();
+        let compared: BTreeMap<usize, usize> = shared.map(|(n, pair)| (pair.new, n)).collect();
+        let pairs = columns
+            .iter()
+            .map(|c| c.new.and_then(|new| compared.get(&new).copied()))
+            .collect();
+        Self {
+            tables,
+            columns,
+            pairs,
+            entries,
+            places,
+            kept: Kept::default(),
+            at: (0, 0),
+            row: Both::default(),
+            mark: Mark::Changed,
+            stored: false,
+        }
+    }
+    /// The column of a changed row, if its bytes differ.
+    fn changed(&self, column: usize) -> Option<&Pair> {
+        let pair = &self.tables.columns.shared[self.pairs[column]?];
+        let differs = self.mark == Mark::Changed;
+        (differs && !self.tables.agree(pair, &self.row.0, &self.row.1)).then_some(pair)
+    }
+    /// Whether the values are equal where the bytes differ.
+    fn equal(&self, pair: &Pair) -> bool {
+        self.tables.alike(pair, &self.row.0, &self.row.1)
+    }
+}
+impl Table for Listed<'_, '_> {
+    fn columns(&self) -> &[show::Column] {
+        &self.columns
+    }
+    fn name(&self, column: usize) -> String {
+        let (old, new) = (self.tables.old.columns(), self.tables.new.columns());
+        match self.columns[column] {
+            show::Column { new: Some(n), .. } => name(&new[n]),
+            show::Column { old: n, .. } => n.map_or(String::new(), |n| name(&old[n])),
+        }
+    }
+    fn rows(&self) -> usize {
+        self.entries.len()
+    }
+    fn place(&self, row: usize) -> String {
+        group(self.places[row])
+    }
+    fn load(&mut self, row: usize) -> Result<Mark> {
+        let (mark, (old, new)) = self.entries[row];
+        let tables = &mut *self.tables;
+        self.row = self.kept.get(row, |was, now| {
+            let read = (mark == Mark::Added || tables.old.read(old..old + 1, was)?)
+                && (mark == Mark::Removed || tables.new.read(new..new + 1, now)?);
+            read.then_some(())
+                .ok_or_else(|| bad("a row cannot be read again"))
+        })?;
+        self.mark = mark;
+        self.at = (old, new);
+        if !self.stored && mark == Mark::Changed {
+            let mut changed = (0..self.columns.len()).filter_map(|c| self.changed(c));
+            self.stored = changed.any(|pair| self.equal(pair))
+        }
+        Ok(mark)
+    }
+    fn aligned(&self) -> bool {
+        true
+    }
+    fn whole(&self, _: usize) -> Cell {
+        Cell::Value(String::new())
+    }
+    fn differs(&self, column: usize) -> bool {
+        self.changed(column).is_some()
+    }
+    fn cell(&mut self, column: usize) -> Result<Option<Cell>> {
+        let row = self.row.clone();
+        let (a, b) = (&row.0, &row.1);
+        let (at, short) = (self.at, |text: String| rows::show(text.as_bytes(), VALUE));
+        let Some(pair) = self.changed(column) else {
+            let of = self.columns[column];
+            let now = of.new.filter(|_| self.mark != Mark::Removed);
+            let was = of.old.filter(|_| self.mark != Mark::Added);
+            let (from, at, row, n) = match (now, was) {
+                (Some(n), _) => (&mut *self.tables.new, at.1, b, n),
+                (_, Some(n)) => (&mut *self.tables.old, at.0, a, n),
+                _ => return Ok(None),
+            };
+            let cell = &row[place(&from.columns()[n])];
+            return Ok(Some(Cell::Value(short(plain(from, at, n, cell)?))));
+        };
+        let equal = self.equal(pair);
+        let ((i, x), (j, y)) = (
+            (pair.old, &a[pair.was.clone()]),
+            (pair.new, &b[pair.now.clone()]),
+        );
+        let (old, new) = (&mut *self.tables.old, &mut *self.tables.new);
+        let (mut was, mut now) = (full(old, at.0, i, x)?, full(new, at.1, j, y)?);
+        if equal {
+            return Ok(Some(Cell::Changed(short(was), short(now))));
+        }
+        // Two values may read the same.
+        if was == now {
+            was = old.exact(at.0, i, x)?;
+            now = new.exact(at.1, j, y)?
+        }
+        let (was, now) = rows::differing(was.as_bytes(), now.as_bytes(), VALUE);
+        Ok(Some(Cell::Changed(was, now)))
+    }
+}
+
+/// Rows of one version, one after another.
+struct Window {
+    bytes: Vec<u8>,
+    row: usize,
+}
+impl Window {
+    fn new(row: usize) -> Self {
+        Self {
+            bytes: Vec::new(),
+            row,
+        }
+    }
+    fn iter(&self) -> impl Iterator<Item = &[u8]> {
+        self.bytes.chunks_exact(self.row)
+    }
+    fn row(&self, i: usize) -> &[u8] {
+        &self.bytes[i * self.row..][..self.row]
+    }
+}
+/// Old and new rows that a step takes.
+fn taken(step: &Step) -> (usize, usize) {
+    match *step {
+        Step::Same(n) => (n, n),
+        Step::Changed => (1, 1),
+        Step::Removed => (1, 0),
+        Step::Added => (0, 1),
+    }
+}
+enum Part {
+    Paired(usize, usize),
+    Gap(Range<usize>, Range<usize>),
+}
+/// Go through the gaps between two lists and through the pairs around them, in order.
+fn between(gaps: &[Gap], ends: (usize, usize), mut each: impl FnMut(Part)) {
+    let (mut i, mut j) = (0, 0);
+    let end = (ends.0..ends.0, ends.1..ends.1);
+    for (x, y) in gaps.iter().chain([&end]) {
+        (i..x.start).for_each(|k| each(Part::Paired(k, j + k - i)));
+        each(Part::Gap(x.clone(), y.clone()));
+        (i, j) = (x.end, y.end)
+    }
+}
+/// Leave the rows after the last sure pair for the next windows, which may hold their
+/// partners. `left` is how many rows either side has from here to the end of the part, and
+/// `rows` how many of them are in the windows.
+fn defer(steps: &mut Vec<Step>, sure: usize, left: (u64, u64), rows: (usize, usize)) {
+    let only = |step, n| std::iter::repeat_n(step, n).collect();
+    if sure != 0 {
+        steps.truncate(sure)
+    } else if left.0 / 2 > left.1 {
+        // If one side has far more left, the other one lacks its next rows.
+        *steps = only(Step::Removed, rows.0)
+    } else if left.1 / 2 > left.0 {
+        *steps = only(Step::Added, rows.1)
+    } else if !steps.contains(&Step::Changed) {
+        // The longer side holds rows that the other one lacks, most likely these. The
+        // shorter side keeps its rows for what comes after them.
+        steps.retain(|s| match s {
+            Step::Removed => left.0 >= left.1,
+            _ => left.1 >= left.0,
+        })
+    }
+}
+/// How the comparison of a part ended.
+#[derive(PartialEq)]
+enum End {
+    Done,
+    /// Rows are not where they should be.
+    Astray,
+    /// None of these rows has a partner nearby.
+    Lost(Span),
+}
+/// How far apart cuts may be, given the rows of a window and of an ordinary part.
+fn steps(most: usize, stride: u64) -> guide::Steps {
+    guide::Steps {
+        jump: (most as u64 / 4).max(1),
+        stride: stride.max(2 * NEEDLE),
+    }
+}
+
+/// A row that differs: its number in the old and in the new version.
+pub(crate) type Entry = (Mark, (u64, u64));
+struct Tally {
+    added: u64,
+    removed: u64,
+    changed: u64,
+    /// Changed rows by shared column.
+    columns: Vec<u64>,
+    limit: usize,
+    /// The first rows that differ.
+    entries: Vec<Entry>,
+    /// Whether a page of the old and of the new version marks rows as deleted.
+    marked: (bool, bool),
+}
+impl Tally {
+    fn new(columns: usize, limit: usize) -> Self {
+        Self {
+            added: 0,
+            removed: 0,
+            changed: 0,
+            columns: vec![0; columns],
+            limit,
+            entries: Vec::new(),
+            marked: (false, false),
+        }
+    }
+    /// Add what was found in the part that comes next.
+    fn join(&mut self, part: Self) {
+        self.added += part.added;
+        self.removed += part.removed;
+        self.changed += part.changed;
+        for (all, n) in self.columns.iter_mut().zip(part.columns) {
+            *all += n
+        }
+        let room = self.limit - self.entries.len();
+        self.entries.extend(part.entries.into_iter().take(room));
+        self.marked.0 |= part.marked.0;
+        self.marked.1 |= part.marked.1
+    }
+    fn keep(&mut self, mark: Mark, place: (u64, u64)) {
+        if self.entries.len() < self.limit {
+            self.entries.push((mark, place))
+        }
+    }
+}
+
+/// Bytes that are noted about each row of a window while rows are paired.
+const NOTES: usize = 160;
+/// Most rows of one window. The search for pairs may note up to 128 numbers per row.
+const ROWS: usize = 1 << 14;
+/// Bytes of a part that is compared on its own, and how far from where they are expected
+/// its first rows are looked for.
+const STRIDE: usize = 8 << 20;
+const REACH: usize = 256 << 10;
+/// Rows that are looked for to find a cut.
+const NEEDLE: u64 = 24;
+
+/// Whether both versions have rows.
+pub(crate) fn filled(old: &dyn Rows, new: &dyn Rows) -> Answer<()> {
+    match (old.count(), new.count()) {
+        (0, 0) => Err("neither version has rows"),
+        (0, _) => Err("the old version has no rows"),
+        (_, 0) => Err("the new version has no rows"),
+        _ => Ok(()),
+    }
+}
+/// From the start of the first of these parts to the end of the last one.
+fn hull(parts: &[Span]) -> Span {
+    match (parts.first(), parts.last()) {
+        (Some(a), Some(b)) => (a.0.start..b.0.end, a.1.start..b.1.end),
+        _ => (0..0, 0..0),
+    }
+}
+/// Compare two versions whose columns are within their rows, and describe what changed.
+pub(crate) fn compare(
+    old: &mut dyn Rows,
+    new: &mut dyn Rows,
+    plan: Plan<'_>,
+    (limit, look): (usize, &Look),
+    memory: usize,
+    crew: Option<&Crew<'_>>,
+    out: &mut impl Write,
+) -> Result<Answer<String>> {
+    let columns = &Columns::find(old, new);
+    let row = old.width().max(new.width());
+    let most = (memory / 2 / row.saturating_add(NOTES)).min(ROWS);
+    if columns.shared.is_empty() {
+        return Ok(Err("the versions share no column that can be compared"));
+    }
+    if most == 0 {
+        return Ok(Err("the rows are too long"));
+    }
+    let mut tables = Tables { old, new, columns };
+    let mut tally = Tally::new(columns.shared.len(), limit);
+    let mut sound = true;
+    let Some(crew) = crew else {
+        for part in plan.parts {
+            if !tables.walk(part, (most, &[]), &mut tally)? {
+                return Ok(Err(ASTRAY));
+            }
+        }
+        return tables.print(&mut tally, (plan.outside, plan.numbers), look, out);
+    };
+    // The parts are the same for every number of threads, and so is what is found.
+    let stride = ((STRIDE / row) as u64).max(2 * NEEDLE);
+    let reach = ((REACH / row) as u64).max(NEEDLE);
+    let mut parts = plan.parts.into_iter();
+    // Parts that were found by looking at all rows of a long one.
+    let mut known = Vec::new();
+    let mut by = Vec::new();
+    loop {
+        let mut lost = None;
+        crate::parallel::ordered(
+            crew.limits,
+            |parts: &Vec<Span>| {
+                let all = hull(parts);
+                let rows = (all.0.end - all.0.start).max(all.1.end - all.1.start);
+                let window = rows.min(most as u64) as usize * (row + NOTES);
+                // Only where both sides are longer than a window, all of them may be searched.
+                let least = (all.0.end - all.0.start).min(all.1.end - all.1.start);
+                let search = if least > most as u64 {
+                    guide::MEMORY
+                } else {
+                    0
+                };
+                (crew.cost)(&all) + 2 * window + search
+            },
+            |parts: Vec<Span>| {
+                let mut tally = Tally::new(columns.shared.len(), limit);
+                let sound = (crew.run)(&mut |old, new| {
+                    let mut tables = Tables { old, new, columns };
+                    let mut sound = true;
+                    for part in &parts {
+                        sound = sound && tables.walk(part.clone(), (most, &by), &mut tally)?
+                    }
+                    tally.marked = (tables.old.marked(), tables.new.marked());
+                    Ok(sound)
+                })?;
+                Ok((sound, tally))
+            },
+            |(good, part)| {
+                sound &= good;
+                tally.join(part);
+                Ok(())
+            },
+            |push| {
+                // Neighbouring parts mostly lie in the same chunks, so one worker takes them.
+                let mut near: Vec<Span> = Vec::new();
+                let mut add = |part: Span| {
+                    near.push(part);
+                    let all = hull(&near);
+                    let long = |r: Range<u64>| r.end - r.start > stride;
+                    if near.len() > 1 && (long(all.0) || long(all.1)) {
+                        let last = near.pop();
+                        push(std::mem::replace(&mut near, last.into_iter().collect()))?
+                    }
+                    Ok(())
+                };
+                for part in known.drain(..) {
+                    add(part)?
+                }
+                for part in parts.by_ref() {
+                    lost = tables.cut(part, (stride, reach), &mut add)?;
+                    if lost.is_some() {
+                        break;
+                    }
+                }
+                match near.is_empty() {
+                    true => Ok(()),
+                    false => push(near),
+                }
+            },
+        )?;
+        let Some((x, y)) = lost.filter(|_| sound) else {
+            break;
+        };
+        let (cuts, found) =
+            guide::cuts((&x, &y), columns.shared.len(), steps(most, stride), |ask| {
+                let mut notes = (Notes::new(ask), Notes::new(ask));
+                crate::parallel::ordered(
+                    crew.limits,
+                    |(rows, second): &(Range<u64>, bool)| {
+                        let len = (rows.end - rows.start).min(most as u64) as usize;
+                        let span = match second {
+                            true => (0..0, rows.clone()),
+                            false => (rows.clone(), 0..0),
+                        };
+                        (crew.cost)(&span) + len * row + ask.cost()
+                    },
+                    |(rows, second): (Range<u64>, bool)| {
+                        let mut found = None;
+                        (crew.run)(&mut |old, new| {
+                            let mut tables = Tables { old, new, columns };
+                            found = tables.note(rows.clone(), most, second, ask)?;
+                            Ok(found.is_some())
+                        })?;
+                        Ok((found, second))
+                    },
+                    |(found, second)| {
+                        sound &= found.is_some();
+                        if let Some(found) = found {
+                            if second { &mut notes.1 } else { &mut notes.0 }.join(found)
+                        }
+                        Ok(())
+                    },
+                    |push| {
+                        for (range, second) in [(&x, false), (&y, true)] {
+                            for at in range.clone().step_by(stride as usize / 2) {
+                                push((at..range.end.min(at + stride / 2), second))?
+                            }
+                        }
+                        Ok(())
+                    },
+                )?;
+                Ok(notes)
+            })?;
+        if !found.is_empty() {
+            by = found
+        }
+        known = guide::parts((x, y), cuts).collect()
+    }
+    if !sound {
+        return Ok(Err(ASTRAY));
+    }
+    tables.print(&mut tally, (plan.outside, plan.numbers), look, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::{Id, id};
+
+    /// Bytes in pieces of 100, of which it counts what was read.
+    struct Mem(Vec<u8>, usize);
+    impl Text for Mem {
+        fn after(&mut self, at: u64, end: u64) -> Result<&[u8]> {
+            let stop = (at / 100 * 100 + 100).min(end) as usize;
+            self.1 += stop - at as usize;
+            Ok(&self.0[at as usize..stop])
+        }
+        fn before(&mut self, _: u64, _: u64) -> Result<&[u8]> {
+            unreachable!()
+        }
+        fn piece(&self, at: u64) -> (Id, u64, u64) {
+            let from = at / 100 * 100;
+            let stop = (from + 100).min(self.0.len() as u64);
+            let name = id(b'B', &self.0[from as usize..stop as usize]);
+            (name, at - from, stop - at)
+        }
+    }
+    type Rows = Vec<Vec<String>>;
+    /// A file with these columns, given as name and width. A name in capitals is text,
+    /// any other one a number.
+    fn file(columns: &[(&str, u32)], rows: &Rows, header: usize, paged: bool) -> (Layout, Mem) {
+        let mut start = 0;
+        let columns: Vec<Column> = columns
+            .iter()
+            .map(|&(name, width)| {
+                start += width;
+                Column {
+                    name: name.into(),
+                    start: start - width,
+                    width,
+                    kind: match name.starts_with(char::is_uppercase) {
+                        true => Kind::Text,
+                        false => Kind::Int,
+                    },
+                }
+            })
+            .collect();
+        let (lead, per) = if paged { (9, 5) } else { (0, 0) };
+        let page = if paged { lead + per * start + 3 } else { 0 };
+        let mut bytes = vec![b'h'; header];
+        for (n, row) in rows.iter().enumerate() {
+            if paged && n % per as usize == 0 {
+                bytes.resize(header + n / per as usize * page as usize, b'e');
+                // The type of a page of rows in a SAS file, and what else is there.
+                bytes.extend(b"p\0\x01leader")
+            }
+            for (column, value) in columns.iter().zip(row) {
+                let width = column.width as usize;
+                if column.kind == Kind::Int {
+                    let n: i64 = value.parse().unwrap();
+                    bytes.extend(&n.to_le_bytes()[..width])
+                } else {
+                    bytes.extend(format!("{value:\0<width$}").bytes())
+                }
+            }
+        }
+        let layout = Layout {
+            format: Format::Stata,
+            size: bytes.len() as u64,
+            big_endian: false,
+            columns,
+            row: start,
+            rows: rows.len() as u64,
+            start: header as u64,
+            start_row: 0,
+            page,
+            lead,
+            per_page: per,
+            early: Vec::new(),
+            runs: [].into(),
+        };
+        (layout, Mem(bytes, 0))
+    }
+    const LOOK: Look = Look {
+        width: 120,
+        color: false,
+    };
+    /// The line of the file, and what is below it.
+    fn told(
+        old: &mut (Layout, Mem),
+        new: &mut (Layout, Mem),
+        ranges: &[Span],
+        limit: usize,
+        memory: usize,
+    ) -> Option<(String, String)> {
+        let mut out = Vec::new();
+        let line = describe(
+            (&old.0, &mut old.1),
+            (&new.0, &mut new.1),
+            ranges,
+            (limit, &LOOK),
+            memory,
+            None,
+            &mut out,
+        )
+        .unwrap()
+        .ok();
+        let out = String::from_utf8(out).unwrap();
+        assert!(line.is_some() || out.is_empty());
+        Some((line?, out))
+    }
+    /// The one range outside which two files agree.
+    fn range(old: &Mem, new: &Mem) -> Span {
+        let (a, b) = (&old.0, &new.0);
+        let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+        let most = a.len().min(b.len()) - start;
+        let same = a.iter().rev().zip(b.iter().rev());
+        let end = same.take(most).take_while(|(x, y)| x == y).count();
+        (
+            start as u64..(a.len() - end) as u64,
+            start as u64..(b.len() - end) as u64,
+        )
+    }
+    const COLUMNS: [(&str, u32); 4] = [("id", 4), ("Name", 6), ("price", 4), ("note", 2)];
+    fn table(rows: usize) -> Rows {
+        let row = |n: usize| [n, n * 7 % 13, n * 31 % 1000, n % 5];
+        (0..rows)
+            .map(|n| row(n).iter().map(|v| v.to_string()).collect())
+            .collect()
+    }
+    fn both(
+        a: (&[(&str, u32)], &Rows),
+        b: (&[(&str, u32)], &Rows),
+        limit: usize,
+    ) -> (String, String) {
+        let mut found = Vec::new();
+        for paged in [false, true] {
+            let (mut old, mut new) = (file(a.0, a.1, 40, paged), file(b.0, b.1, 40, paged));
+            let near = range(&old.1, &new.1);
+            let whole = (0..old.0.size, 0..new.0.size);
+            for range in [near, whole] {
+                found.push(told(&mut old, &mut new, &[range], limit, 1 << 20).unwrap())
+            }
+        }
+        assert!(found.iter().all(|f| *f == found[0]), "{found:#?}");
+        found.swap_remove(0)
+    }
+
+    /// Parts that are compared side by side find what one pass over all rows finds.
+    #[test]
+    fn long_parts_are_cut_where_rows_agree() {
+        const COLUMNS: [(&str, u32); 4] = [("id", 4), ("Name", 6), ("day", 4), ("price", 4)];
+        const TURNED: [(&str, u32); 4] = [("price", 8), ("day", 4), ("Name", 6), ("id", 4)];
+        let row = |n: usize| [n, n % 13, n * n % 9973, n * 31 % 1000];
+        let text = |row: [usize; 4]| row.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+        let old: Rows = (0..3000).map(|n| text(row(n))).collect();
+        let dearer = |n: usize| {
+            let [id, name, day, price] = row(n);
+            [id, name, day, price + 5]
+        };
+        let mut same: Rows = (0..3000).map(|n| text(dearer(n))).collect();
+        let straight = same.clone();
+        same.remove(2100);
+        same.insert(500, text([99999, 3, 88888, 7]));
+        let mut fewer = same.clone();
+        fewer.remove(900);
+        let turned = |rows: &Rows| -> Rows {
+            let turn = |row: &Vec<String>| row.iter().rev().cloned().collect();
+            rows.iter().map(turn).collect()
+        };
+        let cases = [
+            (&COLUMNS, straight, (0, 0, 3000)),
+            (&COLUMNS, same.clone(), (1, 1, 2999)),
+            (&COLUMNS, fewer.clone(), (1, 2, 2998)),
+            (&TURNED, turned(&same), (1, 1, 2999)),
+            (&TURNED, turned(&fewer), (1, 2, 2998)),
+        ];
+        for (columns, new, expected) in cases {
+            let (mut a, mut b) = (
+                file(&COLUMNS, &old, 40, true),
+                file(columns, &new, 40, true),
+            );
+            let (mut old, mut new) = (Version::new(&a.0, &mut a.1), Version::new(&b.0, &mut b.1));
+            let columns = &Columns::find(&old, &new);
+            let whole = (0..a.0.rows, 0..b.0.rows);
+            let mut tables = Tables {
+                old: &mut old,
+                new: &mut new,
+                columns,
+            };
+            let mut parts = Vec::new();
+            let mut push = |part: Span| {
+                parts.push(part);
+                Ok(())
+            };
+            let rest = tables.cut(whole.clone(), (150, 60), &mut push).unwrap();
+            parts.extend(rest);
+            assert!(parts.len() > 10, "{}", parts.len());
+            let mut at = (0, 0);
+            let mut all = Tally::new(columns.shared.len(), 5000);
+            for part in parts {
+                assert_eq!((part.0.start, part.1.start), at);
+                at = (part.0.end, part.1.end);
+                let mut tally = Tally::new(columns.shared.len(), 5000);
+                assert!(tables.walk(part, (512, &[]), &mut tally).unwrap());
+                all.join(tally)
+            }
+            assert_eq!(at, (whole.0.end, whole.1.end));
+            assert_eq!((all.added, all.removed, all.changed), expected);
+            let mut once = Tally::new(columns.shared.len(), 5000);
+            assert!(tables.walk(whole, (512, &[]), &mut once).unwrap());
+            assert_eq!((once.added, once.removed, once.changed), expected);
+            assert_eq!(all.columns, once.columns);
+            assert!(all.entries.is_sorted_by_key(|(_, place)| *place))
+        }
+    }
+    #[test]
+    fn changed_cells_are_named_by_row_and_column() {
+        let old = table(1200);
+        let mut new = old.clone();
+        new[7][2] = "5".into();
+        new[1100][1] = "other".into();
+        new[1100][3] = "9".into();
+        let (line, below) = both((&COLUMNS, &old), (&COLUMNS, &new), 100);
+        assert_eq!(
+            line,
+            "rows: 0 added, 0 removed, 2 changed; 1,200 rows, 4 columns"
+        );
+        assert_eq!(
+            below,
+            "    row  @@     id  Name      price   note\n\
+             \x20     8  ->      7  10        217->5  2\n\
+             \x20 1,101  ->   1100  4->other  100     0->9\n"
+        );
+        // Only the rows within the ranges are read, and once more to be shown.
+        let (mut a, mut b) = (
+            file(&COLUMNS, &old, 40, false),
+            file(&COLUMNS, &new, 40, false),
+        );
+        let at = |row: u64| 40 + 16 * row..40 + 16 * row + 16;
+        let ranges = [(at(7), at(7)), (at(1100), at(1100))];
+        let again = told(&mut a, &mut b, &ranges, 100, 1 << 20).unwrap();
+        assert_eq!(again, (line, below));
+        assert_eq!((a.1.1, b.1.1), (64, 64));
+    }
+    #[test]
+    fn rows_that_came_and_went_do_not_unsettle_the_others() {
+        let old = table(1000);
+        let mut new = old.clone();
+        new.insert(300, ["7777", "new", "1", "2"].map(String::from).to_vec());
+        let (line, below) = both((&COLUMNS, &old), (&COLUMNS, &new), 100);
+        assert!(line.starts_with("rows: 1 added, 0 removed, 0 changed; 1,001 rows"));
+        assert_eq!(
+            below,
+            "  row  @@     id  Name  price  note\n  301  +++  7777  new       1     2\n"
+        );
+        let (line, below) = both((&COLUMNS, &new), (&COLUMNS, &old), 100);
+        assert!(line.starts_with("rows: 0 added, 1 removed, 0 changed; 1,000 rows"));
+        assert_eq!(
+            below,
+            "  row  @@     id  Name  price  note\n  301  ---  7777  new       1     2\n"
+        );
+        // As many rows as before, but not the same ones, and a cell changed as well.
+        new.remove(600);
+        new[800][2] = "-1".into();
+        let (line, below) = both((&COLUMNS, &old), (&COLUMNS, &new), 100);
+        assert!(line.starts_with("rows: 1 added, 1 removed, 1 changed; "));
+        let marks: Vec<&str> = below.lines().map(|l| l[..10].trim()).collect();
+        assert_eq!(
+            marks,
+            ["row  @@", "301  +++", "600  ---", "801  ->"],
+            "{below}"
+        );
+        // A block of rows longer than a window, and another column in every row.
+        let mut new = table(1000);
+        let more =
+            (0..500).map(|n| vec![(5000 + n).to_string(), "b".into(), "0".into(), "0".into()]);
+        new.splice(400..400, more);
+        for row in &mut new {
+            row.push("3".into())
+        }
+        let wider = [&COLUMNS[..], &[("w", 1)]].concat();
+        for memory in [30_000, 1 << 20] {
+            let mut a = file(&COLUMNS, &old, 40, true);
+            let mut b = file(&wider, &new, 60, true);
+            let ranges = [(0..a.0.size, 0..b.0.size)];
+            let (line, _) = told(&mut a, &mut b, &ranges, 5, memory).unwrap();
+            assert!(
+                line.starts_with("rows: 500 added, 0 removed, 0 changed;"),
+                "{line}"
+            );
+        }
+    }
+    #[test]
+    fn columns_are_matched_by_name() {
+        let old = table(700);
+        let pick = |rows: &Rows, order: &[usize]| -> Rows {
+            let row = |r: &Vec<String>| order.iter().map(|&n| r[n].clone()).collect();
+            rows.iter().map(row).collect()
+        };
+        let named = |order: &[usize]| -> Vec<_> { order.iter().map(|&n| COLUMNS[n]).collect() };
+        let nothing = "rows: 0 added, 0 removed, 0 changed; 700 rows, ";
+        // Added, removed, and in another order.
+        let order = [0, 1, 3];
+        let (few, fewer) = (named(&order), pick(&old, &order));
+        let names = "  row  @@   id  Name  price  note\n";
+        let (line, below) = both((&few, &fewer), (&COLUMNS, &old), 100);
+        assert_eq!(line, format!("{nothing}4 columns; columns: price added"));
+        let rest = "  all other values in the rows are unchanged\n";
+        assert_eq!(below, format!("       !{:14}+++\n{names}{rest}", ""));
+        let (line, below) = both((&COLUMNS, &old), (&few, &fewer), 100);
+        assert_eq!(line, format!("{nothing}3 columns; columns: price removed"));
+        assert_eq!(below, format!("       !{:14}---\n{names}{rest}", ""));
+        let order = [2, 0, 3, 1];
+        let (other, mut moved) = (named(&order), pick(&old, &order));
+        let (line, below) = both((&COLUMNS, &old), (&other, &moved), 100);
+        assert_eq!(line, format!("{nothing}4 columns"));
+        assert_eq!(
+            below,
+            format!(
+                "       !{0:11}:{0:9}:\n  row  @@   price  id  note  Name\n{rest}",
+                ""
+            )
+        );
+        moved[9][0] = "-3".into();
+        let (_, below) = both((&COLUMNS, &old), (&other, &moved), 100);
+        assert_eq!(
+            below,
+            format!(
+                "       !{0:14}:{0:11}:\n  row  @@   price    id  note  Name\n   10  ->   279->-3   9     4    11\n",
+                ""
+            )
+        );
+        // Another width, where the values read the same or do not.
+        let mut wide = COLUMNS;
+        wide[1].1 = 9;
+        wide[3].1 = 1;
+        let mut new = old.clone();
+        new[2][1] = "longer it".into();
+        let (_, below) = both((&COLUMNS, &old), (&wide, &new), 100);
+        assert_eq!(
+            below,
+            "  row  @@   id  Name          price  note\n    3  ->    2  1->longer it     62     2\n  columns of another width: Name, note\n"
+        );
+        // Two columns of the same shape that traded names hold other values, though hardly
+        // a byte of the file changed.
+        let (a, b) = ([("a", 2), ("b", 2)], [("b", 2), ("a", 2)]);
+        let rows: Rows = (0..9).map(|n| vec![n.to_string(), "4".into()]).collect();
+        let mut old = file(&a, &rows, 40, false);
+        let mut new = file(&b, &rows, 40, false);
+        let (line, _) = told(&mut old, &mut new, &[(0..9, 0..9)], 100, 1 << 20).unwrap();
+        assert!(
+            line.starts_with("rows: 0 added, 0 removed, 8 changed;"),
+            "{line}"
+        );
+        // Nothing in common.
+        let mut new = file(&[("c", 2), ("d", 2)], &rows, 40, false);
+        assert!(told(&mut old, &mut new, &[(0..9, 0..9)], 100, 1 << 20).is_none());
+    }
+    #[test]
+    fn bytes_that_moved_are_no_change() {
+        let rows = table(500);
+        for paged in [false, true] {
+            // Only the header grew.
+            let mut old = file(&COLUMNS, &rows, 40, paged);
+            let mut new = file(&COLUMNS, &rows, 57, paged);
+            let (line, below) = told(&mut old, &mut new, &[(0..40, 0..57)], 100, 1 << 20).unwrap();
+            assert!(line.starts_with("rows: 0 added, 0 removed, 0 changed; 500 rows"));
+            assert_eq!(below, "  no row differs, but other parts of the file do\n");
+            assert_eq!((old.1.1, new.1.1), (0, 0), "no row is read for this");
+        }
+        // Equal bytes that belong to other columns are no equal rows.
+        let rows: Rows = (0..60)
+            .map(|_| ["1", "2"].map(String::from).to_vec())
+            .collect();
+        let columns = [("a", 1), ("b", 1)];
+        let mut old = file(&columns, &rows, 40, false);
+        let mut new = file(&columns, &rows, 40, false);
+        new.0.start -= 1;
+        let (line, _) = told(&mut old, &mut new, &[(0..1, 0..1)], 100, 1 << 20).unwrap();
+        assert!(
+            line.starts_with("rows: 0 added, 0 removed, 60 changed;"),
+            "{line}"
+        );
+    }
+    #[test]
+    fn long_lists_are_cut_and_say_so() {
+        let old = table(3000);
+        let mut new = old.clone();
+        for row in new.iter_mut().step_by(2) {
+            row[2] = "-7".into()
+        }
+        let (line, below) = both((&COLUMNS, &old), (&COLUMNS, &new), 2);
+        assert!(line.starts_with("rows: 0 added, 0 removed, 1,500 changed;"));
+        assert_eq!(
+            below,
+            "  row  @@   id  Name  price   note\n\
+             \x20   1  ->    0     0  0->-7      0\n\
+             \x20   3  ->    2     1  62->-7     2\n  \
+             and 1,498 more rows, which --limit shows\n  \
+             changed rows differ in: price in 1,500\n"
+        );
+        for row in &mut new {
+            row[2] = "-7".into()
+        }
+        let (_, below) = both((&COLUMNS, &old), (&COLUMNS, &new), 100);
+        assert_eq!(
+            below,
+            "  row  @@   id  Name  price    note\n\
+             \x20   1  ->    0     0  0->-7       0\n\
+             \x20   2  ->    1     7  31->-7      1\n\
+             \x20   3  ->    2     1  62->-7      2\n\
+             \x20   4  ->    3     8  93->-7      3\n\
+             \x20   5  ->    4     2  124->-7     4\n  \
+             column price changed in all 3,000 rows\n"
+        );
+    }
+    #[test]
+    fn nothing_moves_the_cursor_and_nonsense_is_refused() {
+        let columns = [("id", 4), ("N\x1b[2J\n", 6)];
+        let rows = |text: &str| -> Rows { vec![vec!["1".into(), text.into()]] };
+        let (_, below) = both((&columns, &rows("a")), (&columns, &rows("\x1b[2J\n")), 9);
+        assert_eq!(
+            below,
+            "  row  @@   id  N\\u{1b}[2J\\n\n    1  ->    1  a->\\u{1b}[2J\\n\n"
+        );
+        let (_, below) = both((&[("id", 4)], &rows("a")), (&columns, &rows("a")), 9);
+        assert!(
+            !below.contains('\x1b') && below.contains("  +++\n  row  @@   id  N\\u{1b}[2J\\n\n")
+        );
+
+        // Layouts that disagree with the file or with themselves.
+        let good = table(20);
+        let check = |spoil: &dyn Fn(&mut Layout), memory: usize| {
+            let mut old = file(&COLUMNS, &good, 40, false);
+            let mut new = file(&COLUMNS, &table(19), 40, false);
+            spoil(&mut new.0);
+            let ranges = [(0..old.0.size, 0..new.1.0.len() as u64)];
+            told(&mut old, &mut new, &ranges, 9, memory).is_none()
+        };
+        assert!(!check(&|_| {}, 1 << 20));
+        assert!(check(&|t| t.rows = 0, 1 << 20));
+        assert!(check(&|t| t.rows = u64::MAX, 1 << 20));
+        assert!(check(&|t| t.start += 1, 1 << 20));
+        assert!(check(&|t| t.columns[3].start = 15, 1 << 20));
+        assert!(check(&|t| t.columns[3].width = u32::MAX, 1 << 20));
+        assert!(check(&|t| t.columns.clear(), 1 << 20));
+        assert!(check(&|_| {}, 100), "not even one row fits");
+    }
+    #[test]
+    fn values_that_read_alike_are_not_taken_for_equal() {
+        // Bytes that are no UTF-8, in a column of the same and of another width.
+        for width in [4, 6] {
+            let rows: Rows = vec![vec!["1".into(), "nXe".into()]];
+            let mut old = file(&[("id", 4), ("N", 4)], &rows, 40, false);
+            let mut new = file(&[("id", 4), ("N", width)], &rows, 40, false);
+            (old.1.0[45], new.1.0[45]) = (0xe9, 0xe8);
+            let ranges = [range(&old.1, &new.1)];
+            let (line, below) = told(&mut old, &mut new, &ranges, 9, 1 << 20).unwrap();
+            assert!(line.starts_with("rows: 0 added, 0 removed, 1 changed;"));
+            assert!(below.contains("n\\xe9e->n\\xe8e\n"), "{below}");
+        }
+        // Text that only differs in the blanks at its end, and equal text before other bytes.
+        let one = |text: &str| vec![vec!["1".to_string(), text.to_string()]];
+        let columns = [("id", 4), ("N", 60)];
+        let (_, below) = both((&columns, &one("a")), (&columns, &one("a ")), 9);
+        assert_eq!(below, "  row  @@   id  N\n    1  ->    1  \"a\"->\"a \"\n");
+        let (_, below) = both((&columns, &one("a\0x")), (&columns, &one("a\0y")), 9);
+        assert_eq!(
+            below,
+            "  row  @@   id  N\n    1  ->    1  a->a\n  values that read the same before and after an arrow are equal, but stored in another way\n"
+        );
+        let long = "x".repeat(55);
+        let texts = (one(&format!("{long}1")), one(&format!("{long}2")));
+        let (_, below) = both((&columns, &texts.0), (&columns, &texts.1), 9);
+        assert_eq!(
+            below,
+            "  row  @@   id  N\n    1  ->    1  …xxxxxxxxxxxxxxxx1->…xxxxxxxxxxxxxxxx2\n"
+        );
+    }
+    #[test]
+    fn columns_of_another_type_are_compared_by_value() {
+        let mut rows = table(50);
+        let mut old = file(&COLUMNS, &rows, 40, false);
+        rows[8][2] = "77".into();
+        // The same numbers as doubles.
+        let mut wide = COLUMNS;
+        wide[2].1 = 8;
+        let mut new = file(&wide, &rows, 40, false);
+        new.0.columns[2].kind = Kind::Double;
+        for (n, row) in rows.iter().enumerate() {
+            let value: f64 = row[2].parse().unwrap();
+            new.1.0[40 + 20 * n + 10..][..8].copy_from_slice(&value.to_le_bytes());
+        }
+        let ranges = [range(&old.1, &new.1)];
+        let (line, below) = told(&mut old, &mut new, &ranges, 9, 1 << 20).unwrap();
+        assert!(
+            line.starts_with("rows: 0 added, 0 removed, 1 changed;"),
+            "{line}"
+        );
+        assert_eq!(
+            below,
+            "  row  @@   id  Name  price    note\n    9  ->    8     4  248->77     3\n  columns of another type: price\n"
+        );
+    }
+    #[test]
+    fn long_strings_are_left_out_and_named() {
+        let columns = [("id", 4), ("text", 8), ("price", 4)];
+        let row = |id: usize, text: usize| [id, text, 5].map(|n| n.to_string()).to_vec();
+        let rows: Rows = (0..30).map(|n| row(n, n)).collect();
+        // A row comes in, and all references after it change.
+        let mut more: Rows = (0..31).map(|n| row(n - usize::from(n > 9), n)).collect();
+        more[9][0] = "99".into();
+        let make = |rows: &Rows, end: &[u8]| {
+            let mut made = file(&columns, rows, 40, false);
+            made.0.columns[1].kind = Kind::Other;
+            made.1.0.extend(end);
+            made.0.size = made.1.0.len() as u64;
+            made
+        };
+        let say = |new: &mut (Layout, Mem)| {
+            let mut old = make(&rows, b"one");
+            let ranges = [range(&old.1, &new.1)];
+            told(&mut old, new, &ranges, 9, 1 << 20).unwrap()
+        };
+        let (line, below) = say(&mut make(&more, b"one"));
+        assert!(
+            line.starts_with("rows: 1 added, 0 removed, 0 changed;"),
+            "{line}"
+        );
+        let skipped = "  the long strings in column text are not compared";
+        assert_eq!(
+            below,
+            format!(
+                "  row  @@   id  text            price\n   10  +++  99  (not compared)      5\n{skipped}\n"
+            )
+        );
+        let outside =
+            "  the file also differs outside its rows (labels, dates), which is not compared\n";
+        let (_, below) = say(&mut make(&rows, b"two"));
+        assert_eq!(
+            below,
+            format!(
+                "{skipped}, and the part of the file that holds them differs\n  \
+                 all other values in the rows are unchanged\n{outside}"
+            )
+        );
+        // Not silent about it where rows changed as well.
+        let mut edit = rows.clone();
+        edit[3][2] = "6".into();
+        let (_, below) = say(&mut make(&edit, b"two"));
+        assert!(below.contains("holds them differs\n") && below.contains(outside));
+        assert!(
+            below.contains("\n    4  ->    3  (not compared)  5->6\n"),
+            "{below}"
+        );
+    }
+    #[test]
+    fn rows_marked_as_deleted_are_mentioned() {
+        let rows = table(40);
+        let make = |marks: &[usize]| {
+            let mut made = file(&COLUMNS, &rows, 40, true);
+            made.0.format = Format::Sas;
+            let page = made.0.page as usize;
+            for mark in marks {
+                made.1.0[40 + mark * page + 1] = 0x80
+            }
+            made
+        };
+        let note = "rows as deleted, and diff does not tell those from the others\n";
+        for (old, new, who) in [
+            (&[][..], &[3][..], "the new version marks"),
+            (&[7], &[], "the old version marks"),
+            (&[0], &[0, 1], "both versions mark"),
+        ] {
+            let (mut a, mut b) = (make(old), make(new));
+            // Even if nothing but the mark is within the range.
+            let mut near = range(&a.1, &b.1);
+            if old == [0] {
+                near = (0..near.0.end, 0..near.1.end)
+            }
+            let (line, below) = told(&mut a, &mut b, &[near], 9, 1 << 20).unwrap();
+            assert!(line.starts_with("rows: 0 added, 0 removed, 0 changed;"));
+            assert!(below.starts_with(&format!("  {who} {note}")), "{below}");
+            assert!(!below.contains("no row differs"), "{below}");
+        }
+        // Another row of a marked page: only the bytes behind the rows of the page change.
+        // The last page has nothing behind its rows here, so it is one before.
+        for mark in [3, 6] {
+            let (mut a, mut b) = (make(&[mark]), make(&[mark]));
+            let tail = 40 + (mark + 1) * a.0.page as usize - 1;
+            b.1.0[tail] ^= 1;
+            let near = tail as u64..tail as u64 + 1;
+            let ranges = [(near.clone(), near)];
+            let (_, below) = told(&mut a, &mut b, &ranges, 9, 1 << 20).unwrap();
+            assert!(
+                below.starts_with(&format!("  both versions mark {note}")),
+                "{below}"
+            );
+        }
+        let (mut a, mut b) = (make(&[]), make(&[]));
+        b.1.0[40 + 5] ^= 1;
+        let near = range(&a.1, &b.1);
+        let (_, below) = told(&mut a, &mut b, &[near], 9, 1 << 20).unwrap();
+        assert!(!below.contains("deleted"), "{below}");
+    }
+}

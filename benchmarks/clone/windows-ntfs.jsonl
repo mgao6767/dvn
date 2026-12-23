@@ -1,0 +1,6 @@
+{"case":"clone","edit":"in-place","error":"The request is not supported. (os error 50)","method":"clone","os":"windows","os_error":50,"profile":"fixed","schema_version":1,"size":268435456,"supported":false,"versions":7}
+{"case":"clone","correct":true,"edit":"in-place","method":"copy","os":"windows","profile":"fixed","schema_version":1,"size":268435456,"snapshot_ms_total":841.8389999999999,"versions":7,"volume_bytes_used":1879052288}
+{"case":"clone","correct":true,"edit":"in-place","method":"rdv","os":"windows","profile":"fixed","schema_version":1,"size":268435456,"snapshot_ms_total":1754.9499,"versions":7,"volume_bytes_used":269889536}
+{"case":"clone","edit":"rewrite","error":"The request is not supported. (os error 50)","method":"clone","os":"windows","os_error":50,"profile":"fixed","schema_version":1,"size":268435456,"supported":false,"versions":7}
+{"case":"clone","correct":true,"edit":"rewrite","method":"copy","os":"windows","profile":"fixed","schema_version":1,"size":268435456,"snapshot_ms_total":991.5455,"versions":7,"volume_bytes_used":1879060480}
+{"case":"clone","correct":true,"edit":"rewrite","method":"rdv","os":"windows","profile":"fixed","schema_version":1,"size":268435456,"snapshot_ms_total":3514.9616,"versions":7,"volume_bytes_used":270491648}

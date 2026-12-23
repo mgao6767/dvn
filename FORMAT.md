@@ -1,0 +1,115 @@
+# rdv repository format
+
+FORMAT pins the storage capabilities and the chunk profile of a repository. Readers fail closed on any header they do not know. A repository keeps its header for life.
+
+## Header
+
+The following header selects the default Gear profile and compact encoding. Fixed uses `fixed-262144-v1`. Raw storage uses `required=raw,pages`. FORMAT contains exactly these ASCII bytes with LF line endings and a final LF, and the reader checks the complete value. Format 1 pins the framing, accepted codecs, identity rules and canonical chunk profiles documented here. A future incompatible change requires a distinct header.
+
+```text
+RDV 1
+required=raw,pages,compact-v1
+profile=gear-262144-v1
+```
+
+All offsets below are zero-based. All integers are little-endian. An ID occupies 32 bytes. Its external representation is 64 lowercase hexadecimal digits. The object ID is BLAKE3 over ASCII `RDV`, a zero byte, byte 1, the one-byte ASCII kind, the payload length as u64, and the canonical payload. Chunk kind B uses the raw bytes. Absolute offsets and codecs do not enter a chunk or file identity.
+
+## Framed metadata
+
+| Offset | Bytes | Field |
+|---:|---:|---|
+| 0 | 4 | ASCII RDV and a zero byte |
+| 4 | 1 | Version 1 |
+| 5 | 1 | Kind |
+| 6 | 2 | Zero flags |
+| 8 | 8 | Payload length N |
+| 16 | N | Canonical payload, at most 64 MiB |
+| 16 + N | 32 | Object ID |
+
+The reader rejects trailing bytes, truncated records, unsupported headers and ID mismatches. An optional ID consists of a 0 or 1 byte followed by the ID if present. A string is a u32 byte length followed by UTF-8. Counts other than string and chunk lengths are u64. The following fields appear in the listed order.
+
+| Kind | Payload |
+|---|---|
+| F, file; L and N, pages | see [Files and pages](#files-and-pages) |
+| T, tree | u64 entry count, ordered (path string, F ID) entries |
+| C, commit | optional parent C ID, T ID, i64 UTC Unix nanoseconds, message string |
+| S, state | u64 generation, optional tip C ID, u64 tracked count, tracked entries, u64 pack count, ordered I IDs |
+| I, pack index | u64 record count followed by 48-byte entries sorted by full chunk ID |
+| J, checkout journal | old S ID, intended S ID, transaction directory name string, u64 change count, ordered (path string, optional old F ID, optional new F ID) entries |
+
+A tracked entry consists of a path string and a 0/1 hint flag. When present, its four u64 fields give size, modification time in Unix nanoseconds, volume/device ID and file index/inode. These machine-local hints only affect status. Trees and tracked paths sort by UTF-8 bytes and use slash separators. Paths are limited to 4096 UTF-8 bytes and components to 255. Validation rejects parent components, reserved repository or device names, unsupported characters and conflicting spellings.
+
+The checked-in hex record is a tree without entries. Its T ID is the last 32 bytes. [Record fixture](rdv-core/tests/fixtures/record.hex)
+
+## Files and pages
+
+The F payload is 52 bytes. At offset 0 a u32 profile identifies fixed (1) or Gear (2). At offsets 4 and 12 two u64s give the logical byte length and chunk count. At offset 20 a 32-byte ID identifies the root page. The root is the smallest depth that can contain the count. Fanout is 256, chunks are in logical order and only the rightmost page at a level may be short.
+
+- An L leaf payload begins with a u64 count and stores that many 36-byte (B ID, u32 length) entries. Zero bytes have an empty leaf.
+- An N internal payload begins with a u64 count and stores 48-byte (child ID, u64 subtree byte length, u64 subtree chunk count) entries. Readers validate the fanout and child aggregates down to the leaf.
+- Under the fixed profile a file begins its first chunk at offset zero, and each chunk has 262144 bytes except for a final partial one.
+- The CDC table entry for byte b uses the first eight bytes, little-endian, of BLAKE3 over ASCII `rdv-gear-v1` followed by b. After consuming 65536 bytes, start h at zero. For each subsequent byte, update h to twice h plus the table entry, modulo 2^64. Cut after the byte when the low 19 bits are zero for lengths below 262144, or the low 17 bits are zero at larger lengths. Force a cut at 1048576 bytes and emit the final tail at EOF.
+
+The compact compatibility fixture stores two versions of `sample` after garbage collection. Both exports are compared byte for byte on Windows and Linux. [Repository fixture](rdv-cli/tests/fixtures/format-1.hex)
+
+## Packs
+
+A pack starts with the eight bytes `52 44 56 50 01 52 41 57`. Each record contains a 32-byte B ID, u32 length and raw bytes. The B ID serves as the content checksum. Writers seal at a complete record boundary when a pack reaches 512 MiB or 65,536 records.
+
+The 48-byte footer contains the eight bytes `52 44 56 45 4e 44 01 00`, a u64 record count and the I ID. Each index entry contains a B ID, u64 offset to its record header, u32 stored length and u32 logical length. The two lengths agree for raw blocks. Both pack and index filenames use the I ID. The reader checks offsets for full, nonoverlapping coverage and checks footer, index and manifest agreement. Reading a block recomputes its B ID. Historical summary diff can inspect pack headers and footers without reading payloads.
+
+## Compact packs
+
+Pack magic is `52 44 56 50 02 43 4d 50`. Footer and 36-byte record headers follow the raw layout above. The record header holds the reconstructed B ID and logical length. A K index is framed like an I index. Its payload starts with a 32-byte BLAKE3 digest of the concatenated physical records, then a u64 count and sorted 48-byte entries. The digest covers each record header and encoded payload. Pack offsets identify record headers. Reading a chunk validates its reconstructed B ID. Full verification also hashes every physical pack. A repository with raw storage must reject compact packs.
+
+If stored and logical lengths agree, the payload is raw. Otherwise stored length is positive and strictly smaller than logical length. Its first byte selects the codec.
+
+| Tag | Remaining bytes |
+|---|---|
+| 0 | Empty. Reconstruct logical length zeros. |
+| 1 | One Zstandard frame. Decode exactly logical length bytes. |
+| 2 | 32-byte base ID, unsigned LEB128 run count, then runs. Each run stores gap from previous end, positive length and replacement bytes. |
+| 3 | 32-byte base ID, one Zstandard frame decoding to a logical-length XOR mask. |
+| 4 | u8 base count from 1 to 4, that many 32-byte base IDs, one Zstandard frame that copies from the bases. |
+| 5 | u8 base count from 0 to 4, that many 32-byte base IDs, the shape of the chunk, one shape per base, the side data of the chunk, one Zstandard frame of the split chunk. See [Table chunks](#table-chunks). |
+
+LEB128 fields of codec 2 use the shortest representation of a u32. Bases of codecs 2 and 3 have the same logical length. Depth counts base edges and no record stores it: a record without a base has depth zero, a record of codec 4 or 5 with bases has depth one, and a record of codec 2 or 3 has the depth of its base plus one. A reader rejects a depth above two. The commit writer starts from the previous snapshot's chunk at the same offset and length. If that chunk already has depth two, the writer follows its base references to the nearest ancestor that leaves room for another edge. Every base is committed before the record that uses it. In catalogue order, a base precedes its child by pack ordinal and record offset. Compaction preserves this order when it copies encoded records into a common pack. Physical placement, compression, CPU instruction set and worker count do not enter the F or B ID.
+
+### Zstandard frames
+
+Every frame is a standard Zstandard frame ([RFC 8878](https://www.rfc-editor.org/rfc/rfc8878)) without a dictionary ID or a checksum: the B ID already covers the content. A reader decodes a frame into exactly the logical length and rejects any other outcome. rdv writes at level 3. Another writer may use any level.
+
+### Dense chunks
+
+The commit writer uses codec 4 for a chunk that resembles older chunks at about the same place. The bases of codec 4 may have any length. Together they are at most twice as long as the longest chunk of the profile, and none of them may have a base itself, so reading a dense chunk needs at most four others.
+
+The frame of codec 4 is made and read with the bases, one after another in their order, as its prefix: raw content that precedes the chunk in the window, as `zstd --patch-from` and `ZSTD_CCtx_refPrefix` use it. The window of the frame covers the bases and the chunk, and is never larger than 2^27 bytes.
+
+### Table chunks
+
+Codec 5 stores a chunk of a table with its columns together. A *shape* says how the bytes of a chunk form rows and columns, and *splitting* the chunk by this shape rearranges its bytes. The B ID still covers the chunk as it is in the file, so a wrong shape can only cost space.
+
+To read a record with bases, decode each base, split it by the shape that the record gives for it, and use the split bases, one after another, as the prefix of the frame, as in codec 4. The rules for the bases of codec 4 hold here too: none has a base itself, and together they are at most twice as long as the longest chunk. Then undo the split of the chunk. Without bases the frame has no prefix. The shape that a base has in its own record, if any, has no meaning here.
+
+Numbers in shapes and side data are unsigned LEB128 in the shortest representation of a u64. A shape starts with one byte:
+
+| Byte | Shape | Remaining bytes |
+|---|---|---|
+| 0 | Plain. Splitting changes nothing. | None |
+| 1 | Delimited text | u8 delimiter; u8 1 if lines end in CR LF, else 0; columns, from 2 to 4096 |
+| 2 | Fixed rows | page, lead, rows, row, at; the number of runs, from 1 to 4096; for each run a width and a count |
+| 3 | Only for a base: the fixed rows of the chunk with another `at` | at |
+
+**Delimited text.** The delimiter is not LF, CR or a quotation mark. A line ends with LF. A quotation mark hides delimiters up to the next one or to the end of its line. A line is regular if it ends with LF, has the given number of fields and, where the shape says so, has a CR before its LF. The split chunk holds the first field of every regular line, each followed by LF, then all second fields, and so on, without the CRs. All other bytes follow in their order.
+
+The side data says where these other bytes belong: a number of runs, then for each run the number of other bytes and the number of regular lines after them. Only the first run may have no other bytes, only the last may have no lines, and no run has neither. Splitting a base discards its side data. The other shapes have none.
+
+**Fixed rows.** All sizes are at most 2^24 bytes and `row` is positive. The runs describe neighbouring columns of one width each, and together they are exactly `row` bytes. If `page` is 0, so are `lead` and `rows`, and rows follow each other without end; `at` is the offset of the chunk in its first row. Otherwise every page is `lead` bytes, then `rows` rows, then whatever is left of `page` bytes; `at` is the offset of the chunk in its first page. The split chunk holds all bytes outside rows in their order, and then each column from the first row to the last. The first and the last row may be cut: a column then has the bytes that are there. The split chunk is as long as the chunk.
+
+The writer takes the shape from the header of SAS (`sas7bdat`) and Stata (`dta`) files whose rows are at regular places, and from the lines of a chunk in other files. How it finds a shape is no part of the format.
+
+## State and transaction files
+
+HEAD contains exactly the hexadecimal S ID with no newline. States and commits use their IDs as filenames. Trees and files share the manifests directory. Commit writes page and file records under `tmp-*` names, syncs them, and only then renames them, so a record with its final name is complete. Objects can exist on disk before HEAD references them. Once HEAD is durable, a writer deletes all state records except the current one and its predecessor. The active state's pack list controls lookup.
+
+A journal in `transactions/active` references an exclusively created transaction directory. For zero-based change N, `new-N` holds the fully decoded target and `old-N` holds the renamed original. Their presence and expected content identify progress between renames. For changes on a separate Unix mount, the W journal uses the J layout with a trailing u8 location flag in each change entry. A value of one places that entry's stage directory in the target's parent, named `.rdv-<transaction directory name>-N`. Zero selects the central transaction directory. The durable journal precedes reconstruction and all worktree renames. Old HEAD rolls back the change list in reverse order. New HEAD completes cleanup, whatever the working files hold by then. During a rollback, a backup whose original path now holds unknown content is a conflict: recovery keeps both and surfaces a diagnostic. An entry without a backup was never moved, or has already been restored, so its working file is left alone. Published commit, file and chunk IDs remain addressable through the tip's parent chain.

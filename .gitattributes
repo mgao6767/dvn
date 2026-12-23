@@ -1,0 +1,4 @@
+# Fixtures and hashes depend on exact bytes, so every checkout uses LF.
+* text=auto eol=lf
+*.ptx linguist-generated
+*.jsonl linguist-generated

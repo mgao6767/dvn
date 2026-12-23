@@ -1,0 +1,13 @@
+name: Idea
+description: Suggest a change
+labels: [enhancement]
+body:
+  - type: textarea
+    attributes:
+      label: What are you trying to do?
+      description: Describe the data and the work around it, not only the feature.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: What would help?

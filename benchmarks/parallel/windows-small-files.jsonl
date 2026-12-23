@@ -1,0 +1,12 @@
+{"files": 600, "file_bytes": "100-60000", "command": "checkout", "directly_after": "first commit", "build": "before", "ms": [5611.5, 5426.5, 5066.5]}
+{"files": 600, "file_bytes": "100-60000", "command": "checkout", "directly_after": "first commit", "build": "after", "ms": [3989.0, 4235.8, 3562.5]}
+{"files": 600, "file_bytes": "100-60000", "command": "diff", "directly_after": "first commit", "build": "before", "ms": [421.6, 518.6, 409.8]}
+{"files": 600, "file_bytes": "100-60000", "command": "diff", "directly_after": "first commit", "build": "after", "ms": [414.1, 535.5, 398.4]}
+{"files": 600, "file_bytes": "100-60000", "command": "first commit", "directly_after": "add", "build": "before", "ms": [1932.0, 1999.5, 1877.1, 2325.3, 1849.1, 1877.4, 1938.3, 1864.1, 2269.9, 2277.4, 2092.6, 2095.0, 1966.9, 1661.5, 1953.8]}
+{"files": 600, "file_bytes": "100-60000", "command": "first commit", "directly_after": "add", "build": "after", "ms": [1654.1, 1646.4, 1780.0, 1575.2, 1648.1, 1742.9, 1803.5, 1690.4, 1848.3, 1858.1, 1895.8, 1744.8, 1632.9, 1592.3, 1599.1]}
+{"files": 600, "file_bytes": "100-60000", "command": "gc", "directly_after": "first commit", "build": "before", "ms": [5861.4, 6314.8, 8492.4]}
+{"files": 600, "file_bytes": "100-60000", "command": "gc", "directly_after": "first commit", "build": "after", "ms": [622.5, 636.6, 605.5]}
+{"files": 600, "file_bytes": "100-60000", "command": "unchanged commit", "directly_after": "first commit", "build": "before", "ms": [863.7, 1496.6, 953.5]}
+{"files": 600, "file_bytes": "100-60000", "command": "unchanged commit", "directly_after": "first commit", "build": "after", "ms": [161.3, 201.0, 171.6]}
+{"files": 600, "file_bytes": "100-60000", "command": "verify", "directly_after": "first commit", "build": "before", "ms": [5579.7, 6578.5, 8849.8]}
+{"files": 600, "file_bytes": "100-60000", "command": "verify", "directly_after": "first commit", "build": "after", "ms": [571.4, 644.5, 838.9]}

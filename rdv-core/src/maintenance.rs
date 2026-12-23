@@ -1,0 +1,182 @@
+use crate::{Repo, Result, format::*, model::load_tree};
+use std::{collections::BTreeSet, fs, path::PathBuf};
+fn generated_name(s: &str) -> bool {
+    let mut pieces = s.split('-');
+    (0..3).all(|_| {
+        pieces
+            .next()
+            .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    }) && pieces.next().is_none()
+}
+impl Repo {
+    pub fn gc(&mut self, dry: bool) -> Result<String> {
+        if !dry {
+            self.mutation()?
+        }
+        let source = self.store()?;
+        let (_, marks) = self.verify_store(&source)?;
+        let plan = source.plan(&marks)?;
+        let groups = plan.groups;
+        let reduction = self.state.packs.len() - groups.len();
+        let (mut garbage, mut empty_dirs, stale_bytes) = self.garbage()?;
+        let stale_count = garbage.len();
+        // Per removed segment: pack header/footer, framed index/count/digest, state ID.
+        let savings =
+            plan.dead_bytes + reduction as u64 * (56 + 56 + 32 + if self.compact { 32 } else { 0 });
+        if !dry {
+            let tmp = self.db.join("tmp");
+            let catalogue = if savings > 0 {
+                source.consolidate(&groups, &marks, &tmp)?
+            } else {
+                self.state.packs.clone()
+            };
+            if savings > 0 || catalogue != self.state.packs {
+                let load = |catalogue: &[Id]| -> Result<crate::pack::Store> {
+                    let packs = self.db.join("packs");
+                    let store =
+                        crate::pack::Store::load(&packs, catalogue, self.profile, self.compact)?;
+                    Ok(store.with_dense(self.dense).limited(self.limits))
+                };
+                let candidate = load(&catalogue)?;
+                self.verify_store(&candidate)?;
+                stop("gc-sealed");
+                let mut state = self.state.clone();
+                state.packs = catalogue;
+                let key = self.stage_state(&mut state)?;
+                self.switch(key, state)?;
+                // Failed earlier compactions may have left the very pack just adopted.
+                // Derive the sweep list again from the published catalogue.
+                (garbage, empty_dirs, _) = self.garbage()?;
+            }
+            drop(source);
+            for p in garbage {
+                fs::remove_file(&p)?;
+                stop("gc-sweep");
+            }
+            for dir in empty_dirs {
+                fs::remove_dir(dir)?
+            }
+            for d in [
+                "states",
+                "commits",
+                "manifests",
+                "packs",
+                "tmp",
+                "transactions",
+                "",
+            ] {
+                sync_dir(&self.db.join(d))?;
+            }
+        }
+        let action = if dry { "reclaimable" } else { "reclaimed" };
+        let mut result = format!("{action} {stale_bytes} apparent bytes in {stale_count} files");
+        if savings > 0 {
+            result.push_str(&format!("; pack consolidation saves {savings} additional apparent bytes ({reduction} fewer packs)"))
+        }
+        Ok(result)
+    }
+    fn garbage(&self) -> Result<(Vec<PathBuf>, Vec<PathBuf>, u64)> {
+        let mut live = BTreeSet::new();
+        live.insert(self.db.join("states").join(hex(&self.state_id)));
+        for i in &self.state.packs {
+            for ext in ["pack", "idx"] {
+                live.insert(self.db.join("packs").join(format!("{}.{ext}", hex(i))));
+            }
+        }
+        let mut tip = self.state.tip;
+        while let Some(i) = tip {
+            let c = self.commit_obj(i)?;
+            live.insert(self.db.join("commits").join(hex(&i)));
+            live.insert(self.db.join("manifests").join(hex(&c.tree)));
+            let dir = self.db.join("manifests");
+            let files: Vec<_> = load_tree(&dir, c.tree)?
+                .into_values()
+                .filter(|f| live.insert(dir.join(hex(f))))
+                .collect();
+            for group in files.chunks(crate::pages::AHEAD) {
+                let loaded = crate::pages::ahead(&dir, self.profile, group, self.limits.ahead());
+                for &f in group {
+                    crate::pages::visit(
+                        &dir,
+                        self.profile,
+                        f,
+                        Some(&loaded),
+                        |p| {
+                            live.insert(dir.join(hex(&p)));
+                        },
+                        |_, _| Ok(()),
+                    )?;
+                }
+            }
+            tip = c.parent;
+        }
+        let mut garbage: Vec<PathBuf> = Vec::new();
+        let mut empty_dirs = Vec::new();
+        let mut bytes = 0u64;
+        for dir in [
+            "states",
+            "commits",
+            "manifests",
+            "packs",
+            "tmp",
+            "transactions",
+            "",
+        ] {
+            for item in fs::read_dir(self.db.join(dir))? {
+                let item = item?;
+                let path = item.path();
+                let filename = item.file_name();
+                let s = filename.to_string_lossy();
+                if dir == "transactions"
+                    && s.strip_prefix("txn-").is_some_and(generated_name)
+                    && item.file_type()?.is_dir()
+                    && !crate::paths::link(&item.metadata()?)
+                {
+                    // Orphan staging directories contain only new-N. A backup, link or
+                    // unrecognised entry pins the entire directory for manual recovery.
+                    let mut staged = Vec::new();
+                    let mut recognised = true;
+                    for file in fs::read_dir(&path)? {
+                        let file = file?;
+                        if !file.file_type()?.is_file()
+                            || !file
+                                .file_name()
+                                .to_string_lossy()
+                                .strip_prefix("new-")
+                                .is_some_and(|n| {
+                                    !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+                                })
+                        {
+                            recognised = false;
+                            break;
+                        }
+                        staged.push((file.path(), file.metadata()?.len()));
+                    }
+                    if recognised {
+                        for (p, n) in staged {
+                            garbage.push(p);
+                            bytes += n;
+                        }
+                        empty_dirs.push(path);
+                    }
+                    continue;
+                }
+                let owned = s.strip_prefix("tmp-").is_some_and(generated_name)
+                    || match dir {
+                        "packs" => s
+                            .strip_suffix(".pack")
+                            .or_else(|| s.strip_suffix(".idx"))
+                            .is_some_and(|v| parse(v).is_ok()),
+                        "tmp" => generated_name(&s),
+                        "" | "transactions" => false,
+                        _ => parse(&s).is_ok(),
+                    };
+                if owned && item.file_type()?.is_file() && !live.contains(&path) {
+                    bytes += item.metadata()?.len();
+                    garbage.push(path)
+                }
+            }
+        }
+        Ok((garbage, empty_dirs, bytes))
+    }
+}

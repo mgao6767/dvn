@@ -1,0 +1,51 @@
+{"measure": "peak_mib", "data": "longest", "file_mib": 384, "profile": "fixed", "limit_mib": 32, "drive": "ssd", "first": 17, "edited": 21, "verify": 25, "diff": 15, "status": 10, "export": 11, "checkout": 11, "gc": 25}
+{"measure": "peak_mib", "data": "longest", "file_mib": 384, "profile": "fixed", "limit_mib": 64, "drive": "ssd", "first": 27, "edited": 32, "verify": 32, "diff": 18, "status": 16, "export": 17, "checkout": 17, "gc": 32}
+{"measure": "peak_mib", "data": "longest", "file_mib": 384, "profile": "fixed", "limit_mib": 256, "drive": "ssd", "first": 67, "edited": 36, "verify": 32, "diff": 18, "status": 17, "export": 17, "checkout": 17, "gc": 65}
+{"measure": "peak_mib", "data": "longest", "file_mib": 384, "profile": "cdc", "limit_mib": 32, "drive": "ssd", "first": 18, "edited": 19, "verify": 22, "diff": 12, "status": 8, "export": 11, "checkout": 19, "gc": 22}
+{"measure": "peak_mib", "data": "longest", "file_mib": 384, "profile": "cdc", "limit_mib": 64, "drive": "ssd", "first": 35, "edited": 38, "verify": 27, "diff": 22, "status": 13, "export": 16, "checkout": 33, "gc": 28}
+{"measure": "peak_mib", "data": "longest", "file_mib": 384, "profile": "cdc", "limit_mib": 256, "drive": "ssd", "first": 101, "edited": 101, "verify": 28, "diff": 49, "status": 36, "export": 49, "checkout": 58, "gc": 75}
+{"measure": "peak_mib", "data": "csv", "file_mib": 384, "profile": "fixed", "limit_mib": 32, "drive": "ssd", "first": 28, "edited": 23, "verify": 26, "diff": 19, "status": 10, "export": 14, "checkout": 14, "gc": 25}
+{"measure": "peak_mib", "data": "csv", "file_mib": 384, "profile": "fixed", "limit_mib": 64, "drive": "ssd", "first": 49, "edited": 38, "verify": 39, "diff": 23, "status": 16, "export": 20, "checkout": 22, "gc": 38}
+{"measure": "peak_mib", "data": "csv", "file_mib": 384, "profile": "fixed", "limit_mib": 256, "drive": "ssd", "first": 113, "edited": 41, "verify": 39, "diff": 24, "status": 17, "export": 21, "checkout": 22, "gc": 71}
+{"measure": "peak_mib", "data": "csv", "file_mib": 384, "profile": "cdc", "limit_mib": 32, "drive": "ssd", "first": 25, "edited": 28, "verify": 27, "diff": 23, "status": 12, "export": 21, "checkout": 27, "gc": 26}
+{"measure": "peak_mib", "data": "csv", "file_mib": 384, "profile": "cdc", "limit_mib": 64, "drive": "ssd", "first": 49, "edited": 58, "verify": 45, "diff": 33, "status": 19, "export": 29, "checkout": 47, "gc": 46}
+{"measure": "peak_mib", "data": "csv", "file_mib": 384, "profile": "cdc", "limit_mib": 256, "drive": "ssd", "first": 92, "edited": 106, "verify": 46, "diff": 54, "status": 40, "export": 44, "checkout": 67, "gc": 64}
+{"measure": "peak_mib", "files": 2000, "file_bytes": "33-60 KB", "profile": "cdc", "limit_mib": 32, "first": 18, "second": 19, "status": 7, "checkout": 18, "verify": 27, "gc": 30}
+{"measure": "peak_mib", "files": 2000, "file_bytes": "33-60 KB", "profile": "cdc", "limit_mib": 64, "first": 26, "second": 27, "status": 7, "checkout": 20, "verify": 35, "gc": 43}
+{"measure": "peak_mib", "files": 2000, "file_bytes": "33-60 KB", "profile": "cdc", "limit_mib": 256, "first": 74, "second": 76, "status": 7, "checkout": 20, "verify": 34, "gc": 47}
+{"measure": "peak_mib", "files": 400, "file_bytes": "300-500 KB", "profile": "cdc", "limit_mib": 32, "first": 22, "second": 21, "status": 9, "checkout": 24, "verify": 28, "gc": 30}
+{"measure": "peak_mib", "files": 400, "file_bytes": "300-500 KB", "profile": "cdc", "limit_mib": 64, "first": 30, "second": 30, "status": 10, "checkout": 37, "verify": 40, "gc": 54}
+{"measure": "peak_mib", "files": 400, "file_bytes": "300-500 KB", "profile": "cdc", "limit_mib": 256, "first": 81, "second": 84, "status": 10, "checkout": 73, "verify": 40, "gc": 60}
+{"measure": "median_ms", "data": "csv", "file_mib": 512, "rounds": 3, "command": "first", "profile": "cdc", "before_128": 523, "now_128": 323, "now_64": 357, "now_32": 806}
+{"measure": "median_ms", "data": "csv", "file_mib": 512, "rounds": 3, "command": "first", "profile": "fixed", "before_128": 437, "now_128": 225, "now_64": 248, "now_32": 295}
+{"measure": "median_ms", "data": "csv", "file_mib": 512, "rounds": 3, "command": "unchanged", "profile": "cdc", "before_128": 74, "now_128": 74, "now_64": 86, "now_32": 144}
+{"measure": "median_ms", "data": "csv", "file_mib": 512, "rounds": 3, "command": "unchanged", "profile": "fixed", "before_128": 77, "now_128": 51, "now_64": 55, "now_32": 63}
+{"measure": "median_ms", "data": "csv", "file_mib": 512, "rounds": 3, "command": "verify", "profile": "cdc", "before_128": 70, "now_128": 69, "now_64": 78, "now_32": 106}
+{"measure": "median_ms", "data": "csv", "file_mib": 512, "rounds": 3, "command": "verify", "profile": "fixed", "before_128": 65, "now_128": 79, "now_64": 71, "now_32": 73}
+{"measure": "median_ms", "data": "csv", "file_mib": 512, "rounds": 3, "command": "export", "profile": "cdc", "before_128": 234, "now_128": 240, "now_64": 234, "now_32": 211}
+{"measure": "median_ms", "data": "csv", "file_mib": 512, "rounds": 3, "command": "export", "profile": "fixed", "before_128": 224, "now_128": 236, "now_64": 235, "now_32": 235}
+{"measure": "median_ms", "data": "csv", "file_mib": 512, "rounds": 3, "command": "edited", "profile": "cdc", "before_128": 303, "now_128": 229, "now_64": 267, "now_32": 537}
+{"measure": "median_ms", "data": "csv", "file_mib": 512, "rounds": 3, "command": "edited", "profile": "fixed", "before_128": 279, "now_128": 138, "now_64": 160, "now_32": 229}
+{"measure": "median_ms", "data": "csv", "file_mib": 512, "rounds": 4, "command": "diff", "profile": "cdc", "before_256": 103, "now_128": 111, "now_64": 143, "now_32": 224}
+{"measure": "median_ms", "files": 400, "file_bytes": "200-40000", "rounds": 4, "command": "first commit", "before": 1101, "before_run_from_temp_folder": 1029, "now": 1101}
+{"measure": "median_ms", "files": 400, "file_bytes": "200-40000", "rounds": 4, "command": "second commit", "before": 1117, "before_run_from_temp_folder": 1223, "now": 1106}
+{"measure": "median_ms", "files": 400, "file_bytes": "200-40000", "rounds": 4, "command": "status --exact", "before": 333, "before_run_from_temp_folder": 356, "now": 147}
+{"measure": "median_ms", "files": 400, "file_bytes": "200-40000", "rounds": 4, "command": "diff", "before": 255, "before_run_from_temp_folder": 252, "now": 119}
+{"measure": "median_ms", "files": 400, "file_bytes": "200-40000", "rounds": 4, "command": "checkout", "before": 1968, "before_run_from_temp_folder": 1878, "now": 1529}
+{"measure": "median_ms", "files": 400, "file_bytes": "200-40000", "rounds": 4, "command": "verify", "before": 66, "before_run_from_temp_folder": 354, "now": 65}
+{"measure": "median_ms", "files": 400, "file_bytes": "200-40000", "rounds": 4, "command": "checkout without changes", "before": 270, "before_run_from_temp_folder": 276, "now": 120}
+{"measure": "median_ms", "data": "csv", "file_mib": 512, "rounds": 3, "command": "gc", "profile": "cdc", "before_no_limit": 90, "now_128": 429, "now_64": 103, "now_32": 132}
+{"measure": "median_ms", "data": "csv", "file_mib": 512, "rounds": 3, "command": "gc", "profile": "fixed", "before_no_limit": 85, "now_128": 399, "now_64": 78, "now_32": 91}
+{"measure": "median_ms", "data": "csv", "file_mib": 512, "rounds": 3, "processors": 4, "threads": 4, "command": "edited", "profile": "cdc", "before": 308, "now_64": 400, "now_128": 310, "now_256": 308}
+{"measure": "median_ms", "data": "csv", "file_mib": 512, "rounds": 4, "processors": 4, "threads": 4, "command": "edited", "profile": "cdc", "before": 310, "now_128": 317}
+{"measure": "median_ms", "data": "random", "file_mib": 1024, "rounds": 4, "command": "first", "profile": "cdc", "threads_20": 649, "threads_64": 519, "hdd_setting_on_ssd": 723}
+{"measure": "median_ms", "data": "random", "file_mib": 1024, "rounds": 4, "command": "first", "profile": "fixed", "threads_20": 490, "threads_64": 513, "hdd_setting_on_ssd": 673}
+{"measure": "median_ms", "data": "csv", "file_mib": 512, "rounds": 4, "command": "first", "profile": "cdc", "threads_20": 257, "threads_64": 263, "hdd_setting_on_ssd": 299}
+{"measure": "median_ms", "data": "csv", "file_mib": 512, "rounds": 4, "command": "first", "profile": "fixed", "threads_20": 238, "threads_64": 237, "hdd_setting_on_ssd": 276}
+{"measure": "peak_mib", "data": "longest", "file_mib": 256, "profile": "fixed", "threads": 64, "limit_mib": 512, "first": 94, "edited": 71, "verify": 54, "diff": 44, "status": 43, "export": 44, "checkout": 44, "gc": 137}
+{"measure": "peak_mib", "data": "longest", "file_mib": 256, "profile": "cdc", "threads": 64, "limit_mib": 32, "first": 18, "edited": 20, "verify": 22, "diff": 12, "status": 8, "export": 11, "checkout": 19, "gc": 22}
+{"measure": "peak_mib", "data": "longest", "file_mib": 256, "profile": "cdc", "threads": 64, "limit_mib": 64, "first": 36, "edited": 38, "verify": 40, "diff": 22, "status": 14, "export": 17, "checkout": 34, "gc": 39}
+{"measure": "peak_mib", "data": "longest", "file_mib": 256, "profile": "cdc", "threads": 64, "limit_mib": 512, "first": 169, "edited": 183, "verify": 75, "diff": 142, "status": 67, "export": 104, "checkout": 141, "gc": 163}
+{"measure": "peak_mib", "data": "csv", "file_mib": 256, "profile": "cdc", "threads": 64, "limit_mib": 32, "first": 24, "edited": 27, "verify": 28, "diff": 25, "status": 12, "export": 20, "checkout": 26, "gc": 28}
+{"measure": "peak_mib", "data": "csv", "file_mib": 256, "profile": "cdc", "threads": 64, "limit_mib": 64, "first": 50, "edited": 56, "verify": 49, "diff": 34, "status": 19, "export": 30, "checkout": 47, "gc": 53}
+{"measure": "peak_mib", "data": "csv", "file_mib": 256, "profile": "cdc", "threads": 64, "limit_mib": 512, "first": 223, "edited": 168, "verify": 97, "diff": 83, "status": 79, "export": 92, "checkout": 162, "gc": 137}

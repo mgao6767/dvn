@@ -1,0 +1,17 @@
+[package]
+name = "rdv-cuda"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Experimental CUDA batch hashing for rdv chunk IDs"
+
+[dependencies]
+
+[dev-dependencies]
+blake3 = "1.8.9"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

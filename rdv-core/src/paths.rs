@@ -1,0 +1,216 @@
+use crate::{Error, Result};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Component, Path, PathBuf},
+};
+
+pub fn component(s: &str) -> Result<()> {
+    let stem = s
+        .split('.')
+        .next()
+        .unwrap()
+        .trim_end_matches(' ')
+        .to_uppercase();
+    let device = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|p| {
+        stem.strip_prefix(p).is_some_and(|tail| {
+            tail.len() == 1 && tail.as_bytes()[0].is_ascii_digit()
+                || matches!(tail, "¹" | "²" | "³")
+        })
+    });
+    if s.is_empty()
+        || s.len() > 255
+        || s.ends_with([' ', '.'])
+        || s.eq_ignore_ascii_case(".rdv")
+        || device
+        || s.chars()
+            .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+    {
+        return Err(Error::invalid(format!("unsupported path component {s:?}")));
+    }
+    Ok(())
+}
+pub fn key(s: &str) -> Result<()> {
+    if s.len() > 4096 {
+        return Err(Error::invalid("relative path exceeds 4096 UTF-8 bytes"));
+    }
+    for c in s.split('/') {
+        component(c)?;
+    }
+    Ok(())
+}
+pub fn names<'a>(paths: impl IntoIterator<Item = &'a String>) -> Result<()> {
+    let mut prefixes = BTreeMap::new();
+    for p in paths {
+        key(p)?;
+        let mut prefix = String::new();
+        for c in p.split('/') {
+            if !prefix.is_empty() {
+                prefix.push('/')
+            }
+            prefix.push_str(c);
+            let entry = (prefix.as_str() == p, prefix.clone());
+            if let Some(prev) = prefixes.insert(prefix.to_lowercase(), entry.clone())
+                && prev != entry
+            {
+                return Err(Error::conflict(format!("overlapping or aliased path: {p}")));
+            }
+        }
+    }
+    Ok(())
+}
+pub fn relative(root: &Path, cwd: &Path, input: &str) -> Result<String> {
+    let p = Path::new(input);
+    if p.is_absolute()
+        || p.components()
+            .any(|v| !matches!(v, Component::CurDir | Component::Normal(_)))
+    {
+        return Err(Error::invalid(
+            "expected a relative path without parent components",
+        ));
+    }
+    let full = cwd.join(p);
+    let rel = full
+        .strip_prefix(root)
+        .map_err(|_| Error::invalid("path outside repository"))?;
+    let mut parts = Vec::new();
+    for c in rel.components() {
+        if let Component::Normal(v) = c {
+            parts.push(v.to_str().ok_or_else(|| Error::invalid("non-UTF-8 path"))?)
+        }
+    }
+    let name = parts.join("/");
+    key(&name)?;
+    Ok(name)
+}
+pub fn link(m: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if m.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    m.file_type().is_symlink()
+}
+// Listing the parent is always correct but makes large directories quadratic, so ask
+// the filesystem about this one name first and list only when that is inconclusive.
+fn spelled_exactly(parent: &Path, path: &Path, name: &str) -> Result<bool> {
+    if let Some(exact) = lookup_spelling(path, name) {
+        return Ok(exact);
+    }
+    for item in fs::read_dir(parent)? {
+        if item?.file_name() == std::ffi::OsStr::new(name) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+// A search for one entry reports its stored long name, whichever alias found it.
+#[cfg(windows)]
+fn lookup_spelling(path: &Path, name: &str) -> Option<bool> {
+    use std::{ffi::c_void, os::windows::ffi::OsStrExt};
+    #[repr(C)]
+    struct FindData {
+        attributes: u32,
+        times: [u32; 6],
+        size: [u32; 2],
+        reserved: [u32; 2],
+        name: [u16; 260],
+        short_name: [u16; 14],
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn FindFirstFileW(path: *const u16, data: *mut FindData) -> *mut c_void;
+        fn FindClose(handle: *mut c_void) -> i32;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    if wide.len() > 248 {
+        return None;
+    }
+    let mut data = std::mem::MaybeUninit::<FindData>::uninit();
+    // SAFETY: path is NUL-terminated and data has the WIN32_FIND_DATAW layout.
+    let handle = unsafe { FindFirstFileW(wide.as_ptr(), data.as_mut_ptr()) };
+    if handle.addr() == usize::MAX {
+        return None;
+    }
+    // SAFETY: the search succeeded, so its handle is live and the record is initialized.
+    let data = unsafe {
+        FindClose(handle);
+        data.assume_init()
+    };
+    let stored = data.name.iter().take_while(|&&c| c != 0).copied();
+    Some(stored.eq(name.encode_utf16()))
+}
+// If the name with its ASCII case swapped does not exist, this directory distinguishes
+// case and the name that did resolve is the stored spelling.
+#[cfg(unix)]
+fn lookup_spelling(path: &Path, name: &str) -> Option<bool> {
+    if !name.is_ascii() || name.contains('~') {
+        return None;
+    }
+    let swapped: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_lowercase() {
+                c.to_ascii_uppercase()
+            } else {
+                c.to_ascii_lowercase()
+            }
+        })
+        .collect();
+    if swapped == name {
+        return Some(true);
+    }
+    match fs::symlink_metadata(path.with_file_name(swapped)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(true),
+        _ => None,
+    }
+}
+// Check disk spelling as well as metadata to catch short-name and case aliases.
+pub fn inspect(root: &Path, name: &str) -> Result<Option<fs::Metadata>> {
+    key(name)?;
+    let mut path = root.to_path_buf();
+    let mut iter = name.split('/').peekable();
+    while let Some(c) = iter.next() {
+        let parent = path.clone();
+        path.push(c);
+        let m = match fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        if link(&m)
+            || (iter.peek().is_some() && !m.is_dir())
+            || (iter.peek().is_none() && !m.is_file())
+        {
+            return Err(Error::conflict(format!(
+                "expected ordinary path: {}",
+                path.display()
+            )));
+        }
+        if !spelled_exactly(&parent, &path, c)? {
+            return Err(Error::conflict(format!(
+                "path aliases another name: {name}"
+            )));
+        }
+        if iter.peek().is_none() {
+            return Ok(Some(m));
+        }
+    }
+    unreachable!()
+}
+pub fn existing_repo(cwd: &Path) -> Result<Option<PathBuf>> {
+    for dir in cwd.ancestors() {
+        match fs::symlink_metadata(dir.join(".rdv")) {
+            Ok(m) if m.is_dir() && !link(&m) => return Ok(Some(dir.to_path_buf())),
+            Ok(_) => return Err(Error::conflict(".rdv is not an ordinary directory")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(None)
+}

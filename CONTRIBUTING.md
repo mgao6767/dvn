@@ -1,0 +1,45 @@
+# Contributing
+
+Thank you for helping. rdv holds other people's data, so correctness comes first, then storage, then speed.
+
+## What belongs in rdv
+
+rdv gives data files exact versions, as Git does for code. Four rules follow from that. Use them to decide whether a change belongs.
+
+1. **The ID is the product.** The ID of a file or a folder should depend on its bytes and nothing else: not the computer, the settings, the number of threads or the time. A restored byte that does not match its ID is an error. Chance may decide how much work rdv does, never what it accepts. Today `--profile` still changes file IDs, and only commit IDs are shown, which include the time and the message. Closing that gap is the first open task.
+2. **A commit is a reflex.** Its cost in time and space should follow the size of the change, not the size of the data. A change made for speed or space needs a measurement that shows the gain. rdv still reads every tracked byte at a commit. Skipping unchanged data is welcome only if it cannot miss a change.
+3. **Your files stay as they are.** rdv works with the files that other programs write, in any format, and gives the same bytes back. It will not need a format of its own. Knowledge of a format belongs in an optional reader on top, which may report rows and columns but cannot change an ID or a stored byte.
+4. **Nothing to set up, nothing to outgrow.** rdv is one executable without a server or an account. Later versions read every older repository, and [FORMAT.md](FORMAT.md) says enough to recover the data without rdv.
+
+The [README](README.md#what-it-is-for) lists what users can do today and what comes next, in order.
+
+## Set up
+
+You need stable Rust 1.100 or later and a C compiler. On Windows, use the MSVC toolchain.
+
+```sh
+cargo test --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
+```
+
+Continuous integration runs the same commands on Windows, Linux and macOS.
+
+| Directory | Contents |
+|---|---|
+| `rdv-core` | The engine: chunking, packs, transactions, diff, garbage collection |
+| `rdv-cli` | The `rdv` command, and tests that run it as a real process |
+| `rdv-bench` | The benchmark runner |
+| `rdv-cuda` | An experimental GPU hasher, not part of normal builds |
+
+## Rules for changes
+
+- **Stored data must stay readable.** Do not change the existing fixtures in `rdv-core/tests/fixtures` and `rdv-cli/tests/fixtures`, or how IDs are computed. A new way to store data needs a new header, a section in [FORMAT.md](FORMAT.md) and a pinned example in a test.
+- **A crash must be safe at every step.** Add a stop point and a test when you change what is written, or in which order.
+- **IDs and restored files do not depend on threads, memory, drive or CPU.** Commands stay within `--memory`.
+- **Measure speed claims.** Use release builds, compare with the previous version on the same drive, and repeat the runs. [benchmarks/README.md](benchmarks/README.md) has the procedure.
+- **Use established crates for solved problems.** A well-tested crate is better than our own version of the same thing. The command uses `blake3`, `zstd-safe`, `clap` and, on Unix, `libc`. `parquet` decodes Parquet pages, which `snap`, `flate2`, `lz4_flex` and `zstd-safe` unpack. `zstd-safe` builds the Zstandard C library, so building rdv needs a C compiler. A new dependency needs a licence that fits and a notice in the packages, which `scripts/package.py` checks.
+
+For a larger change, please open an issue first. Keep a pull request to one topic, and add an entry to [CHANGELOG.md](CHANGELOG.md) if users will notice it.
+
+By contributing you agree that your work is licensed under the [MIT License](LICENSE).

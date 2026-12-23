@@ -26,7 +26,7 @@ jobs:
       # The data that takes the most memory, with more threads than processors.
       - run: cargo +stable run --locked --release -p rdv-bench -- run --size 256MiB --data uncut --profile cdc --threads 1,16 --memory 32MiB --warmups 0 --runs 1
       - run: cargo +stable run --locked --release -p rdv-bench -- run --size 256MiB --data csv --profile fixed --threads 16 --memory 64MiB --warmups 0 --runs 1
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: python scripts/package.py

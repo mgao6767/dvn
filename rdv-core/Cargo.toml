@@ -20,7 +20,7 @@ parquet = { version = "60.2", default-features = false }
 rdv-cuda = { path = "../rdv-cuda", optional = true }
 snap = "1.1"
 unicode-width = "0.2"
-zstd-safe = { version = "7.4", default-features = false, features = ["std"] }
+zstd-safe = { version = "8.4", default-features = false, features = ["std"] }
 
 [features]
 # Experimental. Loads the CUDA driver at run time and only when a commit asks for it.

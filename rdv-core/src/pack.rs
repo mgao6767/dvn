@@ -4,8 +4,10 @@ use crate::{
     codec::{self, Form},
     format::*,
     limits::{Shares, chunk_cost},
+    map::{Near, Old},
+    recent::Recent,
     sink::Sink,
-    table::{Shape, Split, layout::Layout},
+    table::{Samples, Shape, Split, layout::Layout},
     tree,
 };
 use std::{
@@ -48,50 +50,24 @@ struct Bench {
 struct Benches {
     held: Mutex<(Vec<Bench>, usize)>,
     returned: Condvar,
-    /// Old chunks that were decoded last, the latest at the end. Neighbouring new chunks
-    /// build on the same ones.
-    bases: Mutex<VecDeque<(Id, Base)>>,
+    /// Old chunks that were unpacked last. Neighbouring new chunks build on the same ones.
+    bases: Recent,
 }
-/// An old chunk. Whoever needs it first decodes it, and others wait for that.
-type Base = Arc<Mutex<Option<Arc<Buffer>>>>;
 /// Memory that one bench may take: the bases as they are read and once more in a row, the
 /// result, a copy to compare and the tables, and its share of the bases that are kept. As
 /// elsewhere, this assumes chunks of the usual length, and bases that are about two of them
 /// together. A table also holds its columns, their bases one by one and an index of the
 /// fields.
 pub(crate) const BENCH: usize = (10 + KEPT) * crate::buffer::USUAL + codec::FAR_WORK;
-/// Bases of the usual length that are kept for each bench.
+/// Bases of the usual length that are kept for each bench, as they are or with their
+/// columns together.
 const KEPT: usize = 2;
 impl Benches {
-    /// The place for a base, among as many as take at most `room` bytes.
-    fn base(&self, key: Id, len: usize, room: usize) -> Base {
-        let mut bases = self.bases.lock().unwrap();
-        let found = bases.iter().position(|(id, _)| *id == key);
-        let base = found.and_then(|n| bases.remove(n));
-        let base = base.map_or_else(Base::default, |(_, base)| base);
-        // One that is not kept is still good for whoever holds it.
-        if crate::buffer::footprint(len) <= room {
-            bases.push_back((key, base.clone()));
+    fn new(limits: Limits) -> Self {
+        Self {
+            bases: Recent::new(limits.benches() * KEPT * crate::buffer::USUAL),
+            ..Self::default()
         }
-        base
-    }
-    /// Let go of the oldest bases beyond this many bytes.
-    fn trim(&self, room: usize) {
-        let mut bases = self.bases.lock().unwrap();
-        let mut held = 0;
-        // One that is being decoded counts once it is there.
-        let size = |base: &Base| {
-            let bytes = base.try_lock().ok();
-            bytes
-                .and_then(|b| b.as_ref().map(|b| b.capacity()))
-                .unwrap_or(0)
-        };
-        let keep = bases.iter().rev().take_while(|(_, base)| {
-            held += size(base);
-            held <= room
-        });
-        let old = bases.len() - keep.count();
-        bases.drain(..old);
     }
     fn with<T>(&self, most: usize, run: impl FnOnce(&mut Bench) -> T) -> T {
         let mut held = self.held.lock().unwrap();
@@ -119,60 +95,19 @@ impl Drop for Taken<'_> {
     }
 }
 
-/// Chunks that stand alone and that one reader held last, the latest at the end. Neighbours
-/// build on the same ones, and so do two versions of a file. Every one of them was checked
-/// against its ID when it was read.
-#[derive(Default)]
-pub(crate) struct Recent {
-    held: VecDeque<(Id, Arc<Buffer>)>,
-    /// Memory that all of them may take.
-    room: usize,
-}
-#[cfg(test)]
-impl Recent {
-    pub fn count(&self) -> usize {
-        self.held.len()
-    }
-    pub fn fits(&self) -> bool {
-        self.held.iter().map(|(_, b)| b.capacity()).sum::<usize>() <= self.room
-    }
-}
-impl Recent {
-    fn get(&mut self, key: &Id, len: u32) -> Option<Arc<Buffer>> {
-        let same = |(id, bytes): &(Id, Arc<Buffer>)| id == key && bytes.len() == len as usize;
-        let found = self.held.iter().rposition(same)?;
-        let entry = self.held.remove(found)?;
-        let bytes = entry.1.clone();
-        self.held.push_back(entry);
-        Some(bytes)
-    }
-    fn put(&mut self, key: Id, bytes: &Arc<Buffer>) {
-        if bytes.capacity() > self.room {
-            return;
-        }
-        let mut held: usize = self.held.iter().map(|(_, b)| b.capacity()).sum();
-        while held + bytes.capacity() > self.room
-            && let Some((_, oldest)) = self.held.pop_front()
-        {
-            held -= oldest.capacity()
-        }
-        self.held.push_back((key, bytes.clone()))
-    }
-}
-
 /// What is known about the tables in both versions of a file.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Tables<'a> {
     pub new: Option<&'a Layout>,
     pub old: Option<&'a Layout>,
 }
-/// Finds out about them when first asked, which must not happen at a bench: it reads old
-/// chunks, and that may take one.
+/// Finds out about them when first asked, which must not happen at a bench: that
+/// can wait for another worker which looks for the places in the file, and needs one.
 pub(crate) type Known<'a> = &'a (dyn Fn() -> Tables<'a> + Sync);
 impl Tables<'_> {
     /// The shape of a chunk: what the layout of its file says, or else what the bytes
     /// look like.
-    fn shape(layout: Option<&Layout>, offset: u64, bytes: &[u8]) -> Option<Shape> {
+    pub fn shape(layout: Option<&Layout>, offset: u64, bytes: &[u8]) -> Option<Shape> {
         match layout {
             Some(layout) => layout.shape(offset, bytes.len()),
             None => crate::table::text::detect(bytes).map(Shape::Text),
@@ -207,7 +142,7 @@ const SHAPE: usize = 4096;
 /// A chunk of a table is not tried by columns if copies of whole stretches leave at most
 /// this part of what as many bytes of the old chunks take. Their length says nothing here:
 /// some tables pack to a hundredth of it.
-const STRETCHES: u64 = 16;
+const STRETCHES: u64 = 64;
 
 const MAGIC: &[u8; 8] = b"RDVP\x01RAW";
 const COMPACT: &[u8; 8] = b"RDVP\x02CMP";
@@ -327,7 +262,7 @@ impl Store {
             dense: false,
             profile,
             limits: Limits::default(),
-            benches: Arc::default(),
+            benches: Arc::new(Benches::new(Limits::default())),
         };
         for &i in packs {
             s.include(dir, i)?
@@ -336,7 +271,11 @@ impl Store {
     }
     /// Keep to these limits instead of the defaults.
     pub fn limited(self, limits: Limits) -> Self {
-        Self { limits, ..self }
+        Self {
+            limits,
+            benches: Arc::new(Benches::new(limits)),
+            ..self
+        }
     }
     /// Accept dense chunks, which the repository's header has to announce.
     pub fn with_dense(self, dense: bool) -> Self {
@@ -363,14 +302,28 @@ impl Store {
         // Those of a table are split as they come, and are gone once the frame is read.
         2 * self.base_room() + codec::READ
     }
-    /// Room for chunks that a reader keeps while it has set `base_cost` aside twice, which
-    /// a job does that holds two chunks or reads two versions. It decodes one chunk at a
-    /// time, and that takes only half of it.
-    pub fn recent(&self) -> Recent {
-        Recent {
-            held: VecDeque::new(),
-            room: self.base_cost().saturating_sub(codec::READ),
+    /// Memory for a job that holds two chunks of this length of each of two versions, and
+    /// reads one at a time.
+    pub fn pair_cost(&self, len: usize) -> usize {
+        2 * (chunk_cost(len) + crate::buffer::footprint(len)) + self.base_cost()
+    }
+    /// Room for chunks that all workers share while they read two versions, and what is
+    /// left of the memory for them. One version often builds on the other.
+    pub fn versions(&self, (threads, room): (usize, usize)) -> (Recent, (usize, usize)) {
+        if !self.dense {
+            return (Recent::default(), (threads, room));
         }
+        // At least what one worker needs to have the bases of both at hand.
+        let kept = (room / 6).max(2 * self.base_room());
+        (Recent::of_all(kept), (threads, room.saturating_sub(kept)))
+    }
+    /// The same for workers that share it while they read chunks one after another, and
+    /// what is left of the memory for them.
+    pub fn shared(&self, (threads, room): (usize, usize)) -> (Recent, (usize, usize)) {
+        // Each works on another chunk, and those next to it build on nearly the same.
+        let wanted = 2 * threads.max(4) * crate::buffer::USUAL;
+        let kept = if self.dense { wanted.min(room / 4) } else { 0 };
+        (Recent::new(kept), (threads, room - kept))
     }
     /// Memory that the bases of one dense chunk may take. A writer picks bases whose
     /// buffers fit in here, which is a little stricter than the limit on their length.
@@ -521,62 +474,38 @@ impl Store {
         Ok(!marked(&marks[entry.segment], entry.position))
     }
     /// Check a chunk with its bases, and list the position of every record involved.
-    pub fn verify_chunk(&self, id: Id, len: u32) -> Result<Vec<(usize, u32)>> {
+    pub fn verify_chunk(&self, id: Id, len: u32, recent: &Recent) -> Result<Vec<(usize, u32)>> {
         crate::watch::read(len as usize)?;
         let mut seen = Vec::with_capacity(1);
-        let end = (self.segments.len(), 0);
-        let mut visit = |e: Entry| seen.push((e.segment, e.position));
-        self.decode(
-            id,
-            Some(len),
-            end,
-            codec::MAX_DEPTH,
-            &mut visit,
-            &mut Recent::default(),
-        )?;
+        self.whole(id, len, &mut |e| seen.push((e.segment, e.position)), recent)?;
         Ok(seen)
     }
     pub fn read(&self, i: Id, len: u32) -> Result<Buffer> {
-        Ok(codec::own(self.read_near(
-            i,
-            len,
-            &mut Recent::default(),
-        )?))
+        Ok(codec::own(self.read_near(i, len, &Recent::default())?))
     }
-    /// The same for a reader that keeps what it held last.
-    pub fn read_near(&self, i: Id, len: u32, recent: &mut Recent) -> Result<Arc<Buffer>> {
+    /// The same for a reader of neighbours, which mostly build on the same chunks.
+    pub fn read_near(&self, i: Id, len: u32, recent: &Recent) -> Result<Arc<Buffer>> {
         crate::watch::read(len as usize)?;
-        let end = (self.segments.len(), 0);
-        let most = codec::MAX_DEPTH;
-        Ok(self.decode(i, Some(len), end, most, &mut |_| {}, recent)?.0)
+        Ok(self.whole(i, len, &mut |_| {}, recent)?.0)
+    }
+    /// A chunk that may build on others, wherever it is, and its depth.
+    fn whole(
+        &self,
+        i: Id,
+        len: u32,
+        visit: &mut dyn FnMut(Entry),
+        recent: &Recent,
+    ) -> Result<(Arc<Buffer>, u8)> {
+        let e = self.entry(&i, Some(len), (self.segments.len(), 0))?;
+        self.decode(i, e, codec::MAX_DEPTH, visit, recent)
     }
     /// An old chunk that stands alone, which other new chunks probably need as well.
     fn base(&self, key: Id, len: u32) -> Result<Arc<Buffer>> {
-        let room = self.limits.benches() * KEPT * crate::buffer::USUAL;
-        let place = self.benches.base(key, len as usize, room);
-        let mut held = place.lock().unwrap();
-        if let Some(bytes) = &*held {
-            return Ok(bytes.clone());
-        }
-        let end = (self.segments.len(), 0);
-        let alone = &mut Recent::default();
-        let (bytes, depth) = self.decode(key, Some(len), end, 0, &mut |_| {}, alone)?;
-        if depth != 0 {
-            return Err(bad("inconsistent delta base"));
-        }
-        *held = Some(bytes.clone());
-        drop(held);
-        self.benches.trim(room);
-        Ok(bytes)
-    }
-    /// Keep an old chunk that stands alone and was decoded already.
-    fn keep(&self, key: Id, bytes: Arc<Buffer>) {
-        let room = self.limits.benches() * KEPT * crate::buffer::USUAL;
-        let place = self.benches.base(key, bytes.len(), room);
-        if let Ok(mut held) = place.try_lock() {
-            held.get_or_insert(bytes);
-        }
-        self.benches.trim(room)
+        let recent = &self.benches.bases;
+        recent.get(&key, None, len, || {
+            let e = self.entry(&key, Some(len), (self.segments.len(), 0))?;
+            Ok(self.unpack(key, e, 0, &mut |_| {}, recent)?.0)
+        })
     }
     // Keep the patch pack and its base packs open across alternating reads.
     fn pack_file(&self, pack: Id) -> Result<Arc<File>> {
@@ -626,32 +555,30 @@ impl Store {
     }
     /// Choose a form for a chunk whose content was at about the same place before, in old
     /// chunks of other lengths: an insertion or a removal moved it, or the cuts fell
-    /// elsewhere. `near` lists those old chunks in file order, and `lead` says how far
-    /// into them the content is expected to start. `was` says where the first of them
-    /// starts, and what table that file was. Only the dense codec can refer to them.
+    /// elsewhere. `near` lists those old chunks, and `tables` says what table their file
+    /// was. Only the dense codec can refer to them.
     fn moved(
         &self,
         bytes: &[u8],
-        near: &[Id],
-        lead: Option<isize>,
+        near: &Near,
         table: Option<&Columns>,
-        was: (u64, Known<'_>),
+        tables: Known<'_>,
         mut out: Encoded,
     ) -> Result<Encoded> {
+        let lead = near.lead.map(|lead| lead as isize);
+        let near = &near.chunks[..];
         // Dense chunks build on chunks that stand alone: the old chunks themselves, or what
         // those build on.
         let missing = |key: &Id| bad(format!("missing chunk {}", hex(key)));
         let mut roots = Vec::with_capacity(near.len());
         let mut held = Vec::with_capacity(near.len());
-        let mut starts = Vec::with_capacity(near.len());
         let (from, mut at) = (lead.unwrap_or(0) as i64, 0i64);
         let to = from + bytes.len() as i64;
-        for (n, key) in near.iter().enumerate() {
+        for (n, (key, _)) in near.iter().enumerate() {
             let len = i64::from(self.find(key)?.ok_or_else(|| missing(key))?.len);
             // Most first: the bytes of the place that this old chunk holds.
             held.push((std::cmp::Reverse((at + len).min(to) - at.max(from)), n));
             roots.push(self.roots(*key)?);
-            starts.push(at as u64);
             at += len
         }
         // Where not all of them fit, the ones to go are those behind the old chunks that
@@ -662,7 +589,7 @@ impl Store {
         let mut chosen: Vec<(Id, u32)> = Vec::new();
         let mut direct = true;
         for &(_, n) in &held {
-            direct &= roots[n][..] == [near[n]];
+            direct &= roots[n][..] == [near[n].0];
             for root in &roots[n] {
                 if chosen.iter().any(|(id, _)| id == root) {
                     continue;
@@ -705,24 +632,21 @@ impl Store {
                     for ((id, _), old) in bases.iter().zip(&held) {
                         // A base that is one of the old chunks has its place in their file.
                         let place = || {
-                            let n = near.iter().position(|key| key == id)?;
-                            was.1().old?.shape(was.0 + starts[n], old.len())
+                            let (_, start) = near.iter().find(|(key, _)| key == id)?;
+                            tables().old?.shape(*start, old.len())
                         };
                         let shape = self.shape_of(*id)?.or_else(place);
                         let shape = shape.unwrap_or_else(|| table.like(old));
                         columns.push(((*id, shape), old.len()))
                     }
                 }
-                let row = match &held[..] {
-                    [one] => one.clone(),
-                    _ => Arc::new(codec::joined(&held)),
-                };
-                drop(held);
+                let row = codec::row(held);
                 // Compressing against unrelated content is wasted work, so ask first
                 // whether much of it will be found. Where the old chunks build on others,
                 // the content has other places in the bases than in the file, and only
                 // the compressor can tell.
-                let alike = codec::resembles_from(&row, bytes, lead);
+                let alike =
+                    codec::resembles_from(&row, bytes, lead) || codec::scattered(&row, bytes);
                 if direct && !alike && table.is_none() {
                     return Ok(None);
                 }
@@ -756,8 +680,11 @@ impl Store {
                     return Ok(plain);
                 }
                 let (mut split, mut at) = (Vec::with_capacity(columns.len()), 0);
-                for ((_, shape), len) in &columns {
-                    split.push(shape.split(&row[at..at + len]).bytes);
+                for ((id, shape), len) in &columns {
+                    let base = &row[at..at + len];
+                    let made = || Ok(Arc::new(shape.split(base).bytes));
+                    let recent = &self.benches.bases;
+                    split.push(recent.get(id, Some(shape), *len as u32, made)?);
                     at += len
                 }
                 drop(row);
@@ -851,48 +778,38 @@ impl Store {
         read_at(&*self.pack_file(e.pack)?, &mut start, e.offset + 36)?;
         Ok(codec::shape(&start))
     }
-    /// Where in the old file a chunk of a table started, if the old chunk that was picked
-    /// for this shows it.
-    fn place(
+    /// Do something that needs as much memory as a bench is counted for.
+    pub fn at_bench<T>(&self, run: impl FnOnce() -> T) -> T {
+        self.benches.with(self.limits.benches(), |_| run())
+    }
+    /// Where an old chunk has pieces of new content.
+    pub fn find_in(
         &self,
-        near: &crate::reuse::Near,
-        bytes: &[u8],
-        table: &Columns,
+        old: Old,
+        samples: &Samples,
         layout: Option<&Layout>,
-    ) -> Result<Option<u64>> {
-        let Some(check) = &near.check else {
-            return Ok(None);
-        };
-        let start = check.start;
+    ) -> Result<Vec<(u64, u64)>> {
         self.benches.with(self.limits.benches(), |_| {
-            let old = match self.roots(check.id)?[..] == [check.id] {
-                true => self.base(check.id, check.len)?,
-                false => Arc::new(self.read(check.id, check.len)?),
+            let bytes = match self.roots(old.id)?[..] == [old.id] {
+                true => self.base(old.id, old.len)?,
+                false => self.read_near(old.id, old.len, &self.benches.bases)?,
             };
-            let Some(shape) = Tables::shape(layout, start, &old) else {
-                return Ok(None);
-            };
-            let split = shape.split(&old);
-            let by = crate::table::moved(
-                check.ratio,
-                (bytes, &table.shape, &table.split),
-                (&old, &shape, &split),
-            );
-            Ok(by.and_then(|by| start.checked_add_signed(by)))
+            let shape = Tables::shape(layout, old.start, &bytes).unwrap_or(Shape::Plain);
+            Ok(samples.find(old.start, &bytes, &shape, &shape.split(&bytes)))
         })
     }
-    /// Choose a physical form for one chunk. Several workers may call this together.
-    /// A base from `place` was not at the same place in the file.
+    /// Choose a physical form for one chunk that starts at this offset of its file. Several
+    /// workers may call this together. `near` names the old chunks to compare it with. It is
+    /// asked only for a chunk that is new.
     pub fn encode(
         &self,
         key: &Id,
         bytes: &[u8],
-        base: Option<Id>,
-        place: crate::reuse::Place<'_>,
+        offset: u64,
+        near: impl FnOnce() -> Result<Option<Near>>,
         tables: Known<'_>,
         max_depth: u8,
     ) -> Result<Encoded> {
-        let near = place.near;
         let mut out = Encoded::default();
         if self.contains(key)? {
             out.known = true;
@@ -901,7 +818,6 @@ impl Store {
         if !self.compact {
             return Ok(out);
         }
-        let base = base.filter(|_| max_depth > 0 && !codec::zero(bytes));
         let len = bytes.len() as u32;
         // Splitting a chunk that changed in a few bytes would be for nothing, so it waits
         // until it is asked for.
@@ -909,67 +825,53 @@ impl Store {
             if !self.dense || bytes.len() < MOVED_LEAST || codec::zero(bytes) {
                 return None;
             }
-            let shape = Tables::shape(tables().new, place.offset, bytes)?;
+            let shape = Tables::shape(tables().new, offset, bytes)?;
             let split = shape.split(bytes);
             let sound = codec::rejoins(bytes, &shape, &split);
             debug_assert!(sound, "columns do not give back their chunk");
             sound.then_some(Columns { shape, split })
         });
-        // A base from the same place in the file started where this chunk does.
-        let start = near.map_or(place.old.unwrap_or(place.offset), |near| near.start);
-        let was = (start, tables);
-        let Some(candidate) = base else {
-            return self.same_length(bytes, None, &table, was, max_depth, out);
+        let near = match max_depth > 0 && !codec::zero(bytes) {
+            true => near()?,
+            false => None,
         };
-        let e = self
-            .find(&candidate)?
-            .ok_or_else(|| bad(format!("missing chunk {}", hex(&candidate))))?;
-        if near.is_none() && e.len == len {
-            return self.same_length(bytes, base, &table, was, max_depth, out);
+        let Some(near) = near else {
+            return self.same_length(bytes, None, &table, tables, max_depth, out);
+        };
+        if let [(base, start)] = near.chunks[..] {
+            let e = self
+                .find(&base)?
+                .ok_or_else(|| bad(format!("missing chunk {}", hex(&base))))?;
+            if e.len == len {
+                return self.same_length(
+                    bytes,
+                    Some((base, start)),
+                    &table,
+                    tables,
+                    max_depth,
+                    out,
+                );
+            }
         }
-        // A base from another place or of another length is a guess. The caller counts
-        // those from another place apart from the bases at the same place.
         if !self.dense || bytes.len() < MOVED_LEAST {
             out.payload = alone(bytes, table.as_ref());
             return Ok(out);
         }
-        let single = [candidate];
-        let (ids, lead) = match near {
-            Some(near) => (&near.ids[..], Some(near.lead as isize)),
-            None => (&single[..], None),
-        };
-        let mut out = if ids.len() == 1 && e.len == len {
-            self.same_length(bytes, base, &table, was, max_depth, out)?
-        } else {
-            self.moved(bytes, ids, lead, table.as_ref(), was, out)?
-        };
-        if let Some(near) = near {
-            out.guess = out.delta.take();
-            if near.check.is_some()
-                && let Some(table) = table.as_ref()
-            {
-                out.place = self.place(near, bytes, table, tables().old)?
-            }
-        }
-        Ok(out)
+        self.moved(bytes, &near, table.as_ref(), tables, out)
     }
-    /// The form for a chunk whose base, if any, has its length.
+    /// The form for a chunk whose base, if any, has its length and starts at this place.
     fn same_length(
         &self,
         bytes: &[u8],
-        base: Option<Id>,
+        base: Option<(Id, u64)>,
         table: &LazyCell<Option<Columns>, impl FnOnce() -> Option<Columns>>,
-        was: (u64, Known<'_>),
+        tables: Known<'_>,
         max_depth: u8,
         mut out: Encoded,
     ) -> Result<Encoded> {
         let len = bytes.len() as u32;
         let load = |(base, dense): (Id, bool)| -> Result<_> {
-            let end = (self.segments.len(), 0);
-            let read = || {
-                let (most, alone) = (codec::MAX_DEPTH, &mut Recent::default());
-                self.decode(base, Some(len), end, most, &mut |_| {}, alone)
-            };
+            let read = || self.whole(base, len, &mut |_| {}, &self.benches.bases);
             let (old, depth) = if dense {
                 self.benches.with(self.limits.benches(), |_| read())?
             } else {
@@ -977,8 +879,9 @@ impl Store {
             };
             Ok((base, old, depth))
         };
+        let start = base.map_or(0, |(_, start)| start);
         let base = match base {
-            Some(base) => self.shallow_base(base, len, max_depth)?,
+            Some((base, _)) => self.shallow_base(base, len, max_depth)?,
             None => None,
         };
         let mut held = None;
@@ -1003,46 +906,80 @@ impl Store {
             let best = out.payload.as_ref().map_or(bytes.len(), |p| p.len());
             let delta = codec::delta(bytes, &old, base, depth, best / codec::SHORT);
             out.delta = Some(delta.is_some());
+            // In a table, columns that changed or changed places can leave a patch that is
+            // much longer than copies of whole columns.
+            let long = delta
+                .as_ref()
+                .is_some_and(|d| d.len() > codec::slight(bytes.len()));
+            let done = delta.is_some() && !(long && table.is_some());
             if delta.is_some() {
                 out.payload = delta
-            } else if self.dense
+            }
+            if !done
+                && self.dense
                 && bytes.len() >= MOVED_LEAST
                 && (table.is_some() || codec::resembles(&old, bytes))
             {
                 // An insertion and a removal of equal length moved what lies between them,
                 // or a column of a table changed.
                 if depth == 0 {
-                    self.keep(base, old)
+                    self.benches.bases.keep(&base, &old)
                 } else {
                     drop(old)
                 }
-                return self.moved(bytes, &[base], None, table.as_ref(), was, out);
+                let near = Near::one(base, start);
+                if !long {
+                    return self.moved(bytes, &near, table.as_ref(), tables, out);
+                }
+                let tried = Encoded::default();
+                let made = self.moved(bytes, &near, table.as_ref(), tables, tried)?;
+                let len = |e: &Encoded| e.payload.as_ref().map_or(usize::MAX, |p| p.len());
+                if len(&made) < len(&out) {
+                    return Ok(made);
+                }
             }
         }
         Ok(out)
     }
-    /// A chunk and its depth. One that is found among the recent ones is not read again, and
-    /// the index still has to say that it is where a base may be.
+    /// Where a chunk is, which must have this length and come before this place.
+    fn entry(&self, i: &Id, expected: Option<u32>, before: (usize, u64)) -> Result<Entry> {
+        let e = self
+            .find(i)?
+            .ok_or_else(|| bad(format!("missing chunk {}", hex(i))))?;
+        if expected.is_some_and(|n| n != e.len) || (e.segment, e.offset) >= before {
+            return Err(bad("manifest and index disagree on length"));
+        }
+        Ok(e)
+    }
+    /// A chunk and its depth. One that was read lately is not read again.
     fn decode(
         &self,
         i: Id,
-        expected: Option<u32>,
-        before: (usize, u64),
+        e: Entry,
         remaining: u8,
-        visit: &mut impl FnMut(Entry),
-        recent: &mut Recent,
+        visit: &mut dyn FnMut(Entry),
+        recent: &Recent,
     ) -> Result<(Arc<Buffer>, u8)> {
-        let e = self
-            .find(&i)?
-            .ok_or_else(|| bad(format!("missing chunk {}", hex(&i))))?;
-        let len = e.len;
-        if expected.is_some_and(|n| n != len) || (e.segment, e.offset) >= before {
-            return Err(bad("manifest and index disagree on length"));
-        }
-        if let Some(bytes) = recent.get(&i, len) {
+        if let Some(bytes) = recent.find(&i, e.len) {
             visit(e);
             return Ok((bytes, 0));
         }
+        let (bytes, depth) = self.unpack(i, e, remaining, visit, recent)?;
+        if depth == 0 {
+            recent.read(&i, &bytes)
+        }
+        Ok((bytes, depth))
+    }
+    /// The same from the pack. What it builds on may have been read lately.
+    fn unpack(
+        &self,
+        i: Id,
+        e: Entry,
+        remaining: u8,
+        visit: &mut dyn FnMut(Entry),
+        recent: &Recent,
+    ) -> Result<(Arc<Buffer>, u8)> {
+        let len = e.len;
         let mut record = Buffer::new(36 + e.stored as usize);
         read_at(&*self.pack_file(e.pack)?, &mut record, e.offset)?;
         if record[..32] != i || record[32..36] != len.to_le_bytes() {
@@ -1057,24 +994,34 @@ impl Store {
             }
             // A reader sets memory aside for bases of at most this length.
             let mut room = self.max_chunk() * codec::BASE_CHUNKS;
-            codec::decode(&record[36..], len, remaining, |base, len| {
-                let before = (e.segment, e.offset);
-                let found = self.decode(base, len, before, remaining - 1, visit, recent)?;
+            codec::decode(&record[36..], len, remaining, |key, len, shape| {
+                let base = self.entry(&key, len, (e.segment, e.offset))?;
                 room = room
-                    .checked_sub(found.0.len())
+                    .checked_sub(base.len as usize)
                     .ok_or_else(|| bad("bases of a chunk are too long"))?;
-                Ok(found)
+                if len.is_some() {
+                    return self.decode(key, base, remaining - 1, visit, recent);
+                }
+                // The others have to stand alone.
+                let bytes = recent.get(&key, shape, base.len, || {
+                    let bytes = match recent.find(&key, base.len) {
+                        Some(bytes) => bytes,
+                        None => self.unpack(key, base, 0, &mut |_| {}, recent)?.0,
+                    };
+                    Ok(match shape {
+                        Some(shape) => Arc::new(shape.split(&bytes).bytes),
+                        None => bytes,
+                    })
+                })?;
+                visit(base);
+                Ok((bytes, 0))
             })?
         };
         if id(b'B', &data) != i {
             return Err(bad("chunk checksum mismatch"));
         }
         visit(e);
-        let data = Arc::new(data);
-        if depth == 0 {
-            recent.put(i, &data)
-        }
-        Ok((data, depth))
+        Ok((Arc::new(data), depth))
     }
     // Preserve physical order so every delta still follows its base after consolidation.
     pub fn plan(&self, marks: &Marks) -> Result<Compaction> {
@@ -1227,10 +1174,6 @@ pub struct Encoded {
     pub base_bytes: u64,
     /// Whether a base was compared, and whether that produced the stored form.
     pub delta: Option<bool>,
-    /// The same for old chunks from the place where the content probably was.
-    pub guess: Option<bool>,
-    /// Where in the old file the chunk started, if that was looked for and found.
-    pub place: Option<u64>,
 }
 impl Encoded {
     /// A chunk that the history already holds.
@@ -1428,10 +1371,11 @@ impl<'a> Writer<'a> {
             written[start..].sort_unstable();
         }
         let store = &*self.store;
+        let (recent, limits) = store.shared((self.threads, self.room));
         crate::parallel::ordered(
-            (self.threads, self.room),
+            limits,
             |&(_, _, len)| store.cost(len as usize),
-            |(_, object, len)| store.read(object, len).map(drop),
+            |(_, object, len)| store.read_near(object, len, &recent).map(drop),
             |()| Ok(()),
             |push| written.into_iter().try_for_each(push),
         )?;

@@ -41,6 +41,8 @@
 //! - **Rows.** [`Repo::diff_items`], [`diff_files_items`], [`Repo::show_items`] and
 //!   [`show_file_items`] hand over one row at a time, so memory stays within the limits
 //!   however many there are. The same names without `items` write text or JSON.
+//! - **Git.** If the folder has a file [`rdv.lock`](Lock), the working files are compared with
+//!   what it names, and a commit updates it. [`Repo::start_lock`] writes the first one.
 //! - **Errors** have a [kind](Error::kind) and a stable [name](Error::name). The commands in
 //!   [`Error::next`] are for the command line.
 //! - **Limits** belong to each operation. Only the buffers that wait to be used again are
@@ -66,21 +68,26 @@ mod guide;
 pub mod json;
 mod limits;
 mod list;
+mod lock;
 mod maintenance;
+mod map;
 mod model;
 mod pack;
 mod pages;
 mod parallel;
 mod paths;
 mod peek;
+mod recent;
 mod repo;
 mod report;
 mod reuse;
 mod rows;
 mod scan;
+mod seen;
 mod sink;
 mod space;
 mod table;
+mod tags;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -95,12 +102,14 @@ pub use found::{
     ColumnDiff, DiffItem, FileDiff, FileInfo, Row, RowCounts, RowDiff, ShowItem, Value,
 };
 pub use limits::{Drive, Limits};
+pub use lock::{Lock, LockState, Locked, LockedFile, check_lock};
 pub use pages::Profile;
 pub use peek::{ShowOptions, show_file, show_file_items};
 pub use repo::{CommitProgress, Device, OpenOptions, Repo, default_workers};
 #[doc(hidden)]
 pub use scan::{boundaries, gear_boundaries};
 pub use space::available as available_bytes;
+pub use tags::Tag;
 pub use watch::Watch;
 
 /// What went wrong, for a person and for a program.
@@ -191,10 +200,13 @@ impl Error {
         self.lines("warning")
     }
     fn lines(&self, kind: &str) -> String {
-        let mut out = format!("{kind}[{}]: {}\n", self.name, self.message);
+        // Names of files and of revisions are in it, whoever chose them.
+        let message: Vec<String> = self.message.split('\n').map(visible).collect();
+        let mut out = format!("{kind}[{}]: {}\n", self.name, message.join("\n"));
         let width = self.next.iter().map(|(what, _)| what.len()).max();
         for (what, command) in &self.next {
             let width = width.unwrap_or(0) + 1;
+            let command = visible(command);
             out.push_str(&format!("  {:width$} {command}\n", format!("{what}:")))
         }
         out
@@ -220,6 +232,10 @@ impl Error {
         out.raw("next", &json::list(next));
         out
     }
+}
+/// A text for a terminal in which nothing moves the cursor, changes colours or hides.
+pub fn visible(text: &str) -> String {
+    rows::show(text.as_bytes(), usize::MAX)
 }
 /// A word of a command as PowerShell takes it on Windows, and as sh takes it elsewhere.
 /// Whatever is in the name of a file, a command that is suggested must not do more.

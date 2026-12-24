@@ -45,6 +45,31 @@ pub fn key(s: &str) -> Result<()> {
     }
     Ok(())
 }
+/// Refuse a path into the folder of a Git repository. A hook or a setting there is a program
+/// that Git runs, and the list of files to write can come from somebody else.
+///
+/// This is no part of `key`, so that a history which has such a file can still be read.
+pub fn outside_git(path: &str) -> Result<()> {
+    let git = |part: &str| {
+        // macOS passes over these characters in names, and Windows has a short one.
+        let hidden = |c: &char| {
+            matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                | '\u{206a}'..='\u{206f}' | '\u{feff}')
+        };
+        let part: String = part.chars().filter(|c| !hidden(c)).collect();
+        let part = part.to_ascii_lowercase();
+        let short = part.strip_prefix("git~");
+        part == ".git" || short.is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    match path.split('/').any(git) {
+        false => Ok(()),
+        true => Err(Error::invalid(format!(
+            "{path} is in the folder of a Git repository, which rdv does not write to"
+        ))
+        .named("unsupported-path")
+        .about(path)),
+    }
+}
 pub fn names<'a>(paths: impl IntoIterator<Item = &'a String>) -> Result<()> {
     let mut prefixes = BTreeMap::new();
     for p in paths {
@@ -215,6 +240,13 @@ pub fn inspect(root: &Path, name: &str) -> Result<Option<fs::Metadata>> {
         }
     }
     unreachable!()
+}
+/// Whether a folder between this one and the repository above it is the top of another
+/// working tree of Git. What is in there is not the data of that repository.
+pub fn elsewhere(cwd: &Path, root: &Path) -> bool {
+    let between = cwd.ancestors().take_while(|dir| *dir != root);
+    let top = |dir: &Path| dir.join(".git").exists() || dir.join(crate::Lock::NAME).is_file();
+    between.into_iter().any(top)
 }
 pub fn existing_repo(cwd: &Path) -> Result<Option<PathBuf>> {
     for dir in cwd.ancestors() {

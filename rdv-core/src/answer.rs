@@ -173,6 +173,8 @@ pub struct Committed {
     /// Bytes that were in the repository before, and that occur twice in this commit.
     pub reused_bytes: u64,
     pub repeated_bytes: u64,
+    /// Whether `rdv.lock` was written, because it did not name these files yet.
+    pub lock_written: bool,
     /// Bytes of older chunks that were read to store differences from them.
     #[doc(hidden)]
     pub base_bytes: u64,
@@ -181,6 +183,7 @@ impl Committed {
     pub fn text(&self) -> String {
         let id = &self.id[..12];
         match self.new {
+            false if self.lock_written => format!("unchanged {id}; rdv.lock is updated\n"),
             false => format!("unchanged {id}\n"),
             true => format!(
                 "committed {id}  {} added, {} modified, {} removed; {} bytes stored\n",
@@ -202,6 +205,9 @@ impl Committed {
             .number("stored_bytes", self.stored_bytes)
             .number("reused_bytes", self.reused_bytes)
             .number("repeated_bytes", self.repeated_bytes);
+        if self.lock_written {
+            line.flag("lock_written", true);
+        }
         format!("{}\n{}\n", line.line(), json::end().line())
     }
 }
@@ -218,6 +224,8 @@ pub struct Logged {
     pub modified: u64,
     pub removed: u64,
     pub message: String,
+    /// The names of its tags.
+    pub tags: Vec<String>,
 }
 /// Commits, the newest first.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,9 +244,13 @@ impl Log {
         }
         let mut out = String::new();
         for c in &self.commits {
+            let tags = match c.tags.is_empty() {
+                true => String::new(),
+                false => format!("  tags: {}", c.tags.join(", ")),
+            };
             let _ = writeln!(
                 out,
-                "commit {}  {}  {} added, {} modified, {} removed",
+                "commit {}  {}  {} added, {} modified, {} removed{tags}",
                 &c.id[..12],
                 c.time,
                 group(c.added),
@@ -274,6 +286,9 @@ impl Log {
                 .number("modified", c.modified)
                 .number("removed", c.removed)
                 .text("message", &c.message);
+            if !c.tags.is_empty() {
+                line.raw("tags", &json::list(c.tags.iter().map(|tag| quote(tag))));
+            }
             let _ = writeln!(out, "{}", line.line());
         }
         let shown = self.commits.len() as u64;
@@ -378,7 +393,8 @@ impl Damage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Restored {
-    /// The commit whose files these are.
+    /// The commit whose files these are, or `rdv.lock`, or the name of a version that got
+    /// one with [`Repo::name_version`](crate::Repo::name_version).
     pub from: String,
     /// The new commit, if this was a revert.
     pub commit: Option<String>,
@@ -387,7 +403,8 @@ pub struct Restored {
 impl Restored {
     pub fn text(&self) -> String {
         let count = self.files.len() as u64;
-        let from = &self.from[..12];
+        let commit = self.from.len() == 64 && self.from.bytes().all(|b| b.is_ascii_hexdigit());
+        let from = if commit { &self.from[..12] } else { &self.from };
         let mut out = match &self.commit {
             Some(id) => format!("reverted to {from} with the new commit {}", &id[..12]),
             None if count == 0 => format!("the files are as in {from} already"),

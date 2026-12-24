@@ -644,7 +644,8 @@ impl Tables<'_> {
                 Part::Gap(x, y) => (x, y),
             };
             let fields = |window: &Window, rows: Range<usize>, new: bool| {
-                let mut all = Fields::default();
+                let most = rows.len() * self.columns.shared.len();
+                let mut all = Fields::new(rows.len(), most);
                 rows.for_each(|n| all.push(self.values_of(window.row(n), new)));
                 all
             };

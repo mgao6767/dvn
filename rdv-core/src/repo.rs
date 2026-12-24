@@ -2,21 +2,23 @@ use crate::{
     Committed, Damage, Damaged, Error, FileState, Limits, Log, Logged, Recovery, Result, Status,
     Tracked, Verified, bad,
     buffer::Buffer,
+    checkout::Plan,
     format::*,
     limits::Shares,
+    lock::{self, Current, Lock, Version},
+    map::{self, Chunks, Look, Map, Near, Old},
     model::*,
-    pack::{Encoded, Known, Store, Tables, Writer},
+    pack::{Encoded, Store, Tables, Writer},
     pages::{self, Builder, Profile},
-    paths,
-    reuse::{Pace, Place},
-    scan,
-    table::layout::Layout,
+    paths, scan,
+    seen::Seen,
+    table::{Samples, Shape, layout::Layout},
 };
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, TryLockError},
-    io::{Read, Seek, SeekFrom, Write},
+    io::Write,
     path::{Path, PathBuf},
     sync::OnceLock,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -40,6 +42,10 @@ pub struct Repo {
     delta_depth: u8,
     device: Device,
     pub(crate) limits: Limits,
+    /// `rdv.lock` in the root.
+    pub(crate) current: Current,
+    /// Versions that got a name for as long as this is open.
+    pub(crate) versions: BTreeMap<String, Lock>,
 }
 // Walks the previous manifest beside a new scan to find the old chunk at the same offset.
 // One of another length helps where content was inserted or removed after its start.
@@ -105,98 +111,184 @@ impl BaseBudget {
         }
     }
 }
-/// How willing a commit is to try the old chunks where content of a new one probably was.
-/// Every try reads them, so each further miss in a row lets go of twice as many of the
-/// next ones, up to 31, and one hit brings all of them back.
-///
-/// Both counts belong to the thread that takes the chunks of a file in their order, so
-/// the same file is stored the same way however fast the workers are.
-#[derive(Default)]
-struct Guesses {
-    misses: Cell<u8>,
-    skip: Cell<u8>,
+/// What both versions of a large file say about each other. All of this only helps to store
+/// the new one well, so where that cannot be read while looking for places, it is as if it were not there. An old
+/// chunk that is then built on has to be sound, as everywhere.
+struct Versions<'a> {
+    history: &'a Store,
+    manifests: &'a Path,
+    path: PathBuf,
+    /// The old version, if chunks may build on it.
+    file: Option<Id>,
+    /// Whether a chunk may build on others of another length.
+    dense: bool,
+    threads: usize,
+    // Most commits find most files as they were, and then nobody asks for any of these.
+    chunks: OnceLock<Chunks>,
+    layouts: OnceLock<(Option<Layout>, Option<Layout>)>,
+    map: OnceLock<Option<Map>>,
 }
-impl Guesses {
-    fn filter(&self, base: Option<Id>) -> Option<Id> {
-        if base.is_some() && self.skip.get() > 0 {
-            self.skip.set(self.skip.get() - 1);
-            return None;
+impl<'a> Versions<'a> {
+    fn new(
+        (history, manifests): (&'a Store, &'a Path),
+        path: PathBuf,
+        file: Option<Id>,
+        dense: bool,
+        threads: usize,
+    ) -> Self {
+        Self {
+            history,
+            manifests,
+            path,
+            file,
+            dense,
+            threads,
+            chunks: OnceLock::new(),
+            layouts: OnceLock::new(),
+            map: OnceLock::new(),
         }
-        base
     }
-    fn record(&self, guess: Option<bool>) {
-        match guess {
-            Some(true) => {
-                self.misses.set(0);
-                self.skip.set(0)
+    fn tables(&self) -> Tables<'_> {
+        let (new, old) = self.layouts.get_or_init(|| self.read().unwrap_or_default());
+        Tables {
+            new: new.as_ref(),
+            old: old.as_ref(),
+        }
+    }
+    /// The same for looking for places. Samples of columns are only in columns, so where one
+    /// version is no table, as after a download that broke off, both are taken as bytes.
+    fn both(&self) -> Tables<'_> {
+        let tables = self.tables();
+        match tables.new.is_some() && tables.old.is_some() {
+            true => tables,
+            false => Tables::default(),
+        }
+    }
+    fn read(&self) -> Result<(Option<Layout>, Option<Layout>)> {
+        let file = File::open(&self.path)?;
+        let size = file.metadata()?.len();
+        if size < scan::SMALL {
+            return Ok((None, None));
+        }
+        let new = Layout::read(size, |bytes, at| read_at(&file, bytes, at));
+        let old = match self.file.filter(|_| new.is_some()) {
+            Some(old) => {
+                let mut old = Stored::open(self.history, self.manifests, old)?;
+                Layout::read(old.size, |bytes, at| old.read(bytes, at))
             }
-            Some(false) => {
-                // Two misses cost nothing, so that mixed content keeps most of its tries.
-                let misses = (self.misses.get() + 1).min(7);
-                self.misses.set(misses);
-                if misses > 2 {
-                    self.skip.set((1 << (misses - 2)) - 1)
+            None => None,
+        };
+        Ok((new, old))
+    }
+    fn chunks(&self) -> &Chunks {
+        self.chunks.get_or_init(|| {
+            let mut start = 0;
+            let profile = self.history.profile();
+            // There can be millions, and a list that grows takes up to three times as much.
+            let count = self.file.and_then(|file| {
+                let old = pages::Cursor::open(self.manifests, profile, file);
+                usize::try_from(old.ok()?.count()).ok()
+            });
+            let mut all = Vec::with_capacity(count.unwrap_or(0).min(1 << 24));
+            if let Some(file) = self.file {
+                let read = pages::visit(
+                    self.manifests,
+                    profile,
+                    file,
+                    None,
+                    |_| {},
+                    |id, len| {
+                        all.push(Old { start, id, len });
+                        start += u64::from(len);
+                        Ok(())
+                    },
+                );
+                if read.is_err() {
+                    all.clear()
                 }
             }
-            None => {}
-        }
+            Chunks(all)
+        })
     }
-}
-/// What the starts of both versions of a large file say about it. All of this only helps
-/// to store the new one well.
-struct Versions {
-    new: Option<Layout>,
-    old: Option<Layout>,
-    pace: Pace,
-}
-impl Default for Versions {
-    fn default() -> Self {
-        Self {
-            new: None,
-            old: None,
-            pace: Pace::EVEN,
-        }
-    }
-}
-impl Versions {
-    fn new(path: &Path, history: &Store, manifests: &Path, old: Option<Id>) -> Result<Self> {
-        let mut file = File::open(path)?;
-        let size = file.metadata()?.len();
-        let mut found = Self::default();
-        if size < scan::SMALL {
-            return Ok(found);
-        }
-        found.new = Layout::read(size, |bytes, at| {
-            file.seek(SeekFrom::Start(at))?;
-            Ok(file.read_exact(bytes)?)
-        });
-        let Some(old) = old else {
-            return Ok(found);
+    fn map(&self) -> Option<&Map> {
+        let make = || {
+            let file = File::open(&self.path).ok()?;
+            let size = file.metadata().ok()?.len();
+            let old = self.chunks();
+            let tables = self.tables();
+            let (start, ratio) = match (tables.new, tables.old) {
+                (Some(new), Some(old)) => new.beside(old),
+                _ => ((0, 0), self.lines(&file).unwrap_or((1, 1))),
+            };
+            Map::new(&Look {
+                threads: self.threads,
+                old,
+                size,
+                start,
+                ratio,
+                samples: &|starts, count| {
+                    let mut samples = Samples::new();
+                    for &at in starts {
+                        let bytes = map::stretch(&file, at)?;
+                        self.sample(&mut samples, count, at, &bytes)
+                    }
+                    Ok(samples.ready())
+                },
+                find: &|samples, old| self.history.find_in(old, samples, self.both().old),
+            })
         };
-        let mut old = Stored::open(history, manifests, old)?;
-        let old_size = old.size;
-        if let Some(new) = &found.new {
-            found.old = Layout::read(old_size, |bytes, at| old.read(bytes, at));
-            if let Some(old) = &found.old {
-                found.pace = new.pace(old)
-            }
-            return Ok(found);
-        }
-        // Lines have no fixed length, but their average hardly varies along a file. Both
-        // are taken from equally many bytes, so that equal files have equal averages.
-        let len = scan::SMALL.min(old_size) as usize;
+        self.map.get_or_init(make).as_ref()
+    }
+    fn sample(&self, samples: &mut Samples, count: usize, at: u64, bytes: &[u8]) {
+        let shape = Tables::shape(self.both().new, at, bytes).unwrap_or(Shape::Plain);
+        samples.take(count, at, bytes, &shape, &shape.split(bytes))
+    }
+    /// How many old bytes hold a line for how many new ones. Lines have no fixed length,
+    /// but their average hardly varies along a file. Both are taken from equally many
+    /// bytes, so that equal files have equal averages.
+    fn lines(&self, file: &File) -> Option<map::Ratio> {
+        let mut old = Stored::open(self.history, self.manifests, self.file?).ok()?;
+        let len = scan::SMALL.min(old.size) as usize;
         let (mut a, mut b) = (vec![0; len], vec![0; len]);
-        file.seek(SeekFrom::Start(0))?;
-        file.read_exact(&mut b)?;
-        if crate::table::text::detect(&b).is_none() {
-            return Ok(found);
+        read_at(file, &mut b, 0).ok()?;
+        old.read(&mut a, 0).ok()?;
+        crate::table::text::detect(&a).and(crate::table::text::detect(&b))?;
+        let lines = |bytes: &[u8]| bytes.iter().filter(|b| **b == b'\n').count().max(1) as u64;
+        Some((lines(&b), lines(&a)))
+    }
+    /// The old chunks that most likely hold the content of a new one. This depends on
+    /// nothing but the two versions, or equal commits could store different bytes. Only a
+    /// failure to read one of them while looking changes it.
+    fn near(&self, offset: u64, bytes: &[u8]) -> Result<Option<Near>> {
+        const SAMPLES: usize = 256;
+        let len = bytes.len();
+        let whole = |old: Old| Near::one(old.id, old.start);
+        let same = self.chunks().starting(offset);
+        if let Some(old) = same.filter(|old| old.len as usize == len) {
+            return Ok(Some(whole(old)));
         }
-        old.read(&mut a, 0)?;
-        if crate::table::text::detect(&a).is_some() {
-            let lines = |bytes: &[u8]| bytes.iter().filter(|b| **b == b'\n').count().max(1) as u64;
-            found.pace.ratio = (lines(&b), lines(&a));
+        // This also learns the layouts, which must not happen at a bench.
+        let map = if self.dense { self.map() } else { None };
+        let span = map.and_then(|map| map.span(offset, len));
+        let around = span.and_then(|(start, end)| {
+            let middle = start + (end - start) / 2;
+            self.chunks().holding(u64::try_from(middle).ok()?)
+        });
+        let (Some(span), Some(around)) = (span, around) else {
+            return Ok(same.map(whole));
+        };
+        if let Some(gap) = map.and_then(|map| map.gap(offset, len)) {
+            return Ok(self.chunks().around_gap(gap, len));
         }
-        Ok(found)
+        // The place is known to a part of a chunk. The one that is there tells the rest.
+        let samples = self.history.at_bench(|| {
+            let mut samples = Samples::new();
+            self.sample(&mut samples, SAMPLES, offset, bytes);
+            samples.ready()
+        });
+        let find = self.history.find_in(around, &samples, self.both().old);
+        let span = Map::exact((offset, len), span, find?);
+        Ok(self.chunks().between(span))
     }
 }
 /// A committed file, for a few reads that mostly go forward.
@@ -244,6 +336,8 @@ impl<'a> Stored<'a> {
         Ok(())
     }
 }
+/// The ID of a working file and what it was like while it was read, if it is there.
+pub(crate) type Found = Result<Option<(Id, scan::Stamp)>>;
 struct SmallFile {
     chunks: Vec<(Id, Buffer, Encoded)>,
     /// The file's ID if its last committed version is the same.
@@ -280,7 +374,7 @@ fn now() -> Result<i64> {
         .and_then(|t| t.as_nanos().try_into().ok())
         .ok_or_else(|| Error::unsupported("clock outside supported range"))
 }
-fn utc(ns: i64) -> String {
+pub(crate) fn utc(ns: i64) -> String {
     let seconds = ns.div_euclid(1_000_000_000);
     let day = seconds.div_euclid(86400) + 719468;
     let clock = seconds.rem_euclid(86400);
@@ -380,7 +474,7 @@ impl Repo {
         Self::init_with_storage(cwd, profile, true)
     }
     pub fn init_with_storage(cwd: &Path, profile: Profile, compact: bool) -> Result<()> {
-        if paths::existing_repo(cwd)?.is_some() {
+        if paths::existing_repo(cwd)?.is_some_and(|root| !paths::elsewhere(cwd, &root)) {
             return Err(Error::conflict("this folder is in a repository already")
                 .named("destination-exists"));
         }
@@ -451,7 +545,19 @@ impl Repo {
         let none = |what: &str| Error::invalid(what).named("not-a-repository");
         let (root, db) = match &options.store {
             None => {
-                let root = paths::existing_repo(cwd)?.ok_or_else(|| {
+                let found = paths::existing_repo(cwd)?;
+                if let Some(root) = &found
+                    && root.join(Lock::NAME).is_file()
+                    && paths::elsewhere(cwd, root)
+                {
+                    return Err(Error::invalid(format!(
+                        "this folder is in another working tree of Git than the repository in {}",
+                        root.display()
+                    ))
+                    .named("not-a-repository")
+                    .next("start one here", "rdv init"));
+                }
+                let root = found.ok_or_else(|| {
                     none("this folder is in no repository of rdv")
                         .next("start one here", "rdv init")
                 })?;
@@ -510,13 +616,46 @@ impl Repo {
             delta_depth: crate::codec::MAX_DEPTH,
             device: Device::Cpu,
             limits,
+            current: Current::default(),
+            versions: BTreeMap::new(),
+        };
+        let plan = match repo.db.join("transactions/active").try_exists()? {
+            true => Plan::load(&repo.db).ok(),
+            false => None,
         };
         match repo.recover() {
             // Published history does not depend on the unresolved working files.
             Err(e) if !writable && e.kind() == crate::ErrorKind::Conflict => repo.warning = Some(e),
             other => repo.recovery = other?,
         }
+        // The journal alone says how to recover. Git may have changed the lock since.
+        repo.current = Current::read(&repo.root)?;
+        if let (Recovery::Finished, Some(plan)) = (&repo.recovery, plan) {
+            repo.finished(&plan)?
+        }
         Ok(repo)
+    }
+    /// After a checkout that was stopped once its files were in place: those that got what
+    /// the lock names follow it, although nobody could note it then.
+    fn finished(&self, plan: &Plan) -> Result<()> {
+        let Some(lock) = &self.lock() else {
+            return Ok(());
+        };
+        let (lock, mut seen) = (lock.tree()?, Seen::load(&self.db));
+        let mut follows = match seen.followed.take() {
+            Some(tree) => tree,
+            None => self.tree(self.state.tip)?,
+        };
+        for c in &plan.changes {
+            match c.new {
+                new if new.as_ref() != lock.get(&c.path) => {}
+                Some(id) => _ = follows.insert(c.path.clone(), id),
+                None => _ = follows.remove(&c.path),
+            }
+        }
+        seen.followed = Some(follows);
+        seen.save(&self.db);
+        Ok(())
     }
     pub fn set_device(&mut self, device: Device) {
         self.device = device;
@@ -628,13 +767,17 @@ impl Repo {
                     if own || name.eq_ignore_ascii_case(".git") {
                         continue;
                     }
+                    if folder.is_empty() && name.to_str().is_some_and(lock::is_lock) {
+                        continue;
+                    }
                     let meta = item.metadata()?;
                     let name = name.to_str().ok_or_else(|| {
                         Error::invalid(format!("a name in {folder} is not UTF-8"))
                             .named("unsupported-path")
                     })?;
                     let path = format!("{folder}{name}");
-                    let other = meta.is_dir() && item.path().join(".rdv").try_exists()?;
+                    let top = |name| item.path().join(name).try_exists();
+                    let other = meta.is_dir() && (top(".rdv")? || top(".git")?);
                     if paths::link(&meta) || other || !(meta.is_dir() || meta.is_file()) {
                         skipped += 1
                     } else if meta.is_dir() {
@@ -664,6 +807,10 @@ impl Repo {
                 done.changed.push(p.clone());
                 continue;
             }
+            if lock::is_lock(p) {
+                return Err(lock::itself(p));
+            }
+            paths::outside_git(p)?;
             if crate::paths::inspect(&self.root, p)?.is_none() {
                 return Err(scan::missing(p));
             }
@@ -716,11 +863,15 @@ impl Repo {
         .limited(self.limits))
     }
     pub(crate) fn resolve(&self, rev: &str) -> Result<Id> {
+        let (name, depth) = match rev.split_once('~') {
+            Some((name, depth)) => (name, Some(depth)),
+            None => (rev, None),
+        };
         let first = |n: u64| {
             if n == 0 {
-                "HEAD".into()
+                name.into()
             } else {
-                format!("HEAD~{n}")
+                format!("{name}~{n}")
             }
         };
         let wrong = |why: String| {
@@ -728,15 +879,23 @@ impl Repo {
                 .named("unknown-revision")
                 .next("list the commits", "rdv log")
         };
+        if rev.starts_with("git:") || self.versions.contains_key(rev) {
+            return Err(wrong(format!("{rev} names files and no commit of rdv")));
+        }
         let Some(mut tip) = self.state.tip else {
             return Err(Error::invalid("there are no commits yet").named("unknown-revision"));
         };
-        if rev == "HEAD" || rev.starts_with("HEAD~") {
-            let depth = match rev.strip_prefix("HEAD~") {
+        let start = match name {
+            "HEAD" => Some(tip),
+            _ => self.tagged(name)?,
+        };
+        if let Some(start) = start {
+            tip = start;
+            let depth = match depth {
                 None => 0,
                 Some(depth) => depth
                     .parse::<u64>()
-                    .map_err(|_| wrong(format!("{rev}: expected a number after HEAD~")))?,
+                    .map_err(|_| wrong(format!("{rev}: expected a number after {name}~")))?,
             };
             for n in 0..depth {
                 tip = self.commit_obj(tip)?.parent.ok_or_else(|| {
@@ -749,9 +908,13 @@ impl Repo {
             return Ok(tip);
         }
         if !(8..=64).contains(&rev.len()) || !rev.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(wrong(format!(
+            let e = wrong(format!(
                 "{rev} is no revision. Expected HEAD, HEAD~N or at least 8 digits of a commit ID"
-            )));
+            ));
+            return Err(match self.tags_by_commit()?.is_empty() {
+                true => e,
+                false => e.next("list the tags", "rdv tag"),
+            });
         }
         let prefix = rev.to_ascii_lowercase();
         let mut found = None;
@@ -809,7 +972,9 @@ impl Repo {
         result
     }
     /// Commit only these files, or all tracked files if none is named. The others stay as
-    /// they were in the last commit and are not read.
+    /// they were in the last commit and are not read. If there is a lock, the files are
+    /// compared with it instead, the others stay as it names them, and it is written after
+    /// the commit.
     pub fn commit_files(
         &mut self,
         message: &str,
@@ -820,13 +985,14 @@ impl Repo {
             .map_err(|e| match e.path.clone() {
                 Some(p) if e.name == "file-not-found" => {
                     let word = crate::word(&p);
-                    let known = self.tree(self.state.tip).is_ok_and(|t| t.contains_key(&p));
+                    let known = self.base_tree().is_ok_and(|t| t.contains_key(&p));
+                    let from = match self.lock() {
+                        Some(_) => "--lock",
+                        None => "--force HEAD",
+                    };
                     let e = e.next("leave it out", format!("rdv rm --cached -- {word}"));
                     match known {
-                        true => e.next(
-                            "put it back",
-                            format!("rdv checkout --force HEAD -- {word}"),
-                        ),
+                        true => e.next("put it back", format!("rdv checkout {from} -- {word}")),
                         false => e,
                     }
                 }
@@ -840,9 +1006,45 @@ impl Repo {
         progress: &mut dyn FnMut(CommitProgress<'_>) -> std::ops::ControlFlow<()>,
     ) -> Result<Committed> {
         self.mutation()?;
-        let previous = self.tree(self.state.tip)?;
-        let mut names: Vec<String> = self.state.tracked.keys().cloned().collect();
+        let locked = self.locked()?.is_some();
+        let base = self.base()?;
+        let previous = &base.tree;
+        // What the last commit holds, which with a lock can be something else.
+        let head = match locked {
+            true => self.tree(self.state.tip)?,
+            false => previous.clone(),
+        };
+        if locked {
+            self.check_lock_before()?
+        }
+        let followed = match locked {
+            true => Seen::load(&self.db)
+                .followed
+                .unwrap_or_else(|| head.clone()),
+            false => Tree::new(),
+        };
+        let whole = locked && files.is_empty();
+        let mut names: BTreeSet<String> = self.state.tracked.keys().cloned().collect();
+        // A file that came with the lock and was put here since. Nobody left it out, so it is
+        // not one that was removed.
+        for (p, id) in base.tree.iter().filter(|_| locked) {
+            let came = !names.contains(p) && followed.get(p) != Some(id);
+            if came && (whole || files.contains(p)) && paths::inspect(&self.root, p)?.is_some() {
+                names.insert(p.clone());
+            }
+        }
+        if whole {
+            // What is certain without reading anything.
+            self.behind(&base, &followed, &|p| {
+                let named = base.tree.get(p).copied();
+                names.contains(p).then(|| named.unwrap_or_default())
+            })?
+        }
+        let mut names: Vec<String> = names.into_iter().collect();
         let mut tree = Tree::new();
+        // Files that the lock names in a version that is not held here. The commit has the
+        // one that is, and the lock goes on naming the other.
+        let mut elsewhere = Tree::new();
         if !files.is_empty() {
             let chosen: BTreeSet<&String> = files.iter().collect();
             let known = |p| previous.contains_key(p) || self.state.tracked.contains_key(p);
@@ -859,7 +1061,24 @@ impl Repo {
             tree = previous.clone();
             tree.retain(|p, _| !chosen.contains(p));
             // A file may be where another one was that is not part of this commit.
-            paths::names(tree.keys().chain(&names))?
+            paths::names(tree.keys().chain(&names))?;
+            for (p, id) in previous {
+                if tree.contains_key(p) && base.lacks(Some(*id)) {
+                    elsewhere.insert(p.clone(), *id);
+                    match head.get(p) {
+                        Some(held) => tree.insert(p.clone(), *held),
+                        None => tree.remove(p),
+                    };
+                }
+            }
+        }
+        // Only content that is held can be built on, or taken for stored.
+        let mut old = previous.clone();
+        old.retain(|_, id| !base.lacks(Some(*id)));
+        if locked {
+            for (p, id) in &head {
+                old.entry(p.clone()).or_insert(*id);
+            }
         }
         let gpu = crate::device::Gpu::open(self.device)?;
         let history = self.store()?;
@@ -877,11 +1096,20 @@ impl Repo {
         let mut total = 0u64;
         let manifests = self.db.join("manifests");
         let records = Records::new(&manifests);
-        let base_of = |p: &String| previous.get(p).copied().filter(|_| self.compact);
-        let encode =
-            |key: Id, base: Option<Id>, place: Place<'_>, bytes: &[u8], tables: Known<'_>| {
-                history.encode(&key, bytes, base, place, tables, self.delta_depth)
-            };
+        let base_of = |p: &String| old.get(p).copied().filter(|_| self.compact);
+        // A block at a fixed place builds on the one that was there before.
+        let there = |base: Option<Id>, offset| base.map(|id| Near::one(id, offset));
+        let gear = self.profile == Profile::Gear;
+        let versions = |p: &String, threads| {
+            let path = self.root.join(p);
+            Versions::new(
+                (&history, &manifests),
+                path,
+                base_of(p),
+                self.dense,
+                threads,
+            )
+        };
         let mut rest = &names[..];
         while !rest.is_empty() {
             // Group neighbouring small files so that workers can share them. A large file
@@ -911,16 +1139,15 @@ impl Repo {
                         None,
                         None,
                         |_| Ok(None),
-                        |base, _| base,
                         |_, _, _, _| Ok(()),
                         |key, (), bytes| {
                             parts.push((key, bytes));
-                            Ok(None)
+                            Ok(())
                         },
                     )?;
                     // The ID alone shows that nothing changed. This spares reading the
                     // old records, which costs more than hashing a small file.
-                    let mut unchanged = previous.get(p).copied();
+                    let mut unchanged = old.get(p).copied();
                     if unchanged.is_some() {
                         let mut builder = Builder::new(self.profile, None);
                         for (key, bytes) in &parts {
@@ -933,19 +1160,25 @@ impl Repo {
                         Some(_) => None,
                         None => Some(Bases::new(&manifests, self.profile, base_of(p))?),
                     };
+                    let versions = versions(p, 1);
                     let mut offset = 0;
                     let chunks = parts
                         .into_iter()
                         .map(|(key, bytes)| {
                             let encoded = match &mut bases {
                                 Some(bases) => {
-                                    let place = Place {
-                                        offset,
-                                        old: None,
-                                        near: None,
-                                    };
                                     let base = bases.next(bytes.len())?;
-                                    encode(key, base, place, &bytes, &Tables::default)?
+                                    history.encode(
+                                        &key,
+                                        &bytes,
+                                        offset,
+                                        || match gear {
+                                            true => versions.near(offset, &bytes),
+                                            false => Ok(there(base, offset)),
+                                        },
+                                        &|| versions.tables(),
+                                        self.delta_depth,
+                                    )?
                                 }
                                 None => Encoded::known(),
                             };
@@ -969,11 +1202,9 @@ impl Repo {
                 let unchanged = small.as_ref().and_then(|file| file.unchanged);
                 let mut builder = Builder::new(self.profile, Some(&records));
                 let mut offset = 0u64;
-                let (budget, guesses) = (BaseBudget::default(), Guesses::default());
+                let budget = BaseBudget::default();
                 let mut accept = |key: Id, encoded: Encoded, bytes: Buffer| {
                     budget.record(encoded.delta);
-                    guesses.record(encoded.guess);
-                    let place = encoded.place;
                     let len = bytes.len();
                     writer.add(key, bytes, encoded)?;
                     if unchanged.is_none() {
@@ -995,7 +1226,7 @@ impl Repo {
                     {
                         return Err(crate::watch::cancelled());
                     }
-                    Ok(place)
+                    Ok(())
                 };
                 let (size, stamp) = if let Some(file) = small {
                     for (key, bytes, encoded) in file.chunks {
@@ -1004,19 +1235,10 @@ impl Repo {
                     (file.size, file.stamp)
                 } else {
                     let mut bases = Bases::new(&manifests, self.profile, base_of(p))?;
-                    let old = base_of(p).filter(|_| self.dense);
-                    // Most commits find most files as they were, and then nobody asks.
-                    let versions = OnceLock::new();
-                    let versions = || {
-                        versions.get_or_init(|| {
-                            Versions::new(&self.root.join(p), &history, &manifests, old)
-                                .unwrap_or_default()
-                        })
-                    };
-                    let pace = || versions().pace;
-                    let tables = || Tables {
-                        new: versions().new.as_ref(),
-                        old: versions().old.as_ref(),
+                    let versions = versions(p, self.limits.benches());
+                    let place = |at| {
+                        let (start, _) = versions.map.get()?.as_ref()?.span(at, 0)?;
+                        u64::try_from(start).ok()
                     };
                     scan::scan_with(
                         &self.root,
@@ -1024,21 +1246,23 @@ impl Repo {
                         self.profile,
                         shares.both(),
                         gpu.as_ref(),
-                        previous.get(p).map(|&file| scan::Earlier {
+                        old.get(p).map(|&file| scan::Earlier {
                             manifests: &manifests,
                             file,
-                            pace: Some(&pace),
+                            place: Some(&place),
                         }),
-                        |len| bases.next(len),
-                        |base, near| {
-                            let base = base.filter(|_| self.compact);
-                            if near {
-                                guesses.filter(base)
-                            } else {
-                                budget.filter(base)
-                            }
+                        |len| match gear {
+                            true => Ok(None),
+                            false => Ok(budget.filter(bases.next(len)?)),
                         },
-                        |key, base, place, bytes| encode(key, base, place, bytes, &tables),
+                        |key, base, offset, bytes| {
+                            let near = || match gear {
+                                true => versions.near(offset, bytes),
+                                false => Ok(there(base, offset)),
+                            };
+                            let tables = || versions.tables();
+                            history.encode(&key, bytes, offset, near, &tables, self.delta_depth)
+                        },
                         accept,
                     )?
                 };
@@ -1085,16 +1309,47 @@ impl Repo {
         })
         .into_iter()
         .collect::<Result<()>>()?;
-        if let Some(tip) = state.tip
-            && self.commit_obj(tip)?.tree == tree_id
-        {
+        if whole {
+            self.behind(&base, &followed, &|p| tree.get(p).copied())?
+        }
+        if locked {
+            self.lock_stands()?
+        }
+        // The files of this commit follow the lock then, and the others as much as before.
+        let mut follows = if whole {
+            tree.clone()
+        } else {
+            followed.clone()
+        };
+        for p in files {
+            match tree.get(p) {
+                Some(id) => follows.insert(p.clone(), *id),
+                None => follows.remove(p),
+            };
+        }
+        let mut named = tree.clone();
+        named.extend(elsewhere.iter().map(|(p, id)| (p.clone(), *id)));
+        // With the files of the lock, an earlier commit may be the one that has them. After a
+        // merge in Git there may be none, though each file is in one.
+        let same = match state.tip {
+            Some(tip) if self.commit_obj(tip)?.tree == tree_id => Some(tip),
+            Some(_) if locked && named == *previous => self.newest_with(tree_id)?,
+            _ => None,
+        };
+        if let Some(same) = same {
+            let seen = locked
+                .then(|| self.settle(&mut state, (&head, &head), &tree, &stamps, followed.clone()));
             // A checkout leaves no status hints. This scan just verified fresh ones.
             if state.tracked != self.state.tracked {
                 let key = self.stage_state(&mut state)?;
                 self.switch(key, state)?;
             }
+            let lock_written = match seen {
+                Some(seen) => self.follow(&named, None, seen, follows)?,
+                None => false,
+            };
             return Ok(Committed {
-                id: hex(&tip),
+                id: hex(&same),
                 new: false,
                 added: 0,
                 modified: 0,
@@ -1103,14 +1358,21 @@ impl Repo {
                 stored_bytes: 0,
                 reused_bytes: total,
                 repeated_bytes: 0,
+                lock_written,
                 base_bytes,
             });
         }
         let tip = self.new_commit(tree_id, message)?;
         state.tip = Some(tip);
+        let seen = locked
+            .then(|| self.settle(&mut state, (&head, &tree), &tree, &stamps, followed.clone()));
         let key = self.stage_state(&mut state)?;
         self.switch(key, state)?;
-        let (added, modified, removed) = count(&previous, &tree);
+        let lock_written = match seen {
+            Some(seen) => self.follow(&named, Some(tip), seen, follows)?,
+            None => false,
+        };
+        let (added, modified, removed) = count(previous, &named);
         Ok(Committed {
             id: hex(&tip),
             new: true,
@@ -1121,8 +1383,99 @@ impl Repo {
             stored_bytes: payload,
             reused_bytes: reused,
             repeated_bytes: pending,
+            lock_written,
             base_bytes,
         })
+    }
+    fn check_lock_before(&self) -> Result<()> {
+        match self.state.tracked.keys().find(|p| lock::is_lock(p)) {
+            Some(p) => Err(lock::itself(p).next(
+                "leave it out",
+                format!("rdv rm --cached -- {}", crate::word(p)),
+            )),
+            None => Ok(()),
+        }
+    }
+    /// Refuse a commit of all files that would take back what Git did to the lock. That is
+    /// where the lock names something else than when the files last followed it, and `now`
+    /// is not what it names. It may be the work of a colleague or of another branch.
+    fn behind(
+        &self,
+        base: &Version,
+        followed: &Tree,
+        now: &dyn Fn(&String) -> Option<Id>,
+    ) -> Result<()> {
+        let paths: BTreeSet<&String> = base.tree.keys().chain(followed.keys()).collect();
+        let paths = paths.into_iter().filter(|p| {
+            let named = base.tree.get(*p);
+            named != followed.get(*p) && now(p).as_ref() != named
+        });
+        let paths: Vec<&String> = paths.collect();
+        let Some(p) = paths.first().copied() else {
+            return Ok(());
+        };
+        let named = base.tree.get(p).copied();
+        let (name, why) = match named {
+            _ if base.lacks(named) => (
+                "not-held",
+                "names a version of {} that is not held here, and the commit would take that back. Copy that version to its place, or name the files to commit",
+            ),
+            Some(_) => (
+                "behind-lock",
+                "names another version of {} since Git changed it, and the commit would take that back",
+            ),
+            None => (
+                "behind-lock",
+                "no longer names {} since Git changed it, and the commit would bring it back",
+            ),
+        };
+        let here = |p: &&String| paths::inspect(&self.root, p).is_ok_and(|m| m.is_some());
+        let here = paths.into_iter().filter(here).take(20);
+        let words: Vec<String> = here.map(|p| crate::word(p)).collect();
+        let why = format!("{} {}", Lock::NAME, why.replace("{}", p));
+        let e = match base.lacks(named) {
+            true => Error::invalid(why),
+            false => Error::conflict(why),
+        };
+        let mut e = e.named(name).about(p.clone());
+        if name == "behind-lock" {
+            e = e.next("bring the data along", "rdv checkout --lock")
+        }
+        e = e.next("see what differs", "rdv status --lock");
+        Err(match words.is_empty() {
+            true => e,
+            false => e.next(
+                "commit what is here instead",
+                format!("rdv commit -m \"...\" -- {}", words.join(" ")),
+            ),
+        })
+    }
+    /// Make the hints true for the last commit after this one: they say that a file is as
+    /// it is there. What is known about other content is returned.
+    fn settle(
+        &self,
+        state: &mut State,
+        (before, after): (&Tree, &Tree),
+        tree: &Tree,
+        stamps: &[(&String, scan::Stamp)],
+        followed: Tree,
+    ) -> Seen {
+        let mut seen = Seen::load(&self.db);
+        seen.followed = Some(followed);
+        let read: BTreeMap<&String, &scan::Stamp> = stamps.iter().map(|(p, s)| (*p, s)).collect();
+        for (p, hint) in &mut state.tracked {
+            let (known, id) = match read.get(p) {
+                Some(stamp) => (stamp.hint(), tree.get(p)),
+                None => (*hint, before.get(p)),
+            };
+            let same = id == after.get(p);
+            if read.contains_key(p) || !same && known.is_some() {
+                seen.note(p, known, id.copied().filter(|_| !same))
+            }
+            *hint = known.filter(|_| same)
+        }
+        seen.retain(|p| state.tracked.contains_key(p));
+        seen
     }
     /// The newest commits, at most `limit` of them. If there are paths, only commits that
     /// changed one of them count.
@@ -1136,6 +1489,7 @@ impl Repo {
         let mut unseen: BTreeSet<&String> = paths.iter().collect();
         let mut tip = self.state.tip;
         let mut tree = None;
+        let mut tags = self.tags_by_commit()?;
         while let Some(i) = tip {
             let c = self.commit_obj(i)?;
             tip = c.parent;
@@ -1162,6 +1516,7 @@ impl Repo {
                         modified,
                         removed,
                         message: c.message,
+                        tags: tags.remove(&i).unwrap_or_default(),
                     })
                 }
             }
@@ -1174,11 +1529,17 @@ impl Repo {
             None => Ok(log),
         }
     }
-    /// The state of every file that is tracked or was committed last. A file with the size
+    /// The state of every file that is tracked or was committed last. If there is a lock, it
+    /// counts instead of the last commit. A file with the size
     /// and the time that it had then counts as unchanged. With `exact`, it is read as well.
     pub fn status(&self, exact: bool) -> Result<Status> {
-        let head = self.tree(self.state.tip)?;
-        let paths: Vec<_> = head
+        let lock = self.locked()?;
+        let known = self.known()?;
+        let base = match lock {
+            Some(lock) => lock.tree()?,
+            None => known.head.clone(),
+        };
+        let paths: Vec<_> = base
             .keys()
             .chain(self.state.tracked.keys())
             .collect::<BTreeSet<_>>()
@@ -1186,21 +1547,27 @@ impl Repo {
             .collect();
         let describe = |p: &&String| -> Result<Option<FileState>> {
             let p = *p;
-            let Some(hint) = self.state.tracked.get(p) else {
+            if !self.state.tracked.contains_key(p) {
                 return Ok(Some(FileState::Removed));
-            };
+            }
             let Some(stamp) = scan::stamp(&self.root, p)? else {
                 return Ok(Some(FileState::Missing));
             };
-            let Some(committed) = head.get(p) else {
+            let Some(committed) = base.get(p) else {
                 return Ok(Some(FileState::Added));
             };
             let now = stamp.hint();
-            if !exact && hint.is_some() && now == *hint {
-                return Ok(Some(FileState::Unchanged));
+            if !exact && let Some(id) = known.id(p, now) {
+                return Ok(Some(match id == *committed {
+                    true => FileState::Unchanged,
+                    false => FileState::Modified,
+                }));
             }
             // Another size is another content, and nothing has to be read to know it.
-            let size = self.file_size(*committed)?;
+            let size = match lock {
+                Some(lock) => lock.files[p].bytes,
+                None => self.file_size(*committed)?,
+            };
             Ok(now
                 .is_some_and(|now| now.0 != size)
                 .then_some(FileState::Modified))
@@ -1212,7 +1579,7 @@ impl Repo {
             .iter()
             .zip(&known)
             .filter(|(_, known)| known.is_none())
-            .map(|(p, _)| (p.as_str(), head.get(*p).copied()))
+            .map(|(p, _)| (p.as_str(), base.get(*p).copied()))
             .collect();
         let mut found = self.working_ids(&scans).into_iter().zip(&scans);
         let mut files = Vec::with_capacity(paths.len());
@@ -1221,7 +1588,7 @@ impl Repo {
                 Some(state) => state,
                 None => {
                     let (id, (_, committed)) = found.next().ok_or_else(|| bad("lost a file"))?;
-                    match id? {
+                    match id?.map(|(id, _)| id) {
                         None => FileState::Missing,
                         id if id == *committed => FileState::Unchanged,
                         _ => FileState::Modified,
@@ -1234,35 +1601,21 @@ impl Repo {
     }
     /// Hash a working file. Its committed version only speeds up finding the same chunks.
     pub(crate) fn working_id(&self, p: &str, earlier: Option<Id>) -> Result<Option<Id>> {
-        self.working_id_with(self.shares().both(), p, earlier)
+        let found = self.working_id_with(self.shares().both(), p, earlier)?;
+        Ok(found.map(|(id, _)| id))
     }
-    fn working_id_with(
-        &self,
-        threads: (usize, usize),
-        p: &str,
-        earlier: Option<Id>,
-    ) -> Result<Option<Id>> {
-        if paths::inspect(&self.root, p)?.is_none() {
-            return Ok(None);
-        }
-        let mut builder = Builder::new(self.profile, None);
+    fn working_id_with(&self, threads: (usize, usize), p: &str, earlier: Option<Id>) -> Found {
         let manifests = self.db.join("manifests");
         let earlier = earlier.map(|file| scan::Earlier {
             manifests: &manifests,
             file,
-            pace: None,
+            place: None,
         });
-        scan::scan(&self.root, p, self.profile, threads, earlier, |i, b| {
-            builder.push(i, b.len() as u32)
-        })?;
-        Ok(Some(builder.finish()?))
+        scan::file_id(&self.root, p, self.profile, threads, earlier)
     }
     /// Hash the small ones of several working files, one file per thread. The others are
     /// left out, because each of them can use all threads.
-    pub(crate) fn small_ids(
-        &self,
-        files: &[(&str, Option<Id>)],
-    ) -> Vec<Option<Result<Option<Id>>>> {
+    pub(crate) fn small_ids(&self, files: &[(&str, Option<Id>)]) -> Vec<Option<Found>> {
         crate::parallel::map(self.shares().workers, files, |&(p, earlier)| {
             let small =
                 fs::symlink_metadata(self.root.join(p)).is_ok_and(|m| m.len() < scan::SMALL);
@@ -1270,11 +1623,13 @@ impl Repo {
         })
     }
     /// Hash working files, small ones together and large ones each on all threads.
-    pub(crate) fn working_ids(&self, files: &[(&str, Option<Id>)]) -> Vec<Result<Option<Id>>> {
+    pub(crate) fn working_ids(&self, files: &[(&str, Option<Id>)]) -> Vec<Found> {
         self.small_ids(files)
             .into_iter()
             .zip(files)
-            .map(|(found, &(p, earlier))| found.unwrap_or_else(|| self.working_id(p, earlier)))
+            .map(|(found, &(p, earlier))| {
+                found.unwrap_or_else(|| self.working_id_with(self.shares().both(), p, earlier))
+            })
             .collect()
     }
     pub(crate) fn restore(
@@ -1285,10 +1640,11 @@ impl Repo {
         loaded: Option<&pages::Loaded>,
         mut out: impl Write,
     ) -> Result<()> {
+        let (recent, limits) = store.shared(limits);
         crate::parallel::ordered(
             limits,
             |&(_, n)| store.cost(n as usize),
-            |(i, n)| store.read(i, n),
+            |(i, n)| store.read_near(i, n, &recent),
             |bytes| {
                 out.write_all(&bytes)?;
                 io_fault("restore-write")
@@ -1304,9 +1660,8 @@ impl Repo {
     /// A failing writer may already have received a prefix of the file.
     pub fn write_revision_file(&self, rev: &str, path: &str, out: impl Write) -> Result<()> {
         paths::key(path)?;
-        let tree = self.tree(Some(self.resolve(rev)?))?;
-        let key = tree.get(path).ok_or_else(|| self.no_file(rev, path))?;
-        self.restore(&self.store()?, *key, self.shares().both(), None, out)
+        let key = self.file_in(rev, path)?;
+        self.restore(&self.store()?, key, self.shares().both(), None, out)
     }
     /// Read and check every stored byte.
     pub fn verify(&self) -> Result<Verified> {
@@ -1365,7 +1720,7 @@ impl Repo {
         crate::parallel::ordered(
             self.shares().both(),
             |&(_, n)| store.cost(n as usize),
-            |(id, n)| match store.verify_chunk(id, n) {
+            |(id, n)| match store.verify_chunk(id, n, &Default::default()) {
                 Err(e) if e.kind() == crate::ErrorKind::Cancelled => Err(e),
                 read => Ok((id, read.is_ok())),
             },
@@ -1382,7 +1737,7 @@ impl Repo {
         let mut tip = self.state.tip;
         let mut commits = 0;
         let mut files = BTreeSet::new();
-        let shares = self.shares();
+        let (recent, limits) = store.shared(self.shares().both());
         let marks = std::cell::RefCell::new(store.verification_map());
         while let Some(i) = tip {
             let c = self.commit_obj(i)?;
@@ -1394,9 +1749,9 @@ impl Repo {
             for group in new.chunks(pages::AHEAD) {
                 let loaded = pages::ahead(&manifests, self.profile, group, self.limits.ahead());
                 crate::parallel::ordered(
-                    shares.both(),
+                    limits,
                     |&(_, n)| store.cost(n as usize),
-                    |(b, n)| store.verify_chunk(b, n),
+                    |(b, n)| store.verify_chunk(b, n, &recent),
                     |seen| {
                         for (segment, position) in seen {
                             marks.borrow_mut()[segment][(position / 64) as usize] |=
@@ -1443,30 +1798,6 @@ impl Repo {
 mod tests {
     use super::*;
     #[test]
-    fn guesses_back_off_and_come_back() {
-        let guesses = Guesses::default();
-        let base = Some([7; 32]);
-        let mut tried = 0;
-        for _ in 0..1000 {
-            if guesses.filter(base).is_some() {
-                tried += 1;
-                guesses.record(Some(false))
-            }
-        }
-        // Seven tries among the first 64 chunks, and then one in 32.
-        assert!((34..40).contains(&tried), "{tried}");
-        guesses.record(Some(true));
-        for _ in 0..3 {
-            assert!(guesses.filter(base).is_some());
-            guesses.record(Some(false))
-        }
-        assert!(guesses.filter(base).is_none());
-        assert!(guesses.filter(base).is_some());
-        // A chunk without a guess takes no turn.
-        guesses.record(Some(false));
-        assert!(guesses.filter(None).is_none() && guesses.filter(base).is_none());
-    }
-    #[test]
     fn chunks_read_near_others_are_the_same() {
         let root = std::env::temp_dir().join(format!("rdv-near-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -1498,23 +1829,25 @@ mod tests {
             files.push(repo.manifest(tree["t.csv"]).unwrap());
         }
         let store = repo.store().unwrap();
-        let (mut recent, mut none) = (store.recent(), crate::pack::Recent::default());
+        let (shared, _) = store.shared((4, 64 << 20));
+        let (recent, _) = store.versions((4, 64 << 20));
+        let none = crate::recent::Recent::default();
         for pair in files.windows(2) {
             let longest = pair[0].chunks.len().max(pair[1].chunks.len());
             for n in 0..longest {
                 for &(key, len) in pair.iter().filter_map(|file| file.chunks.get(n)) {
                     let bytes = store.read(key, len).unwrap();
                     assert!(id(b'B', &bytes) == key);
-                    for recent in [&mut recent, &mut none] {
+                    for recent in [&recent, &shared, &none] {
                         assert!(store.read_near(key, len, recent).unwrap()[..] == bytes[..]);
-                        assert!(recent.fits());
+                        assert!(recent.holds().1);
                         // A wrong length is found out, however recent the chunk is.
                         assert!(store.read_near(key, len + 1, recent).is_err());
                     }
                 }
             }
         }
-        assert!(recent.count() > 1 && none.count() == 0);
+        assert!(recent.holds().0 > 1 && shared.holds().0 > 1 && none.holds().0 == 0);
         drop(repo);
         fs::remove_dir_all(root).unwrap();
     }

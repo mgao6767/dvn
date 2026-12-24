@@ -1,8 +1,10 @@
+mod answer;
+mod git;
 use anstream::AutoStream;
 use clap::{Args, ColorChoice, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use rdv_core::{
-    Change, Device, DiffOptions, Drive, Error, Limits, Outcome, Profile, Repo, Result, ShowOptions,
-    diff_files, json, show_file,
+    Change, Device, DiffOptions, Drive, Error, Limits, Lock, Outcome, Profile, Repo, Result,
+    ShowOptions, check_lock, diff_files, json, show_file,
 };
 use std::{
     env,
@@ -23,7 +25,9 @@ to a line and ends with one of the type \"end\". Errors go to stderr with a name
 and what can be done. Exit codes: 0 done, 1 differences (diff --exit-code), 2 wrong usage,
 3 conflict, 4 damaged data, 5 input, output or unsupported.
 
-A revision is HEAD, HEAD~N or the first 8 or more digits of a commit ID.
+A revision is HEAD, a tag, the first 8 or more digits of a commit ID, or HEAD~N or TAG~N for
+the Nth commit before it. After \"rdv git on\", git:REV is the data that belongs to a commit of
+Git, such as git:main.
 Only file bytes and relative UTF-8 paths are versioned. Filesystem metadata, ACLs,
 timestamps, alternate streams, hard-link topology, sparse layout and xattrs are excluded.
 Close programs that write to tracked files before commit or checkout.
@@ -48,12 +52,29 @@ Every change has a number, in the column #, which stays the same whatever else i
 
   rdv diff --files old.csv new.csv               two files on the disk
   rdv diff HEAD~3:prices.csv HEAD:prices_v2.csv  two files in the history
+  rdv diff git:main                              the data of a commit of Git
 
 Rows are paired in the order of the files, so sort both in the same way first.";
 const CHECKOUT: &str = "\
 Checkout restores working files and what is tracked. HEAD stays at the latest commit, so
 commit the restored files to make them the newest version. A tracked file that is missing
-needs --force to come back in place.";
+needs --force to come back in place.
+
+With --lock, the files are those that rdv.lock names, which Git keeps beside the code. A file
+is replaced without --force if a commit has what it holds now.";
+const GIT: &str = "\
+Git keeps the small file rdv.lock, which names the data by its content, and rdv keeps the
+data. Then every commit of Git says which data belongs to it:
+
+  rdv git on                        once in each clone
+  rdv add data                      so that rdv keeps the folder, and Git leaves it out
+  rdv commit -m \"add 2024\"         stores the data and writes rdv.lock
+  git add -A
+  git commit -m \"add 2024\"         records the code and rdv.lock
+  git switch robustness             the data follows, if nothing gets lost
+  git diff main                     shows rows and columns
+  rdv diff git:v1                   what changed in the data since the Git tag v1
+  rdv status --lock                 whether the files are those of rdv.lock";
 const SHOW: &str = "\
 Shows CSV and other text, SAS, Stata and Parquet files, from the disk or from history:
 
@@ -157,6 +178,12 @@ enum Command {
         /// How many files to list [default: 100]
         #[arg(long, value_name = "N")]
         limit: Option<u64>,
+        /// Compare with rdv.lock file by file. This needs no repository
+        #[arg(long)]
+        lock: bool,
+        /// Exit with 1 if a file is not as the lock says
+        #[arg(long, requires = "lock")]
+        exit_code: bool,
     },
     /// Record the current contents of the tracked files
     Commit {
@@ -195,11 +222,31 @@ enum Command {
         /// change nothing else
         #[arg(long, value_name = "DEST")]
         output: Option<PathBuf>,
+        /// Take the files that rdv.lock names
+        #[arg(long, conflicts_with_all = ["rev", "output"])]
+        lock: bool,
         /// The commit to take the files from
-        rev: String,
+        #[arg(required_unless_present = "lock")]
+        rev: Option<String>,
         /// Only these files [default: every tracked file]
         #[arg(last = true, value_name = "PATH")]
         paths: Vec<String>,
+    },
+    /// List the names of commits, or give one a name
+    Tag {
+        /// Delete this tag. The commit stays
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["name", "rev"])]
+        delete: Option<String>,
+        /// The new tag. Without it, all tags are listed
+        name: Option<String>,
+        /// The commit that it names [default: HEAD, or with rdv.lock the commit that has its files]
+        rev: Option<String>,
+    },
+    /// Connect with the Git repository around this one, so that code and data stay together
+    #[command(after_long_help = GIT)]
+    Git {
+        #[command(subcommand)]
+        command: GitCommand,
     },
     /// Undo the latest commit with a new commit
     Revert {
@@ -216,6 +263,28 @@ enum Command {
         /// Only say what would be removed
         #[arg(long)]
         dry_run: bool,
+    },
+}
+#[derive(Subcommand)]
+enum GitCommand {
+    /// Write rdv.lock and let this clone of the Git repository use it
+    On,
+    /// Take the hooks and the settings back. rdv.lock and .gitignore stay
+    Off,
+    /// What Git runs for its hooks
+    #[command(hide = true)]
+    Hook {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// What Git runs to merge two versions of a lock
+    #[command(hide = true)]
+    MergeDriver { files: Vec<PathBuf> },
+    /// What Git runs to show how a lock changed
+    #[command(hide = true)]
+    DiffDriver {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
 }
 #[derive(Args)]
@@ -263,6 +332,9 @@ struct DiffArgs {
     /// Compare these two files on the disk instead. This needs no repository
     #[arg(long, num_args = 2, value_names = ["OLD", "NEW"], conflicts_with_all = ["revs", "paths"])]
     files: Option<Vec<PathBuf>>,
+    /// Compare the data that two versions of rdv.lock name. /dev/null stands for no data
+    #[arg(long, num_args = 2, value_names = ["OLD", "NEW"], conflicts_with_all = ["revs", "files"])]
+    lock: Option<Vec<PathBuf>>,
     /// Two commits to compare, one to compare the working files with, or two files in commits,
     /// each as REV:PATH [default: HEAD]
     #[arg(value_name = "REV")]
@@ -429,6 +501,13 @@ fn terminal() -> usize {
 fn paths(repo: &Repo, cwd: &Path, raw: &[String]) -> Result<Vec<String>> {
     raw.iter().map(|s| repo.path(cwd, s)).collect()
 }
+/// The folder with the nearest lock, if no repository is nearer. A working tree of Git may
+/// lie inside another one, and then the repository above is not its own.
+fn loose(cwd: &Path) -> Option<&Path> {
+    let mut above = cwd.ancestors();
+    let has = |dir: &&Path| dir.join(".rdv").is_dir() || dir.join(Lock::NAME).is_file();
+    above.find(has).filter(|dir| !dir.join(".rdv").is_dir())
+}
 /// Say how a problem in the options ends: help and the version are answers, and all else is
 /// an error.
 fn parse(json: bool) -> std::result::Result<Cli, i32> {
@@ -461,6 +540,12 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             Chunks::Cdc => Profile::Gear,
         };
         Repo::init_with_storage(cwd, profile, matches!(storage, Storage::Compact))?;
+        if git::linked(cwd) {
+            let e = Error::invalid("this is a linked working tree of Git, and git worktree remove deletes it without asking, with the data and the history that rdv keeps here")
+                .named("history-at-risk")
+                .next("let Git refuse that", "git worktree lock .");
+            git::warn(&e, json)
+        }
         let path = cwd.display().to_string();
         return say(&|| format!("initialised {path}\n"), &|| {
             format!("{}\n", json::end().text("path", &path).line())
@@ -472,6 +557,43 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         && env::args_os().any(|arg| arg == "--")
     {
         return Err(Error::invalid("no path follows --"));
+    }
+    let command = match command {
+        Command::Git {
+            command: GitCommand::Hook { args },
+        } => {
+            git::hooked(&args, limits);
+            return Ok(0);
+        }
+        Command::Git {
+            command: GitCommand::DiffDriver { args },
+        } => return git::driver(&args, limits, terminal()).map(|()| 0),
+        Command::Git {
+            command: GitCommand::MergeDriver { files },
+        } => return git::merge(&files).map(i32::from),
+        Command::Git {
+            command: GitCommand::Off,
+        } => {
+            let done = git::off(cwd)?;
+            return say(&|| done.text(), &|| done.json());
+        }
+        command => command,
+    };
+    if let Command::Status {
+        limit,
+        lock: true,
+        exit_code,
+        ..
+    } = &command
+        && let Some(folder) = loose(cwd)
+    {
+        let lock = Lock::read(&folder.join(Lock::NAME))?;
+        let status = answer::LockStatus {
+            files: check_lock(folder, &lock, limits)?,
+            tracked: None,
+        };
+        say(&|| status.text(&lock, *limit), &|| status.json())?;
+        return Ok(i32::from(*exit_code && status.different() != 0));
     }
     if let Command::Checkout {
         paths,
@@ -494,12 +616,28 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 diff_files(&files[0], &files[1], limits, opts, out)
             });
         }
+        Command::Diff(mut args) if args.lock.is_some() => {
+            let files = args.lock.take().unwrap_or_default();
+            let raw = std::mem::take(&mut args.paths);
+            return args.show(json, |opts, out| {
+                let open = || open(cwd, false, limits, json);
+                git::compare(
+                    &files,
+                    &raw,
+                    opts,
+                    open,
+                    |repo, raw| paths(repo, cwd, raw),
+                    out,
+                )
+            });
+        }
         command => command,
     };
     let writer = match &command {
         // Export only reads the repository, so it works beside an unresolved checkout.
         Command::Checkout { output, .. } => output.is_none(),
         Command::Gc { dry_run, .. } => !dry_run,
+        Command::Tag { delete, name, .. } => delete.is_some() || name.is_some(),
         Command::Status { .. } | Command::Log { .. } | Command::Diff(_) | Command::Verify => false,
         _ => true,
     };
@@ -524,15 +662,41 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         Command::Init { .. } | Command::Show(_) => unreachable!("they were done before"),
         Command::Add { paths } => {
             let (files, skipped) = repo.find(cwd, &paths)?;
+            let (files, shared) = git::choose(&repo, cwd, &paths, files)?;
             let mut done = repo.track(&files, true)?;
             done.skipped = skipped;
-            say(&|| done.text(true), &|| done.json(true))
+            let new = git::keep_ignored(&repo, json);
+            say(
+                &|| done.text(true) + &shared.text() + &answer::ignored(&new),
+                &|| {
+                    let mut all = done.clone();
+                    all.skipped += shared.skipped.len() as u64;
+                    shared.json() + &answer::ignored_json(&new) + &all.json(true)
+                },
+            )
         }
         Command::Rm { paths: raw, .. } => {
-            let done = repo.track(&paths(&repo, cwd, &raw)?, false)?;
+            let files = paths(&repo, cwd, &raw)?;
+            let done = repo.track(&files, false)?;
+            git::include(&repo, &files).unwrap_or_else(|e| git::warn(&e, json));
             say(&|| done.text(false), &|| done.json(false))
         }
-        Command::Status { exact, limit } => {
+        Command::Status {
+            exact,
+            limit,
+            lock: true,
+            exit_code,
+        } => {
+            // This fails without a lock that can be used.
+            let status = answer::LockStatus {
+                files: repo.lock_status(exact)?,
+                tracked: Some(repo.tracked()),
+            };
+            let lock = repo.lock().cloned().unwrap_or_default();
+            say(&|| status.text(&lock, limit), &|| status.json())?;
+            Ok(i32::from(exit_code && status.different() != 0))
+        }
+        Command::Status { exact, limit, .. } => {
             let status = repo.status(exact)?;
             say(&|| status.text(limit), &|| status.json())
         }
@@ -565,7 +729,10 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 }
                 std::ops::ControlFlow::Continue(())
             })?;
-            say(&|| done.text(), &|| done.json())?;
+            let new = git::keep_ignored(&repo, json);
+            say(&|| done.text() + &answer::ignored(&new), &|| {
+                answer::ignored_json(&new) + &done.json()
+            })?;
             if interactive {
                 eprintln!("{:.3} s", start.elapsed().as_secs_f64())
             }
@@ -575,6 +742,34 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             let limit = limit.or((!json).then_some(20));
             let log = repo.log(limit, &paths(&repo, cwd, &raw)?)?;
             say(&|| log.text(), &|| log.json())
+        }
+        Command::Tag { delete, name, rev } => {
+            if let Some(name) = delete {
+                let tag = repo.untag(&name)?;
+                return say(&|| answer::tagged(&tag, false), &|| {
+                    answer::tagged_json(&tag, false)
+                });
+            }
+            let Some(name) = name else {
+                let all = repo.tags()?;
+                return say(&|| answer::tags(&all), &|| answer::tags_json(&all));
+            };
+            let rev = match rev {
+                Some(rev) => rev,
+                None => repo.current()?,
+            };
+            if rev.starts_with("git:") || name.eq_ignore_ascii_case("git") {
+                let why = "a tag names a commit of rdv, and git: stands for those of Git";
+                return Err(Error::invalid(why));
+            }
+            let tag = repo.tag(&name, &rev)?;
+            say(&|| answer::tagged(&tag, true), &|| {
+                answer::tagged_json(&tag, true)
+            })
+        }
+        Command::Git { .. } => {
+            let done = git::on(&mut repo, cwd)?;
+            say(&|| done.text(), &|| done.json())
         }
         Command::Revert { rev } => {
             let done = repo.revert(&rev)?;
@@ -600,13 +795,13 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         }
         Command::Diff(args) => {
             let paths = paths(&repo, cwd, &args.paths)?;
-            let named = |text: &str| match text.split_once(':') {
+            let named = |text: &str| match git::split(text) {
                 Some((rev, path)) => Ok((rev.to_string(), repo.path(cwd, path)?)),
                 None => Err(Error::invalid(format!("expected REV:PATH, not {text}"))),
             };
             let revs = args.revs.clone();
             let pair = match &revs[..] {
-                [old, new] if old.contains(':') || new.contains(':') => {
+                [old, new] if git::split(old).or(git::split(new)).is_some() => {
                     if !paths.is_empty() {
                         return Err(Error::invalid("REV:PATH already names the file"));
                     }
@@ -614,6 +809,10 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 }
                 _ => None,
             };
+            match &pair {
+                Some((old, new)) => git::name(&mut repo, [&old.0[..], &new.0])?,
+                None => git::name(&mut repo, revs.iter().map(String::as_str))?,
+            }
             args.show(json, |opts, out| match &pair {
                 Some((old, new)) => {
                     repo.diff_between((&old.0, &old.1), (&new.0, &new.1), opts, out)
@@ -624,10 +823,19 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         Command::Checkout {
             force,
             output,
+            lock,
             rev,
             paths: raw,
         } => {
             let selected = paths(&repo, cwd, &raw)?;
+            if lock {
+                // Also if it is refused: the files may be here all the same.
+                git::keep_out(&repo).unwrap_or_else(|e| git::warn(&e, json));
+                let done = repo.checkout_lock(&selected, force)?;
+                return say(&|| done.text(), &|| done.json());
+            }
+            let rev = rev.unwrap_or_default();
+            git::name(&mut repo, [&rev[..]])?;
             let Some(dest) = output else {
                 let done = repo.checkout(&rev, &selected, force)?;
                 return say(&|| done.text(), &|| done.json());
@@ -668,14 +876,19 @@ fn show(args: ShowArgs, json: bool, limits: Limits, cwd: &Path) -> Result<i32> {
     opts.width = args.width.map_or_else(terminal, usize::from);
     let file = Path::new(&args.file);
     // A drive such as C: is no revision.
-    let stored = match args.file.split_once(':') {
+    let stored = match git::split(&args.file) {
+        None if args.file.starts_with("git:") && !cwd.join(file).exists() => {
+            let why = format!("{} names no file. Expected git:REV:PATH", args.file);
+            return Err(Error::invalid(why));
+        }
         Some((rev, path)) if rev.len() > 1 && !cwd.join(file).exists() => Some((rev, path)),
         _ => None,
     };
     let repo = match stored {
-        Some((_, path)) => {
-            let repo = open(cwd, false, limits, json)?;
+        Some((rev, path)) => {
+            let mut repo = open(cwd, false, limits, json)?;
             let path = repo.path(cwd, path)?;
+            git::name(&mut repo, [rev])?;
             Some((repo, path))
         }
         None => None,

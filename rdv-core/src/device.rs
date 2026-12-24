@@ -139,9 +139,8 @@ pub(crate) fn scan<R: Send>(
     workers: usize,
     old: impl FnMut() -> Result<Option<(Id, u32)>>,
     mut advance: impl FnMut(usize) -> Result<Option<Id>>,
-    mut permit: impl FnMut(Option<Id>, bool) -> Option<Id>,
-    work: impl Fn(Id, Option<Id>, Place<'_>, &[u8]) -> Result<R> + Sync,
-    mut emit: impl FnMut(Id, R, Buffer) -> Result<Option<u64>>,
+    work: impl Fn(Id, Option<Id>, u64, &[u8]) -> Result<R> + Sync,
+    mut emit: impl FnMut(Id, R, Buffer) -> Result<()>,
 ) -> Result<u64> {
     let mut prior = Prior::new(old)?;
     let mut ahead = Ahead::default();
@@ -188,7 +187,7 @@ pub(crate) fn scan<R: Send>(
                         Span {
                             offset: at,
                             len,
-                            base: permit(Some(old.id), false),
+                            base: None,
                             guess: Some((old.id, len == left)),
                             unread: true,
                         }
@@ -196,7 +195,7 @@ pub(crate) fn scan<R: Send>(
                     (None, Cuts::Fixed(block)) => Span {
                         offset: at,
                         len: block.min(left),
-                        base: permit(advance(block.min(left))?, false),
+                        base: advance(block.min(left))?,
                         guess: None,
                         unread: true,
                     },
@@ -208,7 +207,7 @@ pub(crate) fn scan<R: Send>(
                         Span {
                             offset: at,
                             len,
-                            base: permit(advance(len)?, false),
+                            base: advance(len)?,
                             guess: None,
                             unread: false,
                         }
@@ -273,12 +272,7 @@ pub(crate) fn scan<R: Send>(
                 },
                 _ => span.base,
             };
-            let place = Place {
-                offset: span.offset,
-                old: None,
-                near: None,
-            };
-            Ok(Outcome::Chunk(key, work(key, base, place, bytes)?))
+            Ok(Outcome::Chunk(key, work(key, base, span.offset, bytes)?))
         });
         let mut settled = true;
         for (n, outcome) in outcomes.into_iter().enumerate() {

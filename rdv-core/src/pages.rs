@@ -176,6 +176,7 @@ pub(crate) struct Cursor<'a> {
     profile: Profile,
     loaded: Option<&'a Loaded>,
     pub(crate) size: u64,
+    count: u64,
     pending: Vec<Node>,
 }
 impl<'a> Cursor<'a> {
@@ -221,8 +222,13 @@ impl<'a> Cursor<'a> {
             profile,
             loaded,
             size: root.size,
+            count: root.count,
             pending: vec![(root, capacity, true)],
         })
+    }
+    /// Chunks of the whole file.
+    pub(crate) fn count(&self) -> u64 {
+        self.count
     }
     pub(crate) fn next(&mut self, mut page: impl FnMut(Id)) -> Result<Option<(Id, u32)>> {
         while let Some(entry @ (node, capacity, _)) = self.pending.pop() {

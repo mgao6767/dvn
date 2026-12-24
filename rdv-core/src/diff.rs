@@ -6,9 +6,11 @@ use crate::{
     guide::{self, Notes},
     json,
     list::{Kept, Pick},
+    lock::not_held,
     model::Manifest,
-    pack::{Recent, Store},
+    pack::Store,
     pages, paths,
+    recent::Recent,
     report::{Head, Names, PAGE, Report, Summary},
     rows::{self, Form, Job, Tally, Text, Walk, group},
     scan,
@@ -25,7 +27,7 @@ use std::{
     ops::{ControlFlow, Range},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicU64, Ordering::Relaxed},
     },
 };
@@ -190,11 +192,20 @@ fn gap<T: PartialEq>(
 // Patience alignment: items that both sides hold once, in monotone order, with equal runs
 // extended in each gap. The items are chunks of two versions, or lines of two windows.
 pub(crate) fn gaps<T: Copy + Ord>(a: &[T], b: &[T]) -> Vec<Gap> {
-    align(a, b, |_| 1_000_000)
+    let sort = |x: Range<usize>, y: Range<usize>| {
+        let mut seen: Vec<_> = x.map(|i| (a[i], false, i)).collect();
+        seen.extend(y.map(|j| (b[j], true, j)));
+        seen.sort_unstable();
+        seen
+    };
+    align(a, b, sort, |_| 1_000_000)
 }
 /// Sort pairs of places, and keep the longest list that is in order on both sides.
 pub(crate) fn rising<T: Copy + Ord>(pairs: &mut Vec<(T, T)>) {
     pairs.sort_unstable();
+    if pairs.is_sorted_by(|a, b| a.1 < b.1) {
+        return;
+    }
     let mut tails: Vec<usize> = Vec::new();
     let mut prev = vec![None; pairs.len()];
     for (i, &(_, j)) in pairs.iter().enumerate() {
@@ -217,30 +228,91 @@ pub(crate) fn rising<T: Copy + Ord>(pairs: &mut Vec<(T, T)>) {
     kept.reverse();
     *pairs = kept
 }
-/// Like `gaps`, where `work` bounds the search in a gap by the number of its items.
-pub(crate) fn align<T: Copy + Ord>(a: &[T], b: &[T], work: impl Fn(usize) -> usize) -> Vec<Gap> {
+/// An item of one of two lists. Sorted, equal ones are next to each other, the old ones
+/// first.
+pub(crate) trait Seen: Copy {
+    fn equals(&self, other: &Self) -> bool;
+    fn is_new(&self) -> bool;
+    fn at(&self) -> usize;
+}
+impl<T: Copy + PartialEq> Seen for (T, bool, usize) {
+    fn equals(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+    fn is_new(&self) -> bool {
+        self.1
+    }
+    fn at(&self) -> usize {
+        self.2
+    }
+}
+/// The same for a hash. One number holds it, the side and the place, and so sorts faster.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Hashed(u128);
+impl Hashed {
+    /// The hashes at these places of two lists, sorted.
+    pub fn all(a: &[u64], b: &[u64], x: Range<usize>, y: Range<usize>) -> Vec<Self> {
+        let one = |hash: u64, new: bool, at: usize| {
+            Self(u128::from(hash) << 64 | u128::from(new) << 63 | at as u128)
+        };
+        let mut all = Vec::with_capacity(x.len() + y.len());
+        all.extend(x.map(|i| one(a[i], false, i)));
+        all.extend(y.map(|j| one(b[j], true, j)));
+        all.sort_unstable();
+        all
+    }
+}
+impl Seen for Hashed {
+    fn equals(&self, other: &Self) -> bool {
+        self.0 >> 64 == other.0 >> 64
+    }
+    fn is_new(&self) -> bool {
+        self.0 >> 63 & 1 != 0
+    }
+    fn at(&self) -> usize {
+        (self.0 as u64 & (u64::MAX >> 1)) as usize
+    }
+}
+/// Places of what each side holds exactly once, in the order of the old side. `seen` is
+/// sorted, and its places on the old side are in `x`.
+pub(crate) fn alone<S: Seen>(seen: &[S], x: Range<usize>) -> Vec<(usize, usize)> {
+    let mut partners = vec![usize::MAX; x.len()];
+    for run in seen.chunk_by(S::equals) {
+        if let [old, new] = run
+            && !old.is_new()
+            && new.is_new()
+        {
+            partners[old.at() - x.start] = new.at()
+        }
+    }
+    let pairs = x.zip(partners);
+    pairs.filter(|&(_, new)| new != usize::MAX).collect()
+}
+/// Like `gaps`, where `work` bounds the search in a gap by the number of its items. `sort`
+/// gives the items at these places of both sides, sorted.
+pub(crate) fn align<T: PartialEq, S: Seen>(
+    a: &[T],
+    b: &[T],
+    sort: impl FnOnce(Range<usize>, Range<usize>) -> Vec<S>,
+    work: impl Fn(usize) -> usize,
+) -> Vec<Gap> {
     let mut outer = Vec::new();
     gap(a, b, 0..a.len(), 0..b.len(), &mut outer);
     let Some((x, y)) = outer.pop() else {
         return outer;
     };
-    let mut seen: Vec<_> = x.clone().map(|i| (a[i], false, i)).collect();
-    seen.extend(y.clone().map(|j| (b[j], true, j)));
-    seen.sort_unstable();
-    let mut pairs = Vec::new();
+    let seen = sort(x.clone(), y.clone());
+    let mut pairs = alone(&seen, x.clone());
     // Items that the other side holds as well, once or more often.
     let (mut left, mut right) = (vec![false; x.len()], vec![false; y.len()]);
-    for run in seen.chunk_by(|left, right| left.0 == right.0) {
-        if let [(_, false, i), (_, true, j)] = run {
-            pairs.push((*i, *j))
-        }
+    for run in seen.chunk_by(S::equals) {
         // The old side sorts first within a run.
-        if !run[0].1 && run[run.len() - 1].1 {
-            for &(_, new, n) in run {
-                if new {
-                    right[n - y.start] = true
+        if !run[0].is_new() && run[run.len() - 1].is_new() {
+            for item in run {
+                if item.is_new() {
+                    right[item.at() - y.start] = true
                 } else {
-                    left[n - x.start] = true
+                    left[item.at() - x.start] = true
                 }
             }
         }
@@ -406,14 +478,22 @@ pub(crate) struct Source<'a> {
     offsets: Vec<u64>,
     store: &'a Store,
     working: Option<PathBuf>,
+    recent: Arc<Recent>,
 }
 impl<'a> Source<'a> {
-    pub fn new(m: &'a Manifest, store: &'a Store, working: Option<PathBuf>) -> Self {
+    /// All readers of the same file, and those of the other version, share `recent`.
+    pub fn new(
+        m: &'a Manifest,
+        store: &'a Store,
+        working: Option<PathBuf>,
+        recent: Arc<Recent>,
+    ) -> Self {
         Self {
             chunks: &m.chunks,
             offsets: offsets(m),
             store,
             working,
+            recent,
         }
     }
     /// Length of the longest chunk that reaches into this range.
@@ -435,24 +515,15 @@ impl<'a> Source<'a> {
                 None => Origin::Stored(self.store),
             },
             held: Default::default(),
-            recent: Default::default(),
+            recent: &self.recent,
             last: 0,
             pair: false,
         })
     }
-    /// A side that holds two chunks, for a job that sets memory aside for reading two. It
-    /// also keeps chunks that others build on.
-    fn wide(&self) -> Result<Side<'_>> {
-        let mut side = self.side()?.pair();
-        side.recent = Arc::new(Mutex::new(self.store.recent()));
-        Ok(side)
-    }
 }
-/// The same for a job that reads two versions, which often build on the same chunks.
+/// Both versions for a job that goes back and forth in them.
 fn sides<'a>(old: &'a Source<'_>, new: &'a Source<'_>) -> Result<(Side<'a>, Side<'a>)> {
-    let (old, mut new) = (old.wide()?, new.side()?.pair());
-    new.recent = old.recent.clone();
-    Ok((old, new))
+    Ok((old.side()?.pair(), new.side()?.pair()))
 }
 /// Bytes that one worker compares at a time.
 const PART: u64 = 4 << 20;
@@ -463,7 +534,7 @@ pub(crate) struct Side<'a> {
     origin: Origin<'a>,
     /// The chunks that are there, by their place in the file.
     held: [Option<(usize, Arc<Buffer>)>; 2],
-    recent: Arc<Mutex<Recent>>,
+    recent: &'a Recent,
     /// The slot that was used last.
     last: usize,
     /// Whether both slots are used.
@@ -496,9 +567,7 @@ impl<'a> Side<'a> {
             None => {
                 let (key, len) = self.chunks[n];
                 let bytes = match &mut self.origin {
-                    Origin::Stored(store) => {
-                        store.read_near(key, len, &mut self.recent.lock().unwrap())?
-                    }
+                    Origin::Stored(store) => store.read_near(key, len, self.recent)?,
                     Origin::Working(file) => {
                         crate::watch::read(len as usize)?;
                         let mut bytes = Buffer::new(len as usize);
@@ -766,7 +835,7 @@ fn table_of<'a>(
     // Two chunks of each version.
     let cost = |(x, y): &Span| {
         let longest = left.longest(x).max(right.longest(y));
-        2 * (left.store.cost(longest) + crate::buffer::footprint(longest))
+        left.store.pair_cost(longest)
     };
     let readers = table::diff::Readers {
         limits,
@@ -986,8 +1055,14 @@ fn lines_of(
         let mut by = Vec::new();
         loop {
             let mut lost = None;
-            crate::parallel::ordered(
+            // The shared columns of each line are held once more.
+            let copies = if shared.is_some() { 3 } else { 2 };
+            // Few comparisons need long windows or search all lines, so memory for that is
+            // taken when it is needed.
+            let more = copies * 2 * frame.most + guide::MEMORY;
+            crate::parallel::ordered_growing(
                 limits,
+                more,
                 |(_, ((x, y), _)): &(u64, Job)| {
                     // A range is widened to whole lines, into the chunks next to it.
                     let wide = |r: &Range<u64>| r.start.saturating_sub(1)..r.end + 1;
@@ -995,35 +1070,23 @@ fn lines_of(
                     // Two chunks of each side, and two windows with what is noted about
                     // their lines.
                     let bytes = (x.end - x.start + y.end - y.start) as usize;
-                    let windows = bytes.min(2 * frame.most);
+                    let windows = bytes.min(2 * frame.near);
                     // Where all changes are listed, there may be one for every two bytes.
                     let list = match pick.most <= PAGE {
                         true => 0,
                         false => (4 * bytes).min(crate::list::HELD),
                     };
-                    // Only where both sides are longer than a window, all of them may be searched.
-                    let least = (x.end - x.start).min(y.end - y.start);
-                    let search = if least > frame.most as u64 {
-                        guide::MEMORY
-                    } else {
-                        0
-                    };
-                    // The shared columns of each line are held once more.
-                    let copies = if shared.is_some() { 3 } else { 2 };
-                    2 * (old.store.cost(longest) + crate::buffer::footprint(longest))
-                        + copies * windows
-                        + search
-                        + list
+                    old.store.pair_cost(longest) + copies * windows + list
                 },
-                |(n, job): (u64, Job)| {
+                |(n, job): (u64, Job), spare| {
                     let mut part = Tally::default();
                     if n > first.load(Relaxed) {
                         return Ok((part, Walk::Done));
                     }
                     let (mut a, mut b) = sides(old, new)?;
                     let mut take = |row: rows::Row<'_>| part.take(row, form, pick);
-                    let end =
-                        rows::walk(&mut a, &mut b, job, comma, shared, (frame, &by), &mut take)?;
+                    let with = (frame, &by[..], spare);
+                    let end = rows::walk(&mut a, &mut b, job, comma, shared, with, &mut take)?;
                     if end != Walk::Done {
                         first.fetch_min(n, Relaxed);
                     }
@@ -1103,11 +1166,11 @@ fn guide(
             |(second, piece): &(bool, rows::Piece)| {
                 let source = side(*second).0;
                 let longest = source.longest(&piece.reach());
-                2 * (source.store.cost(longest) + crate::buffer::footprint(longest)) + ask.cost()
+                source.store.pair_cost(longest) + ask.cost()
             },
             |(second, piece): (bool, rows::Piece)| {
                 let (source, reading) = side(second);
-                let found = rows::note(&mut source.wide()?, &piece, reading, ask, frame)?;
+                let found = rows::note(&mut source.side()?.pair(), &piece, reading, ask, frame)?;
                 Ok((second, found))
             },
             |(second, found)| {
@@ -1149,7 +1212,7 @@ fn breaks(
             let mut count = |to: u64| -> Result<u64> {
                 while at < to {
                     let bytes = Side::after(&mut side, at, to)?;
-                    found += bytes.iter().filter(|&&b| b == b'\n').count() as u64;
+                    found += memchr::memchr_iter(b'\n', bytes).count() as u64;
                     at += bytes.len() as u64;
                 }
                 Ok(found)
@@ -1186,6 +1249,8 @@ struct Pair<'a> {
     places: (Option<PathBuf>, Option<PathBuf>),
     /// Needed to read content, stored or not.
     store: Option<&'a Store>,
+    /// Which side is not held here. Then there are no changes to read.
+    not_held: Option<&'static str>,
 }
 impl Pair<'_> {
     /// What to say about it, and where.
@@ -1207,6 +1272,7 @@ impl Pair<'_> {
                 names: (self.names.0.map(str::to_string), self.names.1.to_string()),
                 ids: self.ids,
                 sizes: (self.changes.old_size, self.changes.new_size),
+                not_held: self.not_held,
             },
             names,
             partial: false,
@@ -1228,12 +1294,16 @@ impl Pair<'_> {
         }
         (ranges, ids)
     }
-    fn sources(&self) -> (Source<'_>, Source<'_>) {
+    /// Both versions, and what is left of the memory for those who read them.
+    fn sources(&self, limits: (usize, usize)) -> (Source<'_>, Source<'_>, (usize, usize)) {
         let store = self.store.expect("content is only read with a store");
+        let (recent, limits) = store.versions(limits);
+        let recent = Arc::new(recent);
         let pages::Region { old, new, .. } = &self.changes.regions[0];
         (
-            Source::new(old, store, self.places.0.clone()),
-            Source::new(new, store, self.places.1.clone()),
+            Source::new(old, store, self.places.0.clone(), recent.clone()),
+            Source::new(new, store, self.places.1.clone(), recent),
+            limits,
         )
     }
     /// The rows that differ.
@@ -1251,7 +1321,7 @@ impl Pair<'_> {
         if self.kind != "modified" {
             return report.begin(&summary, &[], (0, 0));
         }
-        let (left, right) = self.sources();
+        let (left, right, limits) = self.sources(limits);
         let mut now = right.side()?.pair();
         let most = match opts.numbers || opts.json {
             true => u64::MAX,
@@ -1270,7 +1340,7 @@ impl Pair<'_> {
                         open: &|| sides(&left, &right),
                         cost: &|(x, y)| {
                             let longest = left.longest(x).max(right.longest(y));
-                            2 * (left.store.cost(longest) + crate::buffer::footprint(longest))
+                            left.store.pair_cost(longest)
                         },
                         breaks: &|from, places| breaks(limits, &right, from, places),
                         most,
@@ -1362,7 +1432,7 @@ impl Pair<'_> {
             }
         }
         if opts.bytes {
-            let (left, right) = self.sources();
+            let (left, right, limits) = self.sources(limits);
             let edits = refine_all(limits, &left, &right, ranges, limit)?;
             // Without shifted content both views describe the same bytes.
             let in_place = ranges.iter().all(|(x, y)| x == y);
@@ -1528,6 +1598,7 @@ fn two(
             },
             places,
             store: Some(store),
+            not_held: None,
         };
         let (ranges, ids) = pair.unmatched();
         let mut report = pair.report(opts, &mut seen, out);
@@ -1588,9 +1659,8 @@ impl Repo {
     ) -> Result<Outcome> {
         opts.check()?;
         let read = |(rev, path): (&str, &str)| {
-            let tree = self.tree(Some(self.resolve(rev)?))?;
-            let file = tree.get(path).ok_or_else(|| self.no_file(rev, path))?;
-            Ok::<_, Error>(((self.manifest(*file)?, *file), format!("{rev}:{path}")))
+            let file = self.file_in(rev, path)?;
+            Ok::<_, Error>(((self.manifest(file)?, file), format!("{rev}:{path}")))
         };
         let ((a, was), (b, now)) = (read(old)?, read(new)?);
         let (names, limits) = ((&was[..], &now[..]), self.shares().both());
@@ -1604,8 +1674,8 @@ impl Repo {
             out,
         )
     }
-    /// Compare the working files with the last commit or with one revision, or compare two
-    /// revisions.
+    /// Compare the working files with the last commit, or with the lock if there is one, or
+    /// with one revision, or compare two revisions.
     pub fn diff(
         &self,
         revs: &[String],
@@ -1639,17 +1709,14 @@ impl Repo {
                 "diff compares two revisions, or one with the working files",
             ));
         }
-        let old = self.tree(if revs.is_empty() {
-            self.state.tip
-        } else {
-            Some(self.resolve(&revs[0])?)
-        })?;
-        let stored = match revs.get(1) {
-            Some(rev) => Some(self.tree(Some(self.resolve(rev)?))?),
-            None => None,
+        let was = match revs.first() {
+            None => self.base()?,
+            Some(rev) => self.version(rev)?,
         };
+        let now = revs.get(1).map(|rev| self.version(rev)).transpose()?;
+        let (old, stored) = (&was.tree, now.as_ref().map(|now| &now.tree));
         let mut names: BTreeSet<_> = old.keys().cloned().collect();
-        if let Some(t) = &stored {
+        if let Some(t) = stored {
             names.extend(t.keys().cloned())
         } else {
             names.extend(self.state.tracked.keys().cloned())
@@ -1694,7 +1761,9 @@ impl Repo {
             let same: BTreeSet<_> = files
                 .iter()
                 .zip(self.small_ids(&files))
-                .filter(|((_, id), found)| matches!(found, Some(Ok(found)) if found == id))
+                .filter(|((_, id), found)| {
+                    matches!(found, Some(Ok(Some((found, _)))) if Some(*found) == *id)
+                })
                 .map(|((p, _), _)| p.to_string())
                 .collect();
             names.retain(|p| !same.contains(p));
@@ -1703,7 +1772,7 @@ impl Repo {
         for p in names {
             let old_id = old.get(&p).copied();
             let mut scanned = None;
-            let new_id = if let Some(t) = &stored {
+            let new_id = if let Some(t) = stored {
                 t.get(&p).copied()
             } else if self.state.tracked.contains_key(&p)
                 && paths::inspect(&self.root, &p)?.is_some()
@@ -1713,7 +1782,7 @@ impl Repo {
                 let earlier = old_id.map(|file| scan::Earlier {
                     manifests: &manifests,
                     file,
-                    pace: None,
+                    place: None,
                 });
                 let (size, _) = scan::scan(
                     &self.root,
@@ -1732,6 +1801,46 @@ impl Repo {
                 None
             };
             if old_id == new_id {
+                continue;
+            }
+            let kind = match (old_id, new_id) {
+                (None, _) => "added",
+                (_, None) => "removed",
+                _ => "modified",
+            };
+            let lacks = (
+                was.lacks(old_id),
+                now.as_ref().is_some_and(|now| now.lacks(new_id)),
+            );
+            let not_held = match lacks {
+                (true, _) if !was.named => return Err(not_held(&p, &was.from)),
+                (true, true) => Some("both"),
+                (true, false) => Some("old"),
+                (false, true) => Some("new"),
+                (false, false) => None,
+            };
+            if not_held.is_some() {
+                let old_size = old_id.map(|id| was.bytes(self, &p, id)).transpose()?;
+                let new_size = match (&scanned, new_id, &now) {
+                    (Some(file), _, _) => file.size,
+                    (_, Some(id), Some(now)) => now.bytes(self, &p, id)?,
+                    _ => 0,
+                };
+                let pair = Pair {
+                    kind,
+                    names: (None, &p),
+                    ids: (old_id, new_id),
+                    changes: pages::Changes {
+                        old_size: old_size.unwrap_or(0),
+                        new_size,
+                        regions: Vec::new(),
+                    },
+                    places: (None, None),
+                    store: None,
+                    not_held,
+                };
+                outcome.different += 1;
+                pair.report(opts, &mut seen, &mut *out).absent()?;
                 continue;
             }
             let changes = if let (Some(old), Some(new)) = (old_id, new_id)
@@ -1756,11 +1865,6 @@ impl Repo {
                     regions: vec![pages::Region { start: 0, old, new }],
                 }
             };
-            let kind = match (old_id, new_id) {
-                (None, _) => "added",
-                (_, None) => "removed",
-                _ => "modified",
-            };
             let working = (stored.is_none() && new_id.is_some()).then(|| self.root.join(&p));
             let pair = Pair {
                 kind,
@@ -1769,6 +1873,7 @@ impl Repo {
                 changes,
                 places: (None, working),
                 store: store.as_ref(),
+                not_held: None,
             };
             let (ranges, ids) = pair.unmatched();
             outcome.different += 1;
@@ -1779,7 +1884,8 @@ impl Repo {
                 continue;
             }
             if !ids.is_empty() && old_ids.is_none() {
-                let mut files: Vec<_> = old.values().copied().collect();
+                let held = old.values().filter(|id| !was.lacks(Some(**id)));
+                let mut files: Vec<_> = held.copied().collect();
                 files.sort_unstable();
                 files.dedup();
                 old_ids = Some(pages::chunk_ids(

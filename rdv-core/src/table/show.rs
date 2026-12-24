@@ -9,8 +9,11 @@
 pub(crate) use crate::diff::Change as Mark;
 use crate::{
     Result, Row, RowDiff, ShowItem, Value,
+    diff::Span,
     found::{Each, Held, give},
-    json, rows,
+    json,
+    list::Entry,
+    rows,
 };
 use anstyle::{AnsiColor, Style};
 use std::{
@@ -202,6 +205,51 @@ impl Default for Kept {
     }
 }
 impl Kept {
+    /// Read the rows of these changes side by side, as many as are kept. Those that are at
+    /// most `near` apart in both versions are read together. `cost` is the memory for reading
+    /// such a stretch, besides the rows themselves, and `bytes` tells how long they are.
+    pub fn ahead(
+        limits: (usize, usize),
+        (entries, near): (&[Entry], u64),
+        bytes: impl Fn(&Entry) -> u64,
+        cost: impl Fn(&Span) -> usize,
+        read: impl Fn(&[Entry]) -> Result<Vec<(Vec<u8>, Vec<u8>)>> + Sync,
+    ) -> Result<Self> {
+        let mut kept = Self::default();
+        let mut room = kept.room as u64;
+        let fits = entries.iter().take_while(|entry| {
+            let left = room.checked_sub(bytes(entry));
+            room = left.unwrap_or(0);
+            left.is_some()
+        });
+        let entries = &entries[..fits.count()];
+        let close = |a: &Entry, b: &Entry| {
+            b.old.start.saturating_sub(a.old.end) <= near
+                && b.new.start.saturating_sub(a.new.end) <= near
+        };
+        crate::parallel::ordered(
+            limits,
+            |part: &&[Entry]| {
+                let (a, b) = (&part[0], &part[part.len() - 1]);
+                let size: u64 = part.iter().map(&bytes).sum();
+                cost(&(a.old.start..b.old.end, a.new.start..b.new.end)) + size as usize
+            },
+            read,
+            |rows| {
+                rows.into_iter().for_each(|row| kept.put(Rc::new(row)));
+                Ok(())
+            },
+            |push| entries.chunk_by(close).try_for_each(push),
+        )?;
+        Ok(kept)
+    }
+    fn put(&mut self, row: Both) {
+        let len = row.0.len() + row.1.len();
+        if len <= self.room {
+            self.room -= len;
+            self.rows.push(row)
+        }
+    }
     pub fn get(
         &mut self,
         n: usize,
@@ -212,11 +260,9 @@ impl Kept {
         }
         let mut row = (Vec::new(), Vec::new());
         read(&mut row.0, &mut row.1)?;
-        let len = row.0.len() + row.1.len();
         let row = Rc::new(row);
-        if n == self.rows.len() && len <= self.room {
-            self.room -= len;
-            self.rows.push(row.clone())
+        if n == self.rows.len() {
+            self.put(row.clone())
         }
         Ok(row)
     }

@@ -8,7 +8,7 @@ This page is for scripts, programs and AI agents that run rdv. It says what they
 2. **Counts are exact, and what is left out is said,** with the option that shows it.
 3. **The same question gives the same answer,** byte for byte, for any number of threads and any memory limit. In a pipe, the text does not depend on a terminal.
 4. **stdout is the answer.** Errors and warnings go to stderr, and the exit code says how it went.
-5. **Nothing waits for an answer.** There are no prompts and no pager. A command waits only while another program uses the same repository. No configuration file changes what a command does.
+5. **Nothing waits for an answer.** There are no prompts and no pager. A command waits only while another program uses the same repository. No configuration file changes what a command does. A lock, `rdv.lock`, changes [what the working files are compared with](git.md#the-lock).
 6. **What an error suggests can be run as it is written.** If it destroys something, it says so.
 
 ## What stays stable
@@ -139,6 +139,17 @@ A range is `[first, end]`, counted from 0, without the byte at `end`.
 | `verify` | A `damaged` line with `path` and `commit` for every version of a file that cannot be read | `sound`, `damaged`. If all is well also `commits`, `file_versions` and `chunks`, otherwise `unreadable_commits` and `unreadable_from` |
 | `gc` | | `dry_run`, `files`, `bytes`, `packed_bytes`, `fewer_packs` |
 | `recover` | | `checkout`: `nothing`, `undone` or `finished` |
+| `status --lock` | A `file` with `path`, `state` and `held` for every file of the lock and every tracked file. The state is `same`, `other`, `changed` or `missing`, and without a repository `same`, `different` or `missing`. `held` says whether a commit here has the content that the lock names | `files`, `different`, `same` |
+| `checkout --lock` | As for `checkout` | The same. `from` is `rdv.lock` |
+| `tag` | A `tag` with `name`, `commit`, `time` and `message` for every tag, or for the one that was set or deleted | `tags`, or `deleted` |
+| `git on`, `git off` | A `file` with `path` and `state` for the lock, `.gitignore`, `.gitattributes` and each hook, and a `setting` with `name` and `state` for each setting of the clone. The state is `written`, `removed`, `unchanged` or `kept`. What is kept belongs to somebody else, and `add` or `remove` is the line to change in it | `on`, `changed`. For `on` also `ignored`, `tracked_by_git`, `in_git_history`, `next` |
+
+With a lock, some answers have more:
+
+- `commit` has `lock_written` if the lock changed, and `log` has `tags` in a commit that has some.
+- `add` and `commit` begin with an `ignored` line with `path` for each file that is new in `.gitignore`.
+- `add` begins with a `skipped` line with `path` and `reason` for each file in a folder that belongs to Git, and with a `tracked_by_git` line for each file you named that Git tracks as well.
+- In `diff`, a `file` whose content is not here has `not_held`, which is `old`, `new` or `both`, and no rows.
 
 ## Errors
 
@@ -155,16 +166,16 @@ With `--json`, the same is one line on stderr:
 {"type":"error","error":"pending-changes","message":"loans.csv has changes that are not committed","path":"loans.csv","next":[{"purpose":"keep them","command":"rdv commit -m \"...\""},{"purpose":"destroy them","command":"rdv checkout --force HEAD~1 -- loans.csv"}],"exit":3}
 ```
 
-A warning has the type `warning` and no `exit`, and the command does its work. Names in suggested commands are quoted so that PowerShell and `sh` both read them as they are.
+A warning has the type `warning` and no `exit`, and the command does its work. `history-at-risk` comes from `init` in a linked working tree of Git, which `git worktree remove` deletes with its history. Names in suggested commands are quoted so that PowerShell and `sh` both read them as they are.
 
 | Exit code | Meaning | Names |
 |---|---|---|
 | 0 | Done | |
 | 1 | Something differs, only with `diff --exit-code` | |
-| 2 | Wrong usage | `usage`, `not-a-repository`, `unknown-revision`, `unknown-path`, `unknown-column`, `unsupported-path`, `not-a-file` |
-| 3 | A conflict with what is on the disk | `conflict`, `pending-changes`, `destination-exists`, `file-not-found`, `file-changed-during-read`, `recovery-blocked`, `repository-busy` |
+| 2 | Wrong usage | `usage`, `not-a-repository`, `unknown-revision`, `unknown-path`, `unknown-column`, `unsupported-path`, `not-a-file`, `bad-lock`, `no-lock`, `not-held` |
+| 3 | A conflict with what is on the disk | `conflict`, `pending-changes`, `destination-exists`, `file-not-found`, `file-changed-during-read`, `recovery-blocked`, `repository-busy`, `tag-exists`, `behind-lock` |
 | 4 | Stored data is damaged | `damaged-data` |
-| 5 | Input, output, or not supported | `input-output`, `permission-denied`, `no-space`, `cancelled`, `unsupported` |
+| 5 | Input, output, or not supported | `input-output`, `permission-denied`, `no-space`, `cancelled`, `unsupported`, `git-not-found`, `git-failed` |
 
 Act on the name. It says more than the code, and for `file-not-found`, `not-a-file` and `unsupported-path` the code depends on where rdv noticed it. `repository-busy` and `cancelled` come only from the library. If a reader such as `head` closes the pipe early, rdv stops and exits with 0.
 

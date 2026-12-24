@@ -430,7 +430,7 @@ fn help_stays_the_same() {
     r.run("--help");
     for name in [
         "init", "add", "rm", "status", "commit", "log", "show", "diff", "checkout", "revert",
-        "verify", "recover", "gc",
+        "verify", "recover", "gc", "tag", "git", "git on", "git off",
     ] {
         r.run(&format!("{name} --help"))
     }

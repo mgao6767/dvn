@@ -18,6 +18,18 @@ pub(crate) struct Head {
     pub names: (Option<String>, String),
     pub ids: (Option<Id>, Option<Id>),
     pub sizes: (u64, u64),
+    /// Which side is not held here: `old`, `new` or `both`.
+    pub not_held: Option<&'static str>,
+}
+impl Head {
+    fn bytes(&self) -> String {
+        let (old, new) = self.sizes;
+        match self.kind {
+            "added" => format!("{} bytes", group(new)),
+            "removed" => format!("{} bytes", group(old)),
+            _ => format!("{} -> {} bytes", group(old), group(new)),
+        }
+    }
 }
 /// What a column is, for a program.
 #[derive(Default)]
@@ -165,7 +177,26 @@ impl Report<'_> {
             .maybe("new_id", ids.1.as_deref());
         line.number("old_bytes", self.head.sizes.0)
             .number("new_bytes", self.head.sizes.1);
+        if let Some(side) = self.head.not_held {
+            line.text("not_held", side);
+        }
         line
+    }
+    /// Say that a side is not held here, instead of what differs.
+    pub fn absent(&mut self) -> Result<()> {
+        let told = "not held here";
+        if self.opts.plain() {
+            let summary = Summary {
+                compared: "none",
+                told: told.into(),
+                ..Summary::default()
+            };
+            return self.begin(&summary, &[], (0, 0));
+        }
+        match self.opts.json {
+            true => Ok(writeln!(self.out, "{}", self.object().line())?),
+            false => self.title(&format!("{told} ({})", self.head.bytes())),
+        }
     }
     /// Say all that is known before the rows. `chosen` are the columns that are shown.
     pub fn begin(
@@ -175,12 +206,7 @@ impl Report<'_> {
         (matching, shown): (u64, u64),
     ) -> Result<()> {
         if !self.opts.json {
-            let (old, new) = self.head.sizes;
-            let sizes = match self.head.kind {
-                "added" => format!("{} bytes", group(new)),
-                "removed" => format!("{} bytes", group(old)),
-                _ => format!("{} -> {} bytes", group(old), group(new)),
-            };
+            let sizes = self.head.bytes();
             self.title(&match summary.told.is_empty() {
                 true => sizes,
                 false => format!("{} ({sizes})", summary.told),
@@ -212,6 +238,7 @@ impl Report<'_> {
             names,
             ids,
             sizes,
+            not_held,
         } = &self.head;
         let file = FileDiff {
             path: names.1.clone(),
@@ -225,6 +252,7 @@ impl Report<'_> {
             new_id: ids.1.map(|id| hex(&id)),
             old_bytes: sizes.0,
             new_bytes: sizes.1,
+            not_held: *not_held,
             format: Some(summary.format).filter(|format| !format.is_empty()),
             compared: summary.compared,
             rows: summary.rows,
@@ -481,6 +509,7 @@ pub(crate) mod tests {
                 names: (None, "t".into()),
                 ids: (None, None),
                 sizes: (0, 0),
+                not_held: None,
             },
             names: &mut Names::default(),
             partial: false,

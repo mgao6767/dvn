@@ -8,19 +8,19 @@ A generated table of loan payments with 2 million rows and 7 columns, 79 MB as C
 
 | Version | CSV added, MB | Commit, s | `diff`, s | Stata added, MB | Commit, s | `diff`, s |
 |---|---:|---:|---:|---:|---:|---:|
-| First version | 15.1 | 0.10 | | 16.5 | 0.09 | |
-| 100 rows inserted at random places | 0.03 | 0.12 | 0.13 | 0.03 | 0.18 | 0.12 |
-| 30% of the rows removed | 10.75 | 0.15 | 0.27 | 11.77 | 0.19 | 0.24 |
-| Columns in reverse order | 1.39 | 0.22 | 0.34 | 2.58 | 0.24 | 0.11 |
-| A column of random numbers added | 6.68 | 0.27 | 0.35 | 8.08 | 0.25 | 0.12 |
-| A column removed | 1.24 | 0.21 | 0.31 | 1.31 | 0.19 | 0.10 |
-| One column recomputed in every row | 6.33 | 0.26 | 0.47 | 6.66 | 0.24 | 0.30 |
-| A column added and 30% of the rows removed | 14.38 | 0.16 | 0.29 | 16.43 | 0.15 | 0.21 |
+| First version | 15.1 | 0.11 | | 16.5 | 0.10 | |
+| 100 rows inserted at random places | 0.03 | 0.12 | 0.05 | 0.03 | 0.13 | 0.09 |
+| 30% of the rows removed | 2.56 | 0.27 | 0.20 | 3.86 | 0.26 | 0.20 |
+| Columns in reverse order | 1.39 | 0.29 | 0.20 | 2.58 | 0.24 | 0.09 |
+| A column of random numbers added | 6.68 | 0.37 | 0.22 | 8.09 | 0.38 | 0.07 |
+| A column removed | 1.23 | 0.27 | 0.23 | 1.30 | 0.25 | 0.07 |
+| One column recomputed in every row | 6.32 | 0.34 | 0.28 | 6.66 | 0.36 | 0.21 |
+| A column added and 30% of the rows removed | 13.66 | 0.32 | 0.23 | 16.43 | 0.32 | 0.18 |
 
 - `diff` counted exactly the rows that were added, removed or changed in every case.
 - Every version was exported again and was identical to its source.
 - Commits are from one run, `diff` is the best of three. The files had just been written, so the system still held them in memory.
-- Removing random rows costs the most, because hardly any stretch of the file stays whole.
+- Removing random rows and adding a column at once costs the most, because hardly any stretch of the file stays whole.
 
 ```sh
 cargo build --release

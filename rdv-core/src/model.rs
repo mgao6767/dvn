@@ -71,13 +71,20 @@ impl State {
         })
     }
 }
-pub fn save_tree(dir: &Path, tree: &Tree) -> Result<Id> {
+fn tree_bytes(tree: &Tree) -> Result<Vec<u8>> {
     let mut v = (tree.len() as u64).to_le_bytes().to_vec();
     for (p, i) in tree {
         string(&mut v, p)?;
         v.extend(i)
     }
-    put(dir, b'T', &v)
+    Ok(v)
+}
+pub fn save_tree(dir: &Path, tree: &Tree) -> Result<Id> {
+    put(dir, b'T', &tree_bytes(tree)?)
+}
+/// The ID that these files have together, without writing them.
+pub fn tree_id(tree: &Tree) -> Result<Id> {
+    Ok(id(b'T', &tree_bytes(tree)?))
 }
 pub fn load_tree(dir: &Path, i: Id) -> Result<Tree> {
     let raw = get(dir, b'T', i)?;

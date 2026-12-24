@@ -363,7 +363,9 @@ fn a_busy_repository_is_told_at_once_or_after_a_while() {
         Repo::open_by(&s.0, &options)
     };
     let now = Some(Duration::ZERO);
-    let reader = open(false, now).unwrap();
+    // On Unix, a program that another test starts just now holds the lock of init a moment
+    // longer.
+    let reader = open(false, Some(Duration::from_secs(60))).unwrap();
     drop(open(false, now).unwrap());
     for wait in [Duration::ZERO, Duration::from_millis(50)] {
         let e = open(true, Some(wait)).err().unwrap();

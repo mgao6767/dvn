@@ -22,6 +22,7 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     ops::ControlFlow,
     path::Path,
+    sync::Arc,
 };
 
 /// What to show of a file.
@@ -223,18 +224,17 @@ impl Repo {
         out: &mut dyn Sink<ShowItem>,
     ) -> Result<()> {
         opts.check()?;
-        let tree = self.tree(Some(self.resolve(rev)?))?;
-        let file = tree.get(path).ok_or_else(|| self.no_file(rev, path))?;
-        let manifest = self.manifest(*file)?;
+        let manifest = self.manifest(self.file_in(rev, path)?)?;
         let store: Store = self.store()?;
-        let source = Source::new(&manifest, &store, None);
+        let (recent, limits) = store.shared(self.shares().both());
+        let source = Source::new(&manifest, &store, None, Arc::new(recent));
         let name = format!("{rev}:{path}");
         Page {
             name: &name,
             size: manifest.size,
             opts,
         }
-        .print(&|_| Ok(source.side()?.pair()), self.shares().both(), out)
+        .print(&|_| Ok(source.side()?.pair()), limits, out)
     }
 }
 

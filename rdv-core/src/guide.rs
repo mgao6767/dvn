@@ -10,7 +10,11 @@
 //! sides, however far they moved. If hardly any row has a partner, a column changed
 //! everywhere. Small samples of the values of each column tell which ones, and the rows are
 //! sampled again by the other columns.
-use crate::{Result, diff::Gap, rows::mix};
+use crate::{
+    Result,
+    diff::{Gap, Hashed, alone},
+    rows::mix,
+};
 use std::{collections::BTreeSet, ops::Range};
 
 /// Rows of one version that a sample holds at most.
@@ -284,11 +288,27 @@ pub(crate) fn parts(
 pub(crate) struct Fields {
     hashes: Vec<u64>,
     ends: Vec<usize>,
+    /// Values that there can be.
+    most: usize,
 }
 impl Fields {
+    /// For so many rows of at most `most` values together.
+    pub fn new(rows: usize, most: usize) -> Self {
+        Self {
+            hashes: Vec::new(),
+            ends: Vec::with_capacity(rows),
+            most,
+        }
+    }
     pub fn push(&mut self, row: impl IntoIterator<Item = u64>) {
         self.hashes.extend(row);
-        self.ends.push(self.hashes.len())
+        self.ends.push(self.hashes.len());
+        if self.ends.len() == 1 {
+            // Most rows have as many as the first one.
+            let all = self.hashes.len().saturating_mul(self.ends.capacity());
+            let rest = all.min(self.most).saturating_sub(self.hashes.len());
+            self.hashes.reserve(rest)
+        }
     }
     fn len(&self) -> usize {
         self.ends.len()
@@ -334,12 +354,12 @@ pub(crate) fn partners(a: &Fields, b: &Fields, known: &mut Known) -> Vec<Pair> {
         0..=CELLS => None,
         _ => telling(a, b, known),
     };
-    let Some((ka, kb)) = keys else {
+    let Some((ka, kb, seen)) = keys else {
         near(a, b, x, y, &mut out);
         return out;
     };
     walk(
-        &crate::rows::pairs(&ka, &kb),
+        &crate::rows::pairs_of(&ka, &kb, seen),
         (x.end, y.end),
         |part| match part {
             Part::Pair(old, new) => {
@@ -461,8 +481,9 @@ impl<'a> Known<'a> {
     }
 }
 /// Hashes of old and of new rows.
-type Keys = (Vec<u64>, Vec<u64>);
-/// Hashes of the rows by columns that stayed the same and tell rows apart.
+type Keys = (Vec<u64>, Vec<u64>, Vec<Hashed>);
+/// Hashes of the rows by columns that stayed the same and tell rows apart, and all of them
+/// sorted.
 fn telling(a: &Fields, b: &Fields, known: &mut Known) -> Option<Keys> {
     let width = a.row(0).len().min(b.row(0).len());
     if width < 2 {
@@ -479,9 +500,9 @@ fn telling(a: &Fields, b: &Fields, known: &mut Known) -> Option<Keys> {
             (0..f.len()).map(key).collect()
         };
         let (ka, kb) = (side(a, 0), side(b, 1));
-        let mut all: Vec<_> = (0..).zip(&ka).map(|(n, &k)| (k, false, n)).collect();
-        all.extend((0..).zip(&kb).map(|(n, &k)| (k, true, n)));
-        (ordered(once::<usize>(all)).len(), (ka, kb))
+        let seen = Hashed::all(&ka, &kb, 0..ka.len(), 0..kb.len());
+        let count = ordered(alone(&seen, 0..ka.len())).len();
+        (count, (ka, kb, seen))
     };
     let fit = |columns: &[usize]| !columns.is_empty() && columns.iter().all(|&c| c < width);
     let fewer = a.len().min(b.len());

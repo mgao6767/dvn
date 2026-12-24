@@ -1,6 +1,7 @@
 use crate::{
-    Error, FileState, Profile, Recovery, Repo, Restored, Result, bad,
+    Error, FileState, Lock, Profile, Recovery, Repo, Restored, Result, bad,
     format::*,
+    lock::{Version, not_held},
     model::*,
     pack::Store,
     pages::{Cursor, Loaded, ahead},
@@ -21,17 +22,27 @@ fn text(path: &Path) -> Result<&str> {
         Error::invalid("the name of the working folder is not UTF-8").named("unsupported-path")
     })
 }
-struct Change {
-    path: String,
+pub(crate) struct Change {
+    pub path: String,
     old: Option<Id>,
-    new: Option<Id>,
+    pub new: Option<Id>,
     local_stage: bool,
 }
-struct Plan {
+/// What a checkout is for.
+#[derive(Clone, Copy)]
+enum Goal<'a> {
+    /// The files of this revision.
+    Revision(&'a str),
+    /// Those that the lock names.
+    Lock,
+    /// A new commit with this tree.
+    Revert(Id),
+}
+pub(crate) struct Plan {
     old: Id,
     new: Id,
     dir: String,
-    changes: Vec<Change>,
+    pub changes: Vec<Change>,
 }
 impl Plan {
     fn stage(&self, repo: &Repo, n: usize) -> PathBuf {
@@ -62,7 +73,7 @@ impl Plan {
         }
         frame(if extended { b'W' } else { b'J' }, &v)
     }
-    fn load(db: &Path) -> Result<Self> {
+    pub fn load(db: &Path) -> Result<Self> {
         let raw = read_small(&db.join("transactions/active"))?;
         let extended = raw.get(5) == Some(&b'W');
         let mut r = Reader(unframe(&raw, if extended { b'W' } else { b'J' }, None)?);
@@ -123,6 +134,7 @@ fn install_export(tmp: &Path, destination: &Path) -> std::io::Result<()> {
     fs::remove_file(tmp)
 }
 fn prepare_parents(root: &Path, path: &str) -> Result<()> {
+    paths::outside_git(path)?;
     paths::inspect(root, path)?;
     let mut parent = root.to_path_buf();
     for c in Path::new(path).parent().unwrap().components() {
@@ -162,8 +174,7 @@ impl Repo {
         if dest.components().any(|c|matches!(c, Component::Prefix(prefix) if !matches!(prefix.kind(),std::path::Prefix::Disk(_) | std::path::Prefix::UNC(_, _)))) {
             return Err(Error::invalid("the destination is a device").named("unsupported-path"));
         }
-        let tree = self.tree(Some(self.resolve(rev)?))?;
-        let key = *tree.get(p).ok_or_else(|| self.no_file(rev, p))?;
+        let key = self.file_in(rev, p)?;
         let full = std::path::absolute(dest)?;
         let mut walk = PathBuf::new();
         for c in full.components() {
@@ -224,17 +235,31 @@ impl Repo {
     }
     pub fn checkout(&mut self, rev: &str, selected: &[String], force: bool) -> Result<Restored> {
         self.mutation()?;
-        let from = self.resolve(rev)?;
-        let tree = self.tree(Some(from))?;
+        let target = self.version(rev)?;
         for p in selected {
-            let known = tree.contains_key(p) || self.state.tracked.contains_key(p);
-            if !known && !self.tree(self.state.tip)?.contains_key(p) {
+            let known = target.tree.contains_key(p) || self.state.tracked.contains_key(p);
+            if !known && !self.base_tree()?.contains_key(p) {
                 return Err(self.no_file(rev, p));
             }
         }
-        let files = self.install(tree, selected, force, Err(rev))?;
+        let files = self.install(&target, selected, force, Goal::Revision(rev))?;
         Ok(Restored {
-            from: hex(&from),
+            from: target.from,
+            commit: None,
+            files,
+        })
+    }
+    /// Restore the files that the lock names, and track exactly these. With a selection,
+    /// the others stay as they are.
+    ///
+    /// Content that some commit holds is replaced, and all other content only with `force`.
+    /// A file that is not tracked is taken over if it has the right content already.
+    pub fn checkout_lock(&mut self, selected: &[String], force: bool) -> Result<Restored> {
+        self.mutation()?;
+        let target = self.lock_version()?;
+        let files = self.install(&target, selected, force, Goal::Lock)?;
+        Ok(Restored {
+            from: target.from,
             commit: None,
             files,
         })
@@ -250,18 +275,36 @@ impl Repo {
             Error::invalid("the first commit has nothing before it to go back to")
                 .named("unknown-revision")
         })?;
+        if let Some(lock) = self.locked()?
+            && tree_id(&lock.tree()?)? != c.tree
+        {
+            // It may be the work of another branch.
+            return Err(Error::conflict(
+                "the last commit is not the one that rdv.lock names, so undoing it would change other data",
+            )
+            .next("list the commits", "rdv log"));
+        }
         let tree_id = self.commit_obj(parent)?.tree;
         let tree = load_tree(&self.db.join("manifests"), tree_id)?;
-        let files = self.install(tree, &[], false, Ok(tree_id))?;
+        let target = Version::committed(hex(&parent), tree);
+        let files = self.install(&target, &[], false, Goal::Revert(tree_id))?;
+        if self.locked()?.is_some() {
+            let seen = self.known()?.seen;
+            self.follow(&target.tree, self.state.tip, seen, target.tree.clone())?;
+        }
         Ok(Restored {
             from: hex(&parent),
             commit: self.state.tip.map(|tip| hex(&tip)),
             files,
         })
     }
-    /// The error for a file whose content would be lost. `rev` is what was to be checked
-    /// out, if this is no revert.
-    fn pending(&self, p: &str, missing: bool, rev: Option<&str>) -> Error {
+    /// The error for a file whose content would be lost.
+    fn pending(&self, p: &str, missing: bool, goal: Goal<'_>) -> Error {
+        let rev = match goal {
+            Goal::Revision(rev) => Some(rev),
+            Goal::Lock => Some("--lock"),
+            Goal::Revert(_) => None,
+        };
         let word = crate::word(p);
         let force = |rev| format!("rdv checkout --force {rev} -- {word}");
         let e = |what: String| Error::conflict(what).named("pending-changes").about(p);
@@ -269,12 +312,21 @@ impl Repo {
             let e = e(format!("{p} is tracked, and it is missing"));
             let e = match rev {
                 Some(rev) => e.next("put it back", force(rev)),
+                None if self.lock().is_some() => {
+                    e.next("put it back", format!("rdv checkout --lock -- {word}"))
+                }
                 None => e.next("put it back", force("HEAD")),
             };
             return e.next("leave it out", format!("rdv rm --cached -- {word}"));
         }
-        let e = e(format!("{p} has changes that are not committed"))
-            .next("keep them", "rdv commit -m \"...\"");
+        let e = e(format!("{p} has changes that are not committed")).next(
+            "keep them",
+            match goal {
+                // The other files are those of another lock.
+                Goal::Lock => format!("rdv commit -m \"...\" -- {word}"),
+                _ => "rdv commit -m \"...\"".into(),
+            },
+        );
         match rev {
             Some(rev) => e.next("destroy them", force(rev)),
             None => e,
@@ -282,20 +334,26 @@ impl Repo {
     }
     fn install(
         &mut self,
-        target: Tree,
+        target: &Version,
         selected: &[String],
         force: bool,
-        // The tree of the new commit of a revert, or else the name of the revision.
-        revert: std::result::Result<Id, &str>,
+        goal: Goal<'_>,
     ) -> Result<Vec<(String, FileState)>> {
-        let head = self.tree(self.state.tip)?;
+        let locked = self.locked()?.is_some();
+        let to_lock = matches!(goal, Goal::Lock);
+        let known = self.known()?;
+        let head = &known.head;
+        let base = match locked {
+            true => self.base_tree()?,
+            false => head.clone(),
+        };
         let mut state = self.state.clone();
         let mut changes = Vec::new();
         let db_device = crate::space::device(&self.db)?;
         let mut space: BTreeMap<u64, (PathBuf, u64)> = BTreeMap::new();
         let names: BTreeSet<&String> = if selected.is_empty() {
-            head.keys()
-                .chain(target.keys())
+            base.keys()
+                .chain(target.tree.keys())
                 .chain(state.tracked.keys())
                 .collect()
         } else {
@@ -303,24 +361,83 @@ impl Repo {
         };
         let names: Vec<String> = names.into_iter().cloned().collect();
         paths::names(names.iter())?;
+        // Going to the lock is what happens at every step in Git. A file that is known to be
+        // right already is not touched then, so it need not be read.
+        let mut right = BTreeMap::new();
+        if to_lock && !force {
+            let look = |p: &String| -> Result<_> {
+                let Some(id) = target.tree.get(p) else {
+                    return Ok(None);
+                };
+                let stamp = scan::stamp(&self.root, p)?;
+                let same = |stamp: &scan::Stamp| known.id(p, stamp.hint()) == Some(*id);
+                Ok(stamp.filter(same).map(|stamp| (*id, stamp)))
+            };
+            let all = crate::parallel::map(self.limits.threads.min(4), &names, look);
+            for (p, found) in names.iter().zip(all) {
+                right.extend(found?.map(|found| (p.clone(), found)))
+            }
+        }
         let files: Vec<_> = names
             .iter()
-            .map(|p| (p.as_str(), head.get(p).copied()))
+            .filter(|p| !right.contains_key(*p))
+            .map(|p| (p.as_str(), base.get(p).copied()))
             .collect();
-        let found = self.working_ids(&files);
+        let mut read = self.working_ids(&files).into_iter();
+        let mut found = Vec::with_capacity(names.len());
+        for p in &names {
+            found.push(match right.remove(p) {
+                Some(right) => Ok(Some(right)),
+                None => read.next().ok_or_else(|| bad("lost a file"))?,
+            })
+        }
+        // Without a lock the files have the content of the last commit, or it is an error.
+        let held = match locked {
+            true => {
+                let at_stake = names.iter().zip(&found).filter_map(|(p, found)| {
+                    let (id, _) = found.as_ref().ok()?.as_ref()?;
+                    (target.tree.get(p) != Some(id)).then_some(*id)
+                });
+                self.held(at_stake.collect())?
+            }
+            false => BTreeSet::new(),
+        };
+        let mut seen = known.seen.clone();
+        if to_lock {
+            let mut follows = seen.followed.take().unwrap_or_else(|| head.clone());
+            for p in &names {
+                match target.tree.get(p) {
+                    Some(id) => follows.insert(p.clone(), *id),
+                    None => follows.remove(p),
+                };
+            }
+            if selected.is_empty() {
+                follows = target.tree.clone()
+            }
+            seen.followed = Some(follows)
+        }
         for (p, actual) in names.iter().cloned().zip(found) {
             let tracked = self.state.tracked.contains_key(&p);
-            let base = head.get(&p).copied();
-            let new = target.get(&p).copied();
+            let base = base.get(&p).copied();
+            let new = target.tree.get(&p).copied();
             if !tracked && base.is_none() && new.is_none() {
-                let e = Error::invalid(format!("neither this version nor the last has a file {p}"));
+                let e = Error::invalid(match to_lock {
+                    true => format!("{} has no file {p}", Lock::NAME),
+                    false => format!("neither this version nor the last has a file {p}"),
+                });
                 return Err(e
                     .named("unknown-path")
                     .next("list the files", "rdv status --json")
                     .about(p));
             }
             let actual = actual?;
-            if !tracked && new.is_some() && actual.is_some() {
+            let hint = actual.as_ref().and_then(|(_, stamp)| stamp.hint());
+            let actual = actual.map(|(id, _)| id);
+            if actual != new && target.lacks(new) {
+                return Err(not_held(&p, &target.from));
+            }
+            let taken = to_lock && actual == new;
+            if !tracked && new.is_some() && actual.is_some() && !taken {
                 return Err(Error::conflict(format!(
                     "{p} is not tracked, and it would be replaced"
                 ))
@@ -328,15 +445,34 @@ impl Repo {
                 .next("track it", format!("rdv add -- {}", crate::word(&p)))
                 .about(p));
             }
-            if !force && (tracked != base.is_some() || tracked && actual != base) {
-                return Err(self.pending(&p, tracked && actual.is_none(), revert.err()));
+            let lost = tracked
+                && actual != new
+                && actual.is_some_and(|actual| locked && !held.contains(&actual));
+            // A file that only the lock names came with it, and nobody took it out here.
+            let taken_out =
+                !tracked && base.is_some() && (!locked || head.get(&p) == base.as_ref());
+            let pending = match goal {
+                Goal::Lock => lost,
+                _ => {
+                    let added = tracked && base.is_none();
+                    lost || taken_out || added || tracked && actual != base
+                }
+            };
+            if !force && pending {
+                return Err(self.pending(&p, tracked && actual.is_none(), goal));
             }
             if new.is_some() {
-                state.tracked.insert(p.clone(), None);
+                // With a lock, a hint that stays true is kept. Without one, the next commit
+                // finds all of them again.
+                let hint = self.state.tracked.get(&p).copied().flatten();
+                let keep = locked && head.get(&p) == new.as_ref();
+                state.tracked.insert(p.clone(), hint.filter(|_| keep));
             } else {
                 state.tracked.remove(&p);
             }
+            seen.note(&p, hint, new.filter(|_| actual == new));
             if actual != new && (tracked || new.is_some()) {
+                paths::outside_git(&p)?;
                 let work = self.root.join(&p);
                 let mut parent = work.parent().unwrap();
                 while !parent.try_exists()? {
@@ -367,7 +503,14 @@ impl Repo {
         for (dir, needed) in space.values() {
             crate::space::check(dir, *needed)?;
         }
-        if let Ok(tree) = revert {
+        if locked {
+            self.lock_stands()?
+        }
+        if to_lock && changes.is_empty() && state.tracked == self.state.tracked {
+            seen.save(&self.db);
+            return Ok(Vec::new());
+        }
+        if let Goal::Revert(tree) = goal {
             state.tip =
                 Some(self.new_commit(tree, &format!("Revert {}", hex(&self.resolve("HEAD")?)))?)
         }
@@ -404,6 +547,16 @@ impl Repo {
             self.recover()?;
             return Err(error);
         }
+        if locked {
+            // Moving a file changes neither its size nor its time.
+            for (n, c) in plan.changes.iter().enumerate() {
+                let stamp = match c.new {
+                    Some(_) => scan::stamp(&plan.stage(self, n), &format!("new-{n}"))?,
+                    None => None,
+                };
+                seen.note(&c.path, stamp.and_then(|stamp| stamp.hint()), c.new)
+            }
+        }
         // From here on, stopping halfway would help nobody.
         let installed = crate::watch::within(None, || {
             for (n, c) in plan.changes.iter().enumerate() {
@@ -433,6 +586,9 @@ impl Repo {
         self.recover().map_err(|e| {
             e.told(|e| format!("the files are restored, but cleaning up failed: {e}"))
         })?;
+        if locked {
+            seen.save(&self.db)
+        }
         let state = |c: &Change| match (c.old, c.new) {
             (_, None) => FileState::Removed,
             (None, _) => FileState::Added,
@@ -635,9 +791,28 @@ impl Repo {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::OpenOptions;
+    /// Leave the repository as a checkout does that ends after it moved this file away.
+    pub fn interrupt(repo: &Repo, path: &str, new: &str) {
+        let plan = Plan {
+            old: repo.state_id,
+            new: [7; 32],
+            dir: format!("txn-{}", unique()),
+            changes: vec![Change {
+                path: path.into(),
+                old: repo.working_id(path, None).unwrap(),
+                new: Some([9; 32]),
+                local_stage: false,
+            }],
+        };
+        let dir = repo.db.join("transactions").join(&plan.dir);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("new-0"), new).unwrap();
+        publish(&repo.db.join("transactions/active"), &plan.bytes().unwrap()).unwrap();
+        move_synced(&repo.root.join(path), &dir.join("old-0")).unwrap()
+    }
     #[test]
     fn a_checkout_is_undone_only_in_its_own_folder() {
         let dir = std::env::temp_dir().join(format!("rdv-apart-{}", unique()));

@@ -13,26 +13,26 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-78716c.svg)](LICENSE)
 [![Rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-d9480f.svg)](https://www.rust-lang.org)
 
-[Install](#install) · [Quick start](#quick-start) · [Commands](#commands) · [How it works](#how-it-works) · [Guide](docs/guide.md)
+[Install](#install) · [Quick start](#quick-start) · [Comparing data](#comparing-data) · [With Git](#with-git) · [Scripts and AI agents](#scripts-and-ai-agents) · [Commands](#commands) · [How it works](#how-it-works)
 
 </div>
 
 <p align="center">
-  <img src="docs/images/diff.svg" alt="rdv diff lists one changed, one removed and one added row, a new column and a removed column" width="900">
+  <img src="docs/images/diff.svg" alt="rdv diff lists two corrected rates, one removed row, one added row and a new column among 60,000 rows" width="900">
 </p>
 
 ## Why rdv
 
 > A table in your paper says 0.42. A year later the same code gives 0.39. The code is in Git, so you can show that it has not changed. The data is `loans_final_v3.csv`, and you can show nothing.
 
-rdv gives a folder of data files what Git gives source code: a history, and an ID that fixes every byte. It works on ordinary files on your own disk.
+rdv gives a folder of data files what Git gives source code: a history, and an ID that fixes every byte. It works on ordinary files on your own disk, and it is a single program without a server, an account or a configuration file.
 
-- 🔍 **Readable changes.** Rows and columns that changed in CSV, SAS, Stata and Parquet files, not a wall of bytes.
-- ⚡ **Fast.** A CSV file of 79 MB with 2 million rows takes 0.1 seconds to commit. Comparing two versions of it takes 0.1 to 0.5 seconds. [Measurements](benchmarks/README.md)
-- 📦 **Small.** That file takes 15 MB to store. 100 inserted rows add 0.03 MB, and all columns in another order add 1.4 MB.
-- 🔒 **Careful.** Every byte that is read is checked against its BLAKE3 hash. A commit that is interrupted leaves the old version or the new one, never half of each.
-- 🤖 **Ready for scripts and AI agents.** `--json` everywhere, errors that name the next step, and [an interface that stays the same](docs/interface.md).
-- 🪶 **Simple.** One program. No server, account or configuration.
+- **Readable changes.** rdv shows the rows and columns that changed in CSV, SAS, Stata and Parquet files.
+- **Fast.** A CSV file of 79 MB with 2 million rows takes 0.1 seconds to commit for the first time. Comparing two versions of it takes 0.3 seconds or less.
+- **Small.** That file takes 15 MB to store. 100 inserted rows add 0.03 MB.
+- **Careful.** Every byte that is read from the history is checked against its BLAKE3 hash. An interrupted commit leaves the old version or the new one, never half of each.
+- **Works with Git.** A small text file ties each Git commit to its data. Switch the branch, and the data follows.
+- **Made for scripts too.** Every command takes `--json`, and errors name the next step.
 
 ## Install
 
@@ -50,85 +50,212 @@ curl -LsSf https://github.com/mgao6767/rdv/releases/latest/download/install.sh |
 
 Run the same line again to update. You can also take the program from the [latest release](https://github.com/mgao6767/rdv/releases/latest) and put it anywhere: it is a single file. Packages exist for Windows on x86-64, and for Linux (glibc 2.28 or later) and macOS on x86-64 and ARM.
 
-<details>
-<summary>Build it yourself</summary>
-
-With stable Rust 1.100 or later and a C compiler:
+To build it yourself, you need stable Rust 1.100 or later and a C compiler:
 
 ```sh
 cargo install --locked --git https://github.com/mgao6767/rdv rdv-cli
 ```
 
-</details>
-
 ## Quick start
 
-```sh
-rdv init
-rdv add -- loans.csv
-rdv commit -m "Initial sample"
+Start a repository, and commit the data as you received it:
 
-# ... a script, a colleague or an AI agent changes the file ...
-
-rdv diff                                    # what changed?
-rdv commit -m "Add missing loans"           # keep it
-rdv checkout --force HEAD~1 -- loans.csv    # or go back
+```console
+$ rdv init
+$ rdv add data
+tracking 1 file
+  data/loans.csv
+$ rdv commit -m "Raw extract"
+committed fd2f812a1b7e  1 added, 0 modified, 0 removed; 180,214 bytes stored
 ```
 
-Looking into a file and comparing two files need no repository:
+A script, a colleague or an AI agent changes the file. See what happened, and keep it:
+
+```console
+$ rdv status
+pending: 1 of 1 file
+  modified  data/loans.csv
+$ rdv diff                      # the picture at the top of this page
+$ rdv commit -m "Correct rates, add loan-to-value"
+committed 425d6edde409  0 added, 1 modified, 0 removed; 34,767 bytes stored
+```
+
+The file is 1.9 MB long. The new column, the two corrected rates and the other edits took 35 KB.
+
+Get an earlier version back, beside the present file or in its place:
 
 ```sh
-rdv show loans.dta                            # columns and first rows
+rdv log                                                    # all versions
+rdv checkout HEAD~1 --output raw.csv -- data/loans.csv     # export one to a new file
+rdv checkout HEAD~1 -- data/loans.csv                      # put it back in place
+rdv revert HEAD                                            # undo the last commit with a new one
+```
+
+`checkout` does not overwrite changes that you have not committed. It stops and says what you can do:
+
+```console
+$ rdv checkout HEAD~1
+error[pending-changes]: data/loans.csv has changes that are not committed
+  keep them:    rdv commit -m "..."
+  destroy them: rdv checkout --force HEAD~1 -- data/loans.csv
+```
+
+## Comparing data
+
+**Any two files.** This needs no repository:
+
+```sh
 rdv diff --files loans_v1.csv loans_v2.csv
 ```
 
-## What it is for
+**Any two versions:**
 
-| Goal | With rdv |
+```sh
+rdv diff                                       # the files on the disk with the last commit
+rdv diff HEAD~3 HEAD                           # two commits
+rdv diff HEAD~3:prices.csv HEAD:prices_v2.csv  # two files in the history
+```
+
+New variables, filtered rows and dropped years are counted as what they are, also when they come together. The marks follow the [Tabular Diff Format](https://specs.frictionlessdata.io/tabular-diff): `+++` added, `---` removed, `->` changed.
+
+**A part of a long answer.** Every change has a number, so you can go through millions of them in steps or look for one kind:
+
+| Question | Command |
 |---|---|
-| **See what changed between two datasets** | New variables, filtered rows and dropped years are counted as what they are, also when they come together. |
-| **Undo a change** | Commit before something rewrites a file, and get it back byte for byte. |
-| **Keep every delivery** | Each revised file from a vendor or an agency is a commit. Export any earlier one with `rdv checkout HEAD~5 --output january.csv -- funds.csv`. |
-| **Know which data gave a result** | Write the commit ID from `rdv log` next to your results. `rdv verify` checks every stored byte against it. |
+| How much changed, and in which columns? | `rdv diff --limit 0` |
+| What comes next? | `rdv diff --changes 101:200` |
+| Which rows are gone? | `rdv diff --only removed` |
+| Where did the rate change? | `rdv diff --changed-in rate --columns loan,rate` |
+| What exactly is change 257? | `rdv diff --changes 257 --full` |
 
-**What does not get smaller:** each new version of a Parquet file, a compressed SAS file or a zip usually costs about as much as a full copy, because its bytes are packed already. [What helps](docs/guide.md#tables)
+**Looking into a file** works for the same formats, on the disk or in the history:
 
-The order of rows matters, so sort two files in the same way before comparing them. A renamed column counts as one removed and one added.
+<p align="center">
+  <img src="docs/images/show.svg" alt="rdv show prints the columns and the first rows of a Stata file" width="900">
+</p>
 
-**Planned:** an ID that depends only on the data, so that a colleague can check their own copy, and a file that records it next to your code in Git. Then `diff` for columns of a fixed width and for lists inside Parquet columns.
+```sh
+rdv show HEAD~3:loans.dta --rows 501:520 --columns loan,rate
+```
 
-**Not for:** source code, backups, or files that change completely each time, such as compressed archives and video. The history is linear and stays on one machine.
+Rows are paired in the order of the files, so sort both in the same way before you compare them. A renamed column counts as one removed and one added.
+
+## With Git
+
+Git keeps the code, rdv keeps the data, and `rdv.lock` ties them together. It is a small text file in Git that names every data file by its content. The data itself stays out of Git.
+
+```sh
+rdv git on                       # once in each clone
+rdv add data                     # rdv keeps these files, and Git leaves them out
+rdv commit -m "Add 2024"         # stores the data and writes rdv.lock
+git add -A
+git commit -m "Add 2024"         # the code and the lock
+```
+
+From then on the data follows the branch, and `git diff` shows rows and columns:
+
+<p align="center">
+  <img src="docs/images/git.svg" alt="git switch brings the data of the branch, and git diff main shows the three rows that are missing in it" width="900">
+</p>
+
+`git:REV` stands for the data of a Git commit, branch or tag wherever rdv takes a revision:
+
+```sh
+rdv diff git:v1-submitted git:v2-submitted     # what changed between two submissions
+rdv checkout git:v1-submitted --output old.csv -- data/loans.csv
+rdv status --lock                              # is this the data that the code was committed with?
+```
+
+The last command also works in a clone without an rdv repository, so a colleague or a replicator can check their own copy of the data. rdv does not copy data between computers.
+
+- A file is replaced only if a commit of rdv holds its content. If one file has other changes, nothing is touched, and rdv names the file.
+- `git clean -x` deletes the data and the history of rdv, because Git ignores both.
+
+[rdv and Git](docs/git.md) covers merging, conflicts, what the hooks do and what others can see.
+
+**Without Git,** a tag names a version: `rdv tag submitted`, and later `rdv diff submitted`.
+
+## Scripts and AI agents
+
+With `--json`, every command writes one object to a line and ends with one of the type `end`:
+
+```console
+$ rdv diff --changed-in rate --columns loan,rate --json
+{"type":"file","path":"data/loans.csv","change":"modified", ... ,"added":0,"removed":0,"changed":1, ... }
+{"type":"row","n":1,"change":"changed","old_line":5,"new_line":5,"differs":[1],"old":["100001","4.98"],"new":["100001","9.99"]}
+{"type":"end","schema":2,"files":1,"compared":1,"different":true,"complete":true}
+```
+
+- Counts are exact, and an answer says what it left out and which option shows it.
+- The same question gives the same answer, for any number of threads and any memory limit.
+- Errors have a name, such as `pending-changes`, and an exit code: 1 differences (with `--exit-code`), 2 wrong usage, 3 conflict, 4 damaged data, 5 input, output or unsupported.
+- There are no prompts and no pager.
+
+[The interface](docs/interface.md) lists all fields and says what stays stable. Rust programs can use the `rdv-core` library.
+
+## File formats
+
+Every file can be stored and restored exactly. For these formats rdv also knows the table:
+
+| Format | Rows and columns in `diff` and `show` | Stored by column, so new versions stay small |
+|---|---|---|
+| CSV and other delimited text | Yes | Yes |
+| SAS `sas7bdat` | Yes | If written without compression |
+| Stata `dta` | Yes | Versions 114 to 119 |
+| Parquet | Yes, except lists inside columns | No, its bytes are packed already |
+
+Each new version of a Parquet file, a compressed SAS file or a zip usually costs about as much as a full copy. [Some settings help](docs/guide.md#tables).
+
+## Measurements
+
+A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i5-13600K:
+
+| New version | Added to the repository | Commit | `diff` |
+|---|---:|---:|---:|
+| First version | 15.1 MB | 0.11 s | |
+| 100 rows inserted at random places | 0.03 MB | 0.12 s | 0.05 s |
+| 30% of the rows removed | 2.6 MB | 0.27 s | 0.20 s |
+| Columns in reverse order | 1.4 MB | 0.29 s | 0.20 s |
+| A column of random numbers added | 6.7 MB | 0.37 s | 0.22 s |
+| One column recomputed in every row | 6.3 MB | 0.34 s | 0.28 s |
+
+[All measurements](benchmarks/README.md), with the commands that repeat them.
+
+## Before you rely on it
 
 > [!IMPORTANT]
 > rdv is young. Keep a separate backup of data that you cannot replace. A repository on the same disk does not protect against losing the disk.
+
+- The history is a single line and stays on one machine.
+- Close programs that write to your files before a commit or checkout.
+- Not for source code, backups, or files that change completely each time, such as compressed archives and video.
+- Planned: `diff` for columns of a fixed width and for lists inside Parquet columns.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `rdv init` | Start a repository in this directory |
-| `rdv add -- PATH...` | Track files, or all files in a folder |
-| `rdv rm -- PATH...` | Stop tracking files. The files and their history stay |
+| `rdv init` | Start a repository in this folder |
+| `rdv add PATH...` | Track files, or all files in a folder |
+| `rdv rm --cached PATH...` | Stop tracking files. The files and their history stay |
 | `rdv status` | Show which files changed. `--exact` reads all of them to be sure |
-| `rdv commit -m MESSAGE [-- PATH]` | Store all tracked files as they are now, or only some |
-| `rdv log [-- PATH]` | List the commits, or those that changed a file |
-| `rdv show FILE` | Show the columns and some rows of a table. `rdv show REV:PATH` takes it from the history |
-| `rdv diff [REV [REV]]` | Show the rows and columns that changed. `--limit 0` only counts them, and `--changes 101:200` shows that part of a long list |
-| `rdv diff --files OLD NEW` | Compare any two files, without a repository. `rdv diff REV:PATH REV:PATH` compares two files in the history |
+| `rdv commit -m MESSAGE [-- PATH...]` | Store all tracked files as they are now, or only some |
+| `rdv log [-- PATH...]` | List the commits, or those that changed a file |
+| `rdv show FILE` | Show the columns and some rows, also of `REV:PATH` |
+| `rdv diff [REV [REV]]` | Show the rows and columns that changed |
+| `rdv diff --files OLD NEW` | Compare any two files |
+| `rdv checkout REV [-- PATH...]` | Put earlier versions back in place. `HEAD` stays at the last commit |
 | `rdv checkout REV --output DEST -- PATH` | Export an earlier version to a new file |
-| `rdv checkout REV [-- PATH...]` | Put earlier versions back in place |
 | `rdv revert HEAD` | Undo the last commit with a new one |
+| `rdv tag NAME [REV]` | Name a commit |
+| `rdv git on`, `rdv git off` | Connect with the Git repository around the data, or stop that |
+| `rdv status --lock` | Compare the files with `rdv.lock` |
+| `rdv checkout --lock` | Bring the data that `rdv.lock` names |
 | `rdv verify` | Check every stored byte |
+| `rdv recover` | Finish or undo an interrupted checkout. The next command does this by itself |
 | `rdv gc` | Remove what is no longer needed |
 
-Every command takes `--json`, for programs. [The interface](docs/interface.md) says what they can rely on.
-
-A few things to know:
-
-- Close programs that write to your files before a commit or checkout.
-- Checkout refuses to overwrite uncommitted changes unless you add `--force`, and never overwrites untracked files. `HEAD` stays at the latest commit.
-
-The [guide](docs/guide.md) covers options, limits, recovery and what rdv does not store.
+A revision is `HEAD`, `HEAD~N`, a tag, the first 8 or more digits of a commit ID, or `git:REV`. `--threads`, `--memory` and `--drive` limit what rdv uses. `rdv COMMAND --help` explains each command, and the [guide](docs/guide.md) covers options, limits and recovery.
 
 ## How it works
 

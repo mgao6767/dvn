@@ -70,6 +70,10 @@ pub struct FileDiff {
     pub new_id: Option<String>,
     pub old_bytes: u64,
     pub new_bytes: u64,
+    /// `old`, `new` or `both`, if this repository does not hold the content of that side, so
+    /// that nothing is known about its rows. Only versions that got a name with
+    /// [`Repo::name_version`](crate::Repo::name_version) can have such files.
+    pub not_held: Option<&'static str>,
     /// `csv`, `tsv`, `text`, `sas`, `stata`, `parquet`, or None if it is not known.
     pub format: Option<&'static str>,
     /// `rows`, `columns` or `bytes` if rows could not be compared, or `none` if there is
@@ -137,6 +141,9 @@ impl FileDiff {
             ("shown", counts.map(|c| c.shown)),
         ] {
             line.raw(name, &n.map_or("null".into(), |n| n.to_string()));
+        }
+        if let Some(side) = self.not_held {
+            line.text("not_held", side);
         }
         line.raw("columns", &json::list(self.columns.iter().map(column)))
             .raw(

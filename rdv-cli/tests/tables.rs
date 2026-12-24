@@ -175,6 +175,82 @@ fn a_changed_or_added_column_does_not_store_the_others_again() {
         restores(&s, "panel.csv", &versions);
     }
 }
+/// What researchers do to a panel between two versions. All rows that stay were there
+/// before, so little is new, and the number of threads must not matter.
+#[test]
+fn a_sample_screen_stores_little_with_any_number_of_threads() {
+    let mut table = panel(150_000);
+    // Firms enter at different times, and some values are missing.
+    let mut x = Random(0x5c4ee);
+    let late: Vec<u64> = (0..1250).map(|_| x.next(60)).collect();
+    for row in &mut table[1..] {
+        if x.next(12) == 0 {
+            row[4].clear()
+        }
+    }
+    let keep = |keep: &dyn Fn(usize, &[String]) -> bool| -> Table {
+        let rows = table.iter().enumerate();
+        let kept = rows.filter(|(n, row)| *n == 0 || keep(n - 1, row));
+        kept.map(|(_, row)| row.clone()).collect()
+    };
+    let later = keep(&|n, _| n as u64 % 120 >= late[n / 120]);
+    let complete = keep(&|_, row| !row[4].is_empty());
+    let industry = keep(&|n, _| !(n / 120).is_multiple_of(7));
+    let block = keep(&|n, _| !(40_000..75_000).contains(&n));
+    // A block of rows went and a column was computed again.
+    let mut again = block.clone();
+    for row in &mut again[1..] {
+        row[5] = format!("0.{:06}", x.next(1_000_000))
+    }
+    let cases = [
+        (later, 8),
+        (complete, 4),
+        (industry, 8),
+        (block, 50),
+        (again, 2),
+    ];
+    for (n, (new, part)) in cases.iter().enumerate() {
+        let versions = [csv(&table, "\n"), csv(new, "\n")];
+        let took = ["1", "3", "24"].map(|threads| {
+            let s = Sandbox::new();
+            let took = commit(&s, "panel.csv", &versions, &["--threads", threads]);
+            restores(&s, "panel.csv", &versions);
+            took
+        });
+        assert!(took[0][1] < took[0][0] / part, "case {n}: {took:?}");
+        assert!(took.iter().all(|t| *t == took[0]), "case {n}: {took:?}");
+    }
+}
+/// Workers share out small files whole, and each is stored as if it were alone.
+#[test]
+fn small_tables_are_stored_the_same_together_and_alone() {
+    let table = panel(9000);
+    let mut x = Random(0x5a11);
+    let rows = table.iter().enumerate();
+    let kept = rows.filter(|(n, _)| *n == 0 || x.next(5) > 0);
+    let versions = [
+        csv(&table, "\n"),
+        csv(&kept.map(|(_, row)| row.clone()).collect(), "\n"),
+    ];
+    assert!(versions[0].len() < 512 << 10);
+    let took = ["1", "8"].map(|threads| {
+        let s = Sandbox::new();
+        s.ok(&["init"]);
+        versions.each_ref().map(|version| {
+            for n in 0..4u8 {
+                // Another first line, so that every file is stored.
+                let own = [format!("{n}").as_bytes(), version].concat();
+                fs::write(s.0.join(format!("{n}.csv")), own).unwrap()
+            }
+            let before = s.packs();
+            s.ok(&["add", "--", "0.csv", "1.csv", "2.csv", "3.csv"]);
+            s.ok(&["--threads", threads, "commit", "-m", "version"]);
+            s.packs() - before
+        })
+    });
+    assert_eq!(took[0], took[1]);
+    assert!(took[0][1] < took[0][0] / 4, "{took:?}");
+}
 #[test]
 fn tables_have_the_same_ids_and_packs_every_time() {
     let table = panel(60_000);

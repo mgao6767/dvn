@@ -36,6 +36,7 @@ The reader rejects trailing bytes, truncated records, unsupported headers and ID
 | S, state | u64 generation, optional tip C ID, u64 tracked count, tracked entries, u64 pack count, ordered I IDs |
 | I, pack index | u64 record count followed by 48-byte entries sorted by full chunk ID |
 | J, checkout journal | old S ID, intended S ID, transaction directory name string, u64 change count, ordered (path string, optional old F ID, optional new F ID) entries |
+| E, seen files | u64 entry count, ordered (path string, four u64 fields of a hint, F ID) entries, 0 or 1, and after a 1 u64 count and ordered (path string, F ID) entries |
 
 A tracked entry consists of a path string and a 0/1 hint flag. When present, its four u64 fields give size, modification time in Unix nanoseconds, volume/device ID and file index/inode. These machine-local hints only affect status. Trees and tracked paths sort by UTF-8 bytes and use slash separators. Paths are limited to 4096 UTF-8 bytes and components to 255. Validation rejects parent components, reserved repository or device names, unsupported characters and conflicting spellings.
 
@@ -113,3 +114,11 @@ The writer takes the shape from the header of SAS (`sas7bdat`) and Stata (`dta`)
 HEAD contains exactly the hexadecimal S ID with no newline. States and commits use their IDs as filenames. Trees and files share the manifests directory. Commit writes page and file records under `tmp-*` names, syncs them, and only then renames them, so a record with its final name is complete. Objects can exist on disk before HEAD references them. Once HEAD is durable, a writer deletes all state records except the current one and its predecessor. The active state's pack list controls lookup.
 
 A journal in `transactions/active` references an exclusively created transaction directory. For zero-based change N, `new-N` holds the fully decoded target and `old-N` holds the renamed original. Their presence and expected content identify progress between renames. For changes on a separate Unix mount, the W journal uses the J layout with a trailing u8 location flag in each change entry. A value of one places that entry's stage directory in the target's parent, named `.rdv-<transaction directory name>-N`. Zero selects the central transaction directory. The durable journal precedes reconstruction and all worktree renames. Old HEAD rolls back the change list in reverse order. New HEAD completes cleanup, whatever the working files hold by then. During a rollback, a backup whose original path now holds unknown content is a conflict: recovery keeps both and surfaces a diagnostic. An entry without a backup was never moved, or has already been restored, so its working file is left alone. Published commit, file and chunk IDs remain addressable through the tip's parent chain.
+
+## Tags, seen files and the lock
+
+A repository may have three things that earlier versions of rdv pass over. None of them is needed to read the history.
+
+- `tags/NAME` contains exactly the hexadecimal C ID of a commit in the history. The name has 1 to 100 of the characters `A-Z a-z 0-9 . _ -`.
+- `seen` is an E record. It says what working files held when they were last read, if that is not what the last commit holds, and spares reading them again. Its second list has the files of the lock that the working files last followed, by which rdv notices that Git changed the lock since. If the record is damaged or missing, nothing is known about the files, and the last commit stands for the second list.
+- `rdv.lock` lies in the working folder. It is TOML with `version = 1` and one table for each path, in the order of the paths, with the F ID as `id` and the length as `bytes`. A path `version` is written `./version`. F IDs of the Gear profile are therefore part of what must never change.

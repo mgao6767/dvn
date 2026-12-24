@@ -326,33 +326,125 @@ fn manifest_changes_replay_across_pages() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
-// Every parser sees damaged payloads behind a valid checksum, which is the only way
-// damage can reach it. It must return an error or a value: no panic, no huge allocation.
 #[test]
-fn old_chunks_are_found_however_far_rows_have_grown() {
-    use crate::reuse;
-    const LEN: u32 = 256 << 10;
-    // Rows twice as long, and rows half as long, in files of several GiB.
-    for ratio in [(1, 2), (2, 1)] {
-        let mut chunks = (0..20_000u32).map(|n| {
-            let mut id = [0; 32];
-            id[..4].copy_from_slice(&n.to_le_bytes());
-            (id, LEN)
-        });
-        let mut prior = reuse::Prior::new(|| Ok(chunks.next())).unwrap();
-        let pace = reuse::Pace {
-            ratio,
-            ..reuse::Pace::EVEN
+#[allow(clippy::single_range_in_vec_init)]
+fn places_are_known_in_both_versions() {
+    use crate::{
+        map::{Chunks, Look, Map, Old, STRETCH},
+        table::{Samples, Shape},
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // Numbers of 8 bytes. A range of numbers is a block of content.
+    let bytes = |blocks: &[std::ops::Range<u64>]| -> Vec<u8> {
+        let number = |n: u64| crate::rows::mix(&n.to_le_bytes()).to_le_bytes();
+        blocks.iter().cloned().flatten().flat_map(number).collect()
+    };
+    let sample = |samples: &mut Samples, count, at: u64, bytes: &[u8]| {
+        samples.take(count, at, bytes, &Shape::Plain, &Shape::Plain.split(bytes))
+    };
+    let old = bytes(&[0..2_000_000]);
+    const LEN: usize = 300_000;
+    let mut start = 0;
+    let chunks = old.chunks(LEN).enumerate().map(|(n, c)| {
+        let mut id = [0; 32];
+        id[..8].copy_from_slice(&(n as u64).to_le_bytes());
+        let old = Old {
+            start,
+            id,
+            len: c.len() as u32,
         };
-        for n in 0..9_000u64 {
-            let at = n * u64::from(LEN);
-            prior.at(Some(at), pace.at(at)).unwrap();
-            let place = (pace.at(at), pace.at(at + u64::from(LEN)));
-            let (_, near) = prior.covering(place).unwrap().unwrap();
-            assert_eq!(near.start + near.lead as u64, pace.at(at).unwrap());
+        start += c.len() as u64;
+        old
+    });
+    let chunks = Chunks(chunks.collect());
+    // The new version, and places in it with the number that was there.
+    type Case<'a> = (&'a [std::ops::Range<u64>], &'a [(u64, u64)]);
+    let cases: [Case<'_>; 5] = [
+        (&[0..2_000_000], &[(5, 5), (1_000_000, 1_000_000)]),
+        // Two blocks went, and what is between them follows neither end.
+        (
+            &[0..300_000, 500_000..1_200_000, 1_500_000..2_000_000],
+            &[
+                (200_000, 200_000),
+                (600_000, 800_000),
+                (1_300_000, 1_800_000),
+            ],
+        ),
+        // New content at the start and in the middle.
+        (
+            &[
+                5_000_000..5_400_000,
+                0..900_000,
+                6_000_000..6_300_000,
+                900_000..2_000_000,
+            ],
+            &[(700_000, 300_000), (2_000_000, 1_300_000)],
+        ),
+        // Blocks changed places.
+        (
+            &[
+                0..400_000,
+                1_000_000..1_600_000,
+                400_000..1_000_000,
+                1_600_000..2_000_000,
+            ],
+            &[
+                (100_000, 100_000),
+                (700_000, 1_300_000),
+                (1_300_000, 700_000),
+            ],
+        ),
+        (&[7_000_000..9_000_000], &[]),
+    ];
+    for (blocks, places) in cases {
+        let new = bytes(blocks);
+        let map = |threads| {
+            let looks = AtomicUsize::new(0);
+            let map = Map::new(&Look {
+                threads,
+                old: &chunks,
+                size: new.len() as u64,
+                start: (0, 0),
+                ratio: (1, 1),
+                samples: &|starts, count| {
+                    let mut samples = Samples::new();
+                    for &at in starts {
+                        let from = at as usize;
+                        sample(
+                            &mut samples,
+                            count,
+                            at,
+                            &new[from..new.len().min(from + STRETCH)],
+                        )
+                    }
+                    Ok(samples.ready())
+                },
+                find: &|samples, chunk| {
+                    looks.fetch_add(1, Ordering::Relaxed);
+                    let bytes = &old[chunk.start as usize..][..chunk.len as usize];
+                    let split = Shape::Plain.split(bytes);
+                    Ok(samples.find(chunk.start, bytes, &Shape::Plain, &split))
+                },
+            });
+            let (looks, all) = (looks.into_inner(), chunks.0.len());
+            assert!(looks < 4 * all, "{looks} for {all} chunks");
+            map
+        };
+        let (one, many) = (map(1), map(8));
+        assert_eq!(one.is_some(), !places.is_empty());
+        for at in (0..new.len() as u64).step_by(99_999) {
+            let span = |map: &Option<Map>| map.as_ref().and_then(|m| m.span(at, 1000));
+            assert_eq!(span(&one), span(&many));
+        }
+        for &(at, was) in places {
+            let (start, _) = one.as_ref().unwrap().span(at * 8, 0).unwrap();
+            assert!(start.abs_diff(was as i64 * 8) < 1 << 16, "{at}: {start}");
         }
     }
 }
+
+// Every parser sees damaged payloads behind a valid checksum, which is the only way
+// damage can reach it. It must return an error or a value: no panic, no huge allocation.
 #[test]
 fn mutated_records_never_panic() {
     use crate::{Profile, Repo, codec, pack::Store, pages};
@@ -729,6 +821,7 @@ fn malformed_state_lengths_and_flags() {
 #[test]
 fn reused_cuts_match_a_fresh_scan() {
     use crate::{gear::Gear, reuse};
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     let first_cut = |bytes: &[u8], target| Gear::new(target).first_cut(bytes);
     const TARGET: usize = 1024;
     type Chunks = Vec<(Id, u32)>;
@@ -748,14 +841,17 @@ fn reused_cuts_match_a_fresh_scan() {
         seed ^= seed << 17;
         (seed % n.max(1) as u64) as usize
     };
-    // Returns how many bytes were scanned for a cut on the calling thread.
+    // Returns how many stretches were searched for cuts.
     let check_with = |old: &Chunks, bytes: &[u8], workers: usize, room: usize| -> u64 {
         let expected = fresh(bytes);
         let mut entries = old.iter().copied();
-        let (mut advanced, mut found, mut scanned) = (Vec::new(), Chunks::new(), 0);
+        let (mut advanced, mut found) = (Vec::new(), Chunks::new());
+        let searched = AtomicU64::new(0);
         let mut seen = 0;
         let size = reuse::scan(
             |_, buf, at| {
+                // No chunk is as long as a stretch with its lead-in.
+                searched.fetch_add(u64::from(buf.len() > 4 * TARGET), Relaxed);
                 let rest = &bytes[at as usize..];
                 let n = rest.len().min(buf.len());
                 buf[..n].copy_from_slice(&rest[..n]);
@@ -765,14 +861,10 @@ fn reused_cuts_match_a_fresh_scan() {
             reuse::Cuts::Gear(TARGET),
             (workers, room),
             || Ok(entries.next()),
-            None,
+            |_| None,
             |len| {
                 advanced.push(len as u32);
                 Ok(None)
-            },
-            |base, _| {
-                scanned += u64::from(base.is_none());
-                base
             },
             |key, _, _, b| {
                 assert_eq!(key, id(b'B', b));
@@ -782,14 +874,14 @@ fn reused_cuts_match_a_fresh_scan() {
                 assert_eq!(b[..], bytes[seen..seen + len]);
                 seen += len;
                 found.push((key, len as u32));
-                Ok(None)
+                Ok(())
             },
         )
         .unwrap();
         assert_eq!(size, bytes.len() as u64);
         assert_eq!(found, expected);
         assert_eq!(advanced, expected.iter().map(|c| c.1).collect::<Vec<_>>());
-        scanned
+        searched.into_inner()
     };
     let check = |old: &Chunks, bytes: &[u8], workers: usize| -> u64 {
         // Memory limits change neither the chunks nor their order, even without any room.
@@ -858,7 +950,7 @@ fn reused_cuts_match_a_fresh_scan() {
         let mut shifted = data.clone();
         shifted.insert(100, 1);
         let scanned = check(&old, &shifted, 4);
-        assert!(scanned < 30, "{scanned} of {} chunks scanned", old.len());
+        assert!(scanned < 10, "{scanned} searches for {} chunks", old.len());
     }
 }
 

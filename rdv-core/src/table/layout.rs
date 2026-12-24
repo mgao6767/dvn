@@ -140,8 +140,9 @@ impl Layout {
             runs: self.runs.clone(),
         }))
     }
-    /// Where the rows of `old` are expected in this file.
-    pub fn pace(&self, old: &Self) -> crate::reuse::Pace {
+    /// A place where rows start in this file and in `old`, and how many old bytes hold as
+    /// many rows as how many here.
+    pub fn beside(&self, old: &Self) -> ((u64, u64), crate::map::Ratio) {
         // Bytes that hold this many rows, with what pages add to them.
         let per = |layout: &Self| match layout.page {
             0 => (u64::from(layout.row), 1),
@@ -153,15 +154,11 @@ impl Layout {
         let skipped = i128::from(self.start_row) - i128::from(old.start_row);
         let ahead = skipped * i128::from(old_bytes) / i128::from(old_rows.max(1));
         let at = u64::try_from(i128::from(old.start) + ahead);
-        crate::reuse::Pace {
-            new: self.start,
-            old: at.unwrap_or(old.start),
-            ratio: if ratio.0 == 0 || ratio.1 == 0 {
-                (1, 1)
-            } else {
-                ratio
-            },
-        }
+        let ratio = match ratio {
+            (0, _) | (_, 0) => (1, 1),
+            ratio => ratio,
+        };
+        ((self.start, at.unwrap_or(old.start)), ratio)
     }
     /// The row that holds this offset or, between rows, the next one. Not beyond `rows`.
     pub fn row_at(&self, offset: u64) -> u64 {

@@ -4,7 +4,7 @@ use crate::{
     format::{Id, Reader},
     table::{Shape, Split},
 };
-use std::{borrow::Borrow, cell::RefCell, sync::Arc, thread::LocalKey};
+use std::{cell::RefCell, sync::Arc, thread::LocalKey};
 use zstd_safe::{CCtx, CParameter, DCtx};
 
 const ZERO: u8 = 0;
@@ -145,17 +145,26 @@ fn compress(raw: &[u8], head: &[u8], most: usize) -> Option<Buffer> {
     Some(out)
 }
 fn sample_compressible(raw: &[u8]) -> bool {
-    if raw.len() <= 4096 {
+    probe::<1024>(raw, 4)
+}
+/// The same for the columns of a table. Some may be noise while others are not, and only
+/// the first bytes of a number may say little, so this takes more and longer windows.
+fn columns_compressible(split: &[u8]) -> bool {
+    probe::<16384>(split, 16)
+}
+fn probe<const SAMPLE: usize>(raw: &[u8], windows: usize) -> bool {
+    if raw.len() <= 4 * SAMPLE {
         return true;
     }
-    // Probe four windows, preserving their order. Avoid a full compression pass on noise.
-    let mut sample = [0u8; 1024];
-    for i in 0..4 {
-        let start = (raw.len() - 256) * i / 3;
-        sample[i * 256..i * 256 + 256].copy_from_slice(&raw[start..start + 256])
+    // Probe windows, preserving their order. Avoid a full compression pass on noise.
+    let len = SAMPLE / windows;
+    let mut sample = [0u8; SAMPLE];
+    for (i, window) in sample.chunks_exact_mut(len).enumerate() {
+        let start = (raw.len() - len) * i / (windows - 1);
+        window.copy_from_slice(&raw[start..start + len])
     }
     // Room for any frame of the sample, so that noise is no failure.
-    let mut out = [0u8; 1280];
+    let mut out = [0u8; 20 << 10];
     frame(&PROBE, &sample, &mut out).is_none_or(|n| n < sample.len() * 98 / 100)
 }
 /// Whether a chunk holds only zeros. A shorter one than two bytes does not count.
@@ -250,6 +259,50 @@ pub(crate) fn resembles_from(old: &[u8], new: &[u8], lead: Option<isize>) -> boo
     middle
         .into_iter()
         .any(|n| find(n, 0, len).is_some_and(|moved| enough(&[moved])))
+}
+/// Whether old chunks hold much of a new one, in whatever order. Where rows went all over a
+/// table, hardly two stretches of it moved by the same distance.
+pub(crate) fn scattered(old: &[u8], new: &[u8]) -> bool {
+    // Where every third row went, about one in four stretches of this length is still
+    // whole, so three of sixteen are enough.
+    const SAMPLES: usize = 64;
+    const SAMPLE: usize = 32;
+    if new.len() < SAMPLES * SAMPLE * 2 {
+        return false;
+    }
+    let start = |bytes: &[u8]| u64::from_le_bytes(bytes[..8].try_into().unwrap());
+    let bit = |start: u64| start.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 52;
+    let sample = |n: usize| {
+        let at = (2 * n + 1) * new.len() / (2 * SAMPLES);
+        &new[at..at + SAMPLE]
+    };
+    let mut samples: Vec<_> = (0..SAMPLES)
+        .map(|n| (start(sample(n)), sample(n)))
+        .collect();
+    samples.sort_unstable();
+    // A bit for each start that occurs, to pass over nearly all old bytes at once.
+    let mut starts = [0u64; 64];
+    for (first, _) in &samples {
+        starts[bit(*first) as usize / 64] |= 1 << (bit(*first) % 64)
+    }
+    let mut found = [false; SAMPLES];
+    let mut count = 0;
+    for there in old.windows(SAMPLE) {
+        let first = start(there);
+        if starts[bit(first) as usize / 64] & 1 << (bit(first) % 64) == 0 {
+            continue;
+        }
+        let from = samples.partition_point(|sample| *sample < (first, there));
+        let same = samples[from..].iter().zip(&mut found[from..]);
+        for (_, found) in same.take_while(|(sample, _)| **sample == (first, there)) {
+            count += usize::from(!*found);
+            *found = true
+        }
+        if count * 16 >= SAMPLES * 3 {
+            return true;
+        }
+    }
+    false
 }
 /// A record this short is taken without asking whether another form is shorter still. It
 /// is under half a percent of its chunk, so little is left to gain.
@@ -411,7 +464,7 @@ pub(crate) fn table(raw: &[u8], shape: &Shape, split: &Split) -> Option<Buffer> 
     if zero(raw) {
         return Some(vec![ZERO].into());
     }
-    if !sample_compressible(&split.bytes) {
+    if !columns_compressible(&split.bytes) {
         return None;
     }
     let head = table_head(shape, &split.side, &[]);
@@ -431,22 +484,17 @@ pub(crate) fn rejoins(raw: &[u8], shape: &Shape, split: &Split) -> bool {
     r.0.is_empty() && back.is_ok_and(|back| back[..] == *raw)
 }
 /// The bases of a dense chunk in a row, as its frame refers to them.
-pub(crate) fn row(mut bases: Vec<Buffer>) -> Buffer {
-    match bases.len() {
-        1 => bases.pop().unwrap(),
-        _ => joined(&bases),
+pub(crate) fn row(mut bases: Vec<Arc<Buffer>>) -> Arc<Buffer> {
+    if bases.len() == 1 {
+        return bases.remove(0);
     }
-}
-/// The same for bases that others hold as well.
-pub(crate) fn joined<B: Borrow<Buffer>>(bases: &[B]) -> Buffer {
-    let bases = || bases.iter().map(|base| base.borrow());
-    let mut row = Buffer::new(bases().map(|b| b.len()).sum());
+    let mut row = Buffer::new(bases.iter().map(|b| b.len()).sum());
     let mut at = 0;
-    for base in bases() {
-        row[at..at + base.len()].copy_from_slice(base);
+    for base in bases {
+        row[at..at + base.len()].copy_from_slice(&base);
         at += base.len()
     }
-    row
+    Arc::new(row)
 }
 /// The window that lets a frame copy from anywhere in this many bytes. None beyond what
 /// every reader accepts.
@@ -571,11 +619,13 @@ pub(crate) fn own(bytes: Arc<Buffer>) -> Buffer {
     Arc::try_unwrap(bytes).unwrap_or_else(|shared| Buffer::copy(&shared))
 }
 /// The chunk of a record and its depth. `base` finds the bases, which others may hold too.
+/// It gets the length that a base must have, or the shape by which to put its columns
+/// together.
 pub(crate) fn decode(
     input: &[u8],
     len: u32,
     remaining: u8,
-    mut base: impl FnMut(Id, Option<u32>) -> Result<(Arc<Buffer>, u8)>,
+    mut base: impl FnMut(Id, Option<u32>, Option<&Shape>) -> Result<(Arc<Buffer>, u8)>,
 ) -> Result<(Buffer, u8)> {
     let mut r = Reader(input);
     let tag = r.take(1)?[0];
@@ -592,7 +642,7 @@ pub(crate) fn decode(
             if remaining == 0 {
                 return Err(bad("delta chain exceeds its depth limit"));
             }
-            let (parent, parent_depth) = base(r.id()?, Some(len))?;
+            let (parent, parent_depth) = base(r.id()?, Some(len), None)?;
             let depth = parent_depth + 1;
             if parent.len() != size || depth > remaining {
                 return Err(bad("inconsistent delta base"));
@@ -632,17 +682,13 @@ pub(crate) fn decode(
             }
             let mut bases = Vec::with_capacity(ids.len());
             for id in ids {
-                let (bytes, parent_depth) = base(id, None)?;
+                let (bytes, parent_depth) = base(id, None, None)?;
                 if parent_depth != 0 {
                     return Err(bad("inconsistent delta base"));
                 }
                 bases.push(bytes)
             }
-            let bytes = match &bases[..] {
-                [one] => undense(r.0, one, size)?,
-                all => undense(r.0, &joined(all), size)?,
-            };
-            Ok((bytes, 1))
+            Ok((undense(r.0, &row(bases), size)?, 1))
         }
         TABLE => {
             let table = Table::read(&mut r, size)?;
@@ -654,11 +700,11 @@ pub(crate) fn decode(
             }
             let mut bases = Vec::with_capacity(table.bases.len());
             for (id, shape) in &table.bases {
-                let (bytes, parent_depth) = base(*id, None)?;
+                let (bytes, parent_depth) = base(*id, None, Some(shape))?;
                 if parent_depth != 0 {
                     return Err(bad("inconsistent delta base"));
                 }
-                bases.push(shape.split(&bytes).bytes)
+                bases.push(bytes)
             }
             let bytes = undense(r.0, &row(bases), table.side.bytes())?;
             Ok((table.finish(bytes)?, 1))
@@ -674,8 +720,13 @@ pub(crate) fn decode_alone(
     remaining: u8,
     mut base: impl FnMut(Id, Option<u32>) -> Result<(Buffer, u8)>,
 ) -> Result<(Buffer, u8)> {
-    decode(input, len, remaining, |id, len| {
-        base(id, len).map(|(bytes, depth)| (Arc::new(bytes), depth))
+    decode(input, len, remaining, |id, len, shape| {
+        let (bytes, depth) = base(id, len)?;
+        let bytes = match shape {
+            Some(shape) => shape.split(&bytes).bytes,
+            None => bytes,
+        };
+        Ok((Arc::new(bytes), depth))
     })
 }
 #[cfg(test)]

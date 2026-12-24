@@ -1,11 +1,5 @@
 use crate::{
-    Error, Profile, Result,
-    buffer::Buffer,
-    device::Gpu,
-    format::*,
-    gear::TABLE,
-    paths,
-    reuse::{Cuts, Pace, Place},
+    Error, Profile, Result, buffer::Buffer, device::Gpu, format::*, gear::TABLE, paths, reuse::Cuts,
 };
 use std::{
     fs::File,
@@ -217,8 +211,8 @@ pub fn stamp(root: &Path, p: &str) -> Result<Option<Stamp>> {
 pub struct Earlier<'a> {
     pub manifests: &'a Path,
     pub file: Id,
-    /// Tells where its content is expected in the new version.
-    pub pace: Option<&'a dyn Fn() -> Pace>,
+    /// Tells where an offset of the new version was in it, if that is known already.
+    pub place: Option<&'a dyn Fn(u64) -> Option<u64>>,
 }
 /// Read a stable file as canonical chunks without storing them.
 pub fn scan(
@@ -237,14 +231,30 @@ pub fn scan(
         None,
         earlier,
         |_| Ok(None),
-        |_, _| None,
         |_, _, _, _| Ok(()),
-        |key, (), bytes| chunk(key, &bytes).map(|()| None),
+        |key, (), bytes| chunk(key, &bytes),
     )?;
     if stamp(root, p)?.as_ref() != Some(&before) {
         return Err(changed(p));
     }
     Ok((size, before))
+}
+/// The ID of a file, and what it was like while it was read. None if there is no such file.
+pub(crate) fn file_id(
+    root: &Path,
+    p: &str,
+    profile: Profile,
+    threads: (usize, usize),
+    earlier: Option<Earlier<'_>>,
+) -> Result<Option<(Id, Stamp)>> {
+    if paths::inspect(root, p)?.is_none() {
+        return Ok(None);
+    }
+    let mut builder = crate::pages::Builder::new(profile, None);
+    let (_, stamp) = scan(root, p, profile, threads, earlier, |i, b| {
+        builder.push(i, b.len() as u32)
+    })?;
+    Ok(Some((builder.finish()?, stamp)))
 }
 /// The error for a file that another program writes to.
 pub(crate) fn changed(p: &str) -> Error {
@@ -262,8 +272,9 @@ pub(crate) fn missing(p: &str) -> Error {
 }
 /// Read a file as canonical chunks. The open file must stay the same, and the caller still
 /// has to compare [`stamp`] with the result, in case the path now leads elsewhere.
-/// `advance` sees each chunk's length in file order and names a candidate base, which
-/// `permit` may refuse; it hears whether the base is a guess from nearby. `emit` also runs in file order. All three run on the calling thread. `work` may run on several workers at once.
+/// `advance` sees each chunk's length in file order and may name a base. `emit` also runs in
+/// file order, and both on the calling thread. `work` gets the offset of its chunk and may
+/// run on several workers at once.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_with<R: Send>(
     root: &Path,
@@ -273,9 +284,8 @@ pub(crate) fn scan_with<R: Send>(
     gpu: Option<&Gpu>,
     earlier: Option<Earlier<'_>>,
     mut advance: impl FnMut(usize) -> Result<Option<Id>>,
-    mut permit: impl FnMut(Option<Id>, bool) -> Option<Id>,
-    work: impl Fn(Id, Option<Id>, Place<'_>, &[u8]) -> Result<R> + Sync,
-    mut emit: impl FnMut(Id, R, Buffer) -> Result<Option<u64>>,
+    work: impl Fn(Id, Option<Id>, u64, &[u8]) -> Result<R> + Sync,
+    mut emit: impl FnMut(Id, R, Buffer) -> Result<()>,
 ) -> Result<(u64, Stamp)> {
     let mut emit = |key, result, bytes: Buffer| {
         crate::watch::read(bytes.len())?;
@@ -308,15 +318,9 @@ pub(crate) fn scan_with<R: Send>(
         let mut offset = 0;
         boundaries(&f, profile, |bytes| {
             let key = id(b'B', bytes);
-            let base = permit(advance(bytes.len())?, false);
-            let place = Place {
-                offset,
-                old: None,
-                near: None,
-            };
+            let result = work(key, advance(bytes.len())?, offset, bytes)?;
             offset += bytes.len() as u64;
-            emit(key, work(key, base, place, bytes)?, Buffer::copy(bytes))?;
-            Ok(())
+            emit(key, result, Buffer::copy(bytes))
         })?
     } else {
         // Windows serialises requests on one handle, so workers get their own.
@@ -334,7 +338,7 @@ pub(crate) fn scan_with<R: Send>(
         };
         // The old manifest is only a hint, so an unreadable one just ends the reuse. For a
         // small file, opening it costs more than looking for the chunks again.
-        let pace = earlier.as_ref().and_then(|e| e.pace);
+        let place = earlier.as_ref().and_then(|e| e.place);
         let mut old = earlier
             .filter(|_| profile == Profile::Gear && before.len >= SMALL)
             .and_then(|e| crate::pages::Cursor::open(e.manifests, profile, e.file).ok());
@@ -349,18 +353,17 @@ pub(crate) fn scan_with<R: Send>(
             #[cfg(not(feature = "cuda"))]
             Some(gpu) => match *gpu {},
             #[cfg(feature = "cuda")]
-            Some(gpu) => crate::device::scan(
-                gpu, read, size, cuts, threads, old, advance, permit, work, emit,
-            )?,
+            Some(gpu) => {
+                crate::device::scan(gpu, read, size, cuts, threads, old, advance, work, emit)?
+            }
             None => crate::reuse::scan(
                 read,
                 size,
                 cuts,
                 (threads, room),
                 old,
-                pace,
+                |at| place.and_then(|place| place(at)),
                 advance,
-                permit,
                 work,
                 emit,
             )?,

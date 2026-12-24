@@ -122,51 +122,96 @@ impl Shape {
         }
     }
 }
-/// The place in `old` where the first byte of `new` probably was. Both are split, and
-/// `ratio` says how many old bytes hold what so many new ones do. Looks for a few stretches
-/// of the new columns among the old ones, and needs two that agree. None says nothing.
-pub(crate) fn moved(
-    ratio: (u64, u64),
-    (new, new_shape, new_split): (&[u8], &Shape, &Split),
-    (old, old_shape, old_split): (&[u8], &Shape, &Split),
-) -> Option<i64> {
-    const SAMPLES: usize = 16;
-    const SAMPLE: usize = 32;
-    // Places are known to about a row or a small part of the chunk.
-    let near = crate::reuse::Pace::slack(new.len()) as i64;
-    let (a, b) = (&new_split.bytes, &old_split.bytes);
-    if a.len() < SAMPLES * SAMPLE * 2 || b.len() < SAMPLE {
-        return None;
-    }
-    let new_places = Places::new(new_shape, new, new_split)?;
-    let old_places = Places::new(old_shape, old, old_split)?;
-    let mut found: Vec<i64> = Vec::with_capacity(SAMPLES);
-    for n in 0..SAMPLES {
-        let at = (2 * n + 1) * a.len() / (2 * SAMPLES);
-        let sample = &a[at..at + SAMPLE];
-        let first = u64::from_le_bytes(sample[..8].try_into().unwrap());
-        let mut same = b
-            .windows(SAMPLE)
-            .enumerate()
-            .filter(|(_, w)| {
-                u64::from_le_bytes(w[..8].try_into().unwrap()) == first && *w == sample
-            })
-            .map(|(at, _)| at);
-        // What occurs twice does not tell where it was.
-        let (Some(there), None) = (same.next(), same.next()) else {
-            continue;
-        };
-        let past = new_places.raw(at) as i128 * i128::from(ratio.0) / i128::from(ratio.1);
-        let by = old_places.raw(there) as i64 - i64::try_from(past).ok()?;
-        if found.iter().any(|other| (other - by).abs() <= near) {
-            return Some(by);
+/// Short pieces of the columns of new content, to find the places where old content has the
+/// same ones. Columns that changed, came, went or moved do not matter, since the others
+/// still have theirs.
+pub(crate) struct Samples {
+    /// Each piece, and about where in its file it was.
+    all: Vec<(u128, u64)>,
+    /// Which hashes occur, to pass over nearly everything else at once.
+    seen: Vec<u64>,
+    taken: usize,
+}
+impl Samples {
+    /// Long enough for two numbers, and so short that rows which came or went between them
+    /// leave some.
+    const PIECE: usize = 16;
+    const BITS: u32 = 18;
+    pub fn new() -> Self {
+        Self {
+            all: Vec::new(),
+            seen: vec![0; 1 << (Self::BITS - 6)],
+            taken: 0,
         }
-        found.push(by)
     }
-    None
+    fn slot(piece: u128) -> (usize, u64) {
+        let both = piece as u64 ^ ((piece >> 64) as u64).rotate_left(29);
+        let h = both.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - Self::BITS);
+        ((h / 64) as usize, 1 << (h % 64))
+    }
+    /// Take so many pieces, evenly from these bytes, which start at this offset.
+    pub fn take(&mut self, count: usize, offset: u64, raw: &[u8], shape: &Shape, split: &Split) {
+        let bytes = &split.bytes;
+        let Some(places) = Places::new(shape, raw, split) else {
+            return;
+        };
+        let last = bytes.len().saturating_sub(Self::PIECE);
+        for n in 0..if last == 0 { 0 } else { count } {
+            let at = (2 * n + 1) * last / (2 * count);
+            let piece = bytes[at..at + Self::PIECE].try_into().unwrap();
+            let place = offset + places.raw(at) as u64;
+            self.all.push((u128::from_le_bytes(piece), place))
+        }
+        self.taken += count
+    }
+    /// Call this once all are taken. What occurs twice does not tell where it was.
+    pub fn ready(mut self) -> Self {
+        self.all.sort_unstable();
+        let once = self.all.chunk_by(|a, b| a.0 == b.0);
+        self.all = once
+            .filter(|same| same.len() == 1)
+            .map(|one| one[0])
+            .collect();
+        for (piece, _) in &self.all {
+            let (word, bit) = Self::slot(*piece);
+            self.seen[word] |= bit
+        }
+        self
+    }
+    /// Pieces that can tell a place.
+    pub fn telling(&self) -> usize {
+        self.all.len()
+    }
+    /// Whether hardly any can.
+    pub fn dull(&self) -> bool {
+        self.all.len() * 4 < self.taken
+    }
+    /// The new and the old place of all pieces that an old chunk has exactly once.
+    pub fn find(&self, offset: u64, raw: &[u8], shape: &Shape, split: &Split) -> Vec<(u64, u64)> {
+        let Some(places) = Places::new(shape, raw, split) else {
+            return Vec::new();
+        };
+        let mut found = vec![(0u32, 0u32); self.all.len()];
+        for (at, window) in split.bytes.windows(Self::PIECE).enumerate() {
+            let piece = u128::from_le_bytes(window.try_into().unwrap());
+            let (word, bit) = Self::slot(piece);
+            if self.seen[word] & bit != 0
+                && let Ok(n) = self.all.binary_search_by_key(&piece, |s| s.0)
+            {
+                found[n] = (found[n].0.saturating_add(1), at as u32)
+            }
+        }
+        let pairs = self.all.iter().zip(found);
+        pairs
+            .filter(|(_, (count, _))| *count == 1)
+            .map(|((_, new), (_, at))| (*new, offset + places.raw(at as usize) as u64))
+            .collect()
+    }
 }
 /// About where in a chunk the bytes of its split form are.
 enum Places {
+    /// They were not moved.
+    Same,
     /// The part of the chunk, of 256, that each byte comes from.
     Parts(Buffer, usize),
     /// The lines of a chunk of text, whose fields end where its line breaks are.
@@ -179,7 +224,7 @@ enum Places {
 impl Places {
     fn new(shape: &Shape, raw: &[u8], split: &Split) -> Option<Self> {
         match shape {
-            Shape::Plain => None,
+            Shape::Plain => Some(Self::Same),
             Shape::Fixed(shape) => {
                 let part = raw.len().div_ceil(256).max(1);
                 let mut parts = Buffer::new(raw.len());
@@ -202,6 +247,7 @@ impl Places {
     }
     fn raw(&self, at: usize) -> usize {
         match self {
+            Self::Same => at,
             Self::Parts(parts, part) => usize::from(parts[at]) * part,
             Self::Lines { breaks, rows, len } => {
                 let field = breaks.partition_point(|end| (*end as usize) < at);

@@ -14,11 +14,12 @@
 
 use crate::{
     DiffOptions, Result,
-    diff::{Gap, Span, align, common_suffix},
+    diff::{Gap, Hashed, Seen, Span, align, common_suffix},
     format::Id,
     found::Held,
-    guide::{self, Ask, Fields, Known, Notes},
+    guide::{self, Ask, Known, Notes},
     list::{Entry, Found, Kept, Pick},
+    parallel::{More, Spare},
     report::{self, About, Counts, Listed, Report, Summary},
     table::show::{self, Both, Cell, Column, Left, Mark, Shown, Table, VALUE},
 };
@@ -32,6 +33,9 @@ use std::{
 pub(crate) struct Frame {
     /// Bytes of the first window. It doubles while no line in it finds a partner.
     pub first: usize,
+    /// Every comparison has memory for windows of this length, and waits for that of longer
+    /// ones.
+    pub near: usize,
     /// Bytes of the largest window. A longer line is not taken for a row.
     pub most: usize,
     /// Most lines of one window.
@@ -45,6 +49,7 @@ pub(crate) struct Frame {
 }
 pub(crate) const FRAME: Frame = Frame {
     first: 8 << 10,
+    near: 512 << 10,
     most: 4 << 20,
     lines: 1 << 16,
     stride: 8 << 20,
@@ -92,25 +97,77 @@ fn content(line: &[u8]) -> &[u8] {
     let line = line.strip_suffix(b"\n").unwrap_or(line);
     line.strip_suffix(b"\r").unwrap_or(line)
 }
+/// The high bit of each byte of a word that is the same as in the other one.
+#[inline]
+fn equal_bytes(word: u64, other: u64) -> u64 {
+    const LOW: u64 = u64::MAX / 255 * 0x7f;
+    let differs = word ^ other;
+    !(((differs & LOW) + LOW) | differs | LOW)
+}
 /// Fields of a line. A separator between double quotes belongs to its field.
 #[inline]
-fn fields(line: &[u8], comma: u8) -> impl Iterator<Item = &[u8]> {
-    let mut rest = Some(line);
-    std::iter::from_fn(move || {
-        let line = rest?;
-        let mut quoted = false;
-        let cut = line.iter().position(|&b| {
-            quoted ^= b == b'"';
-            !quoted && b == comma
-        });
-        rest = cut.map(|n| &line[n + 1..]);
-        Some(&line[..cut.unwrap_or(line.len())])
-    })
+fn fields(line: &[u8], comma: u8) -> Split<'_> {
+    Split {
+        line,
+        start: Some(0),
+        at: 0,
+        found: 0,
+        comma: u64::from_ne_bytes([comma; 8]),
+        quoted: false,
+    }
+}
+/// It looks at eight bytes at a time.
+struct Split<'a> {
+    line: &'a [u8],
+    /// Where the next field starts, if there is one.
+    start: Option<usize>,
+    /// The bytes up to here were looked at. `found` marks the separators and the quotes in
+    /// the last eight, the first byte in the lowest bits.
+    at: usize,
+    found: u64,
+    comma: u64,
+    quoted: bool,
+}
+impl<'a> Iterator for Split<'a> {
+    type Item = &'a [u8];
+    #[inline]
+    fn next(&mut self) -> Option<&'a [u8]> {
+        let start = self.start?;
+        loop {
+            while self.found != 0 {
+                let n = self.at - 8 + self.found.trailing_zeros() as usize / 8;
+                self.found &= self.found - 1;
+                if self.line[n] == b'"' {
+                    self.quoted = !self.quoted
+                } else if !self.quoted {
+                    self.start = Some(n + 1);
+                    return Some(&self.line[start..n]);
+                }
+            }
+            let rest = self.line.get(self.at..).unwrap_or_default();
+            if rest.is_empty() {
+                self.start = None;
+                return Some(&self.line[start..]);
+            }
+            let (word, inside) = match rest.first_chunk() {
+                Some(word) => (*word, u64::MAX),
+                None => {
+                    let mut word = [0; 8];
+                    word[..rest.len()].copy_from_slice(rest);
+                    (word, u64::MAX >> (64 - 8 * rest.len()))
+                }
+            };
+            let word = u64::from_le_bytes(word);
+            let quotes = equal_bytes(word, u64::from_ne_bytes([b'"'; 8]));
+            self.found = (equal_bytes(word, self.comma) | quotes) & inside;
+            self.at += 8
+        }
+    }
 }
 /// Whether a quote is still open where a line ends. The lines after it then belong to the
 /// same field, and what separates fields in them separates nothing.
 pub(crate) fn open(line: &[u8]) -> bool {
-    line.iter().filter(|&&b| b == b'"').count() % 2 != 0
+    !memchr::memchr_iter(b'"', line).count().is_multiple_of(2)
 }
 
 /// The columns that two versions of a table have in common, by name.
@@ -241,7 +298,8 @@ impl Form {
     /// The fields of a line, if they are the columns of its version.
     fn split<'a>(&self, line: &'a [u8], count: usize) -> Option<Vec<&'a [u8]>> {
         let comma = self.comma.filter(|_| !self.whole)?;
-        let all: Vec<_> = fields(content(line), comma).collect();
+        let mut all = Vec::with_capacity(count);
+        all.extend(fields(content(line), comma));
         (all.len() == count).then_some(all)
     }
     /// The columns that only one version has, for the line that names the file.
@@ -303,7 +361,18 @@ fn split_first(start: &[u8]) -> &[u8] {
 /// Where two lists of lines do not pair. A window is one of many, so the search in a gap
 /// is bounded by the lines in it.
 pub(crate) fn pairs(a: &[u64], b: &[u64]) -> Vec<Gap> {
-    align(a, b, |lines| 64 * lines + 4096)
+    let sort = |x, y| Hashed::all(a, b, x, y);
+    align(a, b, sort, |lines| 64 * lines + 4096)
+}
+/// The same if all of them were sorted before.
+pub(crate) fn pairs_of(a: &[u64], b: &[u64], mut seen: Vec<Hashed>) -> Vec<Gap> {
+    let sort = |x: Range<usize>, y: Range<usize>| {
+        if x.len() + y.len() < seen.len() {
+            seen.retain(|m| if m.is_new() { &y } else { &x }.contains(&m.at()));
+        }
+        seen
+    };
+    align(a, b, sort, |lines| 64 * lines + 4096)
 }
 fn shared(a: &[u8], b: &[u8]) -> usize {
     let mut same = a.len();
@@ -349,7 +418,7 @@ fn line_start<T: Text>(side: &mut T, at: u64, floor: u64, frame: &Frame) -> Resu
     let mut back = 0;
     while at - back > floor {
         let bytes = side.before(at - back, floor)?;
-        if let Some(n) = bytes.iter().rposition(|&b| b == b'\n') {
+        if let Some(n) = memchr::memrchr(b'\n', bytes) {
             return Ok(Seek::At(back + (bytes.len() - 1 - n) as u64));
         }
         back += bytes.len() as u64;
@@ -364,7 +433,7 @@ fn line_end<T: Text>(side: &mut T, at: u64, ceiling: u64, frame: &Frame) -> Resu
     let mut ahead = 0;
     while at + ahead < ceiling {
         let bytes = side.after(at + ahead, ceiling)?;
-        if let Some(n) = bytes.iter().position(|&b| b == b'\n') {
+        if let Some(n) = memchr::memchr(b'\n', bytes) {
             return Ok(Seek::At(ahead + n as u64 + 1));
         }
         ahead += bytes.len() as u64;
@@ -492,14 +561,14 @@ impl Window {
         while self.bytes.len() < want {
             let part = side.after(from + self.bytes.len() as u64, end)?;
             let part = &part[..part.len().min(want - self.bytes.len())];
-            if part.contains(&0) {
+            if memchr::memchr(0, part).is_some() {
                 return Ok(false);
             }
             self.bytes.extend_from_slice(part);
         }
         let mut at = self.ends.last().map_or(0, |&e| e as usize);
         while self.ends.len() < lines && at < self.bytes.len() {
-            match self.bytes[at..].iter().position(|&b| b == b'\n') {
+            match memchr::memchr(b'\n', &self.bytes[at..]) {
                 Some(n) => at += n + 1,
                 // The last line of a file may end without a line break.
                 None if from + self.bytes.len() as u64 == end => at = self.bytes.len(),
@@ -621,7 +690,9 @@ impl<const NAMED: bool> Pairing<'_, '_, NAMED> {
             return self.apart(x, y);
         };
         let split = |w: &Window, lines: Range<usize>| {
-            let mut all = Fields::default();
+            // There is at least a separator between two of them.
+            let bytes: usize = lines.clone().map(|i| w.row::<NAMED>(i).len()).sum();
+            let mut all = guide::Fields::new(lines.len(), bytes + lines.len());
             lines.for_each(|i| all.push(fields(content(w.row::<NAMED>(i)), comma).map(mix)));
             all
         };
@@ -695,11 +766,12 @@ pub(crate) fn walk<T: Text>(
     (span, around): Job,
     comma: Option<u8>,
     shared: Option<&Shared>,
-    (frame, by): (&Frame, &[usize]),
+    (frame, by, spare): (&Frame, &[usize], &Spare),
     emit: &mut impl FnMut(Row<'_>),
 ) -> Result<Walk> {
     let job = (span.clone(), around);
-    let end = pass(old, new, job, comma, shared, (frame, true, by), emit)?;
+    let more = &mut More::new(spare);
+    let end = pass(old, new, job, comma, shared, (frame, true, by), more, emit)?;
     let Walk::Lost(p, q) = end else {
         return Ok(end);
     };
@@ -708,7 +780,16 @@ pub(crate) fn walk<T: Text>(
     let rest = ((p..span.0.end, q..span.1.end), Around { floor, ..around });
     let (cuts, by) = search(old, new, &rest, (comma, shared), frame)?;
     for job in guided(rest, cuts) {
-        let end = pass(old, new, job, comma, shared, (frame, false, &by), emit)?;
+        let end = pass(
+            old,
+            new,
+            job,
+            comma,
+            shared,
+            (frame, false, &by),
+            more,
+            emit,
+        )?;
         if end != Walk::Done {
             return Ok(end);
         }
@@ -749,6 +830,7 @@ pub(crate) fn guided(((x, y), around): Job, cuts: Vec<(u64, u64)>) -> impl Itera
     })
 }
 /// The same, which gives up if `seek` is set and no line finds its partner nearby.
+#[allow(clippy::too_many_arguments)]
 fn pass<T: Text>(
     old: &mut T,
     new: &mut T,
@@ -756,6 +838,7 @@ fn pass<T: Text>(
     comma: Option<u8>,
     shared: Option<&Shared>,
     (frame, seek, by): (&Frame, bool, &[usize]),
+    more: &mut More<'_>,
     emit: &mut impl FnMut(Row<'_>),
 ) -> Result<Walk> {
     let still = shared.is_none();
@@ -792,10 +875,18 @@ fn pass<T: Text>(
         // The first time this may lead back before the range.
         p = p + same - back;
         q = q + same - back;
+        if size <= frame.near && more.held() {
+            // The next lines are near each other again.
+            (was, now, steps) = Default::default();
+            more.release()
+        }
         was.clear();
         now.clear();
         // The steps that are settled. Those after them wait for the next windows.
         let settled = loop {
+            if size > frame.near {
+                more.take()
+            }
             if !was.fill(old, (p, a1), size, frame.lines)?
                 || !now.fill(new, (q, b1), size, frame.lines)?
             {
@@ -945,9 +1036,8 @@ fn find(
     shared: Option<&Shared>,
     first: bool,
 ) -> Option<usize> {
-    let breaks = hay.iter().enumerate().filter(|(_, b)| **b == b'\n');
     let starts = || {
-        let rest = breaks.clone().map(|(n, _)| n + 1);
+        let rest = memchr::memchr_iter(b'\n', hay).map(|n| n + 1);
         first.then_some(0).into_iter().chain(rest)
     };
     let mut equal = starts().filter(|&at| hay[at..].starts_with(lines));
@@ -1343,7 +1433,7 @@ pub(crate) fn note<T: Text>(
             break;
         }
         let mut done = 0;
-        while let Some(n) = part[done..].iter().position(|&b| b == b'\n') {
+        while let Some(n) = memchr::memchr(b'\n', &part[done..]) {
             let rest = &part[done..done + n + 1];
             if line && held.is_empty() {
                 take(rest, from)
@@ -1871,6 +1961,8 @@ pub(crate) fn page<'a, T: Text>(
     }
 }
 type Breaks<'a> = dyn Fn(u64, &[u64]) -> Result<Vec<u64>> + 'a;
+/// Listed rows with no more bytes than this between them are read together.
+const NEAR: u64 = 64 << 10;
 /// How the rows that are listed are read again.
 pub(crate) struct Again<'a, T> {
     pub limits: (usize, usize),
@@ -1971,7 +2063,20 @@ pub(crate) fn print<T: Text>(
             }
             counts = Some(found)
         }
+        let bytes = |e: &Entry| e.old.end - e.old.start + e.new.end - e.new.start;
         if !opts.json && !opts.full {
+            // They may be far apart, each in chunks of its own.
+            let kept =
+                show::Kept::ahead(again.limits, (&entries, NEAR), bytes, again.cost, |part| {
+                    let (mut old, mut new) = (again.open)()?;
+                    let row = |entry: &Entry| {
+                        let mut row = (Vec::new(), Vec::new());
+                        read(&mut old, entry.old.clone(), &mut row.0)?;
+                        read(&mut new, entry.new.clone(), &mut row.1)?;
+                        Ok(row)
+                    };
+                    part.iter().map(row).collect()
+                })?;
             let (mut old, mut new) = (again.open)()?;
             let mut table = Lines::new(
                 (&mut old, &mut new),
@@ -1979,11 +2084,11 @@ pub(crate) fn print<T: Text>(
                 &columns,
                 (&entries, counts.as_deref()),
             );
+            table.kept = kept;
             let some = show::print(&mut table, label, &look, report.out)?;
             left.values += some.values;
             left.columns = left.columns.max(some.columns)
         } else {
-            let bytes = |e: &Entry| e.old.end - e.old.start + e.new.end - e.new.start;
             let hull = |part: &Range<usize>| {
                 let (a, b) = (&entries[part.start], &entries[part.end - 1]);
                 (a.old.start..b.old.end, a.new.start..b.new.end)
@@ -2162,6 +2267,7 @@ mod tests {
     }
     const SMALL: Frame = Frame {
         first: 64,
+        near: 128,
         most: 1024,
         lines: 24,
         stride: 600,
@@ -2228,11 +2334,19 @@ mod tests {
         let mut stuck = false;
         for job in jobs {
             let (old, new) = (a.bytes.clone(), b.bytes.clone());
-            let end = walk(a, b, job, Some(b','), None, (frame, &[]), &mut |row| {
-                assert_eq!(row.was, &old[row.old.start as usize..row.old.end as usize]);
-                assert_eq!(row.now, &new[row.new.start as usize..row.new.end as usize]);
-                found.push((row.old, row.new))
-            })
+            let end = walk(
+                a,
+                b,
+                job,
+                Some(b','),
+                None,
+                (frame, &[], &Spare::default()),
+                &mut |row| {
+                    assert_eq!(row.was, &old[row.old.start as usize..row.old.end as usize]);
+                    assert_eq!(row.now, &new[row.new.start as usize..row.new.end as usize]);
+                    found.push((row.old, row.new))
+                },
+            )
             .unwrap();
             match end {
                 Walk::Done => {}
@@ -2733,9 +2847,15 @@ mod tests {
                 let pick = Pick::new(&DiffOptions::default(), None);
                 let mut tally = Tally::default();
                 for job in jobs {
-                    let end = walk(&mut a, &mut b, job, comma, by, (&SMALL, &[]), &mut |row| {
-                        tally.take(row, &form, &pick)
-                    });
+                    let end = walk(
+                        &mut a,
+                        &mut b,
+                        job,
+                        comma,
+                        by,
+                        (&SMALL, &[], &Spare::default()),
+                        &mut |row| tally.take(row, &form, &pick),
+                    );
                     assert_eq!(end.unwrap(), Walk::Done);
                 }
                 let counts = (tally.added, tally.removed, tally.changed, tally.reshaped);
@@ -2784,11 +2904,64 @@ mod tests {
             job,
             Some(b','),
             by,
-            (&FRAME, &[]),
+            (&FRAME, &[], &Spare::default()),
             &mut ignore,
         );
         assert_eq!(end.unwrap(), Walk::Open);
         assert!(open(b"1,\"x") && !open(b"1,\"x\"\"y\"") && !open(b""));
+    }
+    #[test]
+    fn fields_are_split_as_byte_by_byte() {
+        let slow = |line: &[u8], comma: u8| {
+            let (mut all, mut quoted) = (vec![Vec::new()], false);
+            for &b in line {
+                quoted ^= b == b'"';
+                match !quoted && b == comma {
+                    true => all.push(Vec::new()),
+                    false => all.last_mut().unwrap().push(b),
+                }
+            }
+            all
+        };
+        let mut x = 5u64;
+        for n in 0..20_000 {
+            let line: Vec<u8> = (0..n % 41)
+                .map(|_| {
+                    x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    b",,\"a\0\x01-\x80\xac+\xff\""[(x >> 40) as usize % 12]
+                })
+                .collect();
+            for comma in [b',', 0] {
+                let fast: Vec<_> = fields(&line, comma).map(<[u8]>::to_vec).collect();
+                assert_eq!(fast, slow(&line, comma), "{line:?}");
+            }
+        }
+    }
+    #[test]
+    fn hashes_that_were_sorted_before_pair_the_same() {
+        let mut x = 3u64;
+        let mut list = |n: usize| -> Vec<u64> {
+            let next = |_| {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
+                (((x >> 33) % 16) << 60) | ((x >> 40) % 3)
+            };
+            (0..n).map(next).collect()
+        };
+        for n in 0..2000 {
+            let (head, tail) = (list(n % 4), list(n % 3));
+            let side = |middle: Vec<u64>| [head.clone(), middle, tail.clone()].concat();
+            let (a, b) = (side(list(n % 17)), side(list(n % 13)));
+            let sort = |x: Range<usize>, y: Range<usize>| {
+                let mut all: Vec<_> = x.map(|i| (a[i], false, i)).collect();
+                all.extend(y.map(|j| (b[j], true, j)));
+                all.sort_unstable();
+                all
+            };
+            let plain = align(&a, &b, sort, |lines| 64 * lines + 4096);
+            let seen = Hashed::all(&a, &b, 0..a.len(), 0..b.len());
+            assert_eq!(pairs(&a, &b), plain);
+            assert_eq!(pairs_of(&a, &b, seen), plain);
+        }
     }
     /// What is said about rows whose lines are not counted.
     fn printed(

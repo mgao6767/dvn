@@ -2,12 +2,14 @@
 
 rdv follows [semantic versioning](https://semver.org). Before 1.0, a minor version may add a repository format or change [the interface](docs/interface.md). New versions keep reading the older formats.
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-24)
 
 An interface that people, scripts and AI agents can rely on. [What stays the same, and all fields of `--json`](https://github.com/mgao6767/rdv/blob/main/docs/interface.md). Repositories stay as they are: 0.1.0 and 0.2.0 read each other's.
 
 New:
 
+- **rdv and Git.** `rdv git on` writes `rdv.lock`, a small text file for Git that names the content of every data file. The data then follows `git switch`, `git diff` shows rows and columns, and `git:REV` stands for the data of a Git commit wherever rdv takes a revision. `rdv status --lock` says whether the data on the disk is that of the code, also without a repository. [How it works](https://github.com/mgao6767/rdv/blob/main/docs/git.md). Without the file nothing is different.
+- `rdv tag NAME [REV]` names a commit. The name works wherever a revision does.
 - `rdv show FILE` shows the columns and rows of CSV, SAS, Stata and Parquet files and of other text, from the disk or as `REV:PATH` from a commit. `--rows`, `--limit`, `--columns` and `--full` choose what to show.
 - Any part of a comparison: every change has a number, and `diff` takes `--changes 101:200`, `--only added|removed|changed`, `--changed-in COLUMN`, `--columns` and `--full`. What is left out is counted, with the option that shows it.
 - `--json` works with every command. For `diff` it now gives every changed row with all its values.
@@ -23,7 +25,8 @@ Changed:
 - `diff` puts the counts and notes above the rows and numbers the changes.
 - `status` gives a definite answer. It reads a file whose time changed and whose size did not, instead of asking for an exact scan.
 - Enums and option structs of `rdv-core` can grow. Start from `Default` and set the fields.
-- Comparing two versions from the history takes about a sixth less time: chunks that others build on are unpacked once where they were unpacked again for each neighbour.
+- Work that was done again for neighbouring chunks and rows is done once. In generated tables of up to 150 MB, comparing two versions from the history takes a fifth to a half less time, `verify` about 40% less.
+- A commit finds the rows that stayed after a sample screen, and wherever blocks of rows came, went or moved. In a generated panel of 19 MB, keeping only complete cases, starting later or leaving out an industry used to store most of the table again, about 6 MB, and now adds about 0.1 MB or less. What is stored no longer grows with the number of threads. A commit that finds more old rows can take longer.
 - Every command answers, also if there was nothing to do, and no longer prints times or the number of workers.
 
 ## 0.1.0 (2026-12-24)

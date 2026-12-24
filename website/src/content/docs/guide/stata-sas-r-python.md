@@ -14,7 +14,8 @@ rdv works on the files that your programs write. Close a dataset that is open fo
 | SAS | `.sas7bdat` | Yes | Yes, if it is not compressed |
 | R, Python | Parquet | Yes | No |
 | Excel | `.xlsx` | No | No |
-| R | `.rds`, `.RData` | No | Usually no |
+| R | `.rds` with a data frame | Yes | Yes, if it is not compressed |
+| R | `.RData` | No | No |
 
 Every file can be kept and comes back exactly. The table says what else you get.
 
@@ -22,7 +23,7 @@ Every file can be kept and comes back exactly. The table says what else you get.
 
 - **SAS:** `options compress=no;` before you write the dataset.
 - **Excel:** save the sheet as CSV, and let rdv keep that. Then you can also see the rows that changed.
-- **R:** write a CSV or Stata file for the versions you want to compare.
+- **R:** `saveRDS(loans, "data/loans.rds", compress = FALSE)`. An `.RData` file can hold many objects, so save each table with `saveRDS` instead.
 - **Parquet:** some [settings](/developers/reference/#tables) keep the change small.
 
 ## Save a version at the end of a script
@@ -37,7 +38,7 @@ shell rdv commit -m "Winsorise at 1%"
 
 ```r
 # R
-write.csv(loans, "data/loans.csv", row.names = FALSE)
+saveRDS(loans, "data/loans.rds", compress = FALSE)
 system2("rdv", c("commit", "-m", shQuote("Winsorise at 1%")))
 ```
 

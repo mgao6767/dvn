@@ -18,6 +18,8 @@ pub(crate) enum Format {
     Sas,
     Stata,
     Parquet,
+    /// What `saveRDS` of R writes.
+    Rds,
 }
 impl Format {
     pub fn name(self) -> &'static str {
@@ -25,6 +27,7 @@ impl Format {
             Self::Sas => "sas",
             Self::Stata => "stata",
             Self::Parquet => "parquet",
+            Self::Rds => "rds",
         }
     }
 }
@@ -278,7 +281,7 @@ impl Layout {
     /// The bytes of a text without what fills up its width.
     fn unpadded<'a>(&self, cell: &'a [u8]) -> &'a [u8] {
         match self.format {
-            Format::Parquet => cell,
+            Format::Parquet | Format::Rds => cell,
             Format::Stata => until_zero(cell),
             Format::Sas => {
                 let end = cell.iter().rposition(|b| *b != b' ');
@@ -289,7 +292,9 @@ impl Layout {
     /// A number. None for anything else.
     fn decoded(&self, column: &Column, cell: &[u8]) -> Option<Value> {
         match (&column.kind, self.format) {
-            (Kind::Text | Kind::Other | Kind::Decoded, _) | (_, Format::Parquet) => None,
+            (Kind::Text | Kind::Other | Kind::Decoded, _) | (_, Format::Parquet | Format::Rds) => {
+                None
+            }
             (_, Format::Sas) => sas_value(self.big_endian, cell),
             (kind, Format::Stata) => stata_value(self.big_endian, kind, cell),
         }

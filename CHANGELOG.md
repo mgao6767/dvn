@@ -4,6 +4,10 @@ rdv follows [semantic versioning](https://semver.org). Before 1.0, a minor versi
 
 ## Unreleased
 
+New:
+
+- **R files.** `diff` and `show` read the data frames, tibbles and data tables that `saveRDS` writes, packed or not. Changed types, factor levels and labels are named. With `saveRDS(..., compress = FALSE)`, new versions stay small.
+
 Fixed:
 
 - Commits to a hard disk, or to any drive on a Mac without `--drive ssd`, took several MiB more than planned and could exceed a `--memory` near the least of 32 MiB. They now join what they write in a buffer that never grows.

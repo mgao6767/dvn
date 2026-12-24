@@ -134,6 +134,23 @@ $ rdv show t.dta --json --limit 3
 {"type":"row","row":3,"values":["3","1e300","0"]}
 {"type":"end","schema":2,"shown":3,"complete":false}
 
+$ rdv show t.rds
+t.rds  rds  5 rows, 3 columns, 335 bytes
+  columns: firm (number), price (number), volume (number)
+  row  firm               price            volume
+    1     1                 2.5  1000000000000000
+    2     2               -0.25         123456789
+    3     3               1e300                 0
+    4     4  0.3333333333333333                -1
+    5     5                   0              1e-9
+
+$ rdv show t.rds --json --limit 3
+{"type":"file","path":"t.rds","format":"rds","bytes":335,"rows":5,"columns":[{"name":"firm","type":"number"},{"name":"price","type":"number"},{"name":"volume","type":"number"}],"notes":[]}
+{"type":"row","row":1,"values":["1","2.5","1000000000000000"]}
+{"type":"row","row":2,"values":["2","-0.25","123456789"]}
+{"type":"row","row":3,"values":["3","1e300","0"]}
+{"type":"end","schema":2,"shown":3,"complete":false}
+
 $ rdv show t.parquet
 t.parquet  parquet  8 rows, 4 columns, 1,756 bytes
   columns: id (number), price (number), venue (text), tags (nested)

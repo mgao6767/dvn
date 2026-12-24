@@ -1,6 +1,6 @@
 //! What other programs use of the library: rows as data, watches, opening, and commits of
 //! chosen files.
-use super::{Sandbox, numbers, sas, sas_char, stata};
+use super::{Sandbox, numbers, packed_rds, sas, sas_char, stata};
 use rdv_core::{
     DiffItem, DiffOptions, ErrorKind, Limits, OpenOptions, Profile, Repo, RowDiff, ShowItem,
     ShowOptions, Watch, diff_files, diff_files_items, show_file, show_file_items,
@@ -91,6 +91,7 @@ fn rows_as_data_are_the_rows_of_the_lines() {
         ("t.sas7bdat", sas(&old), sas(&new)),
         ("p.sas7bdat", sas_char(&old), sas_char(&new)),
         ("t.dta", stata(&old), stata(&new)),
+        ("t.rds", packed_rds(&old), packed_rds(&new)),
         ("t.bin", vec![0; 99], vec![0, 1, 2]),
     ] {
         let (a, b) = (s.0.join(format!("old-{name}")), s.0.join(name));

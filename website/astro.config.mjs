@@ -53,7 +53,7 @@ export default defineConfig({
 			plugins: [
 				starlightLlmsTxt({
 					projectName: 'rdv',
-					description: 'rdv is a command-line program that keeps every version of large data files on the local disk and shows which rows and columns changed between two versions of a CSV, SAS, Stata or Parquet file.',
+					description: 'rdv is a command-line program that keeps every version of large data files on the local disk and shows which rows and columns changed between two versions of a CSV, SAS, Stata, R or Parquet file.',
 					details: [
 						'Rules for using it from a program or an agent:',
 						'',

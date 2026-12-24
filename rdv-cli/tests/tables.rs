@@ -449,6 +449,47 @@ fn sas_file(table: &Numbers, pack: Option<Pack>) -> Vec<u8> {
     set(&mut out, 208, pages as u64, 8);
     out
 }
+/// A data frame of doubles as `saveRDS(..., compress = FALSE)` of R writes it.
+fn rds(table: &Numbers) -> Vec<u8> {
+    let mut out = b"X\n\0\0\0\x03\0\x04\x05\x01\0\x03\x05\0\0\0\0\x05UTF-8".to_vec();
+    let int = |out: &mut Vec<u8>, v: i32| out.extend(v.to_be_bytes());
+    let text = |out: &mut Vec<u8>, text: &str| {
+        out.extend(0x0004_0009i32.to_be_bytes());
+        out.extend((text.len() as i32).to_be_bytes());
+        out.extend(text.as_bytes())
+    };
+    let rows = table[0].1.len() as i32;
+    int(&mut out, 0x313);
+    int(&mut out, table.len() as i32);
+    for (_, cells) in table {
+        int(&mut out, 14);
+        int(&mut out, rows);
+        cells.iter().for_each(|v| out.extend(v.to_be_bytes()))
+    }
+    let names: Vec<&str> = table.iter().map(|(name, _)| &name[..]).collect();
+    for (tag, texts) in [("names", &names[..]), ("class", &["data.frame"])] {
+        int(&mut out, 0x402);
+        int(&mut out, 1);
+        text(&mut out, tag);
+        int(&mut out, 16);
+        int(&mut out, texts.len() as i32);
+        texts.iter().for_each(|t| text(&mut out, t))
+    }
+    int(&mut out, 0x402);
+    int(&mut out, 1);
+    text(&mut out, "row.names");
+    for v in [13, 2, i32::MIN, -rows, 254] {
+        int(&mut out, v)
+    }
+    out
+}
+/// The same as `saveRDS` writes it by default.
+fn packed_rds(table: &Numbers) -> Vec<u8> {
+    use std::io::Write;
+    let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    out.write_all(&rds(table)).unwrap();
+    out.finish().unwrap()
+}
 /// A Stata file of version 118.
 fn stata(table: &Numbers) -> Vec<u8> {
     let (k, rows) = (table.len(), rows_of(table));
@@ -659,6 +700,7 @@ fn filters_and_new_variables(format: &str) {
         let bytes = match format {
             "csv" => text(table),
             "dta" => stata(table),
+            "rds" => packed_rds(table),
             _ => sas_char(table),
         };
         fs::write(s.0.join(format!("{name}.{format}")), bytes).unwrap()
@@ -710,6 +752,48 @@ fn filters_and_new_variables_are_counted_exactly_in_text() {
 #[test]
 fn filters_and_new_variables_are_counted_exactly_in_stata() {
     filters_and_new_variables("dta")
+}
+#[test]
+fn filters_and_new_variables_are_counted_exactly_in_r() {
+    filters_and_new_variables("rds")
+}
+#[test]
+fn an_r_file_that_is_not_packed_stores_only_what_changed() {
+    let first = numbers(150_000);
+    let mut edited = first.clone();
+    edited[1].1[41_234] = 61.0;
+    let mut shorter = edited.clone();
+    for (_, cells) in &mut shorter {
+        cells.remove(20_000);
+    }
+    let mut added = shorter.clone();
+    added.insert(
+        1,
+        (
+            "flag".into(),
+            (1..150_000).map(|n| (n % 3) as f64).collect(),
+        ),
+    );
+    let tables = [first, edited, shorter, added];
+    let versions = tables.each_ref().map(rds);
+    let s = Sandbox::new();
+    let took = commit(&s, "t.rds", &versions, &[]);
+    println!("{took:?}");
+    assert!(took[1..].iter().all(|n| *n < took[0] / 10), "{took:?}");
+    restores(&s, "t.rds", &versions);
+    // The packed file, which does not fit into what is held, says the same.
+    let title = |text: &str| text.lines().skip(1).collect::<Vec<_>>().join("\n");
+    for n in 1..tables.len() {
+        for (name, table) in [("a", &tables[n - 1]), ("b", &tables[n])] {
+            fs::write(s.0.join(format!("{name}.rds")), rds(table)).unwrap();
+            fs::write(s.0.join(format!("{name}.gz.rds")), packed_rds(table)).unwrap()
+        }
+        let plain = s.ok(&["diff", "--files", "a.rds", "b.rds", "--threads", "1"]);
+        for (old, new) in [("a.gz.rds", "b.gz.rds"), ("a.rds", "b.gz.rds")] {
+            let found = s.ok(&["diff", "--files", old, new, "--memory", "64MiB"]);
+            assert_eq!(title(&found), title(&plain))
+        }
+    }
 }
 #[test]
 fn filters_and_new_variables_are_counted_exactly_in_sas() {

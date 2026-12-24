@@ -4,7 +4,7 @@
 //! The files next to this one hold the output, byte for byte, on every system. If a change
 //! of it is meant, run the tests with RDV_BLESS=1, read what changed in these files, and
 //! say so in the change log. See docs/interface.md for what may change at all.
-use super::{Numbers, Sandbox, Trades, sas, sas_char, stata};
+use super::{Numbers, Sandbox, Trades, rds, sas, sas_char, stata};
 use serde_json::Value;
 use std::{fs, path::Path, process::Command};
 
@@ -412,6 +412,7 @@ fn kinds(mut r: Record) {
             ("t.sas7bdat", sas(&sample(edited))),
             ("packed.sas7bdat", sas_char(&sample(edited))),
             ("t.dta", stata(&sample(edited))),
+            ("t.rds", rds(&sample(edited))),
             ("t.parquet", trades[usize::from(edited)].clone()),
         ]
     };
@@ -433,6 +434,7 @@ fn kinds(mut r: Record) {
         "t.sas7bdat",
         "packed.sas7bdat",
         "t.dta",
+        "t.rds",
         "t.parquet",
     ] {
         r.run(&format!("show {name}"));

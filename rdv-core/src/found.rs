@@ -74,7 +74,7 @@ pub struct FileDiff {
     /// that nothing is known about its rows. Only versions that got a name with
     /// [`Repo::name_version`](crate::Repo::name_version) can have such files.
     pub not_held: Option<&'static str>,
-    /// `csv`, `tsv`, `text`, `sas`, `stata`, `parquet`, or None if it is not known.
+    /// `csv`, `tsv`, `text`, `sas`, `stata`, `rds`, `parquet`, or None if it is not known.
     pub format: Option<&'static str>,
     /// `rows`, `columns` or `bytes` if rows could not be compared, or `none` if there is
     /// only one version.
@@ -218,7 +218,7 @@ pub enum ShowItem {
 #[non_exhaustive]
 pub struct FileInfo {
     pub path: String,
-    /// `csv`, `tsv`, `text`, `sas`, `stata`, `parquet`, or None if it is not known.
+    /// `csv`, `tsv`, `text`, `sas`, `stata`, `rds`, `parquet`, or None if it is not known.
     pub format: Option<&'static str>,
     pub bytes: u64,
     /// Rows, or lines if it is text. None if counting them takes long.

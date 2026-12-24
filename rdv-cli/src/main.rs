@@ -33,12 +33,12 @@ timestamps, alternate streams, hard-link topology, sparse layout and xattrs are 
 Close programs that write to tracked files before commit or checkout.
 Deleted bytes remain in history. Keep a separate backup for device loss.";
 const DIFF: &str = "\
-In files of lines and in SAS and Stata files, diff shows the rows that differ as a table:
-+++ added, --- removed, -> changed, with old->new in each cell that changed. Above the names
-of the columns, ! marks a row that says which ones were added (+++), removed (---) or moved
-(:). Columns that do not fit are left out as ..., those without changes first. Lines are
-numbered from 1, or given by their byte if counting them would read more than 1 GiB. A
-removed row has its place in the old version.
+In files of lines and in SAS, Stata, R and Parquet files, diff shows the rows that differ
+as a table: +++ added, --- removed, -> changed, with old->new in each cell that changed.
+Above the names of the columns, ! marks a row that says which ones were added (+++),
+removed (---) or moved (:). Columns that do not fit are left out as ..., those without
+changes first. Lines are numbered from 1, or given by their byte if counting them would
+read more than 1 GiB. A removed row has its place in the old version.
 
 Every change has a number, in the column #, which stays the same whatever else is asked for:
 
@@ -76,7 +76,7 @@ data. Then every commit of Git says which data belongs to it:
   rdv diff git:v1                   what changed in the data since the Git tag v1
   rdv status --lock                 whether the files are those of rdv.lock";
 const SHOW: &str = "\
-Shows CSV and other text, SAS, Stata and Parquet files, from the disk or from history:
+Shows CSV and other text, SAS, Stata, R and Parquet files, from the disk or from history:
 
   rdv show loans.dta
   rdv show HEAD~3:loans.sas7bdat --rows 501:520 --columns loan,rate

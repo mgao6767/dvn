@@ -759,6 +759,13 @@ pub(crate) enum Known {
     Sas,
     Stata,
     Parquet,
+    Rds,
+}
+impl Known {
+    /// Whether it can only be compared with its own kind.
+    fn alone(self) -> bool {
+        matches!(self, Self::Parquet | Self::Rds)
+    }
 }
 /// What the first bytes of a file say it is.
 pub(crate) fn known(head: &[u8]) -> Option<Known> {
@@ -768,6 +775,8 @@ pub(crate) fn known(head: &[u8]) -> Option<Known> {
         Some(Known::Stata)
     } else if head.starts_with(b"PAR1") {
         Some(Known::Parquet)
+    } else if table::r::is_r(head) {
+        Some(Known::Rds)
     } else {
         None
     }
@@ -800,15 +809,21 @@ fn table_of<'a>(
         return Ok(Table::Other);
     };
     let mut was = old.side()?.pair();
-    let parquet = format == Known::Parquet;
     match known(Side::after(&mut was, 0, size(old))?) {
-        Some(other) if parquet == (other == Known::Parquet) => {}
+        Some(other) if other == format || !other.alone() && !format.alone() => {}
         _ => return Ok(Table::Other),
     }
-    if parquet {
+    if format.alone() {
         // Every worker reads for itself.
         let open = |which: bool| Ok(if which { new } else { old }.side()?.pair());
         let (sizes, room) = ((size(old), size(new)), (limits, TABLE));
+        if format == Known::Rds {
+            let told = table::r_table::describe(sizes, &open, room, report)?;
+            return Ok(match told {
+                Ok(()) => Table::Told,
+                Err(why) => Table::Refused(why),
+            });
+        }
         return Ok(
             match table::parquet::describe(sizes, &open, room, report)? {
                 true => Table::Told,
@@ -1489,7 +1504,7 @@ impl Pair<'_> {
         Ok(())
     }
 }
-/// Whether only one of two files is a table that is no text, or only one is Parquet.
+/// Whether two files are tables that are no text in different formats, or only one is.
 fn formats_differ(old: &Source<'_>, new: &Source<'_>) -> Result<bool> {
     let read = |source: &Source<'_>| match size(source) {
         0 => Ok::<_, Error>(None),
@@ -1976,6 +1991,8 @@ mod tests {
             (b"<stata_dta><header>", Some(Known::Stata)),
             (b"\x72\x02\x01\x00", Some(Known::Stata)),
             (b"PAR1\x15", Some(Known::Parquet)),
+            (b"X\n\0\0\0\x03\0", Some(Known::Rds)),
+            (b"RDX3\nX\n", Some(Known::Rds)),
             (b"rst,uvw\n1,2\n", None),
             (b"r", None),
             (b"", None),

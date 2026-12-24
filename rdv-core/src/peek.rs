@@ -14,7 +14,7 @@ use crate::{
     table::{
         diff::{Rows, Sheet, not_readable},
         packed::{self, Laid},
-        parquet,
+        parquet, r_table,
         show::{self, Column, Left, Look, Mark, Table},
     },
 };
@@ -276,6 +276,13 @@ impl Page<'_> {
                 match parquet::single(self.size, open, limits, &mut job)? {
                     Ok(()) => return Ok(()),
                     Err(reason) => why = Some(("parquet", reason)),
+                }
+            }
+            Some(Known::Rds) => {
+                let mut job = |rows: &mut dyn Rows| self.sheet(rows, out);
+                match r_table::single(self.size, open, &mut job)? {
+                    Ok(()) => return Ok(()),
+                    Err(reason) => why = Some(("rds", reason)),
                 }
             }
             Some(format) => {

@@ -288,7 +288,7 @@ Limits:
           
           [possible values: auto, ssd, hdd]
 
-Shows CSV and other text, SAS, Stata and Parquet files, from the disk or from history:
+Shows CSV and other text, SAS, Stata, R and Parquet files, from the disk or from history:
 
   rdv show loans.dta
   rdv show HEAD~3:loans.sas7bdat --rows 501:520 --columns loan,rate
@@ -376,12 +376,12 @@ Limits:
           
           [possible values: auto, ssd, hdd]
 
-In files of lines and in SAS and Stata files, diff shows the rows that differ as a table:
-+++ added, --- removed, -> changed, with old->new in each cell that changed. Above the names
-of the columns, ! marks a row that says which ones were added (+++), removed (---) or moved
-(:). Columns that do not fit are left out as ..., those without changes first. Lines are
-numbered from 1, or given by their byte if counting them would read more than 1 GiB. A
-removed row has its place in the old version.
+In files of lines and in SAS, Stata, R and Parquet files, diff shows the rows that differ
+as a table: +++ added, --- removed, -> changed, with old->new in each cell that changed.
+Above the names of the columns, ! marks a row that says which ones were added (+++),
+removed (---) or moved (:). Columns that do not fit are left out as ..., those without
+changes first. Lines are numbered from 1, or given by their byte if counting them would
+read more than 1 GiB. A removed row has its place in the old version.
 
 Every change has a number, in the column #, which stays the same whatever else is asked for:
 

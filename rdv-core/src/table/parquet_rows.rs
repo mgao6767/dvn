@@ -402,12 +402,12 @@ impl Raw<'_> {
 pub(super) const NULL: &str = "null";
 /// Nanoseconds.
 const DAY: i64 = 86_400_000_000_000;
-fn day_of(day: i128) -> Option<String> {
+pub(super) fn day_of(day: i128) -> Option<String> {
     // The other formats count from 1960.
     let day = i32::try_from(day).ok()?;
     date(f64::from(day) + 3653.0)
 }
-fn clock(time: i128) -> String {
+pub(super) fn clock(time: i128) -> String {
     const SECOND: i128 = 1_000_000_000;
     if time < 0 {
         return format!("{time} ns");
@@ -1592,7 +1592,7 @@ pub(super) mod tests {
     };
 
     /// A version in memory, in pieces of a fixed length.
-    struct Mem<'a>(&'a [u8]);
+    pub struct Mem<'a>(pub &'a [u8]);
     const PIECE: u64 = 1 << 16;
     impl Text for Mem<'_> {
         fn after(&mut self, at: u64, end: u64) -> Result<&[u8]> {

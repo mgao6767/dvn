@@ -2,3 +2,4 @@
 * text=auto eol=lf
 *.ptx linguist-generated
 *.jsonl linguist-generated
+*.rds binary

@@ -27,7 +27,7 @@
 
 rdv gives a folder of data files what Git gives source code: a history, and an ID that fixes every byte. It works on ordinary files on your own disk, and it is a single program without a server, an account or a configuration file.
 
-- **Readable changes.** rdv shows the rows and columns that changed in CSV, SAS, Stata and Parquet files.
+- **Readable changes.** rdv shows the rows and columns that changed in CSV, SAS, Stata, R and Parquet files.
 - **Fast.** A CSV file of 79 MB with 2 million rows takes 0.1 seconds to commit for the first time. Comparing two versions of it takes 0.3 seconds or less.
 - **Small.** That file takes 15 MB to store. 100 inserted rows add 0.03 MB.
 - **Careful.** Every byte that is read from the history is checked against its BLAKE3 hash. An interrupted commit leaves the old version or the new one, never half of each.
@@ -202,9 +202,10 @@ Every file can be stored and restored exactly. For these formats rdv also knows 
 | CSV and other delimited text | Yes | Yes |
 | SAS `sas7bdat` | Yes | If written without compression |
 | Stata `dta` | Yes | Versions 114 to 119 |
+| R `rds` | Yes, for data frames, except lists inside columns | If saved with `compress = FALSE` |
 | Parquet | Yes, except lists inside columns | No, its bytes are packed already |
 
-Each new version of a Parquet file, a compressed SAS file or a zip usually costs about as much as a full copy. [Some settings help](docs/guide.md#tables).
+Each new version of a Parquet file, a compressed SAS or R file or a zip usually costs about as much as a full copy. [Some settings help](docs/guide.md#tables).
 
 ## Measurements
 

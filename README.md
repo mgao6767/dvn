@@ -177,7 +177,7 @@ rdv status --lock                              # is this the data that the code 
 The last command also works in a clone without an rdv repository, so a colleague or a replicator can check their own copy of the data. rdv does not copy data between computers.
 
 - A file is replaced only if a commit of rdv holds its content. If one file has other changes, nothing is touched, and rdv names the file.
-- `git clean -x` deletes the data and the history of rdv, because Git ignores both.
+- `git clean -x` deletes the data files, because Git ignores them. The history in `.rdv` stays, so `rdv checkout` brings back every committed version. Only `git clean -ff`, with the force given twice, deletes the history too.
 
 [rdv and Git](docs/git.md) covers merging, conflicts, what the hooks do and what others can see.
 

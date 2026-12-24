@@ -27,7 +27,7 @@ You type `rdv git on` once on each computer. From then on:
 - **Save the data first, then the code:** `rdv commit`, then `git add -A` and `git commit`.
 
 :::caution
-`git clean -x` deletes the data and its history, because Git ignores both. `git reset --hard`, `git stash`, `git cherry-pick` and `git revert` don't move the data. Run `rdv checkout --lock` after them.
+`git clean -x` deletes the data files, because Git ignores them. Their history stays, so commit with rdv first and `rdv checkout` brings them back. `git reset --hard`, `git stash`, `git cherry-pick` and `git revert` don't move the data. Run `rdv checkout --lock` after them.
 :::
 
 ## Your co-author's side

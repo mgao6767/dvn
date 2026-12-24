@@ -2,6 +2,8 @@
 //!
 //! A message that starts with "assumed:" checks something that the design leaves open. If it
 //! fails, the test may be wrong and not the program.
+mod mixed;
+
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -2541,4 +2543,212 @@ fn every_new_command_answers_in_json() {
         assert!(!(text.out + &text.err).is_empty(), "{args:?}");
     }
     assert_eq!(p.json(&["checkout", "--lock"]).pop().unwrap()["files"], 0);
+}
+
+#[test]
+fn a_conflict_that_was_added_to_git_has_a_way_out() {
+    let w = World::new();
+    let p = project(&w);
+    p.git(&["switch", "-q", "-c", "side"]);
+    p.write("data/a.csv", A2);
+    p.save("side");
+    p.git(&["switch", "-q", "main"]);
+    p.write("data/a.csv", A3);
+    p.save("main");
+    let ids = |rev: &str| {
+        p.git(&["rev-parse", "--short=12", rev])
+            .out
+            .trim()
+            .to_string()
+    };
+    let (main, side) = (ids("main"), ids("side"));
+    let take = |rev: &str| format!("git checkout {rev} -- rdv.lock");
+    let follow = |command: &str, wanted: &str| {
+        let args: Vec<_> = command.split(' ').skip(1).collect();
+        p.git(&args);
+        p.ok(&["status"]);
+        p.ok(&["checkout", "--lock", "--force"]);
+        assert_eq!(p.read("data/a.csv"), wanted, "{command}");
+    };
+    for (n, wanted) in [A3, A2, A3, A2].into_iter().enumerate() {
+        assert_eq!(p.run_git(&["merge", "side"]).code, Some(1));
+        let said = p.refused(&["status"], "bad-lock");
+        assert_eq!(commands(&said), CONFLICT, "Git still has both sides");
+        // The marks are added, as `git add -A` does to all that is there.
+        p.git(&["add", "-A", "."]);
+        let said = p.refused(&["status"], "bad-lock");
+        assert_eq!(
+            commands(&said),
+            [take("HEAD"), take("MERGE_HEAD")],
+            "{said}"
+        );
+        if n < 2 {
+            follow(commands(&said)[n], wanted);
+            p.git(&["merge", "--abort"]);
+            continue;
+        }
+        // And then committed, and one more commit on top.
+        p.git(&["commit", "-q", "-m", "with the marks"]);
+        p.write("code.py", &format!("print({n})\n"));
+        p.record("more");
+        for args in [
+            &["status"][..],
+            &["commit", "-m", "x"],
+            &["checkout", "--lock"],
+        ] {
+            let said = p.refused(args, "bad-lock");
+            assert_eq!(commands(&said), [take(&main), take(&side)], "{said}");
+        }
+        follow(&[take(&main), take(&side)][n - 2], wanted);
+        // Back to before the merge, for the other way.
+        p.git(&["reset", "-q", "--hard", &main]);
+        p.ok(&["checkout", "--lock", "--force"]);
+    }
+    // Without a commit that has a whole lock, nothing is advised that would not help.
+    let alone = w.folder("alone");
+    alone.git(&["init", "-q", "-b", "main"]);
+    alone.ok(&["init"]);
+    alone.write("rdv.lock", "<<<<<<< HEAD\n");
+    alone.record("only marks");
+    let said = alone.refused(&["status"], "bad-lock");
+    assert!(commands(&said).is_empty(), "{said}");
+}
+
+// What Git does to folders that it ignores.
+
+/// Whether Git would take the history into a commit or already ignores it.
+fn history_is_out_of_git(p: &Folder) {
+    p.git(&["add", "-A", "."]);
+    let tracked = p.git(&["ls-files"]).out;
+    assert!(!tracked.contains(".rdv"), "{tracked}");
+    assert_eq!(
+        p.git(&["status", "--porcelain"])
+            .out
+            .matches(".rdv")
+            .count(),
+        0
+    );
+}
+fn history_is_whole(p: &Folder) {
+    p.ok(&["checkout", "--force", "HEAD", "--", "data/a.csv"]);
+    assert_eq!(p.read("data/a.csv"), A1);
+    p.ok(&["verify"]);
+}
+#[test]
+fn git_clean_and_stash_leave_the_history() {
+    let w = World::new();
+    let p = project(&w);
+    assert_eq!(p.read(".rdv/.git"), "gitdir: ../.git/rdv\n");
+    assert!(p.read(".git/info/exclude").contains("\n/.rdv/\n"));
+    history_is_out_of_git(&p);
+    // Git and the programs that ask it do not work in there.
+    let inside = p.within(".rdv").run_git(&["status"]);
+    assert_eq!(inside.code, Some(128), "{}", inside.all);
+    assert!(inside.err.contains("extension"), "assumed: {}", inside.all);
+    for clean in [
+        &["clean", "-fdx"][..],
+        &["clean", "-fdX"],
+        &["stash", "--all"],
+    ] {
+        p.write("code.py", "print(2)\n");
+        p.git(&[clean, &["-q"]].concat());
+        assert!(!p.exists("data"), "{clean:?}");
+        history_is_whole(&p);
+        history_is_out_of_git(&p);
+    }
+    // Whoever forces twice means it.
+    p.git(&["clean", "-ffdxq"]);
+    assert!(!p.exists(".rdv"));
+}
+#[test]
+fn the_history_is_kept_from_git_as_soon_as_there_is_git() {
+    let w = World::new();
+    let p = w.folder("paper");
+    p.ok(&["init"]);
+    p.write("data/a.csv", A1);
+    p.ok(&["add", "data/a.csv"]);
+    p.ok(&["commit", "-m", "first"]);
+    assert!(!p.exists(".rdv/.git"));
+    let again = |p: &Folder| {
+        p.git(&["init", "-q", "-b", "main"]);
+        p.write(".gitignore", "/data/\n");
+        // Git came after the last command of rdv, and nothing is in the way of either.
+        history_is_out_of_git(p);
+        p.ok(&["status"]);
+        assert!(p.exists(".git/rdv/HEAD"));
+        history_is_out_of_git(p);
+        p.git(&["clean", "-fdxq"]);
+        history_is_whole(p);
+    };
+    again(&p);
+    // Another program left the empty folders out. One command of rdv puts them back.
+    for folder in ["objects", "refs"] {
+        fs::remove_dir(p.dir.join(".git/rdv").join(folder)).unwrap()
+    }
+    p.ok(&["log"]);
+    p.git(&["clean", "-fdxq"]);
+    history_is_whole(&p);
+    // The lines of rdv git on come and go beside the one for the history.
+    p.ok(&["git", "on"]);
+    p.ok(&["git", "off"]);
+    assert!(p.read(".git/info/exclude").contains("\n/.rdv/\n"));
+    assert!(!p.read(".git/info/exclude").contains("a.csv"));
+    // A new Git repository in the same place.
+    fs::remove_dir_all(p.dir.join(".git")).unwrap();
+    p.remove("rdv.lock");
+    again(&p);
+    // The project under another name, before rdv runs there.
+    let moved = w.0.join("moved paper");
+    fs::rename(&p.dir, &moved).unwrap();
+    let p = w.folder("moved paper");
+    p.git(&["clean", "-fdxq"]);
+    history_is_whole(&p);
+    // What is in the place of the file is left as it is.
+    p.remove(".rdv/.git");
+    fs::create_dir(p.dir.join(".rdv/.git")).unwrap();
+    p.ok(&["status"]);
+    assert!(p.dir.join(".rdv/.git").is_dir());
+}
+#[test]
+fn the_history_is_kept_from_git_in_any_folder_of_it() {
+    let w = World::new();
+    let p = w.folder("paper");
+    p.git(&["init", "-q", "-b", "main"]);
+    p.write("code.py", "print(1)\n");
+    p.record("code");
+    // Two studies in one Git repository.
+    for name in ["one [1]", "two"] {
+        let study = p.within(name);
+        fs::create_dir(&study.dir).unwrap();
+        study.ok(&["init"]);
+        study.write("data/a.csv", A1);
+        study.ok(&["add", "data/a.csv"]);
+        study.ok(&["commit", "-m", "first"]);
+        assert_eq!(study.read(".rdv/.git"), "gitdir: ../../.git/rdv\n");
+    }
+    let exclude = p.read(".git/info/exclude");
+    let lines = "\n# The history of rdv, which Git leaves alone\n/one \\[1]/.rdv/\n/two/.rdv/\n";
+    assert!(exclude.ends_with(lines), "{exclude}");
+    p.write(".gitignore", "data/\n");
+    history_is_out_of_git(&p);
+    p.git(&["clean", "-fdxq"]);
+    for name in ["one [1]", "two"] {
+        history_is_whole(&p.within(name))
+    }
+    // A working tree of its own has the mark among its own things in Git.
+    p.record("ignore");
+    p.git(&["worktree", "add", "-q", "-b", "side", "../tree"]);
+    let t = w.folder("tree");
+    t.run(&["init"]).done();
+    let points = t.read(".rdv/.git");
+    assert!(
+        points.trim_end().ends_with("/.git/worktrees/tree/rdv"),
+        "{points}"
+    );
+    t.write("data/a.csv", A1);
+    t.ok(&["add", "data/a.csv"]);
+    t.ok(&["commit", "-m", "first"]);
+    history_is_out_of_git(&t);
+    t.git(&["clean", "-fdxq"]);
+    history_is_whole(&t);
 }

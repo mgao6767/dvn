@@ -594,6 +594,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             Chunks::Cdc => Profile::Gear,
         };
         Repo::init_with_storage(cwd, profile, matches!(storage, Storage::Compact))?;
+        git::shelter_or_warn(cwd, json);
         if git::linked(cwd) {
             let e = Error::invalid("this is a linked working tree of Git, and git worktree remove deletes it without asking, with the data and the history that rdv keeps here")
                 .named("history-at-risk")
@@ -929,6 +930,8 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
 }
 fn open(cwd: &Path, writer: bool, limits: Limits, json: bool) -> Result<Repo> {
     let repo = Repo::open_with(cwd, writer, limits)?;
+    // The command at hand does not depend on it, and init has said what stands in the way.
+    let _ = git::shelter(repo.root());
     if let Some(warning) = repo.warning() {
         match json {
             true => eprintln!("{}", warning.warning_json()),
@@ -1080,6 +1083,11 @@ fn main() {
             _ => false,
         };
         execute(cli, &cwd).map_err(|mut e| {
+            if e.name == "bad-lock"
+                && let Some(top) = cwd.ancestors().find(|dir| dir.join(".rdv").is_dir())
+            {
+                git::way_out(top, &mut e)
+            }
             if !here
                 && let Some(root) = root(&cwd)
                 && e.next.iter().any(|(_, command)| command.contains(" -- "))

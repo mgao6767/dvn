@@ -1,7 +1,7 @@
-//! Everything that rdv has to do with Git. It asks the program `git` and never reads the
-//! folder `.git` itself. What it changes are the files `rdv.lock`, `.gitignore` and
-//! `.gitattributes` beside `.rdv`, and in this clone `info/exclude`, four hooks and two
-//! settings.
+//! Everything that rdv has to do with Git. It asks the program `git` where things are and
+//! never reads what Git keeps in the folder `.git`. What it changes are the files
+//! `rdv.lock`, `.gitignore` and `.gitattributes` beside `.rdv`, and in this clone
+//! `info/exclude`, four hooks, two settings and the folder `rdv`, to which `.rdv/.git` points.
 use crate::answer::{self, Connected, Mark, Shared};
 use anstream::ColorChoice;
 use rdv_core::{
@@ -380,6 +380,185 @@ pub fn keep_out(repo: &Repo) -> Result<()> {
     match has_lock(repo) {
         true => exclude(repo).map(|_| ()),
         false => Ok(()),
+    }
+}
+// ---- A lock that cannot be read ----
+
+/// Such a lock comes with two commands of Git that take one side of a conflict. They work
+/// while Git holds both sides, and also while it holds one whole lock. Once the lock was
+/// added to Git with the marks of the conflict in it, they bring back those marks. Then the
+/// commands that lead on are others: those that take the lock of a commit which has a whole
+/// one.
+pub fn way_out(root: &Path, e: &mut Error) {
+    if let Ok(Some(next)) = whole_locks(root) {
+        e.next = next
+    }
+}
+fn whole_locks(root: &Path) -> Result<Option<Vec<(&'static str, String)>>> {
+    let name = Lock::NAME;
+    if !root.ancestors().any(|dir| dir.join(".git").exists()) {
+        return Ok(None);
+    }
+    // In a commit, or with nothing before the colon, in what is added for the next one.
+    let whole = |rev: &str| {
+        let out = git(root, &["show", &format!("{rev}:./{name}")]);
+        let text = out.ok().filter(|out| out.status.success());
+        text.is_some_and(|out| Lock::parse(&String::from_utf8_lossy(&out.stdout)).is_ok())
+    };
+    let sides = asked(root, &["ls-files", "--unmerged", "--", name])?;
+    if !sides.is_empty() || whole("") {
+        return Ok(None);
+    }
+    let revs = asked(
+        root,
+        &["rev-list", "--first-parent", "--max-count=50", "HEAD"],
+    );
+    let revs = String::from_utf8_lossy(&revs.unwrap_or_default()).into_owned();
+    let revs: Vec<&str> = revs.lines().collect();
+    let take = |rev: &str| format!("git checkout {rev} -- {name}");
+    let short = |rev: &str| rev[..rev.len().min(12)].to_string();
+    let mut next = Vec::new();
+    if let Some(at) = revs.iter().position(|rev| whole(rev)) {
+        let rev = match at {
+            0 => "HEAD".to_string(),
+            _ => short(revs[at]),
+        };
+        next.push((
+            "take the lock of the last commit of Git with a whole one",
+            take(&rev),
+        ));
+        // The commit after it brought the marks. If it is a merge, the other side has a lock.
+        let other = at.checked_sub(1).map(|child| format!("{}^2", revs[child]));
+        if let Some(other) = other.filter(|other| whole(other))
+            && let Ok(id) = asked(root, &["rev-parse", &other])
+        {
+            let id = String::from_utf8_lossy(&id);
+            next.push((
+                "take the lock of what was merged into it",
+                take(&short(id.trim())),
+            ))
+        }
+    }
+    for other in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REBASE_HEAD"] {
+        if whole(other) {
+            next.push(("take the lock of the other side", take(other)))
+        }
+    }
+    Ok(Some(next))
+}
+
+// ---- Keeping Git away from the history ----
+
+/// The folder beside Git's own that `.rdv/.git` points to.
+const SHELTER: &str = "rdv";
+/// Starts the line of `info/exclude` for the history.
+const SHELTERED: &str = "# The history of rdv, which Git leaves alone";
+/// What that folder says about itself. Git refuses to work in a repository with an
+/// extension that it does not know, and so do the programs that ask Git.
+const SHELTER_CONFIG: &str =
+    "# Written by rdv. This is no repository of Git. The file .rdv/.git points here, so that Git
+# takes the folder .rdv for a repository of its own. git clean and git stash leave such a
+# folder alone, and with it the history of the data.
+[core]
+\trepositoryformatversion = 1
+[extensions]
+\trdv = true
+";
+
+/// Where the file `.git` in this folder points, if that is what Git takes for a repository.
+fn shelter_of(db: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(db.join(".git")).ok()?;
+    let to = db.join(text.strip_prefix("gitdir: ")?.trim_end());
+    let whole =
+        to.join("HEAD").is_file() && to.join("objects").is_dir() && to.join("refs").is_dir();
+    whole.then_some(to)
+}
+/// Let `git clean -x` and `git stash --all` leave the history in `.rdv` alone. Git keeps
+/// its hands off a folder inside a working tree that is a repository of its own, so `.rdv`
+/// gets what marks one: a file `.git` that points to a folder beside Git's own. Because
+/// that folder is in Git's, the mark does not outlive the Git repository, and neither does
+/// the line that makes Git ignore `.rdv` from then on, which it cannot look into any more.
+///
+/// Where all of that is in place, this reads one small file and looks at three names. Git
+/// is asked only where something is missing, and nothing is done outside a working tree.
+pub fn shelter(root: &Path) -> Result<()> {
+    let db = root.join(".rdv");
+    if shelter_of(&db).is_some() || !root.ancestors().any(|dir| dir.join(".git").exists()) {
+        return Ok(());
+    }
+    let exclude = ["--git-path", "info/exclude"];
+    let args = [
+        &["rev-parse", "--show-prefix"][..],
+        &exclude,
+        &["--git-path", SHELTER],
+    ]
+    .concat();
+    let out = match git(root, &args) {
+        Err(e) if e.name == "git-not-found" => return Ok(()),
+        out => out?,
+    };
+    if !out.status.success() {
+        return Err(refused(root, &out));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let all: Vec<&str> = text.lines().collect();
+    let [prefix, exclude, shelter] = all[..] else {
+        return Err(failed("git: rev-parse gave no paths"));
+    };
+    // First the line: without it, `git add` stops at a repository that has no commit.
+    let exclude = root.join(exclude);
+    let line = pattern(&format!("{prefix}.rdv")) + "/";
+    let old = read(&exclude)?.unwrap_or_default();
+    let all = lines(&old);
+    if !all.iter().any(|known| bare(known) == line.as_bytes()) {
+        // Beside the lines for other folders of this Git repository, if there are any.
+        let header = all
+            .iter()
+            .rposition(|line| bare(line) == SHELTERED.as_bytes());
+        let (at, added) = match header {
+            Some(header) => {
+                let block = all[header + 1..].iter();
+                let lines = block.take_while(|line| line.starts_with(b"/")).count();
+                (header + 1 + lines, vec![line])
+            }
+            None => {
+                let apart = all.last().is_some_and(|line| !bare(line).is_empty());
+                let blank = apart.then(String::new);
+                let added = blank.into_iter().chain([SHELTERED.to_string(), line]);
+                (all.len(), added.collect())
+            }
+        };
+        if let Some(folder) = exclude.parent() {
+            fs::create_dir_all(folder)?
+        }
+        write(&exclude, &insert(&old, at, &added), false)?
+    }
+    // Then the folder, of which HEAD comes last, and then what points to it.
+    let folder = root.join(shelter);
+    fs::create_dir_all(folder.join("objects"))?;
+    fs::create_dir_all(folder.join("refs"))?;
+    write(&folder.join("config"), SHELTER_CONFIG.as_bytes(), false)?;
+    write(&folder.join("HEAD"), b"ref: refs/heads/none\n", false)?;
+    // Git names the folder from here or in full. A path from here still holds when the
+    // project is moved.
+    let to = match Path::new(shelter).is_absolute() {
+        true => shelter.to_string(),
+        false => format!("../{shelter}"),
+    };
+    write(
+        &db.join(".git"),
+        format!("gitdir: {to}\n").as_bytes(),
+        false,
+    )
+}
+/// The same where it is not what was asked for: a failure is worth a warning at most.
+pub fn shelter_or_warn(root: &Path, json: bool) {
+    if let Err(mut e) = shelter(root) {
+        e.message = format!(
+            "git clean -x would delete .rdv with the history of the data: {}",
+            e.message
+        );
+        warn(&e.named("history-at-risk"), json)
     }
 }
 /// Whether this folder is in a working tree that `git worktree add` made.

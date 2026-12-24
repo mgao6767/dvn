@@ -574,8 +574,19 @@ impl Repo {
                 (std::path::absolute(cwd)?, std::path::absolute(store)?)
             }
         };
-        for name in DIRS.into_iter().chain(["lock", "FORMAT", "HEAD"]) {
-            let m = fs::symlink_metadata(db.join(name)).map_err(|e| bad(format!("{name}: {e}")))?;
+        for name in ["lock", "FORMAT", "HEAD"].into_iter().chain(DIRS) {
+            let found = match fs::symlink_metadata(db.join(name)) {
+                // An empty folder holds nothing, so one that is missing is the same. Git,
+                // archives and programs that copy files leave empty folders out.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && DIRS.contains(&name) => {
+                    match fs::create_dir(db.join(name)) {
+                        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
+                        _ => fs::symlink_metadata(db.join(name)),
+                    }
+                }
+                found => found,
+            };
+            let m = found.map_err(|e| bad(format!("{name}: {e}")))?;
             if paths::link(&m)
                 || (if DIRS.contains(&name) {
                     !m.is_dir()
@@ -1797,6 +1808,39 @@ impl Repo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn folders_that_were_empty_may_be_missing() {
+        let root = std::env::temp_dir().join(format!("rdv-folders-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        Repo::init(&root).unwrap();
+        let empty = |db: &Path| {
+            let gone = DIRS
+                .iter()
+                .filter(|dir| fs::remove_dir(db.join(dir)).is_ok());
+            gone.count()
+        };
+        // Nothing was committed, and only the first state is there.
+        assert_eq!(empty(&root.join(".rdv")), 5);
+        let mut repo = Repo::open(&root, true).unwrap();
+        fs::write(root.join("t.csv"), "a,b\n1,2\n").unwrap();
+        repo.track(&["t.csv".into()], true).unwrap();
+        repo.commit("first").unwrap();
+        drop(repo);
+        assert_eq!(empty(&root.join(".rdv")), 2);
+        let repo = Repo::open(&root, false).unwrap();
+        repo.verify().unwrap();
+        drop(repo);
+        // A folder that held something is not made up.
+        fs::remove_dir_all(root.join(".rdv/states")).unwrap();
+        let e = Repo::open(&root, false).err().unwrap();
+        assert_eq!(e.name, "damaged-data", "{e:?}");
+        // Something else in the place of a folder is still refused.
+        fs::remove_dir(root.join(".rdv/tmp")).unwrap();
+        fs::write(root.join(".rdv/tmp"), "").unwrap();
+        assert!(Repo::open(&root, false).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
     #[test]
     fn chunks_read_near_others_are_the_same() {
         let root = std::env::temp_dir().join(format!("rdv-near-{}", std::process::id()));

@@ -11,9 +11,12 @@ New:
 - **Renamed columns:** `diff --rename OLD NEW` compares a column under two names.
 - **Rounding:** `diff --tolerance 0.001` takes numbers this close for equal, and gives the largest difference in each column.
 - Lists of columns take any name: one with a comma goes between double quotes, `--columns 'loan,"rate, adjusted"'`. An unknown name is answered with a similar one if there is one.
+- **`git clean -x` and `git stash --all` leave the history alone.** In a Git repository, rdv marks `.rdv` as a folder that Git keeps its hands off. Before, both commands deleted or moved every version of the data. [How it works](docs/git.md)
 
 Fixed:
 
+- A repository whose empty folders were lost, as after `git stash --all` or a copy by a program that leaves them out, was called damaged. rdv now makes them again.
+- After a merge conflict in `rdv.lock` that was added to Git with its marks, by `git add -A` for example, rdv kept advising two commands that changed nothing. It now names the commits whose lock is whole.
 - Commits to a hard disk, or to any drive on a Mac without `--drive ssd`, took several MiB more than planned and could exceed a `--memory` near the least of 32 MiB. They now join what they write in a buffer that never grows.
 
 ## 0.2.1 (2026-12-24)

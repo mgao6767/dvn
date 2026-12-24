@@ -21,6 +21,8 @@ It reads every stored version and says `verified` if all of them are intact.
 Don't delete or change anything in `.rdv` by hand. Without that folder, you still have the present files, but none of the earlier versions.
 :::
 
+In a project with Git, `git clean -x` deletes your data files, because Git ignores them. It leaves `.rdv` alone, so everything you committed with rdv comes back with `rdv checkout --force HEAD`. Commit before you clean.
+
 ## Sensitive data
 
 - Everything stays on your computer. rdv has no account and sends nothing.

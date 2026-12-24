@@ -11,7 +11,7 @@ rdv gives data files exact versions, as Git does for code. Four rules follow fro
 3. **Your files stay as they are.** rdv works with the files that other programs write, in any format, and gives the same bytes back. It will not need a format of its own. Knowledge of a format belongs in an optional reader on top, which may report rows and columns but cannot change an ID or a stored byte.
 4. **Nothing to set up, nothing to outgrow.** rdv is one executable without a server or an account. Later versions read every older repository, and [FORMAT.md](FORMAT.md) says enough to recover the data without rdv.
 
-The [README](README.md#what-it-is-for) lists what users can do today and what comes next, in order.
+The [README](README.md#before-you-rely-on-it) lists what users can do today and what comes next, in order.
 
 ## Set up
 
@@ -35,6 +35,7 @@ Continuous integration runs the same commands on Windows, Linux and macOS.
 ## Rules for changes
 
 - **Stored data must stay readable.** Do not change the existing fixtures in `rdv-core/tests/fixtures` and `rdv-cli/tests/fixtures`, or how IDs are computed. A new way to store data needs a new header, a section in [FORMAT.md](FORMAT.md) and a pinned example in a test.
+- **Git and rdv work in any order.** `rdv-cli/tests/mixed` sets a project up in every order and then runs long mixed series of commands of both, drawn from fixed seeds. After each command the history must be whole and Git must have taken nothing of it. Try more seeds after a change to anything that Git touches: `RDV_MIXED=1000-1100 cargo test --release -p rdv-cli --test git more_mixed -- --ignored`.
 - **A crash must be safe at every step.** Add a stop point and a test when you change what is written, or in which order.
 - **IDs and restored files do not depend on threads, memory, drive or CPU.** Commands stay within `--memory`.
 - **Output is a promise.** [docs/interface.md](docs/interface.md) says what may change. The tests compare the output of every command with the files in `rdv-cli/tests/contract`. If you mean to change it, run them once with `RDV_BLESS=1`, read the difference in those files, and note it in the change log.

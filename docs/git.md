@@ -62,7 +62,7 @@ A repository with `--profile fixed` cannot have a lock.
 - The hooks never stop Git. They print one line if they did something or if there is something to do.
 - A data file that Git already tracks stays in Git until you run `git rm --cached` on it. **Older Git commits still hold it. If you switch to one, Git writes its version over yours without asking,** because the file is ignored now. rdv cannot prevent this. It names such files. Commit with rdv before you switch.
 - **`git clean -x` and `git stash --all` take your data files away,** because Git ignores them. Commit with rdv first: what is not committed is lost. Without `-x` they are safe.
-- **The history in `.rdv` stays.** Git leaves a folder alone that is a repository of its own, and rdv marks `.rdv` as one: the file `.rdv/.git` points to the small folder `rdv` in Git's own, and a line in `info/exclude` makes Git ignore `.rdv`. Any command of rdv writes them if they are missing, in a new clone or after `git init`, and none asks Git where they are in place. Git itself refuses to work inside `.rdv`. **`git clean -ff`, with the force given twice, deletes the history as well.** So does deleting the folder. Git 2.45 and 2.53 were tested.
+- **The history in `.rdv` stays.** Git leaves a folder alone that is a repository of its own, and rdv marks `.rdv` as one: the file `.rdv/.git` points to the small folder `rdv` in Git's own, and a line in `info/exclude` makes Git ignore `.rdv`. Any command of rdv writes them if they are missing, in a new clone or after `git init`, and none asks Git where they are in place. Until one has run in a new Git repository, nothing keeps `git clean -x` from the history, so run `rdv status` once after `git init`. Git itself refuses to work inside `.rdv`. **`git clean -ff`, with the force given twice, deletes the history as well.** So does deleting the folder. Git 2.45 and 2.53 were tested.
 - **Another working tree of Git,** from `git worktree add`, has no data. Compare with `rdv status --lock`, or run `rdv init` in it and put the data there. **`git worktree remove` then deletes that data and its history without asking.** `git worktree lock .` makes Git refuse.
 - `rdv git off` takes back the hooks, the configuration, and its lines for data files in `info/exclude` and `.gitattributes`. What keeps Git from the history stays.
 
@@ -109,6 +109,8 @@ git checkout --theirs -- rdv.lock      # or --ours
 rdv checkout --lock
 git add rdv.lock
 ```
+
+Until then every command of rdv stops with `bad-lock` and prints these commands. If the lock was added to Git with the marks of the conflict in it, as `git add -A` does, the two commands would only bring the marks back. rdv then names the commits whose lock is whole, with a command for each: `git checkout 1a2b3c4d5e6f -- rdv.lock`.
 
 This takes the whole lock of one side. To take single files from the other one, run `rdv checkout git:BRANCH -- PATH` and `rdv commit -m "..." -- PATH` afterwards.
 

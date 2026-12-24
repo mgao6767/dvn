@@ -40,6 +40,10 @@ Another program wrote to the file while rdv read it. Wait until your script has 
 
 These come up in a project with Git, when a co-author changed the data and your computer doesn't have the new files. [rdv and Git](/developers/git/#getting-the-data-of-a-branch) says what to do.
 
+### `bad-lock`
+
+This comes up in a project with Git, after a merge in which you and a co-author both changed the same data file. Git could not decide whose version counts, and left both in `rdv.lock`. rdv prints the commands that take one side. Run one of them, then `rdv checkout --lock`. [Conflicts](/developers/git/#conflicts) has the details.
+
 ### `damaged-data`
 
 The disk no longer holds what rdv wrote to it. rdv never gives you wrong data in place of it. Run `rdv verify` to see which versions are affected, and get the project folder from your backup.
@@ -49,6 +53,8 @@ The disk no longer holds what rdv wrote to it. rdv never gives you wrong data in
 **A new file isn't noticed.** `rdv status` only speaks about files that you have added. Run `rdv add data` again after you put a new file there.
 
 **`rdv diff` shows nearly every row.** The rows are probably in another order. `rdv diff --key firm,year` pairs them by the columns that identify a row. See [when it shows more than you expect](/guide/see-changes/#when-it-shows-more-than-you-expect).
+
+**`git clean` deleted my data files.** With `-x`, Git deletes everything that it ignores, and that includes your data files. Their history is still there: `rdv checkout --force HEAD` brings back every file as you last committed it. Changes that you had not committed are lost.
 
 **The time in `rdv log` is off by some hours.** It is universal time (UTC), so that it means the same everywhere.
 

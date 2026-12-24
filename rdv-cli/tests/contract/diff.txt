@@ -368,8 +368,8 @@ $ rdv diff --exit-code -- same.csv
 identical: 1 file
 
 $ rdv diff -- same.csv --json
-stderr: error[unknown-path]: --json is in neither of the versions that are compared
-stderr:   list the files: rdv status --json
+stderr: error[unknown-path]: --json comes after --, so it was not read as an option
+stderr:   put options before --: rdv diff --json -- same.csv
 exit: 2
 
 $ rdv diff --json -- same.csv

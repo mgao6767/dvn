@@ -14,7 +14,7 @@ New:
 - Any part of a comparison: every change has a number, and `diff` takes `--changes 101:200`, `--only added|removed|changed`, `--changed-in COLUMN`, `--columns` and `--full`. What is left out is counted, with the option that shows it.
 - `--json` works with every command. For `diff` it now gives every changed row with all its values.
 - **Colours in every answer.** In a terminal, green is new or in order, red is gone or wrong, yellow has changed or needs a look, and grey can wait. A suggested command that destroys something is red. `--color` works with every command, and pipes, files and `--json` get no colours. The words are the same with and without.
-- Errors have a name, such as `error[pending-changes]`, and suggest commands that can be run as they are.
+- Errors have a name, such as `error[pending-changes]`, and suggest commands that can be run as they are. An option after `--` is still a file name, and the error now says so.
 - `diff REV` compares the working files with a commit, `log -- PATH` lists the commits that changed a file, `log --limit N` the last ones, `add FOLDER` tracks what is in it, and `checkout --output -` writes to stdout.
 - `commit -- PATH` commits only some files.
 - `init` keeps `.rdv` out of Git with a `.gitignore` in it.

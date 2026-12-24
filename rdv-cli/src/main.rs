@@ -531,7 +531,7 @@ fn parse(json: bool) -> std::result::Result<Cli, i32> {
         } else {
             let text = e.render().to_string();
             let text = text.trim_start_matches("error: ").trim_end();
-            report(&Error::invalid(text), json)
+            report(&late(Error::invalid(text)), json)
         }
         e.exit_code()
     })
@@ -933,6 +933,79 @@ fn show(args: ShowArgs, json: bool, limits: Limits, cwd: &Path) -> Result<i32> {
     })?;
     Ok(0)
 }
+/// The error, or a clearer one if its cause is an option after `--`, where every word is
+/// a name.
+fn late(mut e: Error) -> Error {
+    let args: Option<Vec<String>> = env::args_os()
+        .skip(1)
+        .map(|a| a.into_string().ok())
+        .collect();
+    let args = args.unwrap_or_default();
+    let Some(at) = args.iter().position(|arg| arg == "--") else {
+        return e;
+    };
+    if !["usage", "unknown-path", "file-not-found"].contains(&e.name) {
+        return e;
+    }
+    let (before, after) = (&args[..at], &args[at + 1..]);
+    let mut root = Cli::command();
+    root.build();
+    let Some(command) = before.iter().find_map(|arg| root.find_subcommand(arg)) else {
+        return e;
+    };
+    // How many words an option takes with it, if this is one.
+    let option = |word: &str| {
+        let (name, value) = match word.split_once('=') {
+            Some((name, _)) => (name, true),
+            None => (word, false),
+        };
+        let arg = command.get_arguments().find(|arg| {
+            let short = arg.get_short().map(|c| format!("-{c}"));
+            let long = arg.get_long().map(|long| format!("--{long}"));
+            short.as_deref() == Some(name) || long.as_deref() == Some(name)
+        })?;
+        let values = arg.get_num_args().map_or(1, |n| n.max_values());
+        let more = arg.get_action().takes_values() && !value;
+        Some(if more { values } else { 0 })
+    };
+    // A file may have such a name. Then the error is about something else.
+    let meant = after.iter().find(|word| {
+        option(word).is_some()
+            && match &e.path {
+                Some(path) => path.rsplit(['/', '\\']).next() == Some(word),
+                None => !Path::new(word).exists(),
+            }
+    });
+    let Some(meant) = meant else { return e };
+    e.message = format!("{meant} comes after --, so it was not read as an option");
+    e.next.clear();
+    let (mut options, mut names) = (Vec::new(), Vec::new());
+    let mut words = after.iter();
+    while let Some(word) = words.next() {
+        match option(word) {
+            Some(values) => {
+                options.push(word);
+                options.extend(words.by_ref().take(values))
+            }
+            None => names.push(word),
+        }
+    }
+    // Without a name, the command would be about every file.
+    let all = || before.iter().chain(options.iter().copied());
+    if names.is_empty() || args.iter().any(|arg| arg.contains(char::is_control)) {
+        return e;
+    }
+    let purpose = match all().any(|arg| arg == "--force") {
+        true => "destroy changes, with options before --",
+        false => "put options before --",
+    };
+    let words: Vec<String> = all().map(|arg| rdv_core::word(arg)).collect();
+    let names: Vec<String> = names.into_iter().map(|arg| rdv_core::word(arg)).collect();
+    e.next(
+        purpose,
+        format!("rdv {} -- {}", words.join(" "), names.join(" ")),
+    )
+}
 fn report(e: &Error, json: bool) {
     match json {
         true => eprintln!("{}", e.json()),
@@ -987,6 +1060,7 @@ fn main() {
             // Whoever reads the answer has seen enough, as with `head`.
             Err(e) if e.name == "output-closed" => 0,
             Err(e) => {
+                let e = late(e);
                 report(&e, json);
                 e.code
             }

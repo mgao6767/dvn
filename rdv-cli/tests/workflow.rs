@@ -2412,6 +2412,80 @@ fn bare(text: &str) -> String {
     let first = parts.next().unwrap().to_string();
     parts.fold(first, |out, part| out + part.split_once('m').unwrap().1)
 }
+#[test]
+fn an_option_after_the_dashes_is_told_from_a_file() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    s.write("a.csv", b"a\n1\n");
+    s.ok(&["add", "a.csv"]);
+    s.ok(&["commit", "-m", "one"]);
+    s.write("a.csv", b"a\n2\n");
+    let told = |args: &[&str], code: i32| {
+        let out = s.run(args);
+        assert_eq!(out.status.code(), Some(code), "{args:?}");
+        assert!(out.stdout.is_empty());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let read = "comes after --, so it was not read as an option\n";
+    for (args, code, name, option, next) in [
+        (
+            &["diff", "--", "a.csv", "--json"][..],
+            2,
+            "unknown-path",
+            "--json",
+            "put options before --: rdv diff --json -- a.csv",
+        ),
+        (
+            &["log", "--", "a.csv", "--limit", "1"],
+            2,
+            "unknown-path",
+            "--limit",
+            "put options before --: rdv log --limit 1 -- a.csv",
+        ),
+        (
+            &["log", "--", "--limit=1", "a.csv"],
+            2,
+            "unknown-path",
+            "--limit=1",
+            "put options before --: rdv log --limit=1 -- a.csv",
+        ),
+        (
+            &["commit", "--", "a.csv", "-m", "two words"],
+            2,
+            "usage",
+            "-m",
+            "put options before --: rdv commit -m \"two words\" -- a.csv",
+        ),
+        (
+            &["add", "--", "a.csv", "--json"],
+            3,
+            "file-not-found",
+            "--json",
+            "put options before --: rdv add --json -- a.csv",
+        ),
+        (
+            &["checkout", "HEAD", "--", "a.csv", "--force"],
+            2,
+            "unknown-path",
+            "--force",
+            "destroy changes, with options before --: rdv checkout HEAD --force -- a.csv",
+        ),
+    ] {
+        let want = format!("error[{name}]: {option} {read}  {next}\n");
+        assert_eq!(told(args, code), want)
+    }
+    // Without a file, the command would be about all of them, so none is suggested.
+    let wrong = format!("error[usage]: -m {read}");
+    assert_eq!(told(&["commit", "--", "-m", "two"], 2), wrong);
+    assert_eq!(s.read("a.csv"), b"a\n2\n");
+    // Other names are what they look like.
+    assert!(told(&["log", "--", "-no.csv"], 2).contains("no commit has a file -no.csv"));
+    s.write("--json", b"a\n1\n");
+    s.ok(&["add", "--", "--json"]);
+    s.ok(&["commit", "-m", "two", "--", "--json"]);
+    assert!(s.ok(&["show", "--", "--json"]).starts_with("--json  "));
+    assert!(told(&["diff", "--", "--json", "none"], 2).contains("none is in neither"));
+}
 /// Where the words are the same, the colours still have to say what they mean.
 #[test]
 fn colours_mean_the_same_in_every_command() {

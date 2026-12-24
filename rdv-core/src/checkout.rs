@@ -163,6 +163,57 @@ impl Repo {
     pub(crate) fn file_size(&self, key: Id) -> Result<u64> {
         file_size(&self.db.join("manifests"), self.profile, key, None)
     }
+    /// Write files of a commit into a folder, each at its path there: those that are
+    /// selected, or all of them. Nothing is replaced. If one of the places is taken, or a
+    /// content is not here, nothing is written. Returns the number of files and their bytes.
+    pub fn export_into(&self, rev: &str, selected: &[String], dest: &Path) -> Result<(u64, u64)> {
+        if dest.components().any(|c| matches!(c, Component::ParentDir)) {
+            return Err(
+                Error::invalid("the destination cannot contain ..").named("unsupported-path")
+            );
+        }
+        let full = std::path::absolute(dest)?;
+        let there = full.ancestors().find(|dir| dir.exists());
+        let there = there.map(|dir| dir.canonicalize()).transpose()?;
+        if let Some(there) = &there
+            && there.starts_with(self.db.canonicalize()?)
+        {
+            return Err(
+                Error::invalid("the destination cannot be inside .rdv").named("unsupported-path")
+            );
+        }
+        let version = self.version(rev)?;
+        let chosen: Vec<&String> = match selected {
+            [] => version.tree.keys().collect(),
+            _ => selected.iter().collect(),
+        };
+        let mut bytes = 0;
+        for path in &chosen {
+            let id = version.tree.get(*path);
+            let id = *id.ok_or_else(|| self.no_file(rev, path))?;
+            if version.lacks(Some(id)) {
+                return Err(self.lacking(Some(id), path, rev));
+            }
+            bytes += version.bytes(self, path, id)?;
+            let to = dest.join(path);
+            match fs::symlink_metadata(&to) {
+                Ok(_) => return Err(exists(&to)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if let Some(there) = &there {
+            crate::space::check(there, bytes)?
+        }
+        for path in &chosen {
+            let to = dest.join(path);
+            if let Some(folder) = to.parent() {
+                fs::create_dir_all(folder)?
+            }
+            self.export(rev, path, &to)?;
+        }
+        Ok((chosen.len() as u64, bytes))
+    }
     /// Write one file of a commit to a new place. Returns its size.
     pub fn export(&self, rev: &str, p: &str, dest: &Path) -> Result<u64> {
         if dest.components().any(|c| matches!(c, Component::ParentDir)) {

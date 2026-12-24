@@ -19,7 +19,7 @@ Commands:
   log       List the commits, the newest first
   show      Show the columns and some rows of a file, from the disk or from a commit
   diff      Show what differs between the working files and a commit, two commits, or any two files
-  checkout  Restore working files from a commit, or export one file with --output
+  checkout  Restore working files from a commit, or export files with --output and --into
   tag       List the names of commits, or give one a name
   git       Connect with the Git repository around this one, so that code and data stay together
   revert    Undo the latest commit with a new commit
@@ -425,7 +425,7 @@ number does as well: --columns 'loan,"rate, adjusted"' or --columns 1,4.
   rdv diff git:main                              the data of a commit of Git
 
 $ rdv checkout --help
-Restore working files from a commit, or export one file with --output
+Restore working files from a commit, or export files with --output and --into
 
 Usage: rdv checkout [OPTIONS] [REV] [-- <PATH>...]
 
@@ -451,6 +451,9 @@ Options:
 
       --output <DEST>
           Write the one PATH as it was in REV to this new file, or to stdout if it is -, and change nothing else
+
+      --into <FOLDER>
+          Write the files as they were in REV into this folder, each at its path, and change nothing else: every file of REV, or the PATHs. No file there is replaced
 
       --lock
           Take the files that rdv.lock names

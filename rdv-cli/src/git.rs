@@ -1,7 +1,8 @@
 //! Everything that rdv has to do with Git. It asks the program `git` where things are and
 //! never reads what Git keeps in the folder `.git`. What it changes are the files
 //! `rdv.lock`, `.gitignore` and `.gitattributes` beside `.rdv`, and in this clone
-//! `info/exclude`, four hooks, two settings and the folder `rdv`, to which `.rdv/.git` points.
+//! `info/exclude`, five hooks, two settings and the folder `rdv`, to which `.rdv/.git` points.
+//! After a commit of rdv it adds the lock to the index of Git.
 use crate::answer::{self, Connected, Mark, Shared};
 use anstream::ColorChoice;
 use rdv_core::{
@@ -35,7 +36,16 @@ const SETTINGS: [(&str, &str, &str); 2] = [
     ("diff.rdv.command", DRIVER, "rdv git diff-driver"),
     ("merge.rdv.driver", MERGER, "rdv git merge-driver"),
 ];
-const HOOKS: [&str; 4] = ["post-checkout", "post-merge", "post-rewrite", "pre-commit"];
+/// Git runs `post-index-change` whenever it has written its index, also after a reset, a
+/// stash, a cherry-pick and a revert, which run none of the others.
+const INDEX: &str = "post-index-change";
+const HOOKS: [&str; 5] = [
+    "post-checkout",
+    "post-merge",
+    "post-rewrite",
+    INDEX,
+    "pre-commit",
+];
 const HOOK_MARK: &str = "# Written by rdv git on, and removed by rdv git off";
 /// How long a hook or `git diff` waits for another program that uses the repository.
 const WAIT: Duration = Duration::from_secs(2);
@@ -382,6 +392,183 @@ pub fn keep_out(repo: &Repo) -> Result<()> {
         false => Ok(()),
     }
 }
+// ---- The next commit of Git ----
+
+/// Whether a `.gitignore` differs from the one that Git has only by lines of rdv: no line
+/// is gone, and every new one is for a data file.
+fn only_ours(had: &[u8], now: &[u8], ours: &BTreeSet<Vec<u8>>) -> bool {
+    let had = lines(had);
+    let mut left = had.iter().map(|line| bare(line)).peekable();
+    for line in lines(now) {
+        let line = bare(line);
+        if left.peek() == Some(&line) {
+            left.next();
+        } else if !(line.is_empty() || line == HEADER.as_bytes() || ours.contains(line)) {
+            return false;
+        }
+    }
+    left.next().is_none()
+}
+fn staged(repo: &Repo) -> Result<Vec<String>> {
+    let root = repo.root();
+    if !has_lock(repo) || !root.ancestors().any(|dir| dir.join(".git").exists()) {
+        return Ok(Vec::new());
+    }
+    let ignore = ".gitignore";
+    let mut status = command(
+        root,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--",
+            Lock::NAME,
+            ignore,
+        ],
+    );
+    // Only a question: Git need not write its index for it.
+    status.env("GIT_OPTIONAL_LOCKS", "0");
+    let out = match run(status) {
+        // A lock is of use without Git as well.
+        Err(e) if e.name == "git-not-found" => return Ok(Vec::new()),
+        out => out?,
+    };
+    if !out.status.success() {
+        return Err(refused(root, &out));
+    }
+    let mut add = Vec::new();
+    // Each entry has the state in the index, the state of the file, a space and the path. A
+    // file that Git ignores is not listed.
+    for entry in out.stdout.split(|b| *b == 0) {
+        let [index, file, b' ', path @ ..] = entry else {
+            continue;
+        };
+        let name = path.rsplit(|b| *b == b'/').next().unwrap_or(path);
+        if name == Lock::NAME.as_bytes() && *file != b' ' {
+            add.insert(0, Lock::NAME)
+        }
+        let new = (*index, *file) == (b'?', b'?');
+        let changed = *file == b'M' && b" MA".contains(index);
+        if name == ignore.as_bytes() && (new || changed) {
+            let had = match new {
+                true => Vec::new(),
+                false => asked(root, &["show", &format!(":./{ignore}")])?,
+            };
+            let now = read(&root.join(ignore))?.unwrap_or_default();
+            let ours = data(repo)
+                .into_iter()
+                .map(|path| pattern(&path).into_bytes());
+            if only_ours(&had, &now, &ours.collect()) {
+                add.push(ignore)
+            }
+        }
+    }
+    if !add.is_empty() {
+        asked(root, &[&["add", "--"][..], &add].concat())?;
+    }
+    Ok(add.into_iter().map(String::from).collect())
+}
+/// After a command that may have rewritten the lock: add it to the index of Git, so that
+/// the next commit of Git has it. `.gitignore` goes with it if all that Git does not have
+/// of it are lines of rdv. Returns what was added. A failure is only worth a warning: the
+/// command has done its work.
+pub fn stage(repo: &Repo, json: bool) -> Vec<String> {
+    staged(repo).unwrap_or_else(|mut e| {
+        e.message = format!(
+            "the next commit of Git does not have {} as it is now: {}",
+            Lock::NAME,
+            e.message
+        );
+        e.next.clear();
+        let name = rdv_core::word(Lock::NAME);
+        let e = e.next("add it yourself", format!("git add -- {name}"));
+        warn(&e.named("not-staged"), json);
+        Vec::new()
+    })
+}
+
+// ---- What the branches of Git name ----
+
+/// The locks at the tips of the branches and tags of Git, each with the name of the branch
+/// or tag. `rdv forget` says which of them name what it takes away.
+pub fn tips(root: &Path) -> Result<Vec<(String, Lock)>> {
+    let Some((_, prefix)) = excluded(root)? else {
+        return Ok(Vec::new());
+    };
+    let format = "--format=%(refname) %(refname:short)";
+    let refs = asked(
+        root,
+        &[
+            "for-each-ref",
+            format,
+            "refs/heads",
+            "refs/tags",
+            "refs/remotes",
+        ],
+    )?;
+    let refs = String::from_utf8_lossy(&refs).into_owned();
+    let refs: Vec<(&str, &str)> = refs.lines().filter_map(|l| l.split_once(' ')).collect();
+    if refs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let asked: String = refs
+        .iter()
+        .map(|(name, _)| format!("{name}:{prefix}{}\n", Lock::NAME))
+        .collect();
+    let mut child = command(root, &["cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(started)?;
+    let input = child.stdin.take();
+    // Git answers each line before it reads the next, so one side writes while the other
+    // reads.
+    let out = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            if let Some(mut input) = input {
+                let _ = input.write_all(asked.as_bytes());
+            }
+        });
+        child.wait_with_output()
+    })?;
+    if !out.status.success() {
+        return Err(refused(root, &out));
+    }
+    // For each line that was asked: the ID, the kind and the size of what it names, and
+    // then its bytes. Or one line that says it is missing.
+    let mut rest = &out.stdout[..];
+    let mut known: std::collections::BTreeMap<Vec<u8>, Option<Lock>> = Default::default();
+    let mut found = Vec::new();
+    for (_, short) in refs {
+        let end = rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len());
+        let (head, after) = rest.split_at(end);
+        rest = after.get(1..).unwrap_or_default();
+        let words: Vec<&[u8]> = head.split(|b| *b == b' ').collect();
+        let [id, kind, size] = words[..] else {
+            continue;
+        };
+        let size = std::str::from_utf8(size).ok().and_then(|n| n.parse().ok());
+        let Some(size) = size.filter(|size: &usize| *size < rest.len()) else {
+            continue;
+        };
+        let text = &rest[..size];
+        rest = &rest[size + 1..];
+        if kind != b"blob" {
+            continue;
+        }
+        let lock = known.entry(id.to_vec()).or_insert_with(|| {
+            let text = std::str::from_utf8(text).ok()?;
+            Lock::parse(text).ok()
+        });
+        if let Some(lock) = lock {
+            found.push((short.to_string(), lock.clone()))
+        }
+    }
+    Ok(found)
+}
+
 // ---- A lock that cannot be read ----
 
 /// Such a lock comes with two commands of Git that take one side of a conflict. They work
@@ -784,8 +971,14 @@ impl Place {
     }
     /// What a hook has to do. It also fits into a hook that stops at the first failure.
     fn call(&self, name: &str) -> String {
+        // Git writes its index for many reasons. Only a first argument of 1 says that it
+        // changed files of the working tree, and all else ends before rdv is looked for.
+        let only = match name {
+            INDEX => "[ \"$1\" = 1 ] && ",
+            _ => "",
+        };
         format!(
-            "command -v rdv >/dev/null 2>&1 && {}\"$@\" || true",
+            "{only}command -v rdv >/dev/null 2>&1 && {}\"$@\" || true",
             self.start(name)
         )
     }
@@ -1099,6 +1292,14 @@ pub fn hooked(args: &[String], limits: Limits) {
         // At the end of a rebase, whose post-checkout came before the commits were applied.
         "post-rewrite" if rest.first().is_some_and(|by| by == "rebase") => {
             follow(folder, false, limits)
+        }
+        // In the middle of a merge that stopped, the lock may hold both sides. Git has said
+        // so, and the error of every command of rdv says what to do.
+        INDEX if rest.first().is_some_and(|flag| flag == "1") => {
+            match follow(folder, false, limits) {
+                Err(e) if e.name == "bad-lock" => Ok(None),
+                done => done,
+            }
         }
         "pre-commit" => look(folder, limits),
         _ => Ok(None),

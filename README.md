@@ -170,12 +170,12 @@ Git keeps the code, rdv keeps the data, and `rdv.lock` ties them together. It is
 ```sh
 rdv git on                       # once in each clone
 rdv add data                     # rdv keeps these files, and Git leaves them out
-rdv commit -m "Add 2024"         # stores the data and writes rdv.lock
-git add -A
+rdv commit -m "Add 2024"         # stores the data, writes rdv.lock and stages it for Git
+git add -A                       # your code
 git commit -m "Add 2024"         # the code and the lock
 ```
 
-From then on the data follows the branch, and `git diff` shows rows and columns:
+From then on the data follows the branch, also after `git reset --hard`, `git stash`, `git cherry-pick` and `git revert`. `git diff` shows rows and columns:
 
 <p align="center">
   <img src="docs/images/git.svg" alt="git switch brings the data of the branch, and git diff main shows the three rows that are missing in it" width="900">
@@ -186,6 +186,7 @@ From then on the data follows the branch, and `git diff` shows rows and columns:
 ```sh
 rdv diff git:v1-submitted git:v2-submitted     # what changed between two submissions
 rdv checkout git:v1-submitted --output old.csv -- data/loans.csv
+rdv checkout git:v1-submitted --into package   # all data of that tag in a folder, for a replication package
 rdv status --lock                              # is this the data that the code was committed with?
 ```
 
@@ -193,6 +194,8 @@ The last command also works in a clone without an rdv repository, so a colleague
 
 - A file is replaced only if a commit of rdv holds its content. If one file has other changes, nothing is touched, and rdv names the file.
 - `git clean -x` deletes the data files, because Git ignores them. The history in `.rdv` stays, so `rdv checkout` brings back every committed version. Only `git clean -ff`, with the force given twice, deletes the history too.
+
+- `rdv forget` says which branches and tags of Git still name a version before it takes that version out.
 
 [rdv and Git](docs/git.md) covers merging, conflicts, what the hooks do and what others can see.
 

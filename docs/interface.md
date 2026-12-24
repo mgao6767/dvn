@@ -142,9 +142,10 @@ A range is `[first, end]`, counted from 0, without the byte at `end`.
 | `log` | A `commit` with `id`, `parent`, `time`, `added`, `modified`, `removed` and `message`, the newest first | `commits`, `shown`, `complete` |
 | `checkout`, `revert` | A `file` with `path` and `state` for every file that changed on the disk | `from`, `commit` (the new one, or `null`), `files` |
 | `checkout --output` | | `path`, `bytes` |
+| `checkout --into` | | `path`, which is the folder, `files`, `bytes` |
 | `verify` | A `damaged` line with `path` and `commit` for every version of a file that cannot be read | `sound`, `damaged`. If all is well also `commits`, `file_versions`, `chunks` and `forgotten`, the versions that `forget` took out, otherwise `unreadable_commits` and `unreadable_from` |
 | `gc` | | `dry_run`, `files`, `bytes`, `packed_bytes`, `fewer_packs` |
-| `forget` | A `file` with `path`, `versions` and `bytes` for every file that loses versions. A `stays` line with `path` and `content_of` for a file with an older version that stays, because a file of the last commit or `rdv.lock` holds the same content | `forgotten`, which is `false` without `--force`, `versions`, `bytes`, `also` with other files that held the same content, and `freed` |
+| `forget` | A `file` with `path`, `versions` and `bytes` for every file that loses versions. A `stays` line with `path` and `content_of` for a file with an older version that stays, because a file of the last commit or `rdv.lock` holds the same content. A `named` line with `path` and `by` for a file with a version that goes although the lock at a branch or a tag of Git names it, and `by` lists those | `forgotten`, which is `false` without `--force`, `versions`, `bytes`, `also` with other files that held the same content, and `freed` |
 | `recover` | | `checkout`: `nothing`, `undone` or `finished` |
 | `status --lock` | A `file` with `path`, `state` and `held` for every file of the lock and every tracked file. The state is `same`, `other`, `changed` or `missing`, and without a repository `same`, `different` or `missing`. `held` says whether a commit here has the content that the lock names | `files`, `different`, `same` |
 | `checkout --lock` | As for `checkout` | The same. `from` is `rdv.lock` |
@@ -155,6 +156,7 @@ With a lock, some answers have more:
 
 - `commit` has `lock_written` if the lock changed, and `log` has `tags` in a commit that has some.
 - `add` and `commit` begin with an `ignored` line with `path` for each file that is new in `.gitignore`.
+- `commit` and `revert` have a `staged` line with `path` for each file that they added to the index of Git: `rdv.lock`, and `.gitignore` if only lines of rdv were new in it. It comes before `end`.
 - `add` begins with a `skipped` line with `path` and `reason` for each file in a folder that belongs to Git, and with a `tracked_by_git` line for each file you named that Git tracks as well.
 - In `diff`, a `file` whose content is not here has `not_held`, which is `old`, `new` or `both`, and no rows. That is also how a version shows that `forget` took out.
 
@@ -173,7 +175,7 @@ With `--json`, the same is one line on stderr:
 {"type":"error","error":"pending-changes","message":"loans.csv has changes that are not committed","path":"loans.csv","next":[{"purpose":"keep them","command":"rdv commit -m \"...\""},{"purpose":"destroy them","command":"rdv checkout --force HEAD~1 -- loans.csv"}],"exit":3}
 ```
 
-A warning has the type `warning` and no `exit`, and the command does its work. `history-at-risk` comes from `init` in a linked working tree of Git, which `git worktree remove` deletes with its history. Names in suggested commands are quoted so that PowerShell and `sh` both read them as they are.
+A warning has the type `warning` and no `exit`, and the command does its work. `history-at-risk` comes from `init` in a linked working tree of Git, which `git worktree remove` deletes with its history. `not-staged` comes from `commit` and `revert` if Git did not take the lock into its index. Names in suggested commands are quoted so that PowerShell and `sh` both read them as they are.
 
 | Exit code | Meaning | Names |
 |---|---|---|

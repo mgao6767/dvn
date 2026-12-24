@@ -37,6 +37,16 @@ rdv diff submitted resubmitted
 
 `rdv tag` alone lists all names.
 
+## A folder for the replication package
+
+Journals ask for the data behind the paper. This writes every data file of the submitted version into a new folder, each under its own name and folder:
+
+```sh
+rdv checkout submitted --into package
+```
+
+Your working files stay as they are, and no file in `package` is replaced. If your code is in Git, name the data by the Git tag instead: `rdv checkout git:v1-submitted --into package`.
+
 ## Notes that help later
 
 The note after `-m` is what you will search for in a year. Write what you did to the data and why:

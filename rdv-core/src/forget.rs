@@ -80,6 +80,9 @@ pub struct Forgotten {
     /// Files with an older version that stays, and where its content is still needed: a
     /// file of the last commit, or `rdv.lock`.
     pub stays: Vec<(String, String)>,
+    /// Files of which a version that goes is named elsewhere, as by a branch of Git, and by
+    /// what.
+    pub named: Vec<(String, Vec<String>)>,
     /// Bytes that the repository takes less on the disk.
     pub freed: u64,
     /// The names that were given, for the command that does it.
@@ -135,6 +138,22 @@ impl Forgotten {
                 label(holder)
             );
         }
+        for (path, by) in &self.named {
+            let goes = match self.done {
+                true => "is gone",
+                false => "goes",
+            };
+            let mut names: Vec<String> = by.iter().take(4).map(|name| label(name)).collect();
+            if by.len() > 4 {
+                names.push(format!("{} more", group(by.len() as u64 - 4)))
+            }
+            let _ = writeln!(
+                out,
+                "  Git still names a version of {} that {goes}: {}",
+                label(path),
+                names.join(", ")
+            );
+        }
         match self.done {
             true => {
                 let _ = writeln!(out, "freed: {} bytes on the disk", group(self.freed));
@@ -163,6 +182,12 @@ impl Forgotten {
         for (path, holder) in &self.stays {
             let mut line = Object::new("stays");
             line.text("path", path).text("content_of", holder);
+            let _ = writeln!(out, "{}", line.line());
+        }
+        for (path, by) in &self.named {
+            let mut line = Object::new("named");
+            line.text("path", path)
+                .raw("by", &json::list(by.iter().map(|name| json::quote(name))));
             let _ = writeln!(out, "{}", line.line());
         }
         let mut end = json::end();
@@ -215,6 +240,17 @@ impl Repo {
     ///
     /// Without `really` nothing changes, and the answer is what would be forgotten.
     pub fn forget(&mut self, selected: &[String], really: bool) -> Result<Forgotten> {
+        self.forget_beside(selected, really, &[])
+    }
+    /// The same, and the answer says which of these locks name a version that goes. Each
+    /// comes with the name of what has it, such as a branch of Git. They keep nothing: this
+    /// is for data that must not stay.
+    pub fn forget_beside(
+        &mut self,
+        selected: &[String],
+        really: bool,
+        beside: &[(String, crate::Lock)],
+    ) -> Result<Forgotten> {
         if really {
             self.mutation()?
         }
@@ -299,8 +335,18 @@ impl Repo {
                 bytes,
             })
         }
+        let mut named: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (name, lock) in beside {
+            // A lock that makes no sense names nothing.
+            for (path, id) in lock.tree().unwrap_or_default() {
+                if gone.contains(&id) {
+                    named.entry(path).or_default().push(name.clone())
+                }
+            }
+        }
         let mut answer = Forgotten {
             done: false,
+            named: named.into_iter().collect(),
             files,
             also: also.into_iter().collect(),
             stays: stays.into_iter().collect(),

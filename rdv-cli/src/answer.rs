@@ -267,6 +267,26 @@ pub fn ignored_json(files: &[String]) -> String {
     }
     out
 }
+/// What a command added to the index of Git, for the end of a text.
+pub fn staged(files: &[String], paint: Paint) -> String {
+    match files {
+        [] => String::new(),
+        _ => {
+            let line = format!("in the next commit of Git: {}", some(files));
+            format!("  {}\n", paint.soft(&line))
+        }
+    }
+}
+/// The same as lines among those of the command, before the one that ends them.
+pub fn staged_json(files: &[String], lines: String) -> String {
+    let end = lines.trim_end().rfind('\n').map_or(0, |at| at + 1);
+    let mut out = lines[..end].to_string();
+    for path in files {
+        let mut line = Object::new("staged");
+        let _ = writeln!(out, "{}", line.text("path", path).line());
+    }
+    out + &lines[end..]
+}
 /// The first of some names, and how many more there are.
 fn some(all: &[String]) -> String {
     let first = all.iter().take(NAMED);

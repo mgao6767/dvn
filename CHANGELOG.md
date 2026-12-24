@@ -2,6 +2,22 @@
 
 rdv follows [semantic versioning](https://semver.org). Before 1.0, a minor version may add a repository format or change [the interface](docs/interface.md). New versions keep reading the older formats.
 
+## Unreleased
+
+Closer to Git. In a clone that is connected already, run `rdv git on` once more.
+
+New:
+
+- **The data follows more of Git.** After `git reset --hard`, `git stash`, `git stash pop`, `git cherry-pick`, `git revert` and each step of a rebase, the data files are those that the lock names, as after `git switch`. `rdv git on` sets up the hook `post-index-change` for it, which needs Git 2.22 or later.
+- **`rdv commit` stages the lock.** It adds `rdv.lock` to the index of Git, so the next `git commit` has it without `git add`. `.gitignore` goes along if only lines of rdv are new in it. `rdv revert` does the same. With `--json`, a `staged` line names each file.
+- **A folder with the data of a version:** `rdv checkout git:v1-submitted --into package` writes every data file of that Git tag below a new folder, for a replication package. It replaces nothing.
+- **`rdv forget` knows the branches of Git.** Before it takes a version out, it lists the branches and tags whose lock still names it.
+
+Changed:
+
+- After `rdv commit`, `git diff` shows nothing for the lock, because it is staged. `git diff --cached` shows the rows.
+- After `git stash --all`, the data files that a commit holds are back at once.
+
 ## 0.3.0 (2026-12-25)
 
 More kinds of tables, rows compared by a key, and data that can be taken out of the history. Repositories stay as they are. One that `forget` was used on needs this version or a later one: an older one reports the forgotten versions as damaged.

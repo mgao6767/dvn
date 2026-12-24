@@ -230,7 +230,7 @@ enum Command {
     /// Show what differs between the working files and a commit, two commits, or any two files
     #[command(after_long_help = DIFF)]
     Diff(DiffArgs),
-    /// Restore working files from a commit, or export one file with --output
+    /// Restore working files from a commit, or export files with --output and --into
     #[command(after_long_help = CHECKOUT)]
     Checkout {
         /// Discard pending changes to the files that are restored
@@ -240,8 +240,12 @@ enum Command {
         /// change nothing else
         #[arg(long, value_name = "DEST")]
         output: Option<PathBuf>,
+        /// Write the files as they were in REV into this folder, each at its path, and change
+        /// nothing else: every file of REV, or the PATHs. No file there is replaced
+        #[arg(long, value_name = "FOLDER", conflicts_with_all = ["output", "force"])]
+        into: Option<PathBuf>,
         /// Take the files that rdv.lock names
-        #[arg(long, conflicts_with_all = ["rev", "output"])]
+        #[arg(long, conflicts_with_all = ["rev", "output", "into"])]
         lock: bool,
         /// The commit to take the files from
         #[arg(required_unless_present = "lock")]
@@ -714,7 +718,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
     };
     let writer = match &command {
         // Export only reads the repository, so it works beside an unresolved checkout.
-        Command::Checkout { output, .. } => output.is_none(),
+        Command::Checkout { output, into, .. } => output.is_none() && into.is_none(),
         Command::Gc { dry_run, .. } => !dry_run,
         Command::Forget { force, .. } => *force,
         Command::Tag { delete, name, .. } => delete.is_some() || name.is_some(),
@@ -812,9 +816,14 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 std::ops::ControlFlow::Continue(())
             })?;
             let new = git::keep_ignored(&repo, json);
+            let staged = git::stage(&repo, json);
             say(
-                &|paint| done.painted(paint) + &answer::ignored(&new, paint),
-                &|| answer::ignored_json(&new) + &done.json(),
+                &|paint| {
+                    done.painted(paint)
+                        + &answer::ignored(&new, paint)
+                        + &answer::staged(&staged, paint)
+                },
+                &|| answer::ignored_json(&new) + &answer::staged_json(&staged, done.json()),
             )?;
             if interactive {
                 let time = format!("{:.3} s", start.elapsed().as_secs_f64());
@@ -859,7 +868,11 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         }
         Command::Revert { rev } => {
             let done = repo.revert(&rev)?;
-            say(&|paint| done.painted(paint), &|| done.json())
+            let staged = git::stage(&repo, json);
+            say(
+                &|paint| done.painted(paint) + &answer::staged(&staged, paint),
+                &|| answer::staged_json(&staged, done.json()),
+            )
         }
         Command::Verify => match repo.verify() {
             Ok(done) => say(&|paint| done.painted(paint), &|| done.json()),
@@ -881,7 +894,15 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         }
         Command::Forget { force, paths: raw } => {
             let names = paths(&repo, cwd, &raw)?;
-            let done = repo.forget(&names, force)?;
+            let tips = git::tips(repo.root()).unwrap_or_else(|mut e| {
+                e.message = format!(
+                    "Git was not asked which of these versions its branches and tags name: {}",
+                    e.message
+                );
+                git::warn(&e, json);
+                Vec::new()
+            });
+            let done = repo.forget_beside(&names, force, &tips)?;
             say(&|paint| done.painted(paint), &|| done.json())
         }
         Command::Diff(args) => {
@@ -914,6 +935,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         Command::Checkout {
             force,
             output,
+            into,
             lock,
             rev,
             paths: raw,
@@ -927,6 +949,27 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             }
             let rev = rev.unwrap_or_default();
             git::name(&mut repo, [&rev[..]])?;
+            if let Some(dest) = into {
+                let (files, bytes) = repo.export_into(&rev, &selected, &dest)?;
+                let dest = dest.display().to_string();
+                return say(
+                    &|paint| {
+                        format!(
+                            "{} {}, {} bytes to {dest}\n",
+                            paint.head(Tone::Good, "wrote"),
+                            answer::files(files),
+                            answer::group(bytes)
+                        )
+                    },
+                    &|| {
+                        let mut end = json::end();
+                        end.text("path", &dest)
+                            .number("files", files)
+                            .number("bytes", bytes);
+                        format!("{}\n", end.line())
+                    },
+                );
+            }
             let Some(dest) = output else {
                 let done = repo.checkout(&rev, &selected, force)?;
                 return say(&|paint| done.painted(paint), &|| done.json());

@@ -20,14 +20,16 @@ git add -A
 git commit -m "Data as received"
 ```
 
+`rdv commit` puts `rdv.lock` into the next Git commit by itself. `git add -A` is for your code.
+
 You type `rdv git on` once on each computer. From then on:
 
-- **The data follows the code.** After `git switch`, the files are those of the other branch, if rdv on this computer holds them.
+- **The data follows the code.** After `git switch`, the files are those of the other branch, if rdv on this computer holds them. The same goes for `git reset --hard`, `git stash`, `git cherry-pick` and `git revert`.
 - **You can name data by the code.** `rdv diff git:main` compares your files with the data that belongs to the branch `main`.
 - **Save the data first, then the code:** `rdv commit`, then `git add -A` and `git commit`.
 
 :::caution
-`git clean -x` deletes the data files, because Git ignores them. Their history stays, so commit with rdv first and `rdv checkout` brings them back. `git reset --hard`, `git stash`, `git cherry-pick` and `git revert` don't move the data. Run `rdv checkout --lock` after them.
+`git clean -x` deletes the data files, because Git ignores them. Their history stays, so commit with rdv first and `rdv checkout --lock` brings them back. If you connected a project with rdv 0.3.0 or older, run `rdv git on` once more, so that the data also follows a reset and a stash.
 :::
 
 ## Your co-author's side

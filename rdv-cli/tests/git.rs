@@ -280,6 +280,11 @@ impl Folder {
         assert_eq!(self.json(&["status"]).pop().unwrap()["clean"], true);
         assert_eq!(self.git(&["status", "--porcelain"]).out, "");
     }
+    /// Take away the hook that lets the data follow a reset and a stash, as with a Git from
+    /// before 2019, which does not know it. Then that is done by hand.
+    fn by_hand(&self) {
+        fs::remove_file(self.hook("post-index-change")).unwrap()
+    }
     fn commits(&self) -> u64 {
         self.json(&["log"]).pop().unwrap()["commits"]
             .as_u64()
@@ -518,7 +523,13 @@ fn on_writes_the_lock_and_all_that_git_needs() {
     assert!(attributes.lines().any(|l| l == line), "{attributes}");
     let command = p.git(&["config", "--local", "--get", "diff.rdv.command"]);
     assert!(command.out.contains("git diff-driver"), "{}", command.out);
-    for name in ["post-checkout", "post-merge", "post-rewrite", "pre-commit"] {
+    for name in [
+        "post-checkout",
+        "post-merge",
+        "post-rewrite",
+        "post-index-change",
+        "pre-commit",
+    ] {
         let hook = fs::read_to_string(p.hook(name)).unwrap();
         assert!(hook.starts_with("#!/bin/sh\n"), "{hook}");
         assert!(hook.contains(&format!("git hook {name}")), "{hook}");
@@ -571,12 +582,12 @@ fn on_works_in_a_folder_of_the_git_repository() {
     top.git(&["switch", "-q", "-c", "side"]);
     p.write("data/a.csv", A2);
     p.ok(&["commit", "-m", "second"]);
-    let shown = top.git(&["diff"]).out;
+    let shown = top.git(&["diff", "--cached"]).out;
     assert!(
         shown.contains("data/a.csv") && shown.contains("4.0->9.25"),
         "{shown}"
     );
-    let shown = p.within("data").git(&["diff"]).out;
+    let shown = p.within("data").git(&["diff", "--cached"]).out;
     assert!(shown.contains("4.0->9.25"), "{shown}");
     let quiet = top.git(&["commit", "-q", "-a", "-m", "second"]);
     assert_eq!(quiet.err, "", "nothing is wrong: {}", quiet.all);
@@ -610,6 +621,7 @@ fn on_leaves_a_hook_of_someone_else_and_says_what_to_add() {
     let own = "#!/bin/sh\necho mine >&2\n";
     p.set_hook("post-checkout", own);
     let said = p.ok(&["git", "on"]);
+    p.by_hand();
     assert_eq!(fs::read_to_string(p.hook("post-checkout")).unwrap(), own);
     assert!(p.hook("post-merge").exists() && p.hook("pre-commit").exists());
     let said = format!("{}{}", said.out, said.err);
@@ -745,7 +757,13 @@ fn off_takes_back_what_on_did_but_the_lock() {
     p.ok(&["git", "off"]);
     assert_eq!(kept, ["rdv.lock", ".gitignore"].map(|name| p.read(name)));
     assert_eq!(p.read(".gitattributes"), "*.py text\n");
-    for name in ["post-checkout", "post-merge", "post-rewrite", "pre-commit"] {
+    for name in [
+        "post-checkout",
+        "post-merge",
+        "post-rewrite",
+        "post-index-change",
+        "pre-commit",
+    ] {
         assert!(!p.hook(name).exists(), "{name}")
     }
     let config = p.run_git(&["config", "--local", "--get", "diff.rdv.command"]);
@@ -1227,11 +1245,56 @@ fn what_a_choice_in_a_conflict_drops_is_in_the_history() {
 }
 
 #[test]
+fn the_data_follows_a_reset_a_stash_a_revert_and_a_cherry_pick() {
+    let w = World::new();
+    let p = project(&w);
+    p.write("data/a.csv", A2);
+    p.save("second");
+    let state = || p.states()["data/a.csv"].clone();
+    let went = p.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    assert!(went.err.contains("rdv: data/a.csv is now"), "{}", went.all);
+    assert_eq!(p.read("data/a.csv"), A1);
+    p.settled();
+    // A stash takes the lock, and the data goes with it and comes back with it.
+    p.write("data/a.csv", A3);
+    p.ok(&["commit", "-m", "third"]);
+    p.git(&["stash", "-q"]);
+    assert_eq!(p.read("data/a.csv"), A1);
+    p.settled();
+    p.git(&["stash", "pop", "-q"]);
+    assert_eq!((state(), p.read("data/a.csv")), ("same".into(), A3.into()));
+    p.record("third");
+    // These two are commits that Git makes itself.
+    p.git(&["revert", "--no-edit", "HEAD"]);
+    assert_eq!(p.read("data/a.csv"), A1);
+    p.settled();
+    p.git(&["cherry-pick", "HEAD~1"]);
+    assert_eq!(p.read("data/a.csv"), A3);
+    p.settled();
+    // The same from a folder below, and nothing is said where nothing is to do.
+    let below = p.within("data");
+    let went = below.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    assert_eq!(went.err.lines().count(), 1, "{}", went.all);
+    assert_eq!(p.read("data/a.csv"), A1);
+    let went = p.git(&["reset", "-q", "--hard"]);
+    assert_eq!(went.err, "", "{}", went.all);
+    // Data that no commit holds stays, and one line says so.
+    p.write("data/a.csv", PRECIOUS);
+    let went = p.git(&["reset", "-q", "--hard", "HEAD@{1}"]);
+    assert!(went.err.contains("rdv"), "{}", went.all);
+    assert_eq!(
+        (state(), p.read("data/a.csv")),
+        ("changed".into(), PRECIOUS.into())
+    );
+}
+
+#[test]
 fn status_tells_the_truth_where_git_runs_no_hook() {
     let w = World::new();
     let p = project(&w);
     p.write("data/a.csv", A2);
     p.save("second");
+    p.by_hand();
     let state = || p.states()["data/a.csv"].clone();
     p.git(&["reset", "-q", "--hard", "HEAD~1"]);
     assert_eq!((state(), p.read("data/a.csv")), ("other".into(), A2.into()));
@@ -1251,6 +1314,126 @@ fn status_tells_the_truth_where_git_runs_no_hook() {
     assert_eq!(state(), "other");
     p.ok(&["checkout", "--lock"]);
     assert_eq!((state(), p.read("data/a.csv")), ("same".into(), A3.into()));
+}
+
+#[test]
+fn a_commit_puts_the_lock_into_the_next_commit_of_git() {
+    let w = World::new();
+    let p = project(&w);
+    let cached = || p.git(&["diff", "--cached", "--name-only"]).out;
+    p.write("data/a.csv", A2);
+    let lines = p.json(&["commit", "-m", "second"]);
+    let staged: Vec<&Value> = lines.iter().filter(|l| l["type"] == "staged").collect();
+    assert_eq!(staged.len(), 1, "{lines:?}");
+    assert_eq!(staged[0]["path"], "rdv.lock");
+    assert_eq!(cached(), "rdv.lock\n");
+    p.git(&["commit", "-q", "-m", "second"]);
+    p.settled();
+    // A new data file brings a line of .gitignore, which goes along.
+    p.write("data/c.csv", C);
+    p.ok(&["add", "data/c.csv"]);
+    let said = p.ok(&["commit", "-m", "third"]).out;
+    let line = "in the next commit of Git: rdv.lock, .gitignore";
+    assert!(said.contains(line), "{said}");
+    assert_eq!(cached(), ".gitignore\nrdv.lock\n");
+    p.git(&["commit", "-q", "-m", "third"]);
+    p.settled();
+    // A line of someone else in .gitignore is theirs to add.
+    let ignore = p.read(".gitignore");
+    p.write(".gitignore", &format!("{ignore}*.log\n"));
+    p.write("data/d.csv", D);
+    p.ok(&["add", "data/d.csv"]);
+    p.ok(&["commit", "-m", "fourth"]);
+    assert_eq!(cached(), "rdv.lock\n");
+    p.record("fourth");
+    p.settled();
+    // A commit that changes no data adds nothing, and a revert is a commit.
+    let lines = p.json(&["commit", "-m", "nothing"]);
+    assert!(lines.iter().all(|l| l["type"] != "staged"), "{lines:?}");
+    p.ok(&["revert", "HEAD"]);
+    assert_eq!(cached(), "rdv.lock\n");
+    // Where Git ignores the lock, it is left out and nothing is said.
+    p.record("fifth");
+    let exclude = p.read(".git/info/exclude");
+    p.write(".git/info/exclude", &format!("{exclude}/rdv.lock\n"));
+    p.git(&["rm", "-q", "--cached", "rdv.lock"]);
+    p.git(&["commit", "-q", "-m", "without"]);
+    p.write("data/a.csv", A3);
+    let went = p.ok(&["commit", "-m", "sixth"]);
+    assert_eq!((cached(), went.err), (String::new(), String::new()));
+}
+
+#[test]
+fn forgetting_names_what_the_branches_of_git_still_use() {
+    let w = World::new();
+    let p = project(&w);
+    p.git(&["tag", "v1"]);
+    p.git(&["switch", "-q", "-c", "side"]);
+    p.write("data/a.csv", A2);
+    p.save("side");
+    p.git(&["switch", "-q", "main"]);
+    p.write("data/a.csv", A3);
+    p.save("third");
+    let lines = p.json(&["forget", "--", "data/a.csv"]);
+    let named: Vec<&Value> = lines.iter().filter(|l| l["type"] == "named").collect();
+    assert_eq!(named.len(), 1, "{lines:?}");
+    assert_eq!(named[0]["path"], "data/a.csv");
+    assert_eq!(named[0]["by"], serde_json::json!(["side", "v1"]));
+    let said = p.ok(&["forget", "--", "data/a.csv"]).out;
+    let line = "Git still names a version of data/a.csv that goes: side, v1";
+    assert!(said.contains(line), "{said}");
+    let said = p.ok(&["forget", "--force", "--", "data/a.csv"]).out;
+    let line = "Git still names a version of data/a.csv that is gone: side, v1";
+    assert!(said.contains(line), "{said}");
+    // What main has now stays, and the branch says what happened to its version.
+    p.settled();
+    let went = p.git(&["switch", "-q", "side"]);
+    assert!(went.err.contains("forgotten"), "{}", went.all);
+    assert_eq!(p.read("data/a.csv"), A3);
+    assert!(!p.held("data/a.csv"));
+    // A version that no branch names is forgotten without such a line.
+    p.git(&["switch", "-q", "main"]);
+    p.write("data/b.csv", B2);
+    p.save("fourth");
+    p.git(&["tag", "-d", "v1"]);
+    p.git(&["branch", "-q", "-D", "side"]);
+    let lines = p.json(&["forget", "--", "data/b.csv"]);
+    assert!(lines.iter().any(|l| l["type"] == "file"), "{lines:?}");
+    assert!(lines.iter().all(|l| l["type"] != "named"), "{lines:?}");
+}
+
+#[test]
+fn the_data_of_a_git_revision_is_written_into_a_folder() {
+    let w = World::new();
+    let p = two_branches(&w);
+    let all = ["checkout", "git:side", "--into", "package"];
+    let end = p.json(&all).pop().unwrap();
+    assert_eq!(
+        (&end["files"], &end["path"]),
+        (&4.into(), &"package".into())
+    );
+    for (name, text) in side_data() {
+        assert_eq!(p.read(&format!("package/data/{name}")), text)
+    }
+    assert_eq!(p.data(), main_data());
+    // No file is replaced, and then none is written.
+    p.remove("package/data/c.csv");
+    let error = p.refused(&all, "destination-exists");
+    assert_eq!(error["exit"], 3);
+    assert!(!p.exists("package/data/c.csv"));
+    // Only the files that are named, and from a commit of rdv as well.
+    let one = ["checkout", "git:side", "--into", "one", "--", "data/c.csv"];
+    assert_eq!(p.json(&one).pop().unwrap()["files"], 1);
+    assert!(p.exists("one/data/c.csv") && !p.exists("one/data/a.csv"));
+    p.ok(&["checkout", "HEAD", "--into", "latest"]);
+    assert!(p.exists("latest/data/c.csv"));
+    let none = ["checkout", "git:main", "--into", "two", "--", "data/c.csv"];
+    p.refused(&none, "unknown-path");
+    assert!(!p.exists("two"));
+    let inside = ["checkout", "git:side", "--into", ".rdv/x"];
+    p.refused(&inside, "unsupported-path");
+    assert!(!p.exists(".rdv/x"));
+    p.run(&["checkout", "--lock", "--into", "three"]).failed();
 }
 
 #[test]
@@ -1285,6 +1468,7 @@ fn rebasing_brings_the_data_along() {
 fn an_interrupted_checkout_of_the_lock_is_finished_or_undone() {
     let w = World::new();
     let p = two_branches(&w);
+    p.by_hand();
     for point in ["plan", "backup-0", "install-0", "after-head"] {
         p.git(&["reset", "-q", "--hard", "side"]);
         let killed = p.with("RDV_TEST_STOP", point).run(&["checkout", "--lock"]);
@@ -1442,7 +1626,7 @@ fn data_that_is_safe_elsewhere_is_replaced() {
     // An older version, a file that is there already, and one that a commit holds.
     p.write("data/a.csv", A3);
     p.ok(&["commit", "-m", "one more", "--", "data/a.csv"]);
-    p.git(&["checkout", "-q", "--", "rdv.lock"]);
+    p.git(&["checkout", "-q", "HEAD", "--", "rdv.lock"]);
     p.write("data/c.csv", C);
     p.git(&["switch", "-q", "side"]);
     assert_eq!(p.data(), side_data());
@@ -1843,6 +2027,7 @@ fn git_diff_shows_rows() {
     // What is on the disk, what is staged, and a lock that is gone.
     p.write("data/b.csv", B2);
     p.ok(&["commit", "-m", "b"]);
+    p.git(&["restore", "--staged", "rdv.lock"]);
     let shown = p.git(&["diff"]).out;
     assert!(
         shown.contains("3000") && !shown.contains("data/a.csv"),
@@ -1948,14 +2133,15 @@ fn before_a_commit_one_line_says_what_is_wrong() {
     quiet(&[]);
     p.write("data/a.csv", A2);
     warns(&[]);
-    // The data is committed, and the lock is not in the index of Git.
+    // The data is committed, and the lock was taken out of the index of Git again.
     p.ok(&["commit", "-m", "second"]);
+    p.git(&["restore", "--staged", "rdv.lock"]);
     warns(&[]);
     // Git takes it now, with an index of its own for this commit.
     quiet(&["-a"]);
     p.write("data/a.csv", A3);
+    // A commit of rdv puts it there.
     p.ok(&["commit", "-m", "third"]);
-    p.git(&["add", "rdv.lock"]);
     quiet(&[]);
     assert_eq!(p.git(&["log", "--format=%s"]).out.lines().count(), 6);
     p.settled();
@@ -2217,7 +2403,8 @@ fn a_commit_does_not_take_back_what_git_brought() {
 fn a_commit_after_a_reset_does_not_mix_branches() {
     let w = World::new();
     let p = two_branches(&w);
-    // No hook runs here, so the data is still that of main.
+    // Without the hook for it, the data is still that of main.
+    p.by_hand();
     p.git(&["reset", "-q", "--hard", "side"]);
     let lock = p.read("rdv.lock");
     p.write("data/f.csv", PRECIOUS);
@@ -2352,6 +2539,7 @@ fn data_that_a_checkout_takes_over_stays_out_of_git() {
 fn a_commit_after_a_checkout_that_was_stopped_at_its_end() {
     let w = World::new();
     let p = two_branches(&w);
+    p.by_hand();
     p.git(&["reset", "-q", "--hard", "side"]);
     let killed = p.with("RDV_TEST_STOP", "after-head");
     let killed = killed.run(&["checkout", "--lock"]);
@@ -2652,7 +2840,11 @@ fn git_clean_and_stash_leave_the_history() {
     ] {
         p.write("code.py", "print(2)\n");
         p.git(&[clean, &["-q"]].concat());
-        assert!(!p.exists("data"), "{clean:?}");
+        // After the stash the data is back at once, since a commit holds it.
+        match clean[0] {
+            "stash" => assert_eq!(p.read("data/a.csv"), A1),
+            _ => assert!(!p.exists("data"), "{clean:?}"),
+        }
         history_is_whole(&p);
         history_is_out_of_git(&p);
     }

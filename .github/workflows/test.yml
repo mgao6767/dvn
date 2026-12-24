@@ -1,8 +1,11 @@
 name: Tests
+# The website has its own workflow. A change of nothing else needs no tests.
 on:
   push:
     branches: [main]
+    paths-ignore: &website [website/**, .github/workflows/website.yml]
   pull_request:
+    paths-ignore: *website
 permissions:
   contents: read
 concurrency:

@@ -119,6 +119,27 @@ impl Drop for Steady {
         let _ = self.settle();
     }
 }
+/// Joins records into pieces of one size, in memory that is taken once and never grows.
+struct Pieces(Vec<u8>);
+impl Pieces {
+    fn new(size: usize) -> Self {
+        Self(Vec::with_capacity(size))
+    }
+    /// Add bytes and write every piece that they complete.
+    fn push(&mut self, file: &mut impl Write, mut bytes: &[u8]) -> io::Result<()> {
+        while !bytes.is_empty() {
+            let free = self.0.capacity() - self.0.len();
+            let (now, later) = bytes.split_at(bytes.len().min(free));
+            self.0.extend_from_slice(now);
+            bytes = later;
+            if self.0.len() == self.0.capacity() {
+                file.write_all(&self.0)?;
+                self.0.clear();
+            }
+        }
+        Ok(())
+    }
+}
 fn write_parts(
     mut file: Steady,
     parts: Receiver<Part>,
@@ -126,24 +147,20 @@ fn write_parts(
     whole: bool,
 ) -> io::Result<File> {
     let mut result = Ok(());
-    let mut joined = Vec::new();
+    let mut pieces = Pieces::new(if whole { PART } else { 0 });
     for part in parts {
         // Keep taking parts after a failure, so that the sender never waits.
         if result.is_ok() {
             result = if whole {
                 part.iter()
-                    .for_each(|bytes| joined.extend_from_slice(bytes));
-                let full = joined.len() / PART * PART;
-                file.write_all(&joined[..full]).map(|()| {
-                    joined.drain(..full);
-                })
+                    .try_for_each(|bytes| pieces.push(&mut file, bytes))
             } else {
                 part.iter().try_for_each(|bytes| file.write_all(bytes))
             };
             failed.store(result.is_err(), Ordering::Relaxed);
         }
     }
-    result.and_then(|()| file.write_all(&joined))?;
+    result.and_then(|()| file.write_all(&pieces.0))?;
     file.finish()
 }
 fn stopped() -> io::Error {
@@ -302,6 +319,39 @@ impl Drop for Sink {
         // The caller may remove the file next, so no thread may still hold it.
         if let Some(pipe) = self.pipe.take() {
             let _ = pipe.join();
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[derive(Default)]
+    struct Writes(Vec<Vec<u8>>);
+    impl Write for Writes {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.push(bytes.to_vec());
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    #[test]
+    fn pieces_have_one_size_and_take_no_more_memory() {
+        let data: Vec<u8> = (0..1000u32).map(|n| (n % 251) as u8).collect();
+        for lens in [&[1, 7, 30][..], &[64], &[63, 65, 200], &[0, 500]] {
+            let (mut pieces, mut file) = (Pieces::new(64), Writes::default());
+            let size = pieces.0.capacity();
+            let (mut rest, mut lens) = (&data[..], lens.iter().cycle());
+            while !rest.is_empty() {
+                let (now, later) = rest.split_at(rest.len().min(*lens.next().unwrap()));
+                pieces.push(&mut file, now).unwrap();
+                rest = later;
+            }
+            assert!(file.0.iter().all(|piece| piece.len() == size));
+            assert_eq!(pieces.0.capacity(), size);
+            file.0.push(pieces.0);
+            assert_eq!(file.0.concat(), data);
         }
     }
 }

@@ -7,6 +7,7 @@ use std::{
 };
 
 mod contract;
+mod damaged;
 mod library;
 mod paired;
 struct Sandbox(PathBuf);

@@ -49,6 +49,7 @@ Every change has a number, in the column `#`. It stays the same whatever else is
 | Rows that are in another order | `--key loan,year` |
 | A column that has another name now | `--rename rate int_rate` |
 | Leave out rounding | `--tolerance 0.001` |
+| Another sheet of an Excel workbook | `--sheet Notes` |
 | Everything, for a program | `--json > changes.jsonl` |
 
 - **Options combine:** `--changed-in rate --columns loan,rate --limit 20` is a small answer from a large comparison.
@@ -59,7 +60,7 @@ Every change has a number, in the column `#`. It stays the same whatever else is
 - **Each call compares again.** To go through a long list, write it to a file once with `--json` and search that file.
 - **Files on the disk can change between two calls.** The parts belong together only if `old_id` and `new_id` are the same in both. Between two commits nothing can change.
 
-`rdv show` has the same options for the rows of one file: `--rows 501:520`, `--limit`, `--columns` and `--full`. It takes a file on the disk, for which it needs no repository, or a file in a commit: `rdv show HEAD~3:loans.dta`.
+`rdv show` has the same options for the rows of one file: `--rows 501:520`, `--limit`, `--columns`, `--sheet` and `--full`. It takes a file on the disk, for which it needs no repository, or a file in a commit: `rdv show HEAD~3:loans.dta`.
 
 ## JSON
 
@@ -96,7 +97,7 @@ A `file` line comes before the rows of that file. Files that did not change have
 | `change` | `added`, `removed` or `modified` |
 | `old_id`, `new_id` | What the contents are. Use them only to see whether contents are equal |
 | `old_bytes`, `new_bytes` | Sizes |
-| `format` | `csv`, `tsv`, `text`, `sas`, `stata`, `rds`, `parquet`, or `null` if rdv does not know it |
+| `format` | `csv`, `tsv`, `text`, `sas`, `stata`, `rds`, `parquet`, `xlsx`, or `null` if rdv does not know it |
 | `compared` | `rows`, `columns` or `bytes` if rows could not be compared, or `none` if there is only one version. A note gives the reason |
 | `old_rows`, `new_rows` | Rows in the table, or `null` where rdv did not count them, as in text |
 | `added`, `removed`, `changed` | All changed rows, whatever the options, or `null` if rows were not compared |
@@ -178,7 +179,7 @@ A warning has the type `warning` and no `exit`, and the command does its work. `
 |---|---|---|
 | 0 | Done | |
 | 1 | Something differs, only with `diff --exit-code` | |
-| 2 | Wrong usage | `usage`, `not-a-repository`, `unknown-revision`, `unknown-path`, `unknown-column`, `unsupported-path`, `not-a-file`, `bad-lock`, `no-lock`, `not-held`, `forgotten` |
+| 2 | Wrong usage | `usage`, `not-a-repository`, `unknown-revision`, `unknown-path`, `unknown-column`, `unknown-sheet`, `no-workbook`, `unsupported-path`, `not-a-file`, `bad-lock`, `no-lock`, `not-held`, `forgotten` |
 | 3 | A conflict with what is on the disk | `conflict`, `pending-changes`, `destination-exists`, `file-not-found`, `file-changed-during-read`, `recovery-blocked`, `repository-busy`, `tag-exists`, `behind-lock` |
 | 4 | Stored data is damaged | `damaged-data` |
 | 5 | Input, output, or not supported | `input-output`, `permission-denied`, `no-space`, `cancelled`, `unsupported`, `git-not-found`, `git-failed` |

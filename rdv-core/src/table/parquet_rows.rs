@@ -29,12 +29,10 @@ use parquet::{
     schema::types::{ColumnDescPtr, ColumnDescriptor, ColumnPath, Type},
 };
 use std::{
-    cell::Cell,
     collections::VecDeque,
     io::Read,
     ops::Range,
-    panic::{self, AssertUnwindSafe, catch_unwind},
-    sync::{Arc, Mutex, Once, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
 };
 use zstd_safe::DCtx;
 
@@ -864,28 +862,10 @@ impl PageReader for Feed {
         Ok(())
     }
 }
-thread_local! {
-    /// Whether this thread is inside the crate.
-    static INSIDE: Cell<bool> = const { Cell::new(false) };
-}
-/// Run the crate. It checks most of what it reads, and panics at the rest. The message of
-/// such a panic says nothing to a person, so it is left out. Every other panic is reported
-/// as before.
+/// Run the crate, which may panic at what it reads.
 fn guarded<R>(f: impl FnOnce() -> Decoded<R>) -> Answer<R> {
-    static HOOK: Once = Once::new();
-    HOOK.call_once(|| {
-        let before = panic::take_hook();
-        panic::set_hook(Box::new(move |info| {
-            if !INSIDE.get() {
-                before(info)
-            }
-        }))
-    });
-    INSIDE.set(true);
-    let done = catch_unwind(AssertUnwindSafe(f));
-    INSIDE.set(false);
-    match done {
-        Ok(Ok(value)) => Ok(value),
+    match super::contained(f) {
+        Some(Ok(value)) => Ok(value),
         _ => Err(DAMAGED),
     }
 }
@@ -2300,7 +2280,7 @@ pub(super) mod tests {
             guarded(|| -> Decoded<()> { panic!("not shown") }),
             Err(DAMAGED)
         );
-        assert!(!INSIDE.get());
+        assert!(!crate::table::INSIDE.get());
         assert_eq!(guarded(|| Ok(1)), Ok(1));
     }
     #[test]

@@ -74,6 +74,9 @@ pub struct DiffOptions {
     pub rename: Vec<(String, String)>,
     /// Take two numbers for equal if they differ by no more than this.
     pub tolerance: Option<f64>,
+    /// The sheet of an Excel workbook to compare. If not given, the first one that is not
+    /// hidden.
+    pub sheet: Option<String>,
     /// Show every change with a line for each column, and shorten nothing.
     pub full: bool,
     /// Characters that a line of the table of rows may take.
@@ -97,6 +100,7 @@ impl Default for DiffOptions {
             key: Vec::new(),
             rename: Vec::new(),
             tolerance: None,
+            sheet: None,
             full: false,
             width: 120,
             color: false,
@@ -843,6 +847,9 @@ fn table_of<'a>(
     if size(old) == 0 || size(new) == 0 {
         return Ok(Table::Other);
     }
+    if let Some(told) = workbook(old, new, now, limits, report)? {
+        return Ok(told);
+    }
     let Some(format) = known(Side::after(now, 0, size(new))?) else {
         return Ok(Table::Other);
     };
@@ -904,6 +911,138 @@ fn table_of<'a>(
         Ok(()) => Table::Told,
         Err(why) => Table::Refused(why.to_string()),
     })
+}
+/// That a sheet was asked for of files that have none.
+pub(crate) fn no_workbook() -> Error {
+    Error::invalid("--sheet is for Excel workbooks (.xlsx), and this is none").named("no-workbook")
+}
+/// Some names, as a list for a person.
+fn listed(names: &[&String]) -> String {
+    const MOST: usize = 5;
+    let shown = names.iter().take(MOST);
+    let mut all: Vec<_> = shown
+        .map(|name| rows::show(name.as_bytes(), usize::MAX))
+        .collect();
+    if names.len() > MOST {
+        all.push(format!("and {} more", group((names.len() - MOST) as u64)))
+    }
+    all.join(", ")
+}
+/// Describe two versions of an Excel workbook: the rows of one sheet, and which other
+/// sheets differ. None if they are no workbooks.
+fn workbook<'a>(
+    old: &'a Source<'_>,
+    new: &'a Source<'_>,
+    now: &mut Side<'a>,
+    limits: (usize, usize),
+    report: &mut Report<'_>,
+) -> Result<Option<Table>> {
+    use table::excel::{self, Held, Opened};
+    let opts = report.opts;
+    let none = || match opts.sheet {
+        Some(_) => Err(no_workbook()),
+        None => Ok(None),
+    };
+    let (zipped, olden) = {
+        let mut was = old.side()?;
+        let before = Side::after(&mut was, 0, size(old))?;
+        let after = Side::after(now, 0, size(new))?;
+        (
+            excel::zipped(before) && excel::zipped(after),
+            excel::old(before) && excel::old(after),
+        )
+    };
+    if olden {
+        return Ok(Some(Table::Refused(excel::OLD.into())));
+    }
+    if !zipped {
+        return none();
+    }
+    let room = excel::room(limits.1);
+    let books = crate::parallel::map(limits.0, &[false, true], |&which| {
+        let source = if which { new } else { old };
+        let file = (size(source), source.side()?.pair());
+        excel::read(file, opts.sheet.as_deref(), true, room)
+    });
+    let mut books = books.into_iter();
+    let mut next = || books.next().unwrap_or(Ok(Opened::Not));
+    let (a, b) = match (next()?, next()?) {
+        (Opened::Book(a), Opened::Book(b)) => (a, b),
+        (Opened::Not, Opened::Not) => return none(),
+        (Opened::Refused(a), Opened::Refused(b)) if a == b => {
+            return Ok(Some(Table::Refused(a.into())));
+        }
+        (Opened::Refused(why), _) => {
+            return Ok(Some(Table::Refused(format!("the old version: {why}"))));
+        }
+        (_, Opened::Refused(why)) => {
+            return Ok(Some(Table::Refused(format!("the new version: {why}"))));
+        }
+        _ => {
+            let why = "only one version is an Excel workbook";
+            return Ok(Some(Table::Refused(why.into())));
+        }
+    };
+    let shown = |name: &str| rows::show(name.as_bytes(), usize::MAX);
+    let mut notes = Vec::new();
+    if a.name() != b.name() {
+        let (old, new) = (shown(a.name()), shown(b.name()));
+        notes.push(format!("sheet {old} is compared with sheet {new}"))
+    } else if a.sheets.len() > 1 || b.sheets.len() > 1 {
+        notes.push(format!("sheet: {}", shown(a.name())))
+    }
+    // What every sheet holds, the compared one as well, which may have another name in
+    // the other version.
+    let all = |book: &'_ excel::Book| {
+        let mut all = book.others.clone();
+        all.insert(book.name().into(), Some(id(b'B', &book.text)));
+        all
+    };
+    let (was, is) = (all(&a), all(&b));
+    let (mut differ, mut came, mut went) = (Vec::new(), Vec::new(), Vec::new());
+    let names: BTreeSet<&String> = a.others.keys().chain(b.others.keys()).collect();
+    for name in names {
+        match (was.get(name), is.get(name)) {
+            (None, _) => came.push(name),
+            (_, None) => went.push(name),
+            (Some(x), Some(y)) if x.is_some() && x == y => {}
+            _ => differ.push(name),
+        }
+    }
+    for (what, names) in [
+        ("other sheets that differ", &differ),
+        ("sheets that only the new version has", &came),
+        ("sheets that only the old version has", &went),
+    ] {
+        if !names.is_empty() {
+            notes.push(format!("{what}: {}", listed(names)))
+        }
+    }
+    let rest = !(differ.is_empty() && came.is_empty() && went.is_empty());
+    if !differ.is_empty() && !opts.json {
+        notes.push("to compare another sheet: --sheet NAME".into())
+    }
+    let same = match rest {
+        true => "no value of this sheet differs",
+        false => "no value differs in any sheet; formulas, formats and charts are not compared",
+    };
+    let (x, y) = (Held(&a.text), Held(&b.text));
+    let open = |which: bool| Ok(if which { y } else { x });
+    let readers = table::diff::Readers {
+        limits,
+        open: &|| Ok((x, y)),
+        cost: &|_| 0,
+    };
+    let sizes = (a.text.len() as u64, b.text.len() as u64);
+    let book = table::csv::Workbook {
+        notes: &notes,
+        same,
+    };
+    let told = table::csv::tables(sizes, &open, (TABLE, &readers), Some(&book), report)?;
+    Ok(Some(match told {
+        Ok(()) => Table::Told,
+        Err(why) => Table::Refused(why),
+    }))
 }
 /// The layout of a table, or why there is none. That the file cannot be read, or that it
 /// changed, is an error and no reason.

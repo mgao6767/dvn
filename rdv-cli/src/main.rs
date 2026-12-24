@@ -55,6 +55,7 @@ Rows are paired in the order of the files. These options say what else belongs t
   rdv diff --key loan,year                pair rows by their values in these columns
   rdv diff --rename rate int_rate         a column that has another name now
   rdv diff --tolerance 0.001              numbers this close to each other are equal
+  rdv diff --sheet Notes                  another sheet of an Excel workbook than the first
 
 A name in a list that holds a comma goes between double quotes, as in a CSV file, and its
 number does as well: --columns 'loan,\"rate, adjusted\"' or --columns 1,4.
@@ -83,10 +84,11 @@ data. Then every commit of Git says which data belongs to it:
   rdv diff git:v1                   what changed in the data since the Git tag v1
   rdv status --lock                 whether the files are those of rdv.lock";
 const SHOW: &str = "\
-Shows CSV and other text, SAS, Stata, R and Parquet files, from the disk or from history:
+Shows CSV and other text, SAS, Stata, R, Parquet and Excel files, from the disk or from history:
 
   rdv show loans.dta
   rdv show HEAD~3:loans.sas7bdat --rows 501:520 --columns loan,rate
+  rdv show book.xlsx --sheet Notes
 
 In files of text, rows are lines, and line 1 often holds the names of the columns.";
 
@@ -347,6 +349,9 @@ struct DiffArgs {
     /// Take two numbers for equal if they differ by no more than this
     #[arg(long, value_name = "NUMBER", allow_negative_numbers = true, value_parser = tolerance)]
     tolerance: Option<f64>,
+    /// The sheet of an Excel workbook to compare [default: the first one]
+    #[arg(long, value_name = "NAME")]
+    sheet: Option<String>,
     /// One line for each column of a change, with nothing shortened
     #[arg(long)]
     full: bool,
@@ -400,6 +405,9 @@ struct ShowArgs {
     /// Only these columns, given by name or number
     #[arg(long, value_name = "COLUMNS")]
     columns: Vec<Names>,
+    /// The sheet of an Excel workbook to show [default: the first one]
+    #[arg(long, value_name = "NAME")]
+    sheet: Option<String>,
     /// One line for each column of a row, with nothing shortened
     #[arg(long)]
     full: bool,
@@ -500,6 +508,7 @@ impl DiffArgs {
             .map(|[old, new]| (old.clone(), new.clone()))
             .collect();
         opts.tolerance = self.tolerance;
+        opts.sheet = self.sheet;
         opts.full = self.full;
         opts.width = self.width.map_or_else(terminal, usize::from);
         let found = answer(anstream::ColorChoice::Auto, !json, |color, out| {
@@ -963,6 +972,7 @@ fn show(args: ShowArgs, json: bool, limits: Limits, cwd: &Path) -> Result<i32> {
     opts.rows = args.rows;
     opts.limit = args.limit;
     opts.columns = flat(args.columns);
+    opts.sheet = args.sheet;
     opts.full = args.full;
     opts.json = json;
     opts.width = args.width.map_or_else(terminal, usize::from);

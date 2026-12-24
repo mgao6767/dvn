@@ -9,7 +9,8 @@
 //! run again. More cases after a change to a reader:
 //! `RDV_DAMAGED=1000-3000 cargo test --release -p rdv-cli --test tables more_damaged -- --ignored`
 use super::{
-    Random, Sandbox, Trades, csv, numbers, packed_rds, panel, rds, sas, sas_binary, sas_char, stata,
+    Random, Sandbox, Trades, csv, numbers, packed_rds, panel, rds, sas, sas_binary, sas_char,
+    stata, xlsx,
 };
 use rdv_core::{DiffOptions, Limits, ShowOptions, diff_files, show_file};
 use std::{
@@ -33,6 +34,7 @@ fn formats() -> Vec<(&'static str, Vec<u8>)> {
         ("t.dta", stata(&table)),
         ("t.rds", rds(&table)),
         ("p.rds", packed_rds(&table)),
+        ("t.xlsx", xlsx(&table)),
         ("t.parquet", Trades::new(900).file(300, true)),
         ("d.parquet", Trades::new(900).file(900, false)),
     ]

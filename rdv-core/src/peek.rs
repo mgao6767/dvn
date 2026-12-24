@@ -12,7 +12,9 @@ use crate::{
     rows::{self, Form, Text, group},
     scan,
     table::{
+        csv,
         diff::{Rows, Sheet, not_readable},
+        excel::{self, Opened},
         packed::{self, Laid},
         parquet, r_table,
         show::{self, Column, Left, Look, Mark, Table},
@@ -37,6 +39,9 @@ pub struct ShowOptions {
     pub limit: Option<u64>,
     /// Show only these columns.
     pub columns: Vec<String>,
+    /// The sheet of an Excel workbook to show. If not given, the first one that is not
+    /// hidden.
+    pub sheet: Option<String>,
     /// Show a line for each column, and shorten nothing.
     pub full: bool,
     /// One object of JSON to a line, for programs.
@@ -52,6 +57,7 @@ impl Default for ShowOptions {
             rows: None,
             limit: None,
             columns: Vec::new(),
+            sheet: None,
             full: false,
             json: false,
             width: DiffOptions::default().width,
@@ -270,16 +276,34 @@ impl Page<'_> {
             size => text.after(0, size)?.to_vec(),
         };
         let mut why = None;
-        match known(&head) {
+        let book = match excel::zipped(&head) {
+            true => {
+                let file = (self.size, open(true)?);
+                let room = excel::room(limits.1);
+                excel::read(file, self.opts.sheet.as_deref(), false, room)?
+            }
+            false => Opened::Not,
+        };
+        match book {
+            Opened::Book(book) => match self.workbook(&book, out)? {
+                Some(reason) => why = Some(("xlsx", reason)),
+                None => return Ok(()),
+            },
+            Opened::Refused(reason) => why = Some(("xlsx", reason)),
+            Opened::Not if excel::old(&head) => why = Some(("xls", excel::OLD)),
+            Opened::Not if self.opts.sheet.is_some() => return Err(crate::diff::no_workbook()),
+            Opened::Not => {}
+        }
+        match known(&head).filter(|_| why.is_none()) {
             Some(Known::Parquet) => {
-                let mut job = |rows: &mut dyn Rows| self.sheet(rows, out);
+                let mut job = |rows: &mut dyn Rows| self.sheet(rows, None, out);
                 match parquet::single(self.size, open, limits, &mut job)? {
                     Ok(()) => return Ok(()),
                     Err(reason) => why = Some(("parquet", reason)),
                 }
             }
             Some(Known::Rds) => {
-                let mut job = |rows: &mut dyn Rows| self.sheet(rows, out);
+                let mut job = |rows: &mut dyn Rows| self.sheet(rows, None, out);
                 match r_table::single(self.size, open, &mut job)? {
                     Ok(()) => return Ok(()),
                     Err(reason) => why = Some(("rds", reason)),
@@ -307,13 +331,13 @@ impl Page<'_> {
                         let (_, last) = self.opts.range(1);
                         let mut other = open(true)?;
                         match packed::single(&laid, &mut text, &mut other, last)? {
-                            Ok(mut rows) => return self.sheet(&mut *rows, out),
+                            Ok(mut rows) => return self.sheet(&mut *rows, None, out),
                             Err(reason) => why = Some((format, reason)),
                         }
                     }
                 }
             }
-            None if !head[..head.len().min(64 << 10)].contains(&0) => {
+            None if why.is_none() && !head[..head.len().min(64 << 10)].contains(&0) => {
                 return self.lines(&mut text, &mut open(false)?, out);
             }
             None => {}
@@ -489,13 +513,47 @@ impl Page<'_> {
         Ok(Left::default())
     }
     /// A table that is no text.
-    fn sheet(&self, rows: &mut dyn Rows, out: &mut dyn Sink<ShowItem>) -> Result<()> {
+    /// Show a sheet of a workbook. Returns why if it cannot be shown.
+    fn workbook(
+        &self,
+        book: &excel::Book,
+        out: &mut dyn Sink<ShowItem>,
+    ) -> Result<Option<&'static str>> {
+        const MOST: usize = 10;
+        let note = (book.sheets.len() > 1).then(|| {
+            let names = book.sheets.iter().enumerate().take(MOST);
+            let mut names: Vec<_> = names
+                .map(|(n, name)| {
+                    let name = rows::show(name.as_bytes(), usize::MAX);
+                    match n == book.chosen {
+                        true => format!("{name} (shown)"),
+                        false => name,
+                    }
+                })
+                .collect();
+            if book.sheets.len() > MOST {
+                names.push(format!("and {} more", book.sheets.len() - MOST))
+            }
+            format!("sheets: {}; for another: --sheet NAME", names.join(", "))
+        });
+        let held = excel::Held(&book.text);
+        let mut job = |rows: &mut dyn Rows| self.sheet(rows, note.clone(), out);
+        let size = book.text.len() as u64;
+        let shown = csv::single(size, &|| Ok(held), &self.opts.columns, &mut job)?;
+        Ok(shown.err().map(|_| "the sheet cannot be read"))
+    }
+    fn sheet(
+        &self,
+        rows: &mut dyn Rows,
+        note: Option<String>,
+        out: &mut dyn Sink<ShowItem>,
+    ) -> Result<()> {
         let columns = rows.columns().iter().enumerate();
         let columns: Vec<_> = columns
             .map(|(n, c)| {
                 (
                     Some(rows::show(c.name.as_bytes(), usize::MAX)),
-                    Some(rows.holds(n)),
+                    Some(rows.holds(n)).filter(|kind| !kind.is_empty()),
                 )
             })
             .collect();
@@ -504,7 +562,7 @@ impl Page<'_> {
             unit: "row",
             rows: Some(rows.count()),
             columns,
-            note: None,
+            note,
         };
         let chosen = self.choose(&facts.columns)?;
         let (from, to) = self.opts.range(1);

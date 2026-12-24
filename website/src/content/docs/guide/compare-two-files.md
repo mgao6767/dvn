@@ -19,7 +19,8 @@ The old file comes first. rdv only reads the two files and changes nothing. [See
 | Two Stata files, two SAS files, two R files (`.rds`), two Parquet files | Yes |
 | A Stata and a SAS file | Yes, by the names of the columns |
 | CSV and Stata, CSV and Parquet | No. Save both in the same format first |
-| Excel files | No. Save each sheet as CSV first |
+| Two Excel workbooks (`.xlsx`) | Yes, one sheet at a time. `--sheet NAME` picks another one than the first |
+| Excel and CSV | No. Save the sheet as CSV first |
 
 ## Look into one file
 
@@ -30,7 +31,7 @@ rdv show loans.dta
 rdv show loans.dta --rows 501:520 --columns loan,rate
 ```
 
-It works for CSV, Stata, SAS, R (`.rds`) and Parquet files of any size.
+It works for CSV, Stata, SAS, R (`.rds`) and Parquet files of any size, and for Excel workbooks: `rdv show book.xlsx --sheet Notes`.
 
 ## Are two files the same?
 

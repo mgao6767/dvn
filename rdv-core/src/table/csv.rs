@@ -160,6 +160,8 @@ struct Sheet {
     names: Vec<String>,
     /// Whether the first row holds the names.
     named: bool,
+    /// Whether this is a sheet of a workbook.
+    excel: bool,
     count: u64,
     /// Where every `STEP`th row starts, or a blank line before it, and the number of the
     /// line there.
@@ -218,6 +220,7 @@ impl Sheet {
                 false => (1..=width).map(|n| n.to_string()).collect(),
             },
             named,
+            excel: false,
             count: 0,
             places: Vec::new(),
         };
@@ -345,12 +348,17 @@ impl<'a, T: Text> Side<'a, T> {
         self.held = Some((row, line));
         Ok(line)
     }
-    /// A value as it is in the file, with its quotes.
-    fn field(&mut self, row: u64, column: usize) -> Result<&[u8]> {
+    /// A value as it is in the file, with its quotes. Those of a sheet of a workbook are
+    /// not in the workbook, and are left out.
+    fn field(&mut self, row: u64, column: usize) -> Result<Cow<'_, [u8]>> {
         self.hold(row)?;
         let place = self.fields.get(column).cloned();
         let field = place.map(|place| &self.row[place]);
-        field.ok_or_else(|| bad("a row cannot be read again"))
+        let field = field.ok_or_else(|| bad("a row cannot be read again"))?;
+        Ok(match self.sheet.excel {
+            true => unquoted(field),
+            false => Cow::Borrowed(field),
+        })
     }
 }
 impl<T: Text> Rows for Side<'_, T> {
@@ -365,6 +373,7 @@ impl<T: Text> Rows for Side<'_, T> {
     }
     fn coding(&self) -> (Format, bool) {
         match self.sheet.comma {
+            _ if self.sheet.excel => (Format::Excel, false),
             b'\t' => (Format::Tsv, false),
             _ => (Format::Csv, false),
         }
@@ -401,13 +410,13 @@ impl<T: Text> Rows for Side<'_, T> {
         }
     }
     fn show(&mut self, row: u64, column: usize, _: &[u8]) -> Result<String> {
-        Ok(rows::show(self.field(row, column)?, usize::MAX))
+        Ok(rows::show(&self.field(row, column)?, usize::MAX))
     }
     fn exact(&mut self, row: u64, column: usize, _: &[u8]) -> Result<String> {
-        Ok(rows::spelled(self.field(row, column)?))
+        Ok(rows::spelled(&self.field(row, column)?))
     }
     fn full(&mut self, row: u64, column: usize, _: &[u8]) -> Result<Value> {
-        Ok(Value::Text(self.field(row, column)?.to_vec()))
+        Ok(Value::Text(self.field(row, column)?.into_owned()))
     }
     /// Text has no types.
     fn holds(&self, _: usize) -> &'static str {
@@ -428,12 +437,48 @@ impl<T: Text> Rows for Side<'_, T> {
     }
 }
 
+/// What is said besides the rows of a sheet of a workbook.
+pub(crate) struct Workbook<'a> {
+    pub notes: &'a [String],
+    /// Said only if no row differs.
+    pub same: &'a str,
+}
+/// Do a job with the rows of a sheet of a workbook, which is text of this size. `wanted`
+/// are the columns that were asked for.
+pub(crate) fn single<T: Text>(
+    size: u64,
+    open: &dyn Fn() -> Result<T>,
+    wanted: &[String],
+    job: &mut dyn FnMut(&mut dyn Rows) -> Result<()>,
+) -> Step<()> {
+    let start = match Start::read(&mut Lines::new(open()?, size))? {
+        Ok(start) => start,
+        Err(why) => return Ok(Err(why)),
+    };
+    let named = start.names || names_among(wanted.iter(), &start.first);
+    let mut sheet = match Sheet::read(&mut Lines::new(open()?, size), start, named)? {
+        Ok(sheet) => sheet,
+        Err(why) => return Ok(Err(why)),
+    };
+    sheet.excel = true;
+    job(&mut Side::new(&sheet, open()?)).map(Ok)
+}
 /// Report what changed between two files of these sizes, as `super::diff::describe` does.
 /// Returns why their rows cannot be compared if that is so, and then nothing was written.
 pub(crate) fn describe<T: Text + Send>(
     sizes: (u64, u64),
     open: &(dyn Fn(bool) -> Result<T> + Sync),
+    room: (usize, &Readers<'_, T>),
+    report: &mut Report<'_>,
+) -> Step<()> {
+    tables(sizes, open, room, None, report)
+}
+/// The same for two sheets of workbooks, if `book` is given.
+pub(crate) fn tables<T: Text + Send>(
+    sizes: (u64, u64),
+    open: &(dyn Fn(bool) -> Result<T> + Sync),
     (memory, readers): (usize, &Readers<'_, T>),
+    book: Option<&Workbook<'_>>,
     report: &mut Report<'_>,
 ) -> Step<()> {
     let opts = report.opts;
@@ -469,20 +514,30 @@ pub(crate) fn describe<T: Text + Send>(
     let mut read = Vec::new();
     for (sheet, which) in sheets.into_iter().zip(["old", "new"]) {
         match sheet? {
-            Ok(sheet) => read.push(sheet),
+            Ok(mut sheet) => {
+                sheet.excel = book.is_some();
+                read.push(sheet)
+            }
             Err(why) => return Ok(Err(format!("in the {which} version, {why}"))),
         }
     }
     let (a, b) = (&read[0], &read[1]);
     let (mut old, mut new) = (Side::new(a, open(false)?), Side::new(b, open(true)?));
     let set = |sheet: &Sheet| sheet.names.iter().cloned().collect::<BTreeSet<_>>();
+    if let Some(book) = book {
+        new.notes.extend(book.notes.iter().cloned())
+    }
     if a.named && set(a) != set(b) {
-        new.notes
-            .push("line 1 was taken as the column names".into())
+        new.notes.push(match book {
+            Some(_) => "the first row was taken as the column names".into(),
+            None => "line 1 was taken as the column names".into(),
+        })
     }
     // Only said if no row differs.
-    new.notes
-        .push("no other value differs, only how the files are written".into());
+    new.notes.push(match book {
+        Some(book) => book.same.into(),
+        None => "no other value differs, only how the files are written".into(),
+    });
     if let Err(why) = diff::filled(&old, &new) {
         return Ok(Err(why.into()));
     }

@@ -8,6 +8,7 @@
 //! shape was guessed wrong only takes more space.
 pub(crate) mod csv;
 pub(crate) mod diff;
+pub(crate) mod excel;
 pub(crate) mod fixed;
 pub(crate) mod layout;
 pub(crate) mod packed;
@@ -23,6 +24,34 @@ mod stata;
 pub(crate) mod text;
 
 use crate::{Result, bad, buffer::Buffer, format::Reader};
+use std::{
+    cell::Cell,
+    panic::{self, AssertUnwindSafe, catch_unwind},
+    sync::Once,
+};
+
+thread_local! {
+    /// Whether this thread is inside a crate that reads tables.
+    static INSIDE: Cell<bool> = const { Cell::new(false) };
+}
+/// Run a crate that reads a format. Such a crate checks most of what it reads, and panics
+/// at the rest. The message of such a panic says nothing to a person, so it is left out,
+/// and None is returned. Every other panic is reported as before.
+pub(crate) fn contained<R>(f: impl FnOnce() -> R) -> Option<R> {
+    static HOOK: Once = Once::new();
+    HOOK.call_once(|| {
+        let before = panic::take_hook();
+        panic::set_hook(Box::new(move |info| {
+            if !INSIDE.get() {
+                before(info)
+            }
+        }))
+    });
+    INSIDE.set(true);
+    let done = catch_unwind(AssertUnwindSafe(f));
+    INSIDE.set(false);
+    done.ok()
+}
 
 /// How the bytes of one chunk form rows and columns. It is stored with the chunk, so a
 /// chunk needs nothing of its file to be read.

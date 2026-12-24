@@ -8,6 +8,7 @@ use std::{
 
 mod contract;
 mod damaged;
+mod excel;
 mod forget;
 mod library;
 mod paired;
@@ -486,6 +487,18 @@ fn rds(table: &Numbers) -> Vec<u8> {
     }
     out
 }
+/// A workbook with one sheet as Excel writes it: the names, and the numbers below them.
+fn xlsx(table: &Numbers) -> Vec<u8> {
+    let mut book = rust_xlsxwriter::Workbook::new();
+    let sheet = book.add_worksheet();
+    for (c, (name, cells)) in table.iter().enumerate() {
+        sheet.write_string(0, c as u16, name).unwrap();
+        for (r, v) in cells.iter().enumerate() {
+            sheet.write_number(r as u32 + 1, c as u16, *v).unwrap();
+        }
+    }
+    book.save_to_buffer().unwrap()
+}
 /// The same as `saveRDS` writes it by default.
 fn packed_rds(table: &Numbers) -> Vec<u8> {
     use std::io::Write;
@@ -652,12 +665,13 @@ fn a_column_leaves_a_wide_table_that_packs_well() {
 /// What people do to a dataset between two versions: drop years, keep one kind of row, add
 /// a variable, or compute one again. Each of it is counted exactly, in every format.
 fn filters_and_new_variables(format: &str) {
-    // Enough that a block which was dropped is longer than all that is held at once.
-    const ROWS: usize = 300_000;
+    // Enough that a block which was dropped is longer than all that is held at once. A
+    // workbook is held as a whole, and is slow to write.
+    let rows = if format == "xlsx" { 60_000 } else { 300_000 };
     let mut x = Random(0xda7a);
     let kinds = 4;
     let mut cells = [const { Vec::new() }; 6];
-    for n in 0..ROWS {
+    for n in 0..rows {
         let row = [
             1990.0 + (n / 9000) as f64,
             10_000.0 + x.next(3000) as f64,
@@ -671,7 +685,7 @@ fn filters_and_new_variables(format: &str) {
     let names = ["year", "firm", "shares", "price", "kind", "extra"];
     // Rows that stay, whether a variable is new, and whether one is computed again.
     let make = |keep: &dyn Fn(usize) -> bool, more: bool, again: bool| -> (Numbers, usize) {
-        let kept: Vec<usize> = (0..ROWS).filter(|&n| keep(n)).collect();
+        let kept: Vec<usize> = (0..rows).filter(|&n| keep(n)).collect();
         let take = |c: usize| {
             let factor = if again && c == 3 { 7.0 } else { 1.0 };
             let new = if factor > 1.0 { 100_000.0 } else { 0.0 };
@@ -693,9 +707,9 @@ fn filters_and_new_variables(format: &str) {
     let kind = |n: usize| cells[4][n];
     type Keep<'a> = &'a dyn Fn(usize) -> bool;
     let keeps: [Keep<'_>; 4] = [
-        &|n| n >= 180_000,
+        &|n| n >= rows * 3 / 5,
         &|n| kind(n) == 1.0,
-        &|n| !(120_000..230_000).contains(&n) && n % 1000 != 7,
+        &|n| !(rows * 2 / 5..rows * 23 / 30).contains(&n) && n % 1000 != 7,
         &|_| true,
     ];
     let s = Sandbox::new();
@@ -704,6 +718,7 @@ fn filters_and_new_variables(format: &str) {
             "csv" => text(table),
             "dta" => stata(table),
             "rds" => packed_rds(table),
+            "xlsx" => xlsx(table),
             _ => sas_char(table),
         };
         fs::write(s.0.join(format!("{name}.{format}")), bytes).unwrap()
@@ -713,7 +728,7 @@ fn filters_and_new_variables(format: &str) {
         for (more, again) in [(false, false), (true, false), (true, true)] {
             let (table, left) = make(keep, more, again);
             write("new", &table);
-            let gone = ROWS - left;
+            let gone = rows - left;
             let files = [format!("old.{format}"), format!("new.{format}")];
             let diff = |from: usize, to: usize| {
                 let args = ["diff", "--files", &files[from], &files[to]];
@@ -759,6 +774,10 @@ fn filters_and_new_variables_are_counted_exactly_in_stata() {
 #[test]
 fn filters_and_new_variables_are_counted_exactly_in_r() {
     filters_and_new_variables("rds")
+}
+#[test]
+fn filters_and_new_variables_are_counted_exactly_in_excel() {
+    filters_and_new_variables("xlsx")
 }
 #[test]
 fn an_r_file_that_is_not_packed_stores_only_what_changed() {

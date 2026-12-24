@@ -38,7 +38,7 @@ This tells you how many rows were added, removed and changed, which columns came
 | `+++` | The row is new. Above a column name, the column is new |
 | `---` | The row was removed. Above a column name, the column was removed |
 | `#` | The number of the change, to ask for it later |
-| `line` | Where it is in the file. In Stata, SAS, R and Parquet files it says `row` |
+| `line` | Where it is in the file. In Stata, SAS, R, Parquet and Excel files it says `row` |
 
 In a terminal, added is green and removed is red. All commands [use the same colours](/help/commands/#what-the-colours-mean).
 

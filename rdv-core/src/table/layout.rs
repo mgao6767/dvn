@@ -23,6 +23,8 @@ pub(crate) enum Format {
     /// Lines of text, with tabs between the values or with something else.
     Tsv,
     Csv,
+    /// A sheet of an Excel workbook, which is read as lines of text.
+    Excel,
 }
 impl Format {
     /// Whether rows go by the numbers of their lines.
@@ -37,6 +39,7 @@ impl Format {
             Self::Rds => "rds",
             Self::Tsv => "tsv",
             Self::Csv => "csv",
+            Self::Excel => "xlsx",
         }
     }
 }
@@ -290,7 +293,7 @@ impl Layout {
     /// The bytes of a text without what fills up its width.
     fn unpadded<'a>(&self, cell: &'a [u8]) -> &'a [u8] {
         match self.format {
-            Format::Parquet | Format::Rds | Format::Tsv | Format::Csv => cell,
+            Format::Parquet | Format::Rds | Format::Tsv | Format::Csv | Format::Excel => cell,
             Format::Stata => until_zero(cell),
             Format::Sas => {
                 let end = cell.iter().rposition(|b| *b != b' ');

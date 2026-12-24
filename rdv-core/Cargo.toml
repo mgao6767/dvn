@@ -12,6 +12,7 @@ description = "Storage engine of rdv, version control for large data files"
 anstyle = "1.0"
 blake3 = "1.8.9"
 bytes = "1.12"
+calamine = { version = "0.41", default-features = false }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 # The zlib that flate2 uses, with a function to copy a decoder on its way.
 libz-rs-sys = "0.6"
@@ -26,6 +27,8 @@ tempfile = "3"
 # Only its parser. rdv writes its one TOML file itself.
 toml = { version = "1.2", default-features = false, features = ["parse", "std"] }
 unicode-width = "0.2"
+# The archive that a workbook is, as calamine reads it.
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
 zstd-safe = { version = "8.4", default-features = false, features = ["std"] }
 
 [features]

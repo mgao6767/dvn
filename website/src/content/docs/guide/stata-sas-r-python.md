@@ -13,7 +13,7 @@ rdv works on the files that your programs write. Close a dataset that is open fo
 | Stata | `.dta` | Yes | Yes |
 | SAS | `.sas7bdat` | Yes | Yes, if it is not compressed |
 | R, Python | Parquet | Yes | No |
-| Excel | `.xlsx` | No | No |
+| Excel | `.xlsx`, `.xlsm` | Yes, one sheet at a time | No |
 | R | `.rds` with a data frame | Yes | Yes, if it is not compressed |
 | R | `.RData` | No | No |
 
@@ -22,7 +22,7 @@ Every file can be kept and comes back exactly. The table says what else you get.
 **Why compressed files take more room.** After a small change, a compressed file looks different almost everywhere, so each version costs about as much as a full copy. rdv compresses what it stores by itself, so keep your files uncompressed if you can.
 
 - **SAS:** `options compress=no;` before you write the dataset.
-- **Excel:** save the sheet as CSV, and let rdv keep that. Then you can also see the rows that changed.
+- **Excel:** rdv shows the rows that changed in a workbook, but each version costs a full copy. For a large table, save the sheet as CSV and let rdv keep that.
 - **R:** `saveRDS(loans, "data/loans.rds", compress = FALSE)`. An `.RData` file can hold many objects, so save each table with `saveRDS` instead.
 - **Parquet:** some [settings](/developers/reference/#tables) keep the change small.
 

@@ -1,0 +1,132 @@
+---
+// Three versions of one small table, as rdv compares them. The logo's line of commits is the control.
+type Cell = string | [string, string];
+type Row = { mark: '' | '+' | '-' | '>'; cells: Cell[] };
+const rows = (text: string, mark: Row['mark'] = ''): Row[] => text.split('\n').map((line) => ({ mark, cells: line.split(',') }));
+const first = `1001,NY,2021,240000,3.10
+1002,CA,2021,515000,2.95
+1003,TX,2021,180000,3.25
+1004,NJ,2022,320000,49.8
+1005,FL,2022,275000,5.15
+1006,WA,2022,410000,4.85
+1007,IL,2023,199000,6.60
+1008,GA,2023,225000,6.75`;
+const versions = [
+	{
+		name: 'Data as received', command: 'rdv show data/loans.csv', says: 'Eight loans, five columns. This is the version to come back to.',
+		head: ['loan', 'state', 'year', 'amount', 'rate'], fresh: -1, rows: rows(first),
+	},
+	{
+		name: 'Correct a rate, add loan-to-value', command: 'rdv diff HEAD~1 HEAD', says: 'One rate corrected, one loan removed, one added, and a new column.',
+		head: ['loan', 'state', 'year', 'amount', 'rate', 'ltv'], fresh: 5,
+		rows: [
+			...rows('1001,NY,2021,240000,3.10,0.80\n1002,CA,2021,515000,2.95,0.75\n1003,TX,2021,180000,3.25,0.90'),
+			{ mark: '>', cells: ['1004', 'NJ', '2022', '320000', ['49.8', '4.98'], '0.80'] } as Row,
+			...rows('1005,FL,2022,275000,5.15,0.95'), ...rows('1006,WA,2022,410000,4.85,', '-'),
+			...rows('1007,IL,2023,199000,6.60,0.80\n1008,GA,2023,225000,6.75,0.85'), ...rows('1009,OH,2023,150000,6.90,0.90', '+'),
+		],
+	},
+	{
+		name: 'Keep 2022 and later', command: 'rdv diff HEAD~1 HEAD', says: 'Three loans removed. Nothing else changed.',
+		head: ['loan', 'state', 'year', 'amount', 'rate', 'ltv'], fresh: -1,
+		rows: [
+			...rows('1001,NY,2021,240000,3.10,0.80\n1002,CA,2021,515000,2.95,0.75\n1003,TX,2021,180000,3.25,0.90', '-'),
+			...rows('1004,NJ,2022,320000,4.98,0.80\n1005,FL,2022,275000,5.15,0.95\n1007,IL,2023,199000,6.60,0.80\n1008,GA,2023,225000,6.75,0.85\n1009,OH,2023,150000,6.90,0.90'),
+		],
+	},
+];
+const words = { '': '', '+': 'added', '-': 'removed', '>': 'changed' };
+const signs = { '': '', '+': '+', '-': '−', '>': '→' };
+---
+<div class="versions" data-now="1">
+	<div class="rail" role="tablist" aria-label="Versions of data/loans.csv" aria-orientation="vertical">
+		{versions.map((v, i) => (
+			<button type="button" role="tab" id={`tab-${i}`} aria-controls={`version-${i}`} aria-selected={i === 1 ? 'true' : 'false'} tabindex={i === 1 ? 0 : -1}>
+				<span class="node" aria-hidden="true"></span>
+				<span><b>{v.name}</b><small>Version {i + 1}{i === 2 && ', the latest'}</small></span>
+			</button>
+		))}
+	</div>
+	<div class="sheets">
+		{versions.map((v, i) => (
+			<div role="tabpanel" id={`version-${i}`} aria-labelledby={`tab-${i}`} class="sheet" hidden={i !== 1}>
+				<div class="scroll" tabindex="0" role="group" aria-label="Table">
+					<table>
+						<thead><tr><th><span class="sr">Change</span></th>{v.head.map((h, c) => <th class:list={{ fresh: c === v.fresh }}>{c === v.fresh && <span class="sr">new column </span>}{h}</th>)}</tr></thead>
+						<tbody>
+							{v.rows.map((r) => (
+								<tr class:list={[{ added: r.mark === '+', removed: r.mark === '-', changed: r.mark === '>' }]}>
+									<td class="mark"><span aria-hidden="true">{signs[r.mark]}</span><span class="sr">{words[r.mark]}</span></td>
+									{r.cells.map((c, n) => (
+										<td class:list={{ fresh: n === v.fresh && r.mark !== '-', edit: Array.isArray(c) }}>{Array.isArray(c) ? <><del>{c[0]}</del> <ins>{c[1]}</ins></> : c}</td>
+									))}
+								</tr>
+							))}
+						</tbody>
+					</table>
+				</div>
+				<p class="says"><span>{v.says}</span><code>{v.command}</code></p>
+			</div>
+		))}
+	</div>
+</div>
+<script>
+	for (const box of document.querySelectorAll<HTMLElement>('.versions')) {
+		const tabs = [...box.querySelectorAll<HTMLButtonElement>('[role=tab]')];
+		const show = (now: number) => tabs.forEach((tab, i) => {
+			tab.setAttribute('aria-selected', String(i === now));
+			tab.tabIndex = i === now ? 0 : -1;
+			document.getElementById(tab.getAttribute('aria-controls')!)!.hidden = i !== now;
+		});
+		tabs.forEach((tab, i) => {
+			tab.addEventListener('click', () => show(i));
+			tab.addEventListener('keydown', (e) => {
+				const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+				if (!step) return;
+				e.preventDefault();
+				const next = (i + step + tabs.length) % tabs.length;
+				show(next);
+				tabs[next].focus();
+			});
+		});
+	}
+</script>
+<style>
+	.versions { display: grid; grid-template-columns: 17rem minmax(0, 1fr); background: var(--panel); border: 1px solid var(--line); border-radius: 18px; overflow: hidden; }
+	.rail { padding: 1.5rem 1rem 1.5rem 1.25rem; display: flex; flex-direction: column; }
+	.rail button { position: relative; flex: 1; display: flex; gap: 1rem; align-items: center; text-align: left; background: none; border: 0; padding: 0.75rem 0.5rem; font: inherit; color: var(--muted); cursor: pointer; border-radius: 10px; }
+	.rail b { display: block; font-weight: 600; line-height: 1.3; }
+	.rail small { font-size: 0.82rem; color: var(--muted); }
+	.node { flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--muted); border: 5px solid var(--panel); box-shadow: 0 0 0 3px transparent; z-index: 1; transition: background 0.15s; }
+	.rail button:not(:last-child)::after { content: ''; position: absolute; left: calc(0.5rem + 9px); top: 50%; width: 4px; height: 100%; background: var(--line); }
+	.rail button:hover, .rail [aria-selected='true'] { color: var(--ink); }
+	.rail [aria-selected='true'] .node { background: var(--button); border-width: 2px; }
+	.sheets { background: var(--raised); border-left: 1px solid var(--line); display: grid; min-height: 27.5rem; }
+	.sheet { display: flex; flex-direction: column; min-width: 0; }
+	.sheet[hidden] { display: none; }
+	.scroll { overflow-x: auto; flex: 1; padding: 0.75rem 0.75rem 0; }
+	table { width: 100%; border-collapse: separate; border-spacing: 0 2px; font-family: var(--mono); font-size: 0.86rem; font-variant-numeric: tabular-nums; }
+	th, td { padding: 0.42rem 0.8rem; text-align: right; white-space: nowrap; }
+	th { color: var(--muted); font-weight: 500; }
+	th.fresh { color: var(--add); }
+	td { color: var(--soft); }
+	td.fresh { background: var(--add-bg); color: var(--add); }
+	th.fresh { background: var(--add-bg); border-radius: 6px 6px 0 0; }
+	.mark { width: 2rem; font-weight: 700; padding-inline: 0.6rem 0; }
+	.added td { background: var(--add-bg); color: var(--add); }
+	.removed td { background: var(--del-bg); color: var(--del); text-decoration: line-through; }
+	.removed .mark { text-decoration: none; }
+	.changed .mark { color: var(--chg); }
+	tr td:first-child { border-radius: 6px 0 0 6px; } tr td:last-child { border-radius: 0 6px 6px 0; }
+	td.edit { background: var(--chg-bg); color: var(--chg); border-radius: 6px; }
+	ins { text-decoration: none; font-weight: 700; } del { opacity: 0.8; }
+	.says { margin: 0; padding: 0.9rem 1.5rem 1.1rem; display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; justify-content: space-between; align-items: baseline; }
+	.says span { color: var(--ink); font-weight: 500; } .says code { color: var(--muted); font-size: 0.82rem; }
+	.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+	@media (max-width: 56rem) {
+		.versions { grid-template-columns: minmax(0, 1fr); }
+		.rail { padding: 0.75rem; } .rail button { padding-block: 0.5rem; }
+		.sheets { border-left: 0; border-top: 1px solid var(--line); min-height: 0; }
+		th, td { padding-inline: 0.55rem; } table { font-size: 0.8rem; }
+	}
+</style>

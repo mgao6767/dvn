@@ -1,0 +1,11 @@
+---
+import Default from '@astrojs/starlight/components/Pagination.astro';
+const { id } = Astro.locals.starlightRoute;
+const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
+---
+{id && id !== '404' && <p class="as-text"><a href={`${base}${id}/index.md`}>This page as plain text</a>, for AI assistants</p>}
+<Default><slot /></Default>
+<style>
+	.as-text { font-size: var(--sl-text-xs); color: var(--sl-color-gray-3); }
+	.as-text a { color: inherit; }
+</style>

@@ -1,0 +1,22 @@
+/* The colours of the logo: stone, and one orange. Green and red only ever mean added and removed. */
+:root {
+	--ink: #fafaf9; --soft: #d6d3d1; --muted: #a8a29e; --line: #34302d; --page: #12100f; --panel: #1c1917; --raised: #292524;
+	--accent: #ff8a3d; --button: #f76707; --on-button: #1c0a00;
+	--add: #7ee2a0; --add-bg: #12321f; --del: #ffa198; --del-bg: #3d1614; --chg: #ffc078; --chg-bg: #3d2409;
+	--display: 'Bricolage Grotesque Variable', var(--body);
+	--body: 'Instrument Sans Variable', system-ui, sans-serif;
+	--mono: 'JetBrains Mono Variable', ui-monospace, Consolas, monospace;
+}
+:root[data-theme='light'] {
+	--ink: #1c1917; --soft: #44403c; --muted: #6b645e; --line: #e2dfdc; --page: #ffffff; --panel: #f6f5f4; --raised: #ffffff;
+	--accent: #c2410c; --button: #d9480f; --on-button: #ffffff;
+	--add: #14693a; --add-bg: #e0f5e7; --del: #b42318; --del-bg: #fde8e6; --chg: #a33c06; --chg-bg: #ffeddc;
+}
+/* What a terminal shows as -> or --- must look the same here. */
+code, pre, kbd, table, .versions { font-variant-ligatures: none; font-feature-settings: 'calt' 0, 'liga' 0; }
+/* The colours of a terminal, for what rdv answers. */
+.expressive-code .rdv-strong, .expressive-code .rdv-strong span { color: var(--ink) !important; font-weight: 700; }
+.expressive-code .rdv-soft, .expressive-code .rdv-soft span { color: var(--muted) !important; }
+.expressive-code .rdv-add, .expressive-code .rdv-add span { color: var(--add) !important; }
+.expressive-code .rdv-del, .expressive-code .rdv-del span { color: var(--del) !important; }
+.expressive-code .rdv-mark, .expressive-code .rdv-mark span { color: var(--chg) !important; }

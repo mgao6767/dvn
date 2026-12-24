@@ -43,6 +43,7 @@ bytes = 81340211
 - bring the file in line with `rdv checkout --lock`,
 - commit only your own files with `rdv commit -m "..." -- PATH`. The lock then goes on naming the new version of the other file, also if it is not held here,
 - name the file as well if you do mean to replace it.
+
 A repository with `--profile fixed` cannot have a lock.
 
 ## What `rdv git on` sets up

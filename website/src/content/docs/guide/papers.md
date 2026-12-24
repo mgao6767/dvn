@@ -1,0 +1,56 @@
+---
+title: Data behind a paper
+description: Name the version you submitted, answer the referee a year later, and prove which data a result came from.
+---
+
+## On the day you submit
+
+Save the data, and give this version a name:
+
+```sh
+rdv commit -m "Data for the first submission"
+rdv tag submitted
+```
+
+A tag never moves. Whatever happens to the data later, `submitted` stays this version.
+
+## When the referee report arrives
+
+A year later the data has moved on. See how it differs from what you submitted:
+
+```sh
+rdv diff submitted --limit 0
+```
+
+Take the submitted version out, to run the old code on the old data:
+
+```sh
+rdv checkout submitted --output data/loans-submitted.csv -- data/loans.csv
+```
+
+When you resubmit, add the next name, and you can compare the two rounds at any time:
+
+```sh
+rdv tag resubmitted
+rdv diff submitted resubmitted
+```
+
+`rdv tag` alone lists all names.
+
+## Notes that help later
+
+The note after `-m` is what you will search for in a year. Write what you did to the data and why:
+
+| Hard to use later | Better |
+|---|---|
+| `update` | `Add 2024 from the new delivery` |
+| `fix` | `Drop 12 duplicate firm-years` |
+| `final` | `Winsorise returns at 1% and 99%` |
+
+Save after each step that you may want to come back to. A new version of a large table usually takes much less space than another copy of it.
+
+## Which data gave this result
+
+Write the ID of the version into the log of your analysis or into the notes of the table. `rdv log --limit 1` shows it. The ID covers every byte of every file in that version, so two people who have the same ID have the same data.
+
+If you keep your code in Git, rdv can do this for you: every Git commit then names its data. See [work with co-authors](/guide/coauthors/).

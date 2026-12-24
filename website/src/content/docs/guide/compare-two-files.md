@@ -1,0 +1,37 @@
+---
+title: Compare any two files
+description: No project needed. Two files are enough.
+---
+
+You received `loans_v2.csv` and want to know how it differs from `loans_v1.csv`. This works in any folder, without `rdv init`:
+
+```sh
+rdv diff --files loans_v1.csv loans_v2.csv
+```
+
+The old file comes first. rdv only reads the two files and changes nothing. [See what changed](/guide/see-changes/) explains the answer, and all options there work here too, such as `--limit 0` for the summary.
+
+## Which files go together
+
+| Pair | Rows compared? |
+|---|---|
+| Two CSV or other text files | Yes |
+| Two Stata files, two SAS files, two Parquet files | Yes |
+| A Stata and a SAS file | Yes, by the names of the columns |
+| CSV and Stata, CSV and Parquet | No. Save both in the same format first |
+| Excel files | No. Save each sheet as CSV first |
+
+## Look into one file
+
+To see the columns and the first rows of a file without opening a statistics program:
+
+```sh
+rdv show loans.dta
+rdv show loans.dta --rows 501:520 --columns loan,rate
+```
+
+It works for CSV, Stata, SAS and Parquet files of any size.
+
+## Are two files the same?
+
+If they are, rdv says `identical`. A text file can hold the same numbers and still differ, for example with `4.5` in one and `4.50` in the other. rdv then shows these rows as changed.

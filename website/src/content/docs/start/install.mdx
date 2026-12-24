@@ -1,0 +1,125 @@
+---
+title: Install rdv
+description: One line to paste on Windows, Mac or Linux.
+---
+
+import { Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+You need no administrator rights and no account.
+
+<Tabs syncKey="os">
+<TabItem label="Windows">
+<Steps>
+
+1. Press the Windows key, type **PowerShell** and press Enter. A window with text opens.
+
+2. Copy this line, paste it into the window with a right click, and press Enter:
+
+   ```powershell
+   irm https://github.com/mgao6767/rdv/releases/latest/download/install.ps1 | iex
+   ```
+
+3. Check that it worked:
+
+   ```powershell
+   rdv --version
+   ```
+
+   It answers with the name and the version, such as `rdv 0.2.1`.
+
+</Steps>
+</TabItem>
+<TabItem label="Mac">
+<Steps>
+
+1. Press Command and Space, type **Terminal** and press Enter. A window with text opens.
+
+2. Copy this line, paste it into the window, and press Enter:
+
+   ```sh
+   curl -LsSf https://github.com/mgao6767/rdv/releases/latest/download/install.sh | sh
+   ```
+
+3. Close the window, open a new one, and check that it worked:
+
+   ```sh
+   rdv --version
+   ```
+
+   It answers with the name and the version, such as `rdv 0.2.1`. If it says `command not found`, see [below](#the-terminal-does-not-find-rdv).
+
+</Steps>
+</TabItem>
+<TabItem label="Linux">
+<Steps>
+
+1. Open a terminal and run:
+
+   ```sh
+   curl -LsSf https://github.com/mgao6767/rdv/releases/latest/download/install.sh | sh
+   ```
+
+2. Open a new terminal and check that it worked:
+
+   ```sh
+   rdv --version
+   ```
+
+   It answers with the name and the version, such as `rdv 0.2.1`. If it says `command not found`, see [below](#the-terminal-does-not-find-rdv).
+
+</Steps>
+</TabItem>
+</Tabs>
+
+## Go to your folder
+
+rdv works in the folder where the terminal is. This is the step that trips up most people who are new to a terminal:
+
+<Tabs syncKey="os">
+<TabItem label="Windows">
+
+Open the folder in File Explorer, click into the address bar at the top, type `powershell` and press Enter. A window opens that is already in this folder.
+
+</TabItem>
+<TabItem label="Mac">
+
+Type `cd` and a space, drag the folder from the Finder into the Terminal window, and press Enter.
+
+</TabItem>
+<TabItem label="Linux">
+
+Type `cd`, a space and the path of the folder. In most file managers you can also right-click in the folder and choose to open a terminal there.
+
+</TabItem>
+</Tabs>
+
+## Update or remove
+
+**Update:** paste the line for installing again. Your repositories stay as they are.
+
+**Remove:** delete the program. Your data and its history are not touched.
+
+| System | The program |
+|---|---|
+| Windows | The folder `%LOCALAPPDATA%\Programs\rdv` |
+| Mac and Linux | The file `~/.local/bin/rdv` |
+
+## The terminal does not find rdv
+
+If a new terminal says `command not found`, the folder of the program is not in the list of places where the terminal looks. Add it once.
+
+On a Mac:
+
+```sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+```
+
+On Linux with bash:
+
+```sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+```
+
+Then open a new terminal.
+
+You can also download the program by hand from the [list of releases](https://github.com/mgao6767/rdv/releases/latest). There are packages for Windows on Intel and AMD processors, and for Mac and Linux on Intel, AMD and ARM.

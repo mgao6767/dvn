@@ -1,0 +1,191 @@
+---
+import '@fontsource-variable/bricolage-grotesque/index.css';
+import '@fontsource-variable/instrument-sans/index.css';
+import '@fontsource-variable/jetbrains-mono/index.css';
+import '../styles/tokens.css';
+import dark from '../assets/logo-dark.svg?url';
+import light from '../assets/logo-light.svg?url';
+import Install from '../components/Install.astro';
+import Versions from '../components/Versions.astro';
+
+const title = 'rdv: version control for datasets';
+const description = 'Keep every version of your data files, see which rows and columns changed, and get any version back. For CSV, SAS, Stata and Parquet files.';
+const github = 'https://github.com/mgao6767/rdv';
+const questions = [
+	{ q: 'The provider sent a new file. What is different?', a: 'See the rows and columns that changed, also among millions of rows.', c: 'rdv diff', to: '/guide/see-changes/' },
+	{ q: 'Which data did we submit with the paper?', a: 'Give that version a name on the day. Come back to it a year later, byte for byte.', c: 'rdv tag submitted', to: '/guide/papers/' },
+	{ q: 'My script broke the file. Can I have yesterday’s?', a: 'Every version you kept is still there. Take one out beside the file you have now.', c: 'rdv checkout HEAD~1 --output old.csv -- data/loans.csv', to: '/guide/go-back/' },
+	{ q: 'Is my co-author working with the same data?', a: 'A small text file names the exact data. Each of you can check your own copy against it.', c: 'rdv status --lock', to: '/guide/coauthors/' },
+];
+---
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>{title}</title>
+		<meta name="description" content={description} />
+		<meta property="og:title" content={title} />
+		<meta property="og:description" content={description} />
+		<meta property="og:type" content="website" />
+		<meta property="og:url" content={Astro.site && new URL(Astro.url.pathname, Astro.site).href} />
+		<link rel="canonical" href={Astro.site && new URL(Astro.url.pathname, Astro.site).href} />
+		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+		<link rel="alternate" type="text/plain" title="For LLMs" href="/llms.txt" />
+		<script is:inline>
+			(() => {
+				let kept = null;
+				try { kept = localStorage.getItem('starlight-theme'); } catch {}
+				document.documentElement.dataset.theme = kept || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+			})();
+		</script>
+	</head>
+	<body>
+		<a class="skip" href="#main">Skip to the content</a>
+		<header class="wide">
+			<a class="logo" href="/" aria-label="rdv, front page"><img class="on-light" src={light} alt="" width="93" height="32" /><img class="on-dark" src={dark} alt="" width="93" height="32" /></a>
+			<nav aria-label="Main">
+				<a href="/start/what-is-rdv/">Guide</a>
+				<a href="/developers/interface/">Developers</a>
+				<a href="/ai/">AI agents</a>
+				<a href={github}>GitHub</a>
+				<button type="button" id="theme" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2" /><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" /></svg></button>
+			</nav>
+		</header>
+
+		<main id="main">
+			<section class="wide hero">
+				<h1>Know what changed in&nbsp;your&nbsp;data.</h1>
+				<div class="lead">
+					<p>rdv keeps every version of your data files. It shows you the rows and columns that changed, and gives you any version back.</p>
+					<p class="go"><a class="button" href="/start/first-project/">Try it in ten minutes</a> <a class="quiet" href="#install">Install</a></p>
+				</div>
+			</section>
+			<section class="wide" aria-label="Example"><Versions /><p class="under">An example with invented loans. Choose another version to see what it changed.</p></section>
+
+			<section class="wide files">
+				<div>
+					<h2>One file, and its whole history</h2>
+					<p>A table in your paper says 0.42. A year later the same code gives 0.39. The code did not change, so was it the data?</p>
+					<p>A folder full of copies cannot tell you. rdv can: you keep one file under one name, and every version of it is stored behind it with a date and your own note.</p>
+				</div>
+				<div class="compare">
+					<figure>
+						<figcaption>Without rdv</figcaption>
+						<ul class="mess"><li>loans.csv</li><li>loans_new.csv</li><li>loans_final.csv</li><li>loans_final_v3.csv</li><li>loans_final_v3_fixed.csv</li></ul>
+					</figure>
+					<figure class="with">
+						<figcaption>With rdv</figcaption>
+						<p class="one">loans.csv</p>
+						<ol><li>Keep 2022 and later</li><li>Correct a rate, add loan-to-value</li><li>Data as received</li></ol>
+					</figure>
+				</div>
+			</section>
+
+			<section class="wide">
+				<h2>Questions it answers</h2>
+				<div class="questions">
+					{questions.map((x) => <a href={x.to}><h3>{x.q}</h3><p>{x.a}</p><code>{x.c}</code></a>)}
+				</div>
+			</section>
+
+			<section class="wide formats">
+				<h2>Your files stay as they are</h2>
+				<p>There is nothing to convert or upload, and no account. rdv runs on your own computer, and Stata, SAS, R, Python or Excel go on opening the same files.</p>
+				<dl>
+					<div><dt>.csv <span>.tsv .txt</span></dt><dd>Rows and columns</dd></div>
+					<div><dt>.dta</dt><dd>Rows and columns</dd></div>
+					<div><dt>.sas7bdat</dt><dd>Rows and columns</dd></div>
+					<div><dt>.parquet</dt><dd>Rows and columns</dd></div>
+					<div class="other"><dt>.xlsx <span>and all others</span></dt><dd>Every version kept, without a view of the rows</dd></div>
+				</dl>
+			</section>
+
+			<section class="wide start" id="install">
+				<div>
+					<h2>Start today</h2>
+					<p>rdv is free and open source. It is one small program that you use by typing short commands. If you have never done that, the <a href="/start/install/">guide</a> shows each step.</p>
+				</div>
+				<div>
+					<Install />
+					<p class="then">Then follow <a href="/start/first-project/">your first project</a>, with a sample file.</p>
+				</div>
+			</section>
+
+			<section class="wide know">
+				<h2>Good to know</h2>
+				<ul>
+					<li><b>It is not a backup.</b> The versions are on the same disk as your files. Keep a copy of the folder somewhere else.</li>
+					<li><b>It does not send data anywhere.</b> Your files never leave your computer, and rdv does not share them with others for you.</li>
+					<li><b>It is young.</b> Every byte is checked when it is read back, but keep the originals of data that you cannot replace.</li>
+				</ul>
+			</section>
+
+			<section class="wide more">
+				<a href="/developers/interface/"><h2>For developers</h2><p>JSON for every command, exact counts, stable error names, a Rust library, and a data history that follows your Git branches.</p><span>Read the interface</span></a>
+				<a href="/ai/"><h2>For AI agents</h2><p>All pages as plain text, and a short set of rules that an agent can follow to compare data without reading all of it.</p><span>Give it to your agent</span></a>
+			</section>
+		</main>
+		<footer class="wide">
+			<p>rdv, Research Data Version. MIT licence. By <a href="https://mingze-gao.com">Mingze Gao</a>, author of <a href="https://frds.io">frds</a>.</p>
+			<p><a href={github}>Source</a> <a href={`${github}/issues`}>Report a problem</a> <a href="/developers/changes/">Changes</a> <a href="/llms.txt">llms.txt</a></p>
+		</footer>
+		<script>
+			document.getElementById('theme')!.addEventListener('click', () => {
+				const root = document.documentElement;
+				root.dataset.theme = root.dataset.theme === 'light' ? 'dark' : 'light';
+				try { localStorage.setItem('starlight-theme', root.dataset.theme); } catch {}
+			});
+		</script>
+	</body>
+</html>
+<style is:global>
+	*, *::before, *::after { box-sizing: border-box; }
+	html { color-scheme: dark; scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+	html[data-theme='light'] { color-scheme: light; }
+	body { margin: 0; background: var(--page); color: var(--soft); font: 1.0625rem/1.6 var(--body); -webkit-font-smoothing: antialiased; }
+	h1, h2, h3 { font-family: var(--display); color: var(--ink); letter-spacing: -0.025em; line-height: 1.12; margin: 0; text-wrap: balance; }
+	h2 { font-size: clamp(1.8rem, 1.3rem + 1.8vw, 2.6rem); font-weight: 650; }
+	p { text-wrap: pretty; } code { font-family: var(--mono); font-variant-ligatures: none; } a { color: var(--accent); text-underline-offset: 0.2em; }
+	:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+	@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; } }
+</style>
+<style>
+	.wide { width: min(72rem, 100% - 2.5rem); margin-inline: auto; }
+	.skip { position: absolute; left: -99rem; } .skip:focus { left: 1rem; top: 1rem; background: var(--page); padding: 0.5rem 1rem; z-index: 2; }
+	header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem 2rem; padding-block: 1.25rem; }
+	.logo img { display: block; } [data-theme='light'] .on-dark, :global(html:not([data-theme='light'])) .on-light { display: none; }
+	:global(html[data-theme='light']) .on-dark { display: none; }
+	nav { display: flex; align-items: center; gap: 1.75rem; } nav a { color: var(--soft); text-decoration: none; font-weight: 500; } nav a:hover { color: var(--accent); }
+	#theme { background: none; border: 0; color: var(--muted); padding: 0.4rem; cursor: pointer; line-height: 0; }
+	main > section { margin-top: clamp(4.5rem, 9vw, 7rem); }
+	main > .hero { margin-top: clamp(2.5rem, 7vw, 5.5rem); display: grid; grid-template-columns: 1.35fr 1fr; gap: 1.5rem 4rem; align-items: end; }
+	.hero + section { margin-top: clamp(2.5rem, 5vw, 4rem) !important; }
+	h1 { font-size: clamp(2.7rem, 1.4rem + 5.6vw, 5.4rem); font-weight: 700; letter-spacing: -0.045em; line-height: 0.98; }
+	.lead p { font-size: 1.2rem; line-height: 1.5; margin: 0 0 1.5rem; } .lead .go { margin: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 1rem 1.5rem; font-size: 1.0625rem; }
+	.button { background: var(--button); color: var(--on-button); font-weight: 650; text-decoration: none; padding: 0.75rem 1.4rem; border-radius: 11px; } .button:hover { filter: brightness(1.08); }
+	.quiet { color: var(--ink); font-weight: 600; }
+	.under { color: var(--muted); font-size: 0.92rem; margin: 0.9rem 0 0; }
+	.files { display: grid; grid-template-columns: 1fr 1.25fr; gap: 3rem 4.5rem; align-items: center; } .files p { margin: 1.25rem 0 0; }
+	.compare { display: grid; grid-template-columns: 1fr 1.1fr; gap: 1rem; } figure { margin: 0; padding: 1.4rem 1.5rem 1.6rem; border-radius: 16px; border: 1px dashed var(--line); }
+	figure.with { background: var(--panel); border-style: solid; } figcaption { font-weight: 600; color: var(--muted); font-size: 0.92rem; margin-bottom: 1rem; }
+	.mess, ol { list-style: none; margin: 0; padding: 0; } .mess { font: 0.83rem/2.2 var(--mono); color: var(--muted); }
+	.with .one { font: 600 0.95rem var(--mono); color: var(--ink); margin: 0 0 1rem; }
+	.with li { position: relative; padding: 0 0 1.1rem 1.75rem; line-height: 1.35; font-size: 0.98rem; } .with li:last-child { padding-bottom: 0; }
+	.with li::before { content: ''; position: absolute; left: 0; top: 0.2rem; width: 14px; height: 14px; border-radius: 50%; background: var(--muted); z-index: 1; } .with li:first-child::before { background: var(--button); }
+	.with li:not(:last-child)::after { content: ''; position: absolute; left: 5px; top: 0.5rem; width: 4px; height: 100%; background: var(--line); }
+	.questions { display: grid; grid-template-columns: 1fr 1fr; margin-top: 2.5rem; column-gap: 4.5rem; border-bottom: 1px solid var(--line); }
+	.questions a { display: block; min-width: 0; color: inherit; text-decoration: none; border-top: 1px solid var(--line); padding: 1.6rem 0 1.9rem; }
+	.questions h3 { font-size: 1.35rem; font-weight: 620; } .questions a:hover h3 { color: var(--accent); } .questions p { margin: 0.6rem 0 0.9rem; }
+	.questions code { font-size: 0.83rem; color: var(--accent); overflow-wrap: anywhere; }
+	.formats > p { max-width: 44rem; margin: 1.25rem 0 2rem; } dl { display: grid; grid-template-columns: repeat(4, 1fr) 1.5fr; gap: 0.75rem; margin: 0; }
+	dl div { background: var(--panel); border-radius: 14px; padding: 1.2rem 1.25rem; } dl .other { background: none; border: 1px dashed var(--line); }
+	dt { font: 600 1.1rem var(--mono); color: var(--ink); } dt span { font-size: 0.8rem; font-weight: 400; color: var(--muted); } dd { margin: 0.4rem 0 0; font-size: 0.92rem; color: var(--muted); }
+	.start { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 2rem 4.5rem; scroll-margin-top: 2rem; } .then { margin: 1.25rem 0 0; }
+	.know ul { list-style: none; padding: 0; margin: 2rem 0 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.5rem 3rem; } .know b { display: block; color: var(--ink); font-size: 1.1rem; margin-bottom: 0.3rem; }
+	.more { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; } .more a { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 2rem; color: inherit; text-decoration: none; } .more a:hover { border-color: var(--accent); }
+	.more h2 { font-size: 1.6rem; } .more p { margin: 0.75rem 0 1.25rem; } .more span { color: var(--accent); font-weight: 600; }
+	footer { margin-top: 6rem; padding-block: 2rem 3rem; border-top: 1px solid var(--line); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem 2rem; font-size: 0.94rem; color: var(--muted); } footer p { margin: 0; display: block; } footer p:last-child a { margin-right: 1.25rem; } footer a { color: var(--soft); }
+	@media (max-width: 56rem) { main > .hero, .files, .start { grid-template-columns: minmax(0, 1fr); } dl { grid-template-columns: 1fr 1fr; } dl .other { grid-column: 1 / -1; } .know ul { grid-template-columns: 1fr; } }
+	@media (max-width: 40rem) { .questions, .more, .compare { grid-template-columns: minmax(0, 1fr); } nav { gap: 1.1rem; font-size: 0.98rem; } }
+</style>

@@ -1,0 +1,58 @@
+---
+title: For AI agents
+description: How an agent uses rdv safely, a text for AGENTS.md, and all pages as plain text.
+---
+
+rdv is a command-line program without prompts or a pager. An agent that can run commands can use it to find out what a script or a person did to a dataset, without reading the data into its context.
+
+## Give your agent the documentation
+
+| Address | What it holds |
+|---|---|
+| [`llms.txt`](/llms.txt) | The short overview, with links to the rest |
+| [`llms-small.txt`](/llms-small.txt) | Everyday use and the interface, shortened |
+| [`llms-full.txt`](/llms-full.txt) | All pages |
+| `index.md` behind any address | One page, such as [this one](/ai/index.md) |
+
+## A text for AGENTS.md or CLAUDE.md
+
+Copy this into the file that your agent reads at the start:
+
+```md
+## Data versions
+
+The data files of this project are versioned with rdv (`rdv --help`).
+
+- Before changing data, run `rdv status`. If something is pending, ask before you go on.
+- After changing data, run `rdv diff --limit 0` and compare the counts with what you
+  meant to do. Look at details with `--changes 1:20`, `--only removed`,
+  `--changed-in COLUMN` or `--columns A,B`.
+- Report the counts of added, removed and changed rows to the user.
+- Save with `rdv commit -m "what was done and why"` when the user agrees.
+- Never use `--force`, `rdv git off`, `git clean -x`, or delete `.rdv` without asking.
+- To look at an old version, use `rdv show HEAD~1:PATH`, or
+  `rdv checkout HEAD~1 --output NEW -- PATH`, which overwrites nothing.
+- Add `--json` when you parse the answer. The last line has the type `end`.
+```
+
+## What an agent can rely on
+
+- **Small answers.** `rdv diff --limit 0` describes a comparison of millions of rows in a few lines. The counts are exact, and what is left out is said, with the option that shows it.
+- **Numbered changes.** `--changes 101:200` gives the next part. Between two commits the numbers never change.
+- **The same question gives the same answer,** byte for byte.
+- **Errors with a name.** `pending-changes` or `unknown-revision`, an exit code, and commands that can be run next. If one of them destroys something, it says so.
+
+```console
+$ rdv diff --changed-in rate --json
+{"type":"file","path":"data/loans.csv","change":"modified", ... ,"added":1,"removed":1,"changed":1, ... }
+{"type":"row","n":1,"change":"changed","old_line":5,"new_line":5, ... }
+{"type":"end","schema":2,"files":1,"compared":1,"different":true,"complete":false}
+```
+
+`complete` is `false` here because `--changed-in` left out two of the three changes.
+
+[The interface](/developers/interface/) lists all fields, exit codes and error names, and says what stays stable from version to version.
+
+:::caution
+The data that an agent reads through rdv goes to the provider of the AI model, like everything else in its context. Check whether the agreement for your data allows that. The counts from `--limit 0` hold column names but no values.
+:::

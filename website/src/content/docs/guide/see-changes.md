@@ -1,0 +1,72 @@
+---
+title: See what changed
+description: Read a comparison, and find the part you care about among millions of rows.
+---
+
+```sh
+rdv diff
+```
+
+compares your files as they are now with the last version you saved. In large files, start with the summary only:
+
+```sh
+rdv diff --limit 0
+```
+
+```text title="rdv answers"
+modified  data/loans.csv  rows: 1 added, 1 removed, 1 changed; columns: ltv added (228 -> 272 bytes)
+  changed in: rate (1)
+  line 1 was taken as the column names; values in columns that came or went are not compared
+  0 of 3 changes shown. Next: --changes 1:3
+```
+
+This tells you how many rows were added, removed and changed, which columns came or went, and in which columns values changed. The counts are always exact, however little is shown. Often this is enough: if you corrected one rate and it says 40,000 rows changed, something went wrong.
+
+## Read the table
+
+```text
+           !                                            +++
+  #  line  @@   loan  state  year  amount  rate         ltv
+  1     5  ->   1004  NJ     2022  320000  49.8->4.98  0.80
+  2     7  ---  1006  WA     2022  410000  4.85
+  3     9  +++  1009  OH     2023  150000  6.90        0.90
+```
+
+| Mark | Meaning |
+|---|---|
+| `->` | The row changed. A changed value is written `old->new` |
+| `+++` | The row is new. Above a column name, the column is new |
+| `---` | The row was removed. Above a column name, the column was removed |
+| `#` | The number of the change, to ask for it later |
+| `line` | Where it is in the file. In Stata, SAS and Parquet files it says `row` |
+
+In a terminal, added is green and removed is red. All commands [use the same colours](/help/commands/#what-the-colours-mean).
+
+## Ask for a part
+
+| Question | Command |
+|---|---|
+| Which rows are gone? | `rdv diff --only removed` |
+| Which are new? | `rdv diff --only added` |
+| Where did the rate change? | `rdv diff --changed-in rate` |
+| The same, with two columns only? | `rdv diff --changed-in rate --columns loan,rate` |
+| What are changes 101 to 200? | `rdv diff --changes 101:200` |
+| What exactly is change 257, with all its columns? | `rdv diff --changes 257 --full` |
+
+## Compare other versions
+
+```sh
+rdv diff HEAD~1 HEAD         # what the latest version changed
+rdv diff HEAD~3              # your files now, with an earlier version
+rdv diff submitted           # your files now, with a version you gave a name
+```
+
+The text after `#` is a remark. You don't have to type it. With several files, add a file name at the end to see only that one: `rdv diff -- data/loans.csv`.
+
+## When it shows more than you expect
+
+**The rows are in another order.** rdv pairs rows in the order of the file, because a file in another order is another file. Sort by the same key before you save, for example by firm and year, and the comparison stays short.
+
+**A column has a new name.** It counts as one column removed and one added. rdv doesn't guess.
+
+**All values of a column changed.** That is often a matter of format: `4.50` and `4.5` are different text in a CSV file.

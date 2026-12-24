@@ -1,0 +1,43 @@
+---
+const from = 'https://github.com/mgao6767/rdv/releases/latest/download/';
+const ways = [
+	{ id: 'windows', name: 'Windows', where: 'Open PowerShell from the Start menu, paste this line and press Enter.', line: `irm ${from}install.ps1 | iex` },
+	{ id: 'mac', name: 'Mac', where: 'Open Terminal from the Launchpad, paste this line and press Enter.', line: `curl -LsSf ${from}install.sh | sh` },
+	{ id: 'linux', name: 'Linux', where: 'Open a terminal, paste this line and press Enter.', line: `curl -LsSf ${from}install.sh | sh` },
+];
+---
+<div class="install">
+	<div class="systems" role="group" aria-label="Your computer">
+		{ways.map((w, i) => <button type="button" data-for={w.id} aria-pressed={i === 0 ? 'true' : 'false'}>{w.name}</button>)}
+	</div>
+	{ways.map((w, i) => (
+		<div data-way={w.id} hidden={i !== 0}>
+			<p>{w.where}</p>
+			<div class="line"><code>{w.line}</code><button type="button" class="copy" data-copy={w.line}>Copy</button></div>
+		</div>
+	))}
+</div>
+<script>
+	for (const box of document.querySelectorAll('.install')) {
+		const pick = (id: string) => {
+			box.querySelectorAll<HTMLElement>('[data-for]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.for === id)));
+			box.querySelectorAll<HTMLElement>('[data-way]').forEach((w) => (w.hidden = w.dataset.way !== id));
+		};
+		box.querySelectorAll<HTMLElement>('[data-for]').forEach((b) => b.addEventListener('click', () => pick(b.dataset.for!)));
+		const agent = navigator.userAgent;
+		pick(/Mac/.test(agent) ? 'mac' : /Linux|X11/.test(agent) && !/Android/.test(agent) ? 'linux' : 'windows');
+		box.querySelectorAll<HTMLElement>('[data-copy]').forEach((b) => b.addEventListener('click', async () => {
+			try { await navigator.clipboard.writeText(b.dataset.copy!); b.textContent = 'Copied'; } catch { b.textContent = 'Select and copy'; }
+			setTimeout(() => (b.textContent = 'Copy'), 2000);
+		}));
+	}
+</script>
+<style>
+	.systems { display: inline-flex; gap: 0.25rem; padding: 0.25rem; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+	.systems button { font: inherit; font-weight: 600; border: 0; background: none; color: var(--muted); padding: 0.4rem 1rem; border-radius: 9px; cursor: pointer; }
+	.systems [aria-pressed='true'] { background: var(--raised); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
+	p { margin: 1rem 0 0.75rem; color: var(--soft); }
+	.line { display: flex; align-items: center; gap: 1rem; background: #1c1917; border: 1px solid var(--line); border-radius: 12px; padding: 0.75rem 0.75rem 0.75rem 1.25rem; }
+	.line code { flex: 1; min-width: 0; overflow-wrap: anywhere; color: #f5f5f4; font-size: 0.86rem; line-height: 1.6; padding-block: 0.2rem; }
+	.copy { flex: none; font: inherit; font-size: 0.9rem; font-weight: 600; color: #1c0a00; background: #ff8a3d; border: 0; border-radius: 8px; padding: 0.45rem 0.9rem; cursor: pointer; }
+</style>

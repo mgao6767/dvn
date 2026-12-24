@@ -1,0 +1,58 @@
+---
+title: Stata, SAS, R, Python and Excel
+description: Which formats rdv understands, how to keep versions small, and how to call it from your scripts.
+---
+
+rdv works on the files that your programs write. Close a dataset that is open for writing before you save a version.
+
+## Which format to keep
+
+| Program | File | Rows and columns | New versions stay small |
+|---|---|---|---|
+| Any | CSV and other delimited text | Yes | Yes |
+| Stata | `.dta` | Yes | Yes |
+| SAS | `.sas7bdat` | Yes | Yes, if it is not compressed |
+| R, Python | Parquet | Yes | No |
+| Excel | `.xlsx` | No | No |
+| R | `.rds`, `.RData` | No | Usually no |
+
+Every file can be kept and comes back exactly. The table says what else you get.
+
+**Why compressed files take more room.** After a small change, a compressed file looks different almost everywhere, so each version costs about as much as a full copy. rdv compresses what it stores by itself, so keep your files uncompressed if you can.
+
+- **SAS:** `options compress=no;` before you write the dataset.
+- **Excel:** save the sheet as CSV, and let rdv keep that. Then you can also see the rows that changed.
+- **R:** write a CSV or Stata file for the versions you want to compare.
+- **Parquet:** some [settings](/developers/reference/#tables) keep the change small.
+
+## Save a version at the end of a script
+
+A script that writes the data can save it too, so you never forget. The computer must find the project folder, so run the script from there.
+
+```stata
+* Stata
+save data/loans.dta, replace
+shell rdv commit -m "Winsorise at 1%"
+```
+
+```r
+# R
+write.csv(loans, "data/loans.csv", row.names = FALSE)
+system2("rdv", c("commit", "-m", shQuote("Winsorise at 1%")))
+```
+
+```python
+# Python
+import subprocess
+loans.to_csv("data/loans.csv", index=False)
+subprocess.run(["rdv", "commit", "-m", "Winsorise at 1%"], check=True)
+```
+
+If nothing changed, rdv makes no new version. A file must have been added once with `rdv add`.
+
+## Keep the order and the format steady
+
+Two habits keep comparisons short and versions small:
+
+- **Sort before you save,** by the same key each time, such as firm and year.
+- **Write numbers in the same way.** A script that writes `4.5` today and `4.500` tomorrow changes every row.

@@ -13,7 +13,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-78716c.svg)](LICENSE)
 [![Rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-d9480f.svg)](https://www.rust-lang.org)
 
-[Install](#install) · [Quick start](#quick-start) · [Comparing data](#comparing-data) · [With Git](#with-git) · [Scripts and AI agents](#scripts-and-ai-agents) · [Commands](#commands) · [How it works](#how-it-works)
+[Website and guide](https://mgao6767.github.io/rdv/) · [Install](#install) · [Quick start](#quick-start) · [Comparing data](#comparing-data) · [With Git](#with-git) · [Scripts and AI agents](#scripts-and-ai-agents) · [Commands](#commands) · [How it works](#how-it-works)
 
 </div>
 
@@ -291,7 +291,7 @@ flowchart LR
 
 ## Learn more
 
-[Guide](docs/guide.md) · [Interface](docs/interface.md) · [Measurements](benchmarks/README.md) · [Repository formats](FORMAT.md) · [Changes](CHANGELOG.md)
+[Website](https://mgao6767.github.io/rdv/) · [Guide](docs/guide.md) · [Interface](docs/interface.md) · [Measurements](benchmarks/README.md) · [Repository formats](FORMAT.md) · [Changes](CHANGELOG.md)
 
 ## Contribute
 

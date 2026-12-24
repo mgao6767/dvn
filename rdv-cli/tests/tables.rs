@@ -8,6 +8,7 @@ use std::{
 
 mod contract;
 mod library;
+mod paired;
 struct Sandbox(PathBuf);
 static SEQ: AtomicU64 = AtomicU64::new(0);
 impl Sandbox {

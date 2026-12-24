@@ -7,7 +7,7 @@
 //! those of any other table. The pages that were left out are only counted, up to the
 //! last row that is listed, to give the rows their numbers.
 use super::{
-    diff::{self, ASTRAY, Answer, Plan, Rows, Value, Version},
+    diff::{self, ASTRAY, Answer, Number, Plan, Rows, Value, Version},
     layout::{COMPRESSED, Column, Format, Head, Layout},
     sas::{self, Numbers},
     show::Mark,
@@ -482,6 +482,12 @@ impl<T: Text> Rows for Reader<'_, T> {
     fn value(&self, column: usize, cell: &[u8]) -> Vec<u8> {
         self.packed.layout.value(&self.columns()[column], cell)
     }
+    fn amount(&self, column: usize, cell: &[u8]) -> Option<Number> {
+        let layout = &self.packed.layout;
+        layout
+            .number(&layout.columns[column], cell)
+            .map(Number::Real)
+    }
     fn show(&mut self, _: u64, column: usize, cell: &[u8]) -> Result<String> {
         Ok(self.packed.layout.show(&self.columns()[column], cell))
     }
@@ -588,7 +594,9 @@ pub(crate) fn describe<T: Text>(
     }
     // The pages to be compared. Where one version has none, all its rows are.
     let suspects = match both {
-        Some((a, b)) if a.like(b) && diff::still(old.rows(), new.rows()) => a.suspects(b, ranges),
+        Some((a, b)) if a.like(b) && diff::still(old.rows(), new.rows(), report.opts) => {
+            a.suspects(b, ranges)
+        }
         _ => {
             let all = |side: &Source<'_, T>| match side {
                 Source::Packed(side) => side.packed.first..side.packed.pages,

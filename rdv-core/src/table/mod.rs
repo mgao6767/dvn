@@ -6,6 +6,7 @@
 //! chunks after columns changed, moved or were added. It also tells `diff` about rows and
 //! columns. Nothing here decides what a chunk is or what it is called, and a chunk whose
 //! shape was guessed wrong only takes more space.
+pub(crate) mod csv;
 pub(crate) mod diff;
 pub(crate) mod fixed;
 pub(crate) mod layout;

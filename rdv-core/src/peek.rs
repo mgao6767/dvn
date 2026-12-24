@@ -339,11 +339,12 @@ impl Page<'_> {
         if wanted.is_empty() {
             return Ok((0..columns.len()).collect());
         }
-        let all: Vec<_> = columns.iter().map(|(name, _)| name.clone()).collect();
+        let names = columns.iter().map(|(name, _)| name.clone());
+        let all: Vec<_> = names.map(Option::unwrap_or_default).collect();
         let mut chosen = Vec::new();
         for name in wanted {
             match named(name, &all) {
-                found if found.is_empty() => return Err(unknown(name, Some(self.name))),
+                found if found.is_empty() => return Err(unknown(name, self.name, &all)),
                 found => chosen.extend(found),
             }
         }
@@ -561,7 +562,11 @@ impl Page<'_> {
             }
             start.extend_from_slice(&part[..taken])
         }
-        let form = Form::read(&start, &start);
+        let form = Form::read(
+            &start,
+            &start,
+            &self.opts.columns.iter().collect::<Vec<_>>(),
+        );
         let first = 1 + u64::from(form.has_names());
         let (from, to) = self.opts.range(first);
         let count = match size {

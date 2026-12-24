@@ -27,6 +27,8 @@ The data files of this project are versioned with rdv (`rdv --help`).
 - After changing data, run `rdv diff --limit 0` and compare the counts with what you
   meant to do. Look at details with `--changes 1:20`, `--only removed`,
   `--changed-in COLUMN` or `--columns A,B`.
+- If nearly all rows differ, the order may have changed: add `--key ID,YEAR` with the
+  columns that identify a row. `--rename OLD NEW` and `--tolerance 0.001` exist too.
 - Report the counts of added, removed and changed rows to the user.
 - Save with `rdv commit -m "what was done and why"` when the user agrees.
 - Never use `--force`, `rdv git off`, `git clean -x`, or delete `.rdv` without asking.

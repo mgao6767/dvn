@@ -20,14 +20,23 @@ pub(crate) enum Format {
     Parquet,
     /// What `saveRDS` of R writes.
     Rds,
+    /// Lines of text, with tabs between the values or with something else.
+    Tsv,
+    Csv,
 }
 impl Format {
+    /// Whether rows go by the numbers of their lines.
+    pub fn lines(self) -> bool {
+        matches!(self, Self::Tsv | Self::Csv)
+    }
     pub fn name(self) -> &'static str {
         match self {
             Self::Sas => "sas",
             Self::Stata => "stata",
             Self::Parquet => "parquet",
             Self::Rds => "rds",
+            Self::Tsv => "tsv",
+            Self::Csv => "csv",
         }
     }
 }
@@ -281,7 +290,7 @@ impl Layout {
     /// The bytes of a text without what fills up its width.
     fn unpadded<'a>(&self, cell: &'a [u8]) -> &'a [u8] {
         match self.format {
-            Format::Parquet | Format::Rds => cell,
+            Format::Parquet | Format::Rds | Format::Tsv | Format::Csv => cell,
             Format::Stata => until_zero(cell),
             Format::Sas => {
                 let end = cell.iter().rposition(|b| *b != b' ');
@@ -292,11 +301,18 @@ impl Layout {
     /// A number. None for anything else.
     fn decoded(&self, column: &Column, cell: &[u8]) -> Option<Value> {
         match (&column.kind, self.format) {
-            (Kind::Text | Kind::Other | Kind::Decoded, _) | (_, Format::Parquet | Format::Rds) => {
-                None
-            }
+            (Kind::Text | Kind::Other | Kind::Decoded, _) => None,
             (_, Format::Sas) => sas_value(self.big_endian, cell),
             (kind, Format::Stata) => stata_value(self.big_endian, kind, cell),
+            _ => None,
+        }
+    }
+    /// A number to measure how far it is from another one.
+    pub fn number(&self, column: &Column, cell: &[u8]) -> Option<f64> {
+        match self.decoded(column, cell)? {
+            Value::Missing(_) => None,
+            Value::Single(v) => Some(v.into()),
+            Value::Real(v) => Some(v),
         }
     }
     /// Bytes that are equal for equal values, whatever the width, the type or the order of

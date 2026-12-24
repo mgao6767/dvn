@@ -7,6 +7,10 @@ rdv follows [semantic versioning](https://semver.org). Before 1.0, a minor versi
 New:
 
 - **R files.** `diff` and `show` read the data frames, tibbles and data tables that `saveRDS` writes, packed or not. Changed types, factor levels and labels are named. With `saveRDS(..., compress = FALSE)`, new versions stay small.
+- **Rows in another order:** `diff --key loan,year` pairs rows by the values of these columns, wherever they stand, and says so if they do not tell all rows apart.
+- **Renamed columns:** `diff --rename OLD NEW` compares a column under two names.
+- **Rounding:** `diff --tolerance 0.001` takes numbers this close for equal, and gives the largest difference in each column.
+- Lists of columns take any name: one with a comma goes between double quotes, `--columns 'loan,"rate, adjusted"'`. An unknown name is answered with a similar one if there is one.
 
 Fixed:
 

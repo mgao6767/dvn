@@ -66,6 +66,14 @@ pub struct DiffOptions {
     pub changed_in: Vec<String>,
     /// Show only these columns.
     pub columns: Vec<String>,
+    /// Pair rows by the values of these columns, wherever they stand, and not by their
+    /// order. No two rows of a version may agree in all of them.
+    pub key: Vec<String>,
+    /// Compare a column of the old version with one of the new version that has another
+    /// name.
+    pub rename: Vec<(String, String)>,
+    /// Take two numbers for equal if they differ by no more than this.
+    pub tolerance: Option<f64>,
     /// Show every change with a line for each column, and shorten nothing.
     pub full: bool,
     /// Characters that a line of the table of rows may take.
@@ -86,6 +94,9 @@ impl Default for DiffOptions {
             only: None,
             changed_in: Vec::new(),
             columns: Vec::new(),
+            key: Vec::new(),
+            rename: Vec::new(),
+            tolerance: None,
             full: false,
             width: 120,
             color: false,
@@ -96,6 +107,29 @@ impl DiffOptions {
     /// Whether the rows that differ are shown, and none of the other views.
     pub fn plain(&self) -> bool {
         !(self.stat || self.regions || self.bytes)
+    }
+    /// Whether something says how rows or columns belong together, or what is equal.
+    fn pairs(&self) -> bool {
+        !(self.key.is_empty() && self.rename.is_empty() && self.tolerance.is_none())
+    }
+    /// These options for a command, after a blank.
+    pub(crate) fn how(&self) -> String {
+        let mut out = String::new();
+        if !self.key.is_empty() {
+            let key = crate::report::join(&self.key);
+            out.push_str(&format!(" --key {}", crate::word(&key)))
+        }
+        for (old, new) in &self.rename {
+            out.push_str(&format!(
+                " --rename {} {}",
+                crate::word(old),
+                crate::word(new)
+            ))
+        }
+        if let Some(tolerance) = self.tolerance {
+            out.push_str(&format!(" --tolerance {tolerance}"))
+        }
+        out
     }
     /// How many changes to show.
     pub(crate) fn most(&self) -> u64 {
@@ -130,11 +164,15 @@ impl DiffOptions {
         let picks = self.changes.is_some()
             || self.only.is_some()
             || self.full
+            || self.pairs()
             || !(self.changed_in.is_empty() && self.columns.is_empty());
         if picks && !self.plain() {
             return Err(Error::invalid(
-                "--stat, --regions and --bytes show no rows, so options that choose rows or columns cannot be used with them",
+                "--stat, --regions and --bytes show no rows, so options that choose or pair rows or columns cannot be used with them",
             ));
+        }
+        if self.tolerance.is_some_and(|t| !t.is_finite() || t < 0.0) {
+            return Err(Error::invalid("a tolerance is a number from 0 on"));
         }
         match self.changes {
             Some((from, to)) if from == 0 || to < from => Err(Error::invalid(
@@ -980,7 +1018,8 @@ fn rows_of(
         }
         _ => start.clone(),
     };
-    let form = Form::read(&before, &start);
+    let wanted: Vec<_> = opts.changed_in.iter().chain(&opts.columns).collect();
+    let form = Form::read(&before, &start, &wanted);
     // Bytes of the line that names the columns.
     let head = |start: &[u8]| match start.iter().position(|&b| b == b'\n') {
         Some(end) if !form.names.0.is_empty() => end as u64 + 1,
@@ -1294,6 +1333,8 @@ impl Pair<'_> {
             },
             names,
             partial: false,
+            refused: None,
+            room: 0,
         }
     }
     /// The ranges without an equal chunk on the other side, and the new chunks in them.
@@ -1340,6 +1381,7 @@ impl Pair<'_> {
             return report.begin(&summary, &[], (0, 0));
         }
         let (left, right, limits) = self.sources(limits);
+        report.room = limits.1;
         let mut now = right.side()?.pair();
         let most = match opts.numbers || opts.json {
             true => u64::MAX,
@@ -1350,6 +1392,22 @@ impl Pair<'_> {
             Table::Refused(why) => why,
             Table::Other if formats_differ(&left, &right)? => {
                 "the versions are in different formats".into()
+            }
+            Table::Other if opts.pairs() => {
+                let open = |new: bool| Ok(if new { &right } else { &left }.side()?.pair());
+                let readers = table::diff::Readers {
+                    limits,
+                    open: &|| sides(&left, &right),
+                    cost: &|(x, y)| {
+                        let longest = left.longest(x).max(right.longest(y));
+                        left.store.pair_cost(longest)
+                    },
+                };
+                let sizes = (size(&left), size(&right));
+                match table::csv::describe(sizes, &open, (TABLE, &readers), report)? {
+                    Ok(()) => return Ok(()),
+                    Err(why) => why,
+                }
             }
             Table::Other => match rows_of(limits, &left, &right, now, ranges, opts)? {
                 Some((tally, kept, form)) => {
@@ -1368,6 +1426,7 @@ impl Pair<'_> {
                 None => "the file is not lines of text".into(),
             },
         };
+        let why = report.refused.take().unwrap_or(why);
         let old: u64 = ranges.iter().map(|(x, _)| x.end - x.start).sum();
         let new: u64 = ranges.iter().map(|(_, y)| y.end - y.start).sum();
         summary.compared = "bytes";

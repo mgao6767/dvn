@@ -138,7 +138,15 @@ New variables, filtered rows and dropped years are counted as what they are, als
 rdv show HEAD~3:loans.dta --rows 501:520 --columns loan,rate
 ```
 
-Rows are paired in the order of the files, so sort both in the same way before you compare them. A renamed column counts as one removed and one added.
+**What belongs together.** Rows are paired in the order of the files, a renamed column counts as one removed and one added, and values are compared exactly. rdv does not guess, but you can tell it more:
+
+| The files differ in this way | Option |
+|---|---|
+| Rows are in another order | `--key loan,year` pairs them by the values in these columns |
+| A column has another name now | `--rename rate int_rate` |
+| Numbers were rounded or computed again | `--tolerance 0.001` takes numbers this close for equal, and gives the largest difference in each column |
+
+If a key does not tell all rows apart, rdv says so and names two rows with the same one. Column names can hold anything. In a list, one with a comma goes between double quotes: `--columns 'loan,"rate, adjusted"'`. The number of the column works too: `--columns 1,4`.
 
 ## With Git
 

@@ -106,7 +106,7 @@ fn equal_bytes(word: u64, other: u64) -> u64 {
 }
 /// Fields of a line. A separator between double quotes belongs to its field.
 #[inline]
-fn fields(line: &[u8], comma: u8) -> Split<'_> {
+pub(crate) fn fields(line: &[u8], comma: u8) -> Split<'_> {
     Split {
         line,
         start: Some(0),
@@ -117,7 +117,7 @@ fn fields(line: &[u8], comma: u8) -> Split<'_> {
     }
 }
 /// It looks at eight bytes at a time.
-struct Split<'a> {
+pub(crate) struct Split<'a> {
     line: &'a [u8],
     /// Where the next field starts, if there is one.
     start: Option<usize>,
@@ -233,8 +233,21 @@ pub(crate) struct Form {
 }
 impl Form {
     /// What the first two lines of both versions tell. A version without lines has the form
-    /// of the other one.
-    pub fn read(old: &[u8], new: &[u8]) -> Self {
+    /// of the other one. `wanted` are columns that were asked for: a first line that has one
+    /// of them holds names, even if nothing else shows it.
+    pub fn read(old: &[u8], new: &[u8], wanted: &[&String]) -> Self {
+        let sniff = |start| {
+            let (comma, names) = sniff(start);
+            let Some(split) = comma.filter(|_| names.is_empty()) else {
+                return (comma, names);
+            };
+            let line = fields(content(split_first(start)), split).map(<[u8]>::to_vec);
+            let line: Vec<_> = line.collect();
+            match report::names_among(wanted.iter().copied(), &line) {
+                true => (comma, line),
+                false => (comma, names),
+            }
+        };
         let ((mut was_comma, mut was), (mut comma, mut names)) = (sniff(old), sniff(new));
         let first = |start| content(split_first(start));
         if new.is_empty() {
@@ -315,6 +328,18 @@ impl Form {
         let (was, now) = &self.names;
         came_and_went(only(now, was), only(was, now))
     }
+    /// How to compare the column that came with the one that went, if there is one each.
+    fn hint(&self) -> Option<String> {
+        self.shared.as_ref()?;
+        let only = |from: &Names, other: &Names| {
+            let mut only = from.iter().enumerate().filter(|(_, n)| !other.contains(n));
+            let (n, name) = only.next()?;
+            only.next().is_none().then(|| (show(name, usize::MAX), n))
+        };
+        let (was, names) = &self.names;
+        let (old, new) = (only(was, names)?, only(names, was)?);
+        Some(report::hint((&old.0, old.1), (&new.0, new.1)))
+    }
     /// Whether the first line names the columns.
     pub fn has_names(&self) -> bool {
         !self.names.1.is_empty()
@@ -337,7 +362,10 @@ impl Form {
     /// The columns of which one has to differ in a change that is listed.
     pub fn pick(&self, opts: &DiffOptions) -> Pick {
         let columns = self.columns();
-        let named = |c: &Column| self.name(c).map(|name| show(name, usize::MAX));
+        let named = |c: &Column| report::Called {
+            name: self.name(c).map(|name| show(name, usize::MAX)),
+            old: None,
+        };
         let names: Vec<_> = columns.iter().map(named).collect();
         let within = Report::within(opts, &names)
             .map(|all| all.into_iter().filter_map(|c| columns[c].new).collect());
@@ -2023,7 +2051,11 @@ pub(crate) fn print<T: Text>(
         }),
         rows: None,
         changed_in: tally.changed_in(form, throughout),
-        notes: tally.notes(form),
+        notes: {
+            let mut notes = tally.notes(form);
+            notes.extend(form.hint().filter(|_| !opts.json));
+            notes
+        },
         columns,
     };
     report.begin(&summary, &chosen, (kept.matching, kept.list.len()))?;
@@ -2128,7 +2160,10 @@ impl Tally {
         let both = column.old.is_some() && column.new.is_some();
         About {
             name: form.name(column).map(|name| show(name, usize::MAX)),
+            old_name: None,
             types: (None, None),
+            within: None,
+            largest: None,
             // Columns that are far to the right are not counted each.
             changed: column
                 .new
@@ -2843,7 +2878,7 @@ mod tests {
                     assert!(jobs.len() > 5, "{now}: {}", jobs.len());
                 }
                 let start = |all: &str| all.lines().take(2).collect::<Vec<_>>().join("\n");
-                let form = Form::read(start(&old).as_bytes(), start(&new).as_bytes());
+                let form = Form::read(start(&old).as_bytes(), start(&new).as_bytes(), &[]);
                 let pick = Pick::new(&DiffOptions::default(), None);
                 let mut tally = Tally::default();
                 for job in jobs {
@@ -2994,7 +3029,7 @@ mod tests {
         names[5001] = "right";
         let text = |a, b| format!("{}\n{}", names.join(","), row(a, b)).into_bytes();
         let (was, now) = (text("1", "2"), text("3", "4"));
-        let form = Form::read(&was, &now);
+        let form = Form::read(&was, &now, &[]);
         let start = names.join(",").len() + 1;
         let one = DiffOptions {
             limit: Some(1),
@@ -3052,7 +3087,7 @@ mod tests {
     #[test]
     fn first_lines_tell_the_columns() {
         let form = |old: &str, new: &str| {
-            let form = Form::read(old.as_bytes(), new.as_bytes());
+            let form = Form::read(old.as_bytes(), new.as_bytes(), &[]);
             let names = (form.names.0.len(), form.names.1.len());
             (names, form.counts, form.whole)
         };

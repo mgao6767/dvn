@@ -34,4 +34,6 @@ It works for CSV, Stata, SAS, R (`.rds`) and Parquet files of any size.
 
 ## Are two files the same?
 
-If they are, rdv says `identical`. A text file can hold the same numbers and still differ, for example with `4.5` in one and `4.50` in the other. rdv then shows these rows as changed.
+If they are, rdv says `identical`. A text file can hold the same numbers and still differ, for example with `4.5` in one and `4.50` in the other. rdv then shows these rows as changed, unless you add `--tolerance 0`.
+
+If the files are sorted differently, name the columns that identify a row: `--key firm,year`. If a column was renamed, give both names: `--rename rate int_rate`. [More about both](/guide/see-changes/#when-it-shows-more-than-you-expect)

@@ -8,7 +8,7 @@
 //! Lists and structures are not decoded. Whatever cannot be read gives a reason, never a
 //! guess.
 use super::{
-    diff::Answer,
+    diff::{Answer, Number},
     layout::{date, plain},
     parquet::{Fields, Footer, Node, STRUCT, read},
 };
@@ -299,6 +299,19 @@ impl Raw<'_> {
             _ => tagged(b'n', self.number(kind).as_bytes()),
         }
     }
+    /// About how large a number is. Equal ones give the same bits.
+    fn size(&self, kind: Kind) -> f64 {
+        let size = match kind {
+            Kind::Int | Kind::Unsigned => self.whole(kind) as f64,
+            Kind::Half | Kind::Single | Kind::Double => self.real(),
+            _ => self.number(kind).parse().unwrap_or(f64::NAN),
+        };
+        match size {
+            v if v.is_nan() => f64::NAN,
+            0.0 => 0.0,
+            v => v,
+        }
+    }
     /// A number with all its decimals and no zeros after them.
     fn number(&self, kind: Kind) -> String {
         let text = match kind {
@@ -452,6 +465,8 @@ pub(crate) struct Cells {
     loose: bool,
     /// Whether its values are only shown. Then it takes no part in a row.
     shown: bool,
+    /// Whether cells of numbers tell how large they are.
+    pub near: bool,
     optional: bool,
     stored: Physical,
     /// Length of a value, if its type sets one.
@@ -480,6 +495,18 @@ impl Cells {
             true => 33,
             false => 9,
         }
+    }
+    /// The number in a cell.
+    pub fn number(&self, cell: &[u8]) -> Option<Number> {
+        if !self.near || self.holds() != "number" || cell.first() != Some(&1) {
+            return None;
+        }
+        let eight: [u8; 8] = *cell.last_chunk()?;
+        Some(match self.kind {
+            Kind::Int if self.width() == 9 => Number::Whole(i64::from_le_bytes(eight).into()),
+            Kind::Unsigned if self.width() == 9 => Number::Whole(u64::from_le_bytes(eight).into()),
+            _ => Number::Real(f64::from_le_bytes(eight)),
+        })
     }
     /// What kind of values it holds, for a program.
     pub fn holds(&self) -> &'static str {
@@ -528,6 +555,7 @@ impl Cells {
             kind,
             loose: false,
             shown: false,
+            near: false,
             optional,
             stored,
             length,
@@ -1207,7 +1235,7 @@ impl<'a, 'f, T: Text> Rows<'a, 'f, T> {
     /// Write the cells of the rows that were decoded last. A null is all zeros already.
     fn write(&mut self, column: usize, values: &Values, into: &mut [u8], width: usize) {
         let c = &self.columns[column];
-        let (kind, loose) = (c.kind, c.loose);
+        let (kind, loose, near) = (c.kind, c.loose, c.near && c.holds() == "number");
         if c.width() == 9 {
             values.each(&self.levels, |n, raw| {
                 let cell = &mut into[n * width..][..9];
@@ -1219,7 +1247,13 @@ impl<'a, 'f, T: Text> Rows<'a, 'f, T> {
         let open = self.places[column].as_mut().and_then(|p| p.open.as_mut());
         let mut dictionary = open.and_then(|open| open.dictionary.as_mut());
         values.each(&self.levels, |n, raw| {
-            let hash = || raw.hash(kind, loose);
+            let hash = || {
+                let mut hash = raw.hash(kind, loose);
+                if near {
+                    hash[24..].copy_from_slice(&raw.size(kind).to_le_bytes())
+                }
+                hash
+            };
             let hash = match &mut dictionary {
                 Some(dictionary) => dictionary.hash(raw.bytes(), hash),
                 None => hash(),

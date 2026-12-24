@@ -50,11 +50,18 @@ Every change has a number, in the column #, which stays the same whatever else i
   rdv diff --columns loan,rate            only these columns
   rdv diff --json > changes.jsonl         all of it, exactly, for a program
 
+Rows are paired in the order of the files. These options say what else belongs together:
+
+  rdv diff --key loan,year                pair rows by their values in these columns
+  rdv diff --rename rate int_rate         a column that has another name now
+  rdv diff --tolerance 0.001              numbers this close to each other are equal
+
+A name in a list that holds a comma goes between double quotes, as in a CSV file, and its
+number does as well: --columns 'loan,\"rate, adjusted\"' or --columns 1,4.
+
   rdv diff --files old.csv new.csv               two files on the disk
   rdv diff HEAD~3:prices.csv HEAD:prices_v2.csv  two files in the history
-  rdv diff git:main                              the data of a commit of Git
-
-Rows are paired in the order of the files, so sort both in the same way first.";
+  rdv diff git:main                              the data of a commit of Git";
 const CHECKOUT: &str = "\
 Checkout restores working files and what is tracked. HEAD stays at the latest commit, so
 commit the restored files to make them the newest version. A tracked file that is missing
@@ -312,11 +319,22 @@ struct DiffArgs {
     #[arg(long, value_enum, value_name = "KIND")]
     only: Option<Only>,
     /// Only rows that changed in one of these columns, given by name or number
-    #[arg(long, value_name = "COLUMNS", value_delimiter = ',')]
-    changed_in: Vec<String>,
+    #[arg(long, value_name = "COLUMNS")]
+    changed_in: Vec<Names>,
     /// Only these columns, given by name or number
-    #[arg(long, value_name = "COLUMNS", value_delimiter = ',')]
-    columns: Vec<String>,
+    #[arg(long, value_name = "COLUMNS")]
+    columns: Vec<Names>,
+    /// Pair rows by the values of these columns, wherever they stand. Together they must tell
+    /// all rows of a version apart
+    #[arg(long, value_name = "COLUMNS")]
+    key: Vec<Names>,
+    /// Compare a column with one of another name in the new version. Give each name on its
+    /// own, or its number, and repeat this for more columns
+    #[arg(long, num_args = 2, value_names = ["OLD", "NEW"])]
+    rename: Vec<String>,
+    /// Take two numbers for equal if they differ by no more than this
+    #[arg(long, value_name = "NUMBER", allow_negative_numbers = true, value_parser = tolerance)]
+    tolerance: Option<f64>,
     /// One line for each column of a change, with nothing shortened
     #[arg(long)]
     full: bool,
@@ -368,14 +386,31 @@ struct ShowArgs {
     #[arg(long, value_name = "N")]
     limit: Option<u64>,
     /// Only these columns, given by name or number
-    #[arg(long, value_name = "COLUMNS", value_delimiter = ',')]
-    columns: Vec<String>,
+    #[arg(long, value_name = "COLUMNS")]
+    columns: Vec<Names>,
     /// One line for each column of a row, with nothing shortened
     #[arg(long)]
     full: bool,
     /// Characters in a line of the table [default: as wide as the terminal, else 120]
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(40..=10_000))]
     width: Option<u16>,
+}
+/// Names of columns with commas between them.
+#[derive(Clone)]
+struct Names(Vec<String>);
+impl std::str::FromStr for Names {
+    type Err = String;
+    fn from_str(text: &str) -> std::result::Result<Self, String> {
+        rdv_core::split_names(text).map(Self)
+    }
+}
+fn flat(lists: Vec<Names>) -> Vec<String> {
+    lists.into_iter().flat_map(|names| names.0).collect()
+}
+fn tolerance(text: &str) -> std::result::Result<f64, String> {
+    let number = text.parse().ok();
+    let number = number.filter(|v: &f64| v.is_finite() && *v >= 0.0);
+    number.ok_or_else(|| "a number from 0 on, such as 0.001 or 1e-6".into())
 }
 /// A range of numbers from 1, of which the end may be left out, or one number.
 fn range(text: &str) -> std::result::Result<(u64, u64), String> {
@@ -446,8 +481,13 @@ impl DiffArgs {
             Only::Removed => Change::Removed,
             Only::Changed => Change::Changed,
         });
-        opts.changed_in = self.changed_in;
-        opts.columns = self.columns;
+        opts.changed_in = flat(self.changed_in);
+        opts.columns = flat(self.columns);
+        opts.key = flat(self.key);
+        opts.rename = (self.rename.as_chunks().0.iter())
+            .map(|[old, new]| (old.clone(), new.clone()))
+            .collect();
+        opts.tolerance = self.tolerance;
         opts.full = self.full;
         opts.width = self.width.map_or_else(terminal, usize::from);
         let found = answer(anstream::ColorChoice::Auto, !json, |color, out| {
@@ -901,7 +941,7 @@ fn show(args: ShowArgs, json: bool, limits: Limits, cwd: &Path) -> Result<i32> {
     let mut opts = ShowOptions::default();
     opts.rows = args.rows;
     opts.limit = args.limit;
-    opts.columns = args.columns;
+    opts.columns = flat(args.columns);
     opts.full = args.full;
     opts.json = json;
     opts.width = args.width.map_or_else(terminal, usize::from);

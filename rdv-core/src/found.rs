@@ -114,6 +114,14 @@ pub struct ColumnDiff {
     pub new_type: Option<&'static str>,
     /// Rows in which it changed, if both versions have it.
     pub changed: Option<u64>,
+    /// Its name in the old version, if [`DiffOptions::rename`](crate::DiffOptions::rename)
+    /// gives it another one.
+    pub old_name: Option<String>,
+    /// With a tolerance, rows in which it differs by no more than that. They are not in
+    /// `changed`.
+    pub within: Option<u64>,
+    /// With a tolerance, its largest difference in any row, as a decimal number.
+    pub largest: Option<String>,
 }
 impl FileDiff {
     pub(crate) fn json(&self) -> String {
@@ -175,6 +183,15 @@ fn column(column: &ColumnDiff) -> String {
     }
     if let Some(changed) = column.changed {
         out.push_str(&format!(",\"changed\":{changed}"))
+    }
+    if let Some(old) = &column.old_name {
+        out.push_str(&format!(",\"old_name\":{}", json::quote(old)))
+    }
+    if let Some(within) = column.within {
+        out.push_str(&format!(",\"within\":{within}"))
+    }
+    if let Some(largest) = &column.largest {
+        out.push_str(&format!(",\"largest\":{largest}"))
     }
     out + "}"
 }

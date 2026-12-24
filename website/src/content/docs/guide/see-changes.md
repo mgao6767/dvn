@@ -65,8 +65,26 @@ The text after `#` is a remark. You don't have to type it. With several files, a
 
 ## When it shows more than you expect
 
-**The rows are in another order.** rdv pairs rows in the order of the file, because a file in another order is another file. Sort by the same key before you save, for example by firm and year, and the comparison stays short.
+**The rows are in another order.** rdv pairs rows in the order of the file, because a file in another order is another file. Say which columns identify a row, and it finds the rows wherever they are:
 
-**A column has a new name.** It counts as one column removed and one added. rdv doesn't guess.
+```sh
+rdv diff --key firm,year
+```
 
-**All values of a column changed.** That is often a matter of format: `4.50` and `4.5` are different text in a CSV file.
+If two rows have the same firm and year, rdv says so and names them. Then add another column.
+
+**A column has a new name.** It counts as one column removed and one added, because rdv doesn't guess. Tell it both names, the old one first:
+
+```sh
+rdv diff --rename rate int_rate
+```
+
+**All values of a column changed.** That is often a matter of format: `4.50` and `4.5` are different text in a CSV file. Rounding is another reason. This takes numbers for equal that differ by no more than 0.001, and gives the largest difference in each column:
+
+```sh
+rdv diff --tolerance 0.001
+```
+
+With `--tolerance 0`, only the way a number is written doesn't matter.
+
+**A column name has a space or a comma in it.** Put quotes around it: `--key "firm id"`. In a list, a name with a comma needs double quotes inside single ones: `--columns 'loan,"rate, adjusted"'`. You can also use the numbers of the columns, as in `--columns 1,4`.

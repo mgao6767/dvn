@@ -5,7 +5,7 @@
 //! versions have are decoded for every row that may differ, and all others only for the
 //! rows that are shown.
 use super::{
-    diff::{self, Answer, Plan, Value},
+    diff::{self, Answer, Number, Plan, Value},
     layout::{Column, Format, Kind},
     parquet::{Footer, Path},
     parquet_rows::{Cells, LIMIT, NESTED, NULL, READER, Rows, SMALL, WINDOW},
@@ -116,8 +116,7 @@ struct Side<'a, 'f, T> {
     /// All columns of the file, and where each one is among those that are decoded.
     columns: Vec<Column>,
     places: Vec<Option<usize>>,
-    /// What the columns hold.
-    holds: Vec<&'static str>,
+    cells: Vec<Option<Cells>>,
     ahead: Ahead<'a, 'f, T>,
     /// Why rows could not be read.
     why: Option<&'static str>,
@@ -138,10 +137,7 @@ impl<'a, 'f, T: Text + Send> Side<'a, 'f, T> {
         let mut columns = Vec::with_capacity(cells.len());
         let mut places = Vec::with_capacity(cells.len());
         let mut decoded = 0;
-        let holds = cells
-            .iter()
-            .map(|c| c.as_ref().map_or("nested", Cells::holds));
-        let holds = holds.collect();
+        let all = cells.clone();
         for (path, cells) in footer.columns.iter().zip(&cells) {
             let width = cells.as_ref().map_or(0, Cells::width) as u32;
             columns.push(Column {
@@ -177,7 +173,7 @@ impl<'a, 'f, T: Text + Send> Side<'a, 'f, T> {
             width: start as usize,
             columns,
             places,
-            holds,
+            cells: all,
             ahead: Ahead {
                 workers,
                 parts,
@@ -227,6 +223,9 @@ impl<T: Text + Send> diff::Rows for Side<'_, '_, T> {
     fn value(&self, _: usize, cell: &[u8]) -> Vec<u8> {
         cell.into()
     }
+    fn amount(&self, column: usize, cell: &[u8]) -> Option<Number> {
+        self.cells[column].as_ref()?.number(cell)
+    }
     fn show(&mut self, row: u64, column: usize, _: &[u8]) -> Result<String> {
         self.text(row, column, false)
     }
@@ -244,7 +243,7 @@ impl<T: Text + Send> diff::Rows for Side<'_, '_, T> {
         })
     }
     fn holds(&self, column: usize) -> &'static str {
-        self.holds[column]
+        self.cells[column].as_ref().map_or("nested", Cells::holds)
     }
     /// Rows are not in one place of the file. They have numbers instead.
     fn offset(&mut self, _: u64) -> Result<Option<u64>> {
@@ -259,7 +258,7 @@ impl<T: Text + Send> diff::Rows for Side<'_, '_, T> {
     }
 }
 /// The name of a column in the table.
-fn named(path: &Path<'_>) -> String {
+pub(super) fn named(path: &Path<'_>) -> String {
     let names: Vec<&[u8]> = path.iter().map(|node| node.name).collect();
     String::from_utf8_lossy(&names.join(&b'.')).into_owned()
 }
@@ -292,7 +291,11 @@ pub(super) fn describe<T: Text + Send>(
     for &(i, j) in pairs {
         (alone.0[i], alone.1[j]) = (false, false);
         match Cells::both((a, i), (b, j)) {
-            Ok((x, y)) => (cells.0[i], cells.1[j]) = (Some(x), Some(y)),
+            Ok((mut x, mut y)) => {
+                let near = report.opts.tolerance.is_some();
+                (x.near, y.near) = (near, near);
+                (cells.0[i], cells.1[j]) = (Some(x), Some(y))
+            }
             Err(why) if why == NESTED => {}
             Err(why) => return Ok(Err(why)),
         }

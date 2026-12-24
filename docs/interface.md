@@ -46,10 +46,15 @@ Every change has a number, in the column `#`. It stays the same whatever else is
 | Only one kind of change | `--only added`, `removed` or `changed` |
 | Only rows that changed in a column | `--changed-in rate` |
 | Only some columns | `--columns loan,rate` |
+| Rows that are in another order | `--key loan,year` |
+| A column that has another name now | `--rename rate int_rate` |
+| Leave out rounding | `--tolerance 0.001` |
 | Everything, for a program | `--json > changes.jsonl` |
 
 - **Options combine:** `--changed-in rate --columns loan,rate --limit 20` is a small answer from a large comparison.
 - **A filter hides nothing.** The first line counts all changes, whatever the filter.
+- **`--key`, `--rename` and `--tolerance` are no filters.** They say what belongs together, so they change the counts and the numbers of the changes. Give the same ones in every call. [What they do](guide.md#rows-in-another-order-new-names-and-rounding)
+- **A name with a comma** goes between double quotes in a list, as in CSV: `--columns 'loan,"rate, adjusted"'`. The number of the column works too: `--columns 1,4`.
 - **Start with `--limit 0`** if you do not know how much to expect.
 - **Each call compares again.** To go through a long list, write it to a file once with `--json` and search that file.
 - **Files on the disk can change between two calls.** The parts belong together only if `old_id` and `new_id` are the same in both. Between two commits nothing can change.
@@ -96,7 +101,7 @@ A `file` line comes before the rows of that file. Files that did not change have
 | `old_rows`, `new_rows` | Rows in the table, or `null` where rdv did not count them, as in text |
 | `added`, `removed`, `changed` | All changed rows, whatever the options, or `null` if rows were not compared |
 | `matching`, `shown` | Changes that the filters let through, and how many of them follow |
-| `columns` | The columns of the rows below. `name` is `null` if the column has none, and `type` is there if the format has types. `old` and `new` are places in the lists of values, counted from 0, and are missing if that version has no such column. `moved` is `true` if it stands among other columns than before. `changed` counts the rows that changed in it |
+| `columns` | The columns of the rows below. `name` is `null` if the column has none, and `type` is there if the format has types. `old` and `new` are places in the lists of values, counted from 0, and are missing if that version has no such column. `moved` is `true` if it stands among other columns than before. `changed` counts the rows that changed in it. `old_name` is there if `--rename` paired it with a column of another name. With `--tolerance`, `within` counts the values that are equal only because of it, and `largest` is the largest difference between two numbers, also of those that count as changed |
 | `notes` | Sentences for people |
 
 A `row` line is one change:
@@ -111,7 +116,7 @@ A `row` line is one change:
 | `irregular` | `true` if a line does not have as many values as there are columns |
 | `line_break` | The old and the new end of the line, if they differ |
 
-These rows are exact. Take the rows of the old version, remove and add what they say, and you have the rows of the new version.
+These rows are exact. Take the rows of the old version, remove and add what they say, and you have the rows of the new version. With `--key`, their order is not told, and with `--tolerance`, rows that differ by less are left out: a note says so in both cases.
 
 `end` counts the `files` that differ and those that were `compared`. `different` says whether anything differs. `complete` is `false` if a filter or a limit left something out.
 

@@ -33,6 +33,7 @@ modified  every.csv  rows: 0 added, 0 removed, 150 changed (989 -> 991 bytes)
 modified  loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; grade removed (91 -> 153 bytes)
   changed in: rate (3)
   line 1 was taken as the column names; values in columns that came or went are not compared
+  to compare them as one column: --rename grade start
            !                        ---                +++
   #  line  @@   loan  state         grade  rate        start
   1     3  ->     42  NY            B      4.16->9.99  2021-03-01
@@ -82,6 +83,7 @@ modified  every.csv  rows: 0 added, 0 removed, 150 changed (989 -> 991 bytes)
 modified  loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; grade removed (91 -> 153 bytes)
   changed in: rate (3)
   line 1 was taken as the column names; values in columns that came or went are not compared
+  to compare them as one column: --rename grade start
   0 of 5 changes shown. Next: --changes 1:5
 modified  long.csv  rows: 0 added, 0 removed, 1 changed (82 -> 82 bytes)
   changed in: text (1)
@@ -104,6 +106,7 @@ $ rdv diff --limit 2 -- loans.csv
 modified  loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; grade removed (91 -> 153 bytes)
   changed in: rate (3)
   line 1 was taken as the column names; values in columns that came or went are not compared
+  to compare them as one column: --rename grade start
            !                 ---                +++
   #  line  @@   loan  state  grade  rate        start
   1     3  ->     42  NY     B      4.16->9.99  2021-03-01
@@ -120,6 +123,7 @@ $ rdv diff --changes 2:3 -- loans.csv
 modified  loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; grade removed (91 -> 153 bytes)
   changed in: rate (3)
   line 1 was taken as the column names; values in columns that came or went are not compared
+  to compare them as one column: --rename grade start
            !                 ---          +++
   #  line  @@   loan  state  grade  rate  start
   2     4  ---   100  TX     C      3.95
@@ -130,6 +134,7 @@ $ rdv diff --changes 2: --limit 1 -- loans.csv
 modified  loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; grade removed (91 -> 153 bytes)
   changed in: rate (3)
   line 1 was taken as the column names; values in columns that came or went are not compared
+  to compare them as one column: --rename grade start
            !                 ---          +++
   #  line  @@   loan  state  grade  rate  start
   2     4  ---   100  TX     C      3.95
@@ -139,6 +144,7 @@ $ rdv diff --changes 4 --full -- loans.csv
 modified  loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; grade removed (91 -> 153 bytes)
   changed in: rate (3)
   line 1 was taken as the column names; values in columns that came or went are not compared
+  to compare them as one column: --rename grade start
   change 4: line 6 added
     loan: 11
     state: "a ""b"", c"
@@ -150,12 +156,14 @@ $ rdv diff --changes 90: -- loans.csv
 modified  loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; grade removed (91 -> 153 bytes)
   changed in: rate (3)
   line 1 was taken as the column names; values in columns that came or went are not compared
+  to compare them as one column: --rename grade start
   no change in this range; there are 5
 
 $ rdv diff --full -- loans.csv
 modified  loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; grade removed (91 -> 153 bytes)
   changed in: rate (3)
   line 1 was taken as the column names; values in columns that came or went are not compared
+  to compare them as one column: --rename grade start
   change 1: line 3 changed
     loan: 42
     state: NY
@@ -189,6 +197,7 @@ $ rdv diff --only added -- loans.csv
 modified  loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; grade removed (91 -> 153 bytes)
   changed in: rate (3)
   line 1 was taken as the column names; values in columns that came or went are not compared
+  to compare them as one column: --rename grade start
            !                        ---          +++
   #  line  @@   loan  state         grade  rate  start
   4     6  +++    11  "a ""b"", c"            2  2024-01-01
@@ -203,6 +212,7 @@ $ rdv diff --only changed --limit 1 -- loans.csv
 modified  loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; grade removed (91 -> 153 bytes)
   changed in: rate (3)
   line 1 was taken as the column names; values in columns that came or went are not compared
+  to compare them as one column: --rename grade start
            !                 ---                +++
   #  line  @@   loan  state  grade  rate        start
   1     3  ->     42  NY     B      4.16->9.99  2021-03-01
@@ -213,6 +223,7 @@ $ rdv diff --changed-in state -- loans.csv
 modified  loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; grade removed (91 -> 153 bytes)
   changed in: rate (3)
   line 1 was taken as the column names; values in columns that came or went are not compared
+  to compare them as one column: --rename grade start
   0 of 5 changes match --changed-in state
 
 $ rdv diff --changed-in 3 --json -- loans.csv
@@ -223,6 +234,7 @@ $ rdv diff --changed-in rate --only changed --columns loan,rate -- loans.csv
 modified  loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; grade removed (91 -> 153 bytes)
   changed in: rate (3)
   line 1 was taken as the column names; values in columns that came or went are not compared
+  to compare them as one column: --rename grade start
   #  line  @@   loan  rate
   1     3  ->     42  4.16->9.99
   3     5  ->      8  ->7
@@ -242,6 +254,7 @@ $ rdv diff --columns nothing -- loans.csv
 modified  loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; grade removed (91 -> 153 bytes)
   changed in: rate (3)
   line 1 was taken as the column names; values in columns that came or went are not compared
+  to compare them as one column: --rename grade start
   #  line  @@
   1     3  ->
   2     4  ---
@@ -252,10 +265,55 @@ stderr: error[unknown-column]: no table has a column "nothing"
 stderr:   list the columns: rdv show --limit 0 --full -- loans.csv
 exit: 2
 
+$ rdv diff --key loan -- loans.csv
+modified  loans.csv  rows: 1 added, 1 removed, 3 changed; 6 rows, 4 columns; columns: start added; grade removed (91 -> 153 bytes)
+  changed in: rate (3)
+  line 1 was taken as the column names
+  to compare them as one column: --rename grade start
+           !                        ---                +++
+  #  line  @@   loan  state         grade  rate        start
+  1     3  ->     42  NY            B      4.16->9.99  2021-03-01
+  2     5  ->      8  CA            B      ""->7       2020-02-03
+  3     6  +++    11  "a ""b"", c"         2           2024-01-01
+  4     7  ->      9  WA            A      1.0->1.25   2020-02-04
+  5     4  ---   100  TX            C      3.95
+
+$ rdv diff --key loan --rename grade start --limit 1 -- loans.csv
+modified  loans.csv  rows: 1 added, 1 removed, 5 changed; 6 rows, 4 columns (91 -> 153 bytes)
+  changed in: start (5), rate (3)
+  compared under two names: grade->start
+  line 1 was taken as the column names
+           !                       :
+  #  line  @@   loan  state  rate  grade->start
+  1     2  ->     41  TX      3.5  A->2021-01-01
+  change 1 of 7. Next: --changes 2 --key loan --rename grade start
+
+$ rdv diff --key state -- loans.csv
+modified  loans.csv  bytes: 91 replaced by 153 (91 -> 153 bytes)
+  rows are not compared: the key state does not tell the rows apart: lines 2 and 4 of the old version have the same one, and 1 more repeat one. Add a column to --key
+  to list the edits: --bytes
+
+$ rdv diff --key Loan -- loans.csv
+modified  loans.csv  bytes: 91 replaced by 153 (91 -> 153 bytes)
+  rows are not compared: the table has no column "Loan" for the key
+  to list the edits: --bytes
+stderr: error[unknown-column]: no table has a column "Loan". There is "loan"
+stderr:   list the columns: rdv show --limit 0 --full -- loans.csv
+exit: 2
+
+$ rdv diff --key loan --tolerance 1 --json -- loans.csv
+{"type":"file","path":"loans.csv","change":"modified","old_id":"4551bcb2a0f763f23759ab67f970edb45d3dacaa4295374e346e41256ea44fe5","new_id":"736d8f1dc1f4bd166405960b0562f86331347f0772c80eb740b28b0097b961bb","old_bytes":91,"new_bytes":153,"format":"csv","compared":"rows","old_rows":6,"new_rows":6,"added":1,"removed":1,"changed":2,"matching":4,"shown":4,"columns":[{"name":"loan","old":0,"new":0,"changed":0},{"name":"state","old":1,"new":1,"changed":0,"within":0,"largest":0},{"name":"grade","old":2},{"name":"rate","old":3,"new":2,"changed":2,"within":1,"largest":5.83},{"name":"start","new":3}],"notes":["line 1 was taken as the column names","equal within the tolerance of 1: rate (1)","1 row has no other difference and is not counted as changed","largest difference of a value: rate 5.83"]}
+{"type":"row","n":1,"change":"changed","old_line":3,"new_line":3,"differs":[3],"old":["42","NY","B","4.16"],"new":["42","NY","9.99","2021-03-01"]}
+{"type":"row","n":2,"change":"changed","old_line":6,"new_line":5,"differs":[3],"old":["8","CA","B",""],"new":["8","CA","7","2020-02-03"]}
+{"type":"row","n":3,"change":"added","new_line":6,"new":["11","\"a \"\"b\"\", c\"","2","2024-01-01"]}
+{"type":"row","n":4,"change":"removed","old_line":4,"old":["100","TX","C","3.95"]}
+{"type":"end","schema":2,"files":1,"compared":1,"different":true,"complete":true}
+
 $ rdv diff --width 40 -- loans.csv
 modified  loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; grade removed (91 -> 153 bytes)
   changed in: rate (3)
   line 1 was taken as the column names; values in columns that came or went are not compared
+  to compare them as one column: --rename grade start
            !          ...  ---    ...
   #  line  @@   loan  ...  grade  ...
   1     3  ->     42  ...  B      ...
@@ -300,6 +358,7 @@ $ rdv diff --exit-code -- loans.csv
 modified  loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; grade removed (91 -> 153 bytes)
   changed in: rate (3)
   line 1 was taken as the column names; values in columns that came or went are not compared
+  to compare them as one column: --rename grade start
            !                        ---                +++
   #  line  @@   loan  state         grade  rate        start
   1     3  ->     42  NY            B      4.16->9.99  2021-03-01
@@ -313,6 +372,7 @@ $ rdv diff --color always -- loans.csv
 [1mmodified  loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; grade removed (91 -> 153 bytes)[0m
   [2mchanged in: rate (3)[0m
   [2mline 1 was taken as the column names; values in columns that came or went are not compared[0m
+  [2mto compare them as one column: --rename grade start[0m
            [1m![0m                        [31m---[0m                [32m+++[0m
   [1m#[0m  [1mline[0m  [1m@@[0m   [1mloan[0m  [1mstate[0m         [1mgrade[0m  [1mrate[0m        [1mstart[0m
   [2m1[0m     [2m3[0m  [33m->[0m     42  NY            [31mB[0m      [31m4.16[0m->[32m9.99[0m  [32m2021-03-01[0m
@@ -388,6 +448,7 @@ $ rdv diff HEAD~1 HEAD -- loans.csv
 modified  loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; grade removed (91 -> 153 bytes)
   changed in: rate (3)
   line 1 was taken as the column names; values in columns that came or went are not compared
+  to compare them as one column: --rename grade start
            !                        ---                +++
   #  line  @@   loan  state         grade  rate        start
   1     3  ->     42  NY            B      4.16->9.99  2021-03-01
@@ -400,6 +461,7 @@ $ rdv diff HEAD~1 -- loans.csv
 modified  loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; grade removed (91 -> 153 bytes)
   changed in: rate (3)
   line 1 was taken as the column names; values in columns that came or went are not compared
+  to compare them as one column: --rename grade start
            !                        ---                +++
   #  line  @@   loan  state         grade  rate        start
   1     3  ->     42  NY            B      4.16->9.99  2021-03-01
@@ -412,6 +474,7 @@ $ rdv diff HEAD~1:loans.csv HEAD:loans.csv --limit 1
 modified  HEAD~1:loans.csv -> HEAD:loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; grade removed (91 -> 153 bytes)
   changed in: rate (3)
   line 1 was taken as the column names; values in columns that came or went are not compared
+  to compare them as one column: --rename grade start
            !                 ---                +++
   #  line  @@   loan  state  grade  rate        start
   1     3  ->     42  NY     B      4.16->9.99  2021-03-01
@@ -456,6 +519,6 @@ stderr:   list the files: rdv status --json
 exit: 2
 
 $ rdv diff --stat --only added
-stderr: error[usage]: --stat, --regions and --bytes show no rows, so options that choose rows or columns cannot be used with them
+stderr: error[usage]: --stat, --regions and --bytes show no rows, so options that choose or pair rows or columns cannot be used with them
 exit: 2
 

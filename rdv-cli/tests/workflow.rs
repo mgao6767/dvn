@@ -2158,7 +2158,7 @@ fn diff_compares_columns_by_name() {
             "renamed",
             "id,a,b\n1,2,3\n4,5,6\n",
             "id,c,b\n1,2,3\n4,5,6\n",
-            "0 added, 0 removed, 0 changed; columns: c added; a removed\n  line 1 was taken as the column names; values in columns that came or went are not compared\n  all other values are unchanged\n           !        ---  +++\n  #  line  @@   id  a    c    b\n",
+            "0 added, 0 removed, 0 changed; columns: c added; a removed\n  line 1 was taken as the column names; values in columns that came or went are not compared\n  all other values are unchanged\n  to compare them as one column: --rename a c\n           !        ---  +++\n  #  line  @@   id  a    c    b\n",
         ),
         // The same bytes below names that traded places are other values.
         (
@@ -2178,7 +2178,7 @@ fn diff_compares_columns_by_name() {
             "renamed and edited",
             "id,a,b\n1,2,3\n4,5,6\n",
             "id,c,b\n1,2,3\n4,5,7\n",
-            "0 added, 0 removed, 1 changed; columns: c added; a removed\n  changed in: b (1)\n  line 1 was taken as the column names; values in columns that came or went are not compared\n           !        ---  +++\n  #  line  @@   id    a    c  b\n  1     3  ->    4    5    5  6->7\n",
+            "0 added, 0 removed, 1 changed; columns: c added; a removed\n  changed in: b (1)\n  line 1 was taken as the column names; values in columns that came or went are not compared\n  to compare them as one column: --rename a c\n           !        ---  +++\n  #  line  @@   id    a    c  b\n  1     3  ->    4    5    5  6->7\n",
         ),
         // A row without a field for every name is shown as it is.
         (
@@ -2218,7 +2218,7 @@ fn diff_compares_columns_by_name() {
             "headerless",
             "ann,x,k\nbob,5,k\n",
             "eve,x,k\nbob,5,k\n",
-            "0 added, 0 removed, 0 changed; columns: eve added; ann removed\n  line 1 was taken as the column names; values in columns that came or went are not compared\n  all other values are unchanged\n           !    ---  +++\n  #  line  @@   ann  eve  x  k\n",
+            "0 added, 0 removed, 0 changed; columns: eve added; ann removed\n  line 1 was taken as the column names; values in columns that came or went are not compared\n  all other values are unchanged\n  to compare them as one column: --rename ann eve\n           !    ---  +++\n  #  line  @@   ann  eve  x  k\n",
         ),
         (
             "latin",
@@ -2545,7 +2545,7 @@ fn diff_draws_a_table_of_any_width_and_colour() {
         old.len(),
         new.len()
     );
-    let note = "  line 1 was taken as the column names; values in columns that came or went are not compared\n";
+    let note = "  line 1 was taken as the column names; values in columns that came or went are not compared\n  to compare them as one column: --rename grade start\n";
     let plain = s.ok(&["diff"]);
     assert_eq!(
         plain,

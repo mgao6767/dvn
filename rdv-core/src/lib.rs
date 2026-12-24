@@ -110,6 +110,8 @@ pub use paint::{Paint, Tone};
 pub use peek::{ShowOptions, show_file, show_file_items};
 pub use repo::{CommitProgress, Device, OpenOptions, Repo, default_workers};
 #[doc(hidden)]
+pub use report::split_names;
+#[doc(hidden)]
 pub use scan::{boundaries, gear_boundaries};
 pub use space::available as available_bytes;
 pub use tags::Tag;

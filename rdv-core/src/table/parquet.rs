@@ -494,19 +494,28 @@ struct Match {
     added: Vec<usize>,
     removed: Vec<usize>,
 }
-/// Match columns by path. If several have the same one, they are taken in their order.
-fn pair(old: &[Path<'_>], new: &[Path<'_>]) -> Match {
+/// Match columns by path, besides those that are `renamed`. If several have the same one,
+/// they are taken in their order.
+fn pair(old: &[Path<'_>], new: &[Path<'_>], renamed: &[(usize, usize)]) -> Match {
     let names = |a: &Path<'_>, b: &Path<'_>| -> Ordering {
         a.iter().map(|n| n.name).cmp(b.iter().map(|n| n.name))
     };
-    let sorted = |all: &[Path<'_>]| {
-        let mut order: Vec<usize> = (0..all.len()).collect();
+    let sorted = |all: &[Path<'_>], new: bool| {
+        let taken = |n: &usize| renamed.iter().any(|p| *n == if new { p.1 } else { p.0 });
+        let mut order: Vec<usize> = (0..all.len()).filter(|n| !taken(n)).collect();
         order.sort_by(|&i, &j| names(&all[i], &all[j]));
         order
     };
-    let (x, y) = (sorted(old), sorted(new));
+    let (x, y) = (sorted(old, false), sorted(new, true));
     let (mut i, mut j) = (0, 0);
-    let (mut pairs, mut added, mut removed) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut added, mut removed) = (Vec::new(), Vec::new());
+    let both = |&(old, new): &(usize, usize)| Pair {
+        old,
+        new,
+        differs: 0,
+        values: None,
+    };
+    let mut pairs: Vec<Pair> = renamed.iter().map(both).collect();
     while i < x.len() || j < y.len() {
         let order = match (x.get(i), y.get(j)) {
             (Some(&a), Some(&b)) => names(&old[a], &new[b]),
@@ -516,12 +525,7 @@ fn pair(old: &[Path<'_>], new: &[Path<'_>]) -> Match {
         match order {
             Ordering::Less => removed.push(x[i]),
             Ordering::Greater => added.push(y[j]),
-            Ordering::Equal => pairs.push(Pair {
-                old: x[i],
-                new: y[j],
-                differs: 0,
-                values: None,
-            }),
+            Ordering::Equal => pairs.push(both(&(x[i], y[j]))),
         }
         i += usize::from(order.is_le());
         j += usize::from(order.is_ge());
@@ -717,7 +721,19 @@ pub(crate) fn describe<T: Text + Send>(
     let (Some(a), Some(b)) = (Footer::read(&x.0, x.1), Footer::read(&y.0, y.1)) else {
         return Ok(false);
     };
-    let mut found = pair(&a.columns, &b.columns);
+    let names = |footer: &Footer<'_>| -> Vec<String> {
+        let names = footer.columns.iter().map(parquet_table::named);
+        names.map(|name| crate::visible(&name)).collect()
+    };
+    let renamed = match crate::report::renames(report.opts, &names(&a), &names(&b)) {
+        Ok(renamed) => renamed,
+        Err(why) => {
+            report.refused = Some(why);
+            return Ok(false);
+        }
+    };
+    let keyed = !report.opts.key.is_empty();
+    let mut found = pair(&a.columns, &b.columns, &renamed);
     let nested = |p: &Pair| Cells::both((&a, p.old), (&b, p.new)).err() == Some(NESTED);
     let (deep, flat): (Vec<usize>, Vec<usize>) =
         (0..found.pairs.len()).partition(|&n| nested(&found.pairs[n]));
@@ -733,7 +749,7 @@ pub(crate) fn describe<T: Text + Send>(
     let mut why = None;
     // Nested columns whose stored bytes differ.
     let mut differ = Vec::new();
-    let parts = if a.groups == b.groups {
+    let parts = if a.groups == b.groups && !keyed {
         let result = compared.insert(compare((&a, &b), open, &mut found.pairs, limits)?);
         differ.extend(deep.iter().filter(|&&n| found.pairs[n].differs != 0));
         let rows = std::mem::take(&mut result.rows).rows;
@@ -752,7 +768,10 @@ pub(crate) fn describe<T: Text + Send>(
                 differ.push(n)
             }
         }
-        Some(vec![suspects((&a, &mut old), (&b, &mut new), &flat)?])
+        Some(vec![match keyed {
+            true => (0..a.rows, 0..b.rows),
+            false => suspects((&a, &mut old), (&b, &mut new), &flat)?,
+        }])
     };
     drop((old, new));
     if let Some(parts) = parts {
@@ -771,6 +790,7 @@ pub(crate) fn describe<T: Text + Send>(
     if let Some(why) = why
         && (a.rows, b.rows) != (0, 0)
     {
+        let why = report.refused.take().unwrap_or(why.into());
         lines.push(format!("changed rows are not listed: {why}"))
     }
     let rows = match a.rows == b.rows {
@@ -804,6 +824,10 @@ pub(crate) fn describe<T: Text + Send>(
             name: Some(name(path)),
             types: (holds(&a, c.old), holds(&b, c.new)),
             changed: pair.and_then(|p| p.values?.ok()),
+            old_name: pair
+                .filter(|p| renamed.contains(&(p.old, p.new)))
+                .map(|p| name(&a.columns[p.old])),
+            ..About::default()
         };
         (c, about)
     };
@@ -1238,7 +1262,7 @@ mod tests {
         check(
             &old,
             &file(&["c", "\u{1b}[2J", "a"], &[10, 5]),
-            "rows: 0 added, 0 removed, 0 changed; 15 rows, 3 columns; columns: \\u{1b}[2J added; b removed\n       !       +++        :  ---\n  row  @@   c  \\u{1b}[2J  a  b\n  all other values in the rows are unchanged\n",
+            "rows: 0 added, 0 removed, 0 changed; 15 rows, 3 columns; columns: \\u{1b}[2J added; b removed\n       !       +++        :  ---\n  row  @@   c  \\u{1b}[2J  a  b\n  all other values in the rows are unchanged\n  to compare them as one column: --rename b 2\n",
         );
         // Two columns of one name are told apart by their order.
         check(

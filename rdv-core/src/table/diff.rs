@@ -4,10 +4,13 @@
 //! the stretches that differ are read. Otherwise equal bytes say nothing about equal
 //! values, and every row is compared by the columns that both versions have.
 //!
+//! With `DiffOptions::key`, rows are not paired by their order but by the values of some
+//! columns, in `keyed`.
+//!
 //! Whatever is not compared is named: long strings, rows marked as deleted, and what the
 //! file holds outside its rows.
 use super::{
-    layout::{Column, Format, Kind, Layout, uint},
+    layout::{self, Column, Format, Kind, Layout, uint},
     show::{self, Both, Cell, Left, Mark, Shown, Table, VALUE},
 };
 pub(crate) use crate::Value;
@@ -20,7 +23,47 @@ use crate::{
     report::{self, About, Counts, Report, Summary},
     rows::{self, EXAMPLES, Step, Text, group},
 };
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
+
+#[path = "keyed.rs"]
+mod keyed;
+
+/// A number that is compared with a tolerance.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Number {
+    Whole(i128),
+    Real(f64),
+}
+impl Number {
+    pub fn real(self) -> f64 {
+        match self {
+            Self::Whole(v) => v as f64,
+            Self::Real(v) => v,
+        }
+    }
+    /// How far apart two numbers are, and whether that is no more than `most`.
+    fn apart(self, other: Self, most: f64) -> (f64, bool) {
+        if let (Self::Whole(a), Self::Whole(b)) = (self, other) {
+            let far = a.abs_diff(b) as f64;
+            return (far, far <= most);
+        }
+        let (a, b) = (self.real(), other.real());
+        let far = (a - b).abs();
+        if !far.is_finite() {
+            return (far, false);
+        }
+        // Few decimal numbers are exact in a file, and neither is their difference: 1.01 is a
+        // little more than 0.01 away from 1.
+        let slack = match most {
+            0.0 => 0.0,
+            _ => 2.0 * f64::EPSILON * a.abs().max(b.abs()),
+        };
+        (far, far <= most + slack)
+    }
+}
 
 /// One version of a table, as rows that take equally many bytes each. The walker compares
 /// those bytes and never asks where they come from.
@@ -43,13 +86,17 @@ pub(crate) trait Rows {
     fn read(&mut self, rows: Range<u64>, into: &mut Vec<u8>) -> Result<bool>;
     /// Bytes that are equal for equal values, whatever the coding, kind and width.
     fn value(&self, column: usize, cell: &[u8]) -> Vec<u8>;
+    /// The number in a cell of a column that holds numbers. None if it is missing.
+    fn amount(&self, _column: usize, _cell: &[u8]) -> Option<Number> {
+        None
+    }
     /// A cell of this row as text for a person.
     fn show(&mut self, row: u64, column: usize, cell: &[u8]) -> Result<String>;
     /// The same in full, for a value that reads like another one.
     fn exact(&mut self, row: u64, column: usize, cell: &[u8]) -> Result<String>;
     /// The value for a program: all of it, exactly.
     fn full(&mut self, row: u64, column: usize, cell: &[u8]) -> Result<Value>;
-    /// What kind of values a column holds, for a program.
+    /// What kind of values a column holds, for a program. Empty if nobody knows.
     fn holds(&self, column: usize) -> &'static str {
         match self.columns()[column].kind {
             Kind::Text => "text",
@@ -62,6 +109,19 @@ pub(crate) trait Rows {
     }
     /// Where a row starts in the file. Only asked if the plan has no numbers.
     fn offset(&mut self, row: u64) -> Result<Option<u64>>;
+    /// The number of the line on which a row starts, if the format has lines.
+    fn line(&mut self, _row: u64) -> Result<Option<u64>> {
+        Ok(None)
+    }
+    /// How many rows are listed at a time.
+    fn batch(&self) -> usize {
+        report::BATCH
+    }
+    /// Get ready to show these rows, which ascend, in these columns, in full or for a
+    /// person. False if they cannot be read.
+    fn ahead(&mut self, _rows: &[u64], _columns: &[usize], _full: bool) -> Result<bool> {
+        Ok(true)
+    }
     /// Whether a page that was compared marks rows as deleted.
     fn marked(&self) -> bool {
         false
@@ -119,7 +179,7 @@ pub(crate) fn describe<T: Text>(
     if !old.sound() || !new.sound() {
         return Ok(Err(ASTRAY));
     }
-    let parts = match still(&old, &new) {
+    let parts = match report.opts.key.is_empty() && still(&old, &new, report.opts) {
         true => {
             for (x, y) in ranges {
                 old.edges(x)?;
@@ -169,11 +229,11 @@ pub(crate) struct Readers<'a, T> {
 type Job<'a> = dyn FnMut(&mut dyn Rows, &mut dyn Rows) -> Result<bool> + 'a;
 /// The same for sources of rows, whatever they are.
 pub(crate) struct Crew<'a> {
-    limits: (usize, usize),
+    pub limits: (usize, usize),
     /// Memory for reading these rows, old and new.
-    cost: &'a dyn Fn(&Span) -> usize,
+    pub cost: &'a dyn Fn(&Span) -> usize,
     /// Do a job with a view of its own of both versions.
-    run: &'a (dyn Fn(&mut Job<'_>) -> Result<bool> + Sync),
+    pub run: &'a (dyn Fn(&mut Job<'_>) -> Result<bool> + Sync),
 }
 /// What was asked for, or the reason why there is none.
 pub(crate) type Answer<T> = std::result::Result<T, &'static str>;
@@ -305,6 +365,10 @@ impl<T: Text> Rows for Version<'_, T> {
     fn value(&self, column: usize, cell: &[u8]) -> Vec<u8> {
         self.layout.value(&self.layout.columns[column], cell)
     }
+    fn amount(&self, column: usize, cell: &[u8]) -> Option<Number> {
+        let number = self.layout.number(&self.layout.columns[column], cell);
+        number.map(Number::Real)
+    }
     fn show(&mut self, _: u64, column: usize, cell: &[u8]) -> Result<String> {
         Ok(self.layout.show(&self.layout.columns[column], cell))
     }
@@ -350,6 +414,8 @@ struct Pair {
     /// Whether the bytes are compared. Otherwise, as after a change of the width or the
     /// type, they are decoded first.
     exact: bool,
+    /// Whether it holds numbers that count as equal within the tolerance.
+    near: bool,
 }
 /// The name of a column in full.
 fn named(column: &show::Column, old: &dyn Rows, new: &dyn Rows) -> String {
@@ -359,6 +425,43 @@ fn named(column: &show::Column, old: &dyn Rows, new: &dyn Rows) -> String {
             n.map_or(String::new(), |n| name(&old.columns()[n], usize::MAX))
         }
     }
+}
+/// The same under both names, if it has two.
+fn called(column: &show::Column, old: &dyn Rows, new: &dyn Rows) -> report::Called {
+    let now = named(column, old, new);
+    let was = column.old.map(|n| name(&old.columns()[n], usize::MAX));
+    report::Called {
+        old: was.filter(|was| *was != now),
+        name: Some(now),
+    }
+}
+/// The places of columns with the same name in both versions, in the order of the old one,
+/// and those that are `renamed`. A file should not use a name twice. If it does, the first
+/// one goes with the first one, and so on.
+pub(crate) fn matched<N: Ord>(
+    old: &[N],
+    new: &[N],
+    renamed: &[(usize, usize)],
+) -> Vec<(usize, usize)> {
+    let list = |all: &[N], taken: BTreeSet<usize>| {
+        let mut left: Vec<usize> = (0..all.len()).filter(|n| !taken.contains(n)).collect();
+        left.sort_by(|&a, &b| all[a].cmp(&all[b]));
+        left
+    };
+    let x = list(old, renamed.iter().map(|p| p.0).collect());
+    let y = list(new, renamed.iter().map(|p| p.1).collect());
+    let mut pairs = renamed.to_vec();
+    let (mut i, mut j) = (0, 0);
+    while let (Some(&a), Some(&b)) = (x.get(i), y.get(j)) {
+        let order = old[a].cmp(&new[b]);
+        if order.is_eq() {
+            pairs.push((a, b))
+        }
+        i += usize::from(order.is_le());
+        j += usize::from(order.is_ge())
+    }
+    pairs.sort_unstable();
+    pairs
 }
 struct Columns {
     /// In the order of the old version.
@@ -378,6 +481,10 @@ struct Columns {
     /// Columns of both versions that hold references to long strings. Those are kept
     /// elsewhere, and a reference changes when a row before it comes or goes.
     skipped: Vec<usize>,
+    /// Those of `places` that have two names.
+    renamed: Vec<(usize, usize)>,
+    /// How far apart equal numbers may be.
+    tolerance: Option<f64>,
     /// Whether every shared column is where it was, in rows of the same length. Only then
     /// do equal bytes at the same place in a row hold equal values.
     still: bool,
@@ -398,47 +505,35 @@ impl Columns {
             return Pick::new(opts, None);
         }
         let all = self.all(old, new);
-        let names: Vec<_> = all.iter().map(|(c, _)| Some(named(c, old, new))).collect();
+        let names: Vec<_> = all.iter().map(|(c, _)| called(c, old, new)).collect();
         let within = Report::within(opts, &names);
         Pick::new(
             opts,
             within.map(|within| within.into_iter().filter_map(|c| all[c].1).collect()),
         )
     }
-    /// Match columns by name. A file should not use a name twice. If it does,
-    /// the first one goes with the first one, and so on.
-    fn find(old: &dyn Rows, new: &dyn Rows) -> Self {
+    /// Match columns by name, besides those that are `renamed`.
+    fn find(old: &dyn Rows, new: &dyn Rows, renamed: Vec<(usize, usize)>) -> Self {
         let (all, others) = (old.columns(), new.columns());
-        fn numbered(columns: &[Column]) -> impl Iterator<Item = (&str, usize)> {
-            let mut seen = BTreeMap::new();
-            columns.iter().map(move |c| {
-                let count = seen.entry(c.name.as_str()).or_insert(0);
-                *count += 1;
-                (c.name.as_str(), *count)
-            })
-        }
-        let places: BTreeMap<_, _> = numbered(others)
-            .enumerate()
-            .map(|(n, name)| (name, n))
-            .collect();
+        let names = |columns: &[Column]| columns.iter().map(|c| c.name.clone()).collect();
+        let (was, now): (Vec<_>, Vec<_>) = (names(all), names(others));
+        let places = matched(&was, &now, &renamed);
         let alike = old.coding() == new.coding();
         let mut found = Self {
             shared: Vec::new(),
             spans: Vec::new(),
             loose: Vec::new(),
-            places: Vec::new(),
+            places,
             types: Vec::new(),
             widths: Vec::new(),
             skipped: Vec::new(),
+            renamed,
+            tolerance: None,
             still: alike && old.width() == new.width(),
         };
-        for (i, name) in numbered(all).enumerate() {
-            let a = &all[i];
-            let Some(&j) = places.get(&name) else {
-                continue;
-            };
-            let b = &others[j];
-            found.places.push((i, j));
+        for n in 0..found.places.len() {
+            let (i, j) = found.places[n];
+            let (a, b) = (&all[i], &others[j]);
             if a.kind != b.kind {
                 found.types.push(j)
             } else if a.width != b.width {
@@ -468,9 +563,59 @@ impl Columns {
                 was: place(a),
                 now: place(b),
                 exact,
+                near: false,
             });
         }
         found
+    }
+    /// The places in `shared` of the columns by which rows are paired, or why they cannot
+    /// be.
+    fn keys(
+        &self,
+        opts: &DiffOptions,
+        old: &dyn Rows,
+        new: &dyn Rows,
+    ) -> std::result::Result<Vec<usize>, String> {
+        let all = self.all(old, new);
+        let names: Vec<_> = all.iter().map(|(c, _)| called(c, old, new)).collect();
+        let mut keys = Vec::new();
+        for name in &opts.key {
+            let c = match report::find(name, &names)[..] {
+                [] => return Err(format!("the table has no column {name:?} for the key")),
+                [c] => c,
+                _ => return Err(report::several(name)),
+            };
+            let (column, pair) = all[c];
+            match (pair, column.old, column.new) {
+                (Some(pair), ..) if keys.contains(&pair) => {}
+                (Some(pair), ..) => keys.push(pair),
+                (_, None, _) => {
+                    return Err(format!(
+                        "the old version has no column {name:?} for the key"
+                    ));
+                }
+                (_, _, None) => {
+                    return Err(format!(
+                        "the new version has no column {name:?} for the key"
+                    ));
+                }
+                _ => {
+                    return Err(format!(
+                        "the values of the column {name:?} cannot be compared"
+                    ));
+                }
+            }
+        }
+        Ok(keys)
+    }
+    /// Take numbers for equal that are no further apart than this, but not those of a key.
+    fn loosen(&mut self, tolerance: f64, keys: &[usize], old: &dyn Rows, new: &dyn Rows) {
+        self.tolerance = Some(tolerance);
+        let number = |holds| matches!(holds, "number" | "");
+        for (n, pair) in self.shared.iter_mut().enumerate() {
+            pair.near =
+                number(old.holds(pair.old)) && number(new.holds(pair.new)) && !keys.contains(&n)
+        }
     }
 }
 
@@ -552,8 +697,15 @@ pub(super) fn differ<T: Text>(
     Ok(len != y.end.saturating_sub(y.start) || rows::lead(old, new, x, y)? != len)
 }
 /// Whether equal bytes at the same place in a row hold equal values in both versions.
-pub(crate) fn still(old: &dyn Rows, new: &dyn Rows) -> bool {
-    Columns::find(old, new).still
+pub(crate) fn still(old: &dyn Rows, new: &dyn Rows, opts: &DiffOptions) -> bool {
+    let renamed = report::renames(opts, &names(old), &names(new));
+    // If names are wrong, `compare` says so.
+    Columns::find(old, new, renamed.unwrap_or_default()).still && opts.key.is_empty()
+}
+/// The names of all columns, as they are shown.
+fn names(rows: &dyn Rows) -> Vec<String> {
+    let columns = rows.columns().iter();
+    columns.map(|c| name(c, usize::MAX)).collect()
 }
 
 /// Two versions and the columns by which their rows are compared.
@@ -573,6 +725,19 @@ impl Tables<'_> {
     fn alike(&self, pair: &Pair, a: &[u8], b: &[u8]) -> bool {
         self.old.value(pair.old, &a[pair.was.clone()])
             == self.new.value(pair.new, &b[pair.now.clone()])
+    }
+    /// How far apart two numbers are, and whether they count as equal. None for other
+    /// values, and if there is no tolerance.
+    fn apart(&self, pair: &Pair, a: &[u8], b: &[u8]) -> Option<(f64, bool)> {
+        let most = self.columns.tolerance.filter(|_| pair.near)?;
+        let was = self.old.amount(pair.old, &a[pair.was.clone()])?;
+        let now = self.new.amount(pair.new, &b[pair.now.clone()])?;
+        Some(was.apart(now, most))
+    }
+    /// Whether the values of a column count as equal. Which rows belong together does not
+    /// depend on this.
+    fn settled(&self, pair: &Pair, a: &[u8], b: &[u8]) -> bool {
+        self.agree(pair, a, b) || self.apart(pair, a, b).is_some_and(|(_, near)| near)
     }
     fn equal(&self, a: &[u8], b: &[u8]) -> bool {
         let columns = self.columns;
@@ -907,19 +1072,46 @@ impl Tables<'_> {
         Ok(End::Done)
     }
     fn changed(&self, a: &[u8], b: &[u8], place: (u64, u64), tally: &mut Tally<'_>) {
+        let (mut differs, mut near) = (false, false);
         for (n, pair) in self.columns.shared.iter().enumerate() {
-            tally.columns[n] += u64::from(!self.agree(pair, a, b))
+            if self.agree(pair, a, b) {
+                continue;
+            }
+            let apart = self.apart(pair, a, b);
+            if let Some((far, _)) = apart {
+                tally.largest[n] = tally.largest[n].max(far)
+            }
+            if apart.is_some_and(|(_, near)| near) {
+                tally.within[n] += 1;
+                near = true
+            } else {
+                tally.columns[n] += 1;
+                differs = true
+            }
+        }
+        if near && !differs {
+            tally.alike += 1;
+            return;
         }
         tally.changed += 1;
         let shared = &self.columns.shared;
-        tally.keep(Mark::Changed, place, |n| !self.agree(&shared[n], a, b))
+        tally.keep(Mark::Changed, place, |n| !self.settled(&shared[n], a, b))
     }
     /// What is to be said besides the rows.
     fn notes(&self, tally: &Tally<'_>, outside: (bool, bool), mut same: bool) -> Vec<String> {
-        let rows = tally.rows();
+        // Rows that count as equal or stand elsewhere differ as well.
+        let rows = tally.rows() + tally.alike + u64::from(tally.moved);
         let mut notes = Vec::new();
         let columns = self.columns;
         let new = self.new.columns();
+        let title = |&(i, j): &(usize, usize)| {
+            let (was, now) = (&self.old.columns()[i], &new[j]);
+            format!("{}->{}", name(was, VALUE), name(now, VALUE))
+        };
+        let renamed: Vec<String> = columns.renamed.iter().map(title).collect();
+        if !renamed.is_empty() {
+            notes.push(format!("compared under two names: {}", renamed.join(", ")))
+        }
         let list = |which: &[usize]| rows::listed(which.iter().map(|&n| new[n].name.as_bytes()));
         for (what, names) in [
             ("of another type", list(&columns.types)),
@@ -965,11 +1157,56 @@ impl Tables<'_> {
             };
             notes.push(text.into())
         }
+        if tally.moved {
+            notes.push(match tally.rows() {
+                0 => "no row differs, but they are in another order".into(),
+                _ => "rows that both versions have are in another order".into(),
+            })
+        }
+        if let Some(most) = columns.tolerance {
+            notes.extend(self.nearness(tally, most))
+        }
         if (outside.0 || outside.1) && !(rows == 0 && plain) {
             notes.push(
                 "the file also differs outside its rows (labels, dates), which is not compared"
                     .into(),
             )
+        }
+        notes
+    }
+    /// What a tolerance made of the differences.
+    fn nearness(&self, tally: &Tally<'_>, most: f64) -> Vec<String> {
+        let mut notes = Vec::new();
+        let new = self.new.columns();
+        let called = |n: usize| name(&new[self.columns.shared[n].new], VALUE);
+        if tally.within.iter().any(|&n| n != 0) {
+            let columns = rows::frequent(&tally.within, called).join(", ");
+            notes.push(format!("equal within the tolerance of {most}: {columns}"))
+        }
+        if tally.alike != 0 {
+            let s = if tally.alike == 1 { " has" } else { "s have" };
+            notes.push(format!(
+                "{} row{s} no other difference and {} not counted as changed",
+                group(tally.alike),
+                if tally.alike == 1 { "is" } else { "are" }
+            ))
+        }
+        let mut far: Vec<(usize, f64)> = tally.largest.iter().copied().enumerate().collect();
+        far.retain(|(_, far)| *far > 0.0);
+        far.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        if !far.is_empty() {
+            // Three digits say how large it is. JSON has all of them.
+            let short = |v: f64| format!("{v:.2e}").parse().unwrap_or(v);
+            let more = far.len().saturating_sub(8);
+            let mut all: Vec<String> = far
+                .iter()
+                .take(8)
+                .map(|&(n, v)| format!("{} {}", called(n), layout::plain(short(v), v)))
+                .collect();
+            if more != 0 {
+                all.push(format!("{} more columns", group(more as u64)))
+            }
+            notes.push(format!("largest difference of a value: {}", all.join(", ")))
         }
         notes
     }
@@ -990,25 +1227,31 @@ impl Tables<'_> {
         let all = self.columns.all(self.old, self.new);
         let same = !all.iter().any(|(c, _)| c.differs());
         let columns = all.iter().map(|&(c, pair)| {
+            let type_of = |rows: &dyn Rows, n: Option<usize>| {
+                let holds = n.map(|n| rows.holds(n));
+                holds.filter(|holds| !holds.is_empty())
+            };
+            let names = called(&c, self.old, self.new);
+            let near = pair.filter(|&n| self.columns.shared[n].near);
             let about = About {
-                name: Some(named(&c, self.old, self.new)),
-                types: (
-                    c.old.map(|n| self.old.holds(n)),
-                    c.new.map(|n| self.new.holds(n)),
-                ),
+                name: names.name,
+                old_name: names.old,
+                types: (type_of(self.old, c.old), type_of(self.new, c.new)),
                 changed: pair.map(|n| tally.columns[n]),
+                within: near.map(|n| tally.within[n]),
+                largest: near.map(|n| tally.largest[n]).filter(|v| v.is_finite()),
             };
             (c, about)
         });
         let columns: Vec<_> = columns.collect();
         let chosen = report.choose(&columns);
         let new = self.new.columns();
-        let called = |n: usize| name(&new[self.columns.shared[n].new], VALUE);
+        let short = |n: usize| name(&new[self.columns.shared[n].new], VALUE);
         let changed_in = match (throughout, tally.changed) {
-            (true, _) => Some(rows::everywhere(&tally.columns, tally.changed, called)),
+            (true, _) => Some(rows::everywhere(&tally.columns, tally.changed, short)),
             (_, 0) => None,
             _ => {
-                let parts = rows::frequent(&tally.columns, called).join(", ");
+                let parts = rows::frequent(&tally.columns, short).join(", ");
                 Some(format!("changed in: {parts}"))
             }
         };
@@ -1043,7 +1286,25 @@ impl Tables<'_> {
             }),
             rows: Some(counts),
             changed_in,
-            notes: self.notes(&tally, outside, same),
+            notes: {
+                let mut notes = self.notes(&tally, outside, same);
+                let alone = |new: bool| {
+                    let place = |c: &show::Column| match new {
+                        true => c.new.filter(|_| c.old.is_none()),
+                        false => c.old.filter(|_| c.new.is_none()),
+                    };
+                    let mut found = all.iter().filter_map(|(c, _)| place(c));
+                    found.next().filter(|_| found.next().is_none())
+                };
+                if let (Some(i), Some(j)) = (alone(false), alone(true))
+                    && !opts.json
+                {
+                    let was = name(&self.old.columns()[i], usize::MAX);
+                    let now = name(&new[j], usize::MAX);
+                    notes.push(report::hint((&was, i), (&now, j)))
+                }
+                notes
+            },
             columns,
         };
         let shown: Vec<_> = chosen.iter().map(|&c| all[c]).collect();
@@ -1054,8 +1315,9 @@ impl Tables<'_> {
         let matching = kept.matching;
         // The first numbers may show that the tables cannot be compared after all.
         let mut reading = kept.list.read()?;
+        let batch = self.old.batch();
         let mut next = |most: usize| -> Result<Answer<Batch>> {
-            let mut entries = reading.next(report::BATCH)?;
+            let mut entries = reading.next(batch)?;
             entries.truncate(most);
             let Some(last) = &last else {
                 return Ok(Ok((entries, Some(Vec::new()))));
@@ -1090,7 +1352,18 @@ impl Tables<'_> {
             }
             first = false;
             listed.add(&entries);
+            let mut rows: Vec<u64> = entries
+                .iter()
+                .filter(|e| e.mark != Mark::Added)
+                .map(|e| e.old.start)
+                .collect();
+            rows.sort_unstable();
+            let wanted: Vec<usize> = shown.iter().filter_map(|(c, _)| c.old).collect();
+            if !self.old.ahead(&rows, &wanted, opts.json)? {
+                return Err(bad("a row cannot be read again"));
+            }
             let (label, places) = match before {
+                _ if self.new.coding().0.lines() => ("line", Places::Lines(self.lines(&entries)?)),
                 Some(before) => ("row", Places::Rows(before)),
                 None => ("byte", Places::Bytes(self.offsets(&entries)?)),
             };
@@ -1164,6 +1437,21 @@ impl Tables<'_> {
         let both = [self.old.unread(), self.new.unread()];
         both.into_iter().flatten().collect()
     }
+    /// The lines of the old and of the new row of each change.
+    fn lines(&mut self, entries: &[Entry]) -> Result<Vec<(u64, u64)>> {
+        let mut all = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let line = |from: &mut dyn Rows, row: &Range<u64>| match row.is_empty() {
+                true => Ok(0),
+                false => {
+                    let line = from.line(row.start)?;
+                    line.ok_or_else(|| bad("a row cannot be read again"))
+                }
+            };
+            all.push((line(self.old, &entry.old)?, line(self.new, &entry.new)?))
+        }
+        Ok(all)
+    }
     fn offsets(&mut self, entries: &[Entry]) -> Result<Vec<u64>> {
         let offset = |entry: &Entry| {
             let from = match entry.mark {
@@ -1180,7 +1468,7 @@ impl Tables<'_> {
 /// Some changes, and the numbers of their rows if they are known.
 type Batch = (Vec<Entry>, Option<Vec<u64>>);
 /// Names of columns that could not be read, and why.
-type Unread = std::collections::BTreeSet<(String, &'static str)>;
+type Unread = BTreeSet<(String, &'static str)>;
 /// Say which columns could not be read, one reason to a line.
 pub(crate) fn not_readable(unread: Unread, say: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
     let mut reasons: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -1200,12 +1488,15 @@ enum Places {
     Rows(Vec<u64>),
     /// Where each one starts in the file.
     Bytes(Vec<u64>),
+    /// The line of each one in the old and in the new version.
+    Lines(Vec<(u64, u64)>),
 }
 impl Places {
     fn part(&self, part: Range<usize>) -> Self {
         match self {
             Self::Rows(all) => Self::Rows(all[part].to_vec()),
             Self::Bytes(all) => Self::Bytes(all[part].to_vec()),
+            Self::Lines(all) => Self::Lines(all[part].to_vec()),
         }
     }
 }
@@ -1253,7 +1544,7 @@ impl<'a, 't> Listed<'a, 't> {
     fn changed(&self, column: usize) -> Option<&Pair> {
         let pair = &self.tables.columns.shared[self.pairs[column]?];
         let differs = self.mark == Mark::Changed;
-        (differs && !self.tables.agree(pair, &self.row.0, &self.row.1)).then_some(pair)
+        (differs && !self.tables.settled(pair, &self.row.0, &self.row.1)).then_some(pair)
     }
     /// Whether the values are equal where the bytes differ.
     fn equal(&self, pair: &Pair) -> bool {
@@ -1265,7 +1556,9 @@ impl Table for Listed<'_, '_> {
         &self.columns
     }
     fn name(&self, column: usize, most: usize) -> String {
-        let name = named(&self.columns[column], self.tables.old, self.tables.new);
+        let names = called(&self.columns[column], self.tables.old, self.tables.new);
+        let now = names.name.unwrap_or_default();
+        let name = names.old.map_or(now.clone(), |was| format!("{was}->{now}"));
         rows::show(name.as_bytes(), most)
     }
     fn rows(&self) -> usize {
@@ -1278,16 +1571,25 @@ impl Table for Listed<'_, '_> {
         group(match &self.places {
             Places::Rows(before) => own(&self.entries[row]) + before[row] + 1,
             Places::Bytes(at) => at[row],
+            Places::Lines(lines) => match self.entries[row].mark {
+                Mark::Removed => lines[row].0,
+                _ => lines[row].1,
+            },
         })
     }
     fn places(&self, row: usize) -> (Option<u64>, Option<u64>) {
-        let Places::Rows(before) = &self.places else {
-            return (None, None);
+        let entry = &self.entries[row];
+        let (old, new) = match &self.places {
+            Places::Rows(before) => {
+                let before = before[row] + 1;
+                (entry.old.start + before, entry.new.start + before)
+            }
+            Places::Lines(lines) => lines[row],
+            Places::Bytes(_) => return (None, None),
         };
-        let (entry, before) = (&self.entries[row], before[row] + 1);
         (
-            (entry.mark != Mark::Added).then(|| entry.old.start + before),
-            (entry.mark != Mark::Removed).then(|| entry.new.start + before),
+            (entry.mark != Mark::Added).then_some(old),
+            (entry.mark != Mark::Removed).then_some(new),
         )
     }
     fn load(&mut self, row: usize) -> Result<Mark> {
@@ -1546,6 +1848,14 @@ struct Tally<'a> {
     changed: u64,
     /// Changed rows by shared column.
     columns: Vec<u64>,
+    /// With a tolerance, by shared column: values that differ within it, and the largest
+    /// difference of all.
+    within: Vec<u64>,
+    largest: Vec<f64>,
+    /// Rows that differ only within the tolerance.
+    alike: u64,
+    /// Whether rows that belong together follow each other in another order.
+    moved: bool,
     pick: &'a Pick,
     /// The rows to list.
     found: Found,
@@ -1559,6 +1869,10 @@ impl<'a> Tally<'a> {
             removed: 0,
             changed: 0,
             columns: vec![0; columns],
+            within: vec![0; columns],
+            largest: vec![0.0; columns],
+            alike: 0,
+            moved: false,
             pick,
             found: Found::default(),
             marked: (false, false),
@@ -1576,6 +1890,14 @@ impl<'a> Tally<'a> {
         for (all, n) in self.columns.iter_mut().zip(part.columns) {
             *all += n
         }
+        for (all, n) in self.within.iter_mut().zip(part.within) {
+            *all += n
+        }
+        for (all, n) in self.largest.iter_mut().zip(part.largest) {
+            *all = all.max(n)
+        }
+        self.alike += part.alike;
+        self.moved |= part.moved;
         self.marked.0 |= part.marked.0;
         self.marked.1 |= part.marked.1;
         Ok(())
@@ -1632,7 +1954,27 @@ pub(crate) fn compare(
     crew: Option<&Crew<'_>>,
     report: &mut Report<'_>,
 ) -> Result<Answer<()>> {
-    let columns = &Columns::find(old, new);
+    let opts = report.opts;
+    let (was, now) = (names(old), names(new));
+    let refuse = |report: &mut Report<'_>, columns: &Columns, why| {
+        let all = columns.all(old, new);
+        let all: Vec<_> = all.iter().map(|(c, _)| called(c, old, new)).collect();
+        report.refuse(&all, (&was, &now), why);
+        Ok(Err(ASTRAY))
+    };
+    let renamed = match report::renames(opts, &was, &now) {
+        Ok(renamed) => renamed,
+        Err(why) => return refuse(report, &Columns::find(old, new, Vec::new()), why),
+    };
+    let mut columns = Columns::find(old, new, renamed);
+    let keys = match columns.keys(opts, old, new) {
+        Ok(keys) => keys,
+        Err(why) => return refuse(report, &columns, why),
+    };
+    if let Some(tolerance) = opts.tolerance {
+        columns.loosen(tolerance, &keys, old, new)
+    }
+    let columns = &columns;
     let row = old.width().max(new.width());
     let most = (memory / 2 / row.saturating_add(NOTES)).min(ROWS);
     if columns.shared.is_empty() {
@@ -1640,6 +1982,9 @@ pub(crate) fn compare(
     }
     if most == 0 {
         return Ok(Err("the rows are too long"));
+    }
+    if !keys.is_empty() {
+        return keyed::compare((old, new), (columns, &keys), (plan, most), crew, report);
     }
     let pick = &columns.pick(report.opts, old, new);
     let mut tables = Tables { old, new, columns };
@@ -1950,7 +2295,7 @@ mod tests {
                 file(columns, &new, 40, true),
             );
             let (mut old, mut new) = (Version::new(&a.0, &mut a.1), Version::new(&b.0, &mut b.1));
-            let columns = &Columns::find(&old, &new);
+            let columns = &Columns::find(&old, &new, Vec::new());
             let whole = (0..a.0.rows, 0..b.0.rows);
             let mut tables = Tables {
                 old: &mut old,

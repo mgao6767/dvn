@@ -337,6 +337,15 @@ Options:
       --columns <COLUMNS>
           Only these columns, given by name or number
 
+      --key <COLUMNS>
+          Pair rows by the values of these columns, wherever they stand. Together they must tell all rows of a version apart
+
+      --rename <OLD> <NEW>
+          Compare a column with one of another name in the new version. Give each name on its own, or its number, and repeat this for more columns
+
+      --tolerance <NUMBER>
+          Take two numbers for equal if they differ by no more than this
+
       --full
           One line for each column of a change, with nothing shortened
 
@@ -393,11 +402,18 @@ Every change has a number, in the column #, which stays the same whatever else i
   rdv diff --columns loan,rate            only these columns
   rdv diff --json > changes.jsonl         all of it, exactly, for a program
 
+Rows are paired in the order of the files. These options say what else belongs together:
+
+  rdv diff --key loan,year                pair rows by their values in these columns
+  rdv diff --rename rate int_rate         a column that has another name now
+  rdv diff --tolerance 0.001              numbers this close to each other are equal
+
+A name in a list that holds a comma goes between double quotes, as in a CSV file, and its
+number does as well: --columns 'loan,"rate, adjusted"' or --columns 1,4.
+
   rdv diff --files old.csv new.csv               two files on the disk
   rdv diff HEAD~3:prices.csv HEAD:prices_v2.csv  two files in the history
   rdv diff git:main                              the data of a commit of Git
-
-Rows are paired in the order of the files, so sort both in the same way first.
 
 $ rdv checkout --help
 Restore working files from a commit, or export one file with --output

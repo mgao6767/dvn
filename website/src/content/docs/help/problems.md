@@ -48,7 +48,7 @@ The disk no longer holds what rdv wrote to it. rdv never gives you wrong data in
 
 **A new file isn't noticed.** `rdv status` only speaks about files that you have added. Run `rdv add data` again after you put a new file there.
 
-**`rdv diff` shows nearly every row.** The rows are probably in another order. See [when it shows more than you expect](/guide/see-changes/#when-it-shows-more-than-you-expect).
+**`rdv diff` shows nearly every row.** The rows are probably in another order. `rdv diff --key firm,year` pairs them by the columns that identify a row. See [when it shows more than you expect](/guide/see-changes/#when-it-shows-more-than-you-expect).
 
 **The time in `rdv log` is off by some hours.** It is universal time (UTC), so that it means the same everywhere.
 

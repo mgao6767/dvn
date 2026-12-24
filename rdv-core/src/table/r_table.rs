@@ -1,6 +1,6 @@
 //! The rows of R data frames, for `diff` and `show`.
 use super::{
-    diff::{self, Answer, Plan, Value},
+    diff::{self, Answer, Number, Plan, Value},
     layout::{Column, Format, Kind as Shown, plain},
     parquet_rows::{clock, day_of},
     r::{self, Active, Frame, Kind, ROWS},
@@ -306,6 +306,13 @@ impl<T: Text + Send> diff::Rows for Side<'_, T> {
             _ => cell.into(),
         }
     }
+    fn amount(&self, _: usize, cell: &[u8]) -> Option<Number> {
+        match r::value(cell) {
+            r::Value::Real(v) => Some(Number::Real(v)),
+            r::Value::Long(v) => Some(Number::Whole(v.into())),
+            _ => None,
+        }
+    }
     fn show(&mut self, row: u64, column: usize, cell: &[u8]) -> Result<String> {
         self.text((row, column), cell, false)
     }
@@ -341,21 +348,6 @@ impl<T: Text + Send> diff::Rows for Side<'_, T> {
     }
 }
 
-/// Columns with the same name, the first with the first and so on, as the walker pairs them.
-fn pairs(a: &Frame, b: &Frame) -> Vec<(usize, usize)> {
-    fn numbered(frame: &Frame) -> impl Iterator<Item = (&[u8], usize)> {
-        let mut seen = BTreeMap::new();
-        frame.columns.iter().map(move |c| {
-            let count = seen.entry(&c.name[..]).or_insert(0);
-            *count += 1;
-            (&c.name[..], *count)
-        })
-    }
-    let places: BTreeMap<_, _> = numbered(b).enumerate().map(|(n, name)| (name, n)).collect();
-    let all = numbered(a).enumerate();
-    all.filter_map(|(n, name)| Some((n, *places.get(&name)?)))
-        .collect()
-}
 /// The rows that may differ. Blocks of rows with equal digests in all compared columns are
 /// left out as long as rows with the same number stand beside each other.
 fn suspects(a: &Frame, b: &Frame, pairs: &[(usize, usize)]) -> Vec<Span> {
@@ -488,7 +480,16 @@ pub(crate) fn describe<T: Text + Send>(
         (Ok(a), Ok(b)) => (a, b),
         (Err(why), _) | (_, Err(why)) => return Ok(Err(why)),
     };
-    let shared = pairs(&a, &b);
+    let names = |frame: &Frame| -> Vec<String> {
+        let names = frame.columns.iter().map(|c| rows::spelled(&c.name));
+        names.map(|name| crate::visible(&name)).collect()
+    };
+    let (was, now) = (names(&a), names(&b));
+    let renamed = match crate::report::renames(report.opts, &was, &now) {
+        Ok(renamed) => renamed,
+        Err(why) => return Ok(Err(why)),
+    };
+    let shared = diff::matched(&was, &now, &renamed);
     let flat = |&&(i, j): &&(usize, usize)| {
         a.columns[i].kind != Kind::Nested && b.columns[j].kind != Kind::Nested
     };
@@ -502,7 +503,10 @@ pub(crate) fn describe<T: Text + Send>(
         return Ok(Err(why.into()));
     }
     let plan = Plan {
-        parts: suspects(&a, &b, &compared),
+        parts: match report.opts.key.is_empty() {
+            true => suspects(&a, &b, &compared),
+            false => Vec::new(),
+        },
         outside: (false, false),
         numbers: &mut diff::counted,
     };

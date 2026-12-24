@@ -27,6 +27,7 @@ Changed:
 - Enums and option structs of `rdv-core` can grow. Start from `Default` and set the fields.
 - Work that was done again for neighbouring chunks and rows is done once. In generated tables of up to 150 MB, comparing two versions from the history takes a fifth to a half less time, `verify` about 40% less.
 - A commit finds the rows that stayed after a sample screen, and wherever blocks of rows came, went or moved. In a generated panel of 19 MB, keeping only complete cases, starting later or leaving out an industry used to store most of the table again, about 6 MB, and now adds about 0.1 MB or less. What is stored no longer grows with the number of threads. A commit that finds more old rows can take longer.
+- `checkout --output` can write to a folder behind a link, such as `/tmp` on macOS. It still does not replace a file or a link.
 - Every command answers, also if there was nothing to do, and no longer prints times or the number of workers.
 
 ## 0.1.0 (2026-12-24)

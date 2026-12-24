@@ -319,6 +319,29 @@ fn linked_parent_rejected_during_forced_checkout() {
     );
     assert_eq!(outside.read("data"), b"outside");
 }
+#[cfg(unix)]
+#[test]
+fn a_file_is_saved_in_a_linked_folder_but_never_through_a_link() {
+    use std::os::unix::fs::symlink;
+    let (s, outside) = (two_versions(), Sandbox::new());
+    let save = |to: &str| s.run(&["checkout", "HEAD", "--output", to, "--", "a"]);
+    symlink(&outside.0, s.0.join("folder")).unwrap();
+    assert!(save("folder/out").status.success());
+    assert_eq!(outside.read("out"), s.read("a"));
+    // Neither a file nor a link is replaced, and nothing is written where the link leads.
+    assert_eq!(save("folder/out").status.code(), Some(3));
+    symlink(outside.0.join("nowhere"), s.0.join("link")).unwrap();
+    assert_eq!(save("link").status.code(), Some(3));
+    assert!(!outside.0.join("nowhere").exists());
+    // A link is no way into the history, of this repository or another one.
+    symlink(s.0.join(".rdv"), s.0.join("own")).unwrap();
+    fs::create_dir(outside.0.join(".rdv")).unwrap();
+    symlink(outside.0.join(".rdv"), s.0.join("other")).unwrap();
+    for to in ["own/out", "other/out"] {
+        assert_eq!(save(to).status.code(), Some(2), "{to}");
+    }
+    assert!(!s.0.join(".rdv/out").exists() && !outside.0.join(".rdv/out").exists());
+}
 #[cfg(windows)]
 #[test]
 fn windows_aliases_and_open_writer() {

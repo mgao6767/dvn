@@ -176,41 +176,44 @@ impl Repo {
         }
         let key = self.file_in(rev, p)?;
         let full = std::path::absolute(dest)?;
-        let mut walk = PathBuf::new();
-        for c in full.components() {
-            walk.push(c);
-            match c {
-                Component::Normal(name) => {
-                    paths::component(name.to_str().ok_or_else(|| {
-                        Error::invalid("the destination is not UTF-8").named("unsupported-path")
-                    })?)?;
-                    if let Ok(m) = fs::symlink_metadata(&walk)
-                        && paths::link(&m)
-                    {
-                        return Err(Error::conflict("the destination is behind a link")
+        let portable = |path: &Path| -> Result<()> {
+            for c in path.components() {
+                match c {
+                    Component::Normal(name) => {
+                        paths::component(name.to_str().ok_or_else(|| {
+                            Error::invalid("the destination is not UTF-8").named("unsupported-path")
+                        })?)?
+                    }
+                    Component::ParentDir => {
+                        return Err(Error::invalid("the destination cannot contain ..")
                             .named("unsupported-path"));
                     }
+                    _ => {}
                 }
-                Component::ParentDir => {
-                    return Err(Error::invalid("the destination cannot contain ..")
-                        .named("unsupported-path"));
-                }
-                _ => {}
             }
-        }
-        let parent = full
-            .parent()
-            .ok_or_else(|| {
+            Ok(())
+        };
+        portable(&full)?;
+        let (Some(parent), Some(name)) = (full.parent(), full.file_name()) else {
+            return Err(
                 Error::invalid("the destination needs a file name").named("unsupported-path")
-            })?
-            .canonicalize()?;
+            );
+        };
+        // Links to the folder are followed, since a person gave this name: /tmp is one on macOS.
+        // From here on only the real folder counts.
+        let parent = parent.canonicalize()?;
+        portable(&parent)?;
+        let full = parent.join(name);
         if parent.starts_with(self.db.canonicalize()?) {
             return Err(
                 Error::invalid("the destination cannot be inside .rdv").named("unsupported-path")
             );
         }
-        if full.try_exists()? {
-            return Err(exists(dest));
+        // A link counts as a file that is there, also if it leads nowhere.
+        match fs::symlink_metadata(&full) {
+            Ok(_) => return Err(exists(dest)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
         }
         let size = self.file_size(key)?;
         crate::space::check(&parent, size)?;

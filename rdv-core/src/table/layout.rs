@@ -25,6 +25,8 @@ pub(crate) enum Format {
     Csv,
     /// A sheet of an Excel workbook, which is read as lines of text.
     Excel,
+    /// The same of a workbook as Excel wrote it before 2007.
+    Xls,
 }
 impl Format {
     /// Whether rows go by the numbers of their lines.
@@ -40,6 +42,7 @@ impl Format {
             Self::Tsv => "tsv",
             Self::Csv => "csv",
             Self::Excel => "xlsx",
+            Self::Xls => "xls",
         }
     }
 }
@@ -293,7 +296,12 @@ impl Layout {
     /// The bytes of a text without what fills up its width.
     fn unpadded<'a>(&self, cell: &'a [u8]) -> &'a [u8] {
         match self.format {
-            Format::Parquet | Format::Rds | Format::Tsv | Format::Csv | Format::Excel => cell,
+            Format::Parquet
+            | Format::Rds
+            | Format::Tsv
+            | Format::Csv
+            | Format::Excel
+            | Format::Xls => cell,
             Format::Stata => until_zero(cell),
             Format::Sas => {
                 let end = cell.iter().rposition(|b| *b != b' ');

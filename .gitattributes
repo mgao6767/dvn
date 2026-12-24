@@ -3,3 +3,4 @@
 *.ptx linguist-generated
 *.jsonl linguist-generated
 *.rds binary
+*.xls binary

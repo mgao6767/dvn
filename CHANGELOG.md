@@ -7,7 +7,7 @@ rdv follows [semantic versioning](https://semver.org). Before 1.0, a minor versi
 New:
 
 - **R files.** `diff` and `show` read the data frames, tibbles and data tables that `saveRDS` writes, packed or not. Changed types, factor levels and labels are named. With `saveRDS(..., compress = FALSE)`, new versions stay small.
-- **Excel workbooks.** `diff` and `show` read the sheets of `.xlsx` and `.xlsm` files: `rdv diff --sheet NAME`, and without it the first sheet. Values are taken as they are stored, not as they are formatted, and `diff` names the other sheets that differ. Workbooks of Excel before 2007 (`.xls`) and binary ones (`.xlsb`) are not read.
+- **Excel workbooks.** `diff` and `show` read the sheets of `.xlsx`, `.xlsm` and `.xls` files: `rdv diff --sheet NAME`, and without it the first sheet. Values are taken as they are stored, not as they are formatted, and `diff` names the other sheets that differ. A workbook of today and one of before 2007 are compared with each other as well. Binary workbooks (`.xlsb`) and those with a password are not read.
 - **Rows in another order:** `diff --key loan,year` pairs rows by the values of these columns, wherever they stand, and says so if they do not tell all rows apart.
 - **Renamed columns:** `diff --rename OLD NEW` compares a column under two names.
 - **Rounding:** `diff --tolerance 0.001` takes numbers this close for equal, and gives the largest difference in each column.

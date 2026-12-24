@@ -227,7 +227,7 @@ Every file can be stored and restored exactly. For these formats rdv also knows 
 | Stata `dta` | Yes | Versions 114 to 119 |
 | R `rds` | Yes, for data frames, except lists inside columns | If saved with `compress = FALSE` |
 | Parquet | Yes, except lists inside columns | No, its bytes are packed already |
-| Excel `xlsx` and `xlsm` | Yes, one sheet at a time: `--sheet NAME` | No, its bytes are packed already |
+| Excel `xlsx`, `xlsm` and `xls` | Yes, one sheet at a time: `--sheet NAME` | No, its bytes are packed already |
 
 Each new version of a Parquet file, an Excel workbook, a compressed SAS or R file or a zip usually costs about as much as a full copy. [Some settings help](docs/guide.md#tables).
 

@@ -160,8 +160,8 @@ struct Sheet {
     names: Vec<String>,
     /// Whether the first row holds the names.
     named: bool,
-    /// Whether this is a sheet of a workbook.
-    excel: bool,
+    /// How the workbook is written, if this is a sheet of one.
+    book: Option<Format>,
     count: u64,
     /// Where every `STEP`th row starts, or a blank line before it, and the number of the
     /// line there.
@@ -220,7 +220,7 @@ impl Sheet {
                 false => (1..=width).map(|n| n.to_string()).collect(),
             },
             named,
-            excel: false,
+            book: None,
             count: 0,
             places: Vec::new(),
         };
@@ -355,9 +355,9 @@ impl<'a, T: Text> Side<'a, T> {
         let place = self.fields.get(column).cloned();
         let field = place.map(|place| &self.row[place]);
         let field = field.ok_or_else(|| bad("a row cannot be read again"))?;
-        Ok(match self.sheet.excel {
-            true => unquoted(field),
-            false => Cow::Borrowed(field),
+        Ok(match self.sheet.book {
+            Some(_) => unquoted(field),
+            None => Cow::Borrowed(field),
         })
     }
 }
@@ -372,10 +372,10 @@ impl<T: Text> Rows for Side<'_, T> {
         self.sheet.count
     }
     fn coding(&self) -> (Format, bool) {
-        match self.sheet.comma {
-            _ if self.sheet.excel => (Format::Excel, false),
-            b'\t' => (Format::Tsv, false),
-            _ => (Format::Csv, false),
+        match (self.sheet.book, self.sheet.comma) {
+            (Some(format), _) => (format, false),
+            (None, b'\t') => (Format::Tsv, false),
+            (None, _) => (Format::Csv, false),
         }
     }
     fn read(&mut self, rows: Range<u64>, into: &mut Vec<u8>) -> Result<bool> {
@@ -439,14 +439,16 @@ impl<T: Text> Rows for Side<'_, T> {
 
 /// What is said besides the rows of a sheet of a workbook.
 pub(crate) struct Workbook<'a> {
+    /// How the old and the new one are written.
+    pub formats: (Format, Format),
     pub notes: &'a [String],
     /// Said only if no row differs.
     pub same: &'a str,
 }
-/// Do a job with the rows of a sheet of a workbook, which is text of this size. `wanted`
-/// are the columns that were asked for.
+/// Do a job with the rows of a sheet of a workbook that is written like this. The sheet is
+/// text of this size, and `wanted` are the columns that were asked for.
 pub(crate) fn single<T: Text>(
-    size: u64,
+    (size, format): (u64, Format),
     open: &dyn Fn() -> Result<T>,
     wanted: &[String],
     job: &mut dyn FnMut(&mut dyn Rows) -> Result<()>,
@@ -460,7 +462,7 @@ pub(crate) fn single<T: Text>(
         Ok(sheet) => sheet,
         Err(why) => return Ok(Err(why)),
     };
-    sheet.excel = true;
+    sheet.book = Some(format);
     job(&mut Side::new(&sheet, open()?)).map(Ok)
 }
 /// Report what changed between two files of these sizes, as `super::diff::describe` does.
@@ -515,7 +517,10 @@ pub(crate) fn tables<T: Text + Send>(
     for (sheet, which) in sheets.into_iter().zip(["old", "new"]) {
         match sheet? {
             Ok(mut sheet) => {
-                sheet.excel = book.is_some();
+                sheet.book = book.map(|book| match which {
+                    "old" => book.formats.0,
+                    _ => book.formats.1,
+                });
                 read.push(sheet)
             }
             Err(why) => return Ok(Err(format!("in the {which} version, {why}"))),

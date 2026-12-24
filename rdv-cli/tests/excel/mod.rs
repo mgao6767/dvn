@@ -327,18 +327,97 @@ fn files_that_only_start_like_a_workbook_are_none() {
         found.contains("rows are not compared: only one version is an Excel workbook"),
         "{found}"
     );
-    // What Excel wrote before 2007.
+    // A file that starts as Excel wrote them before 2007, and holds nothing.
     let mut ole = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
     ole.resize(4096, 0);
     fs::write(s.0.join("a.xls"), &ole).unwrap();
     ole[100] = 1;
     fs::write(s.0.join("b.xls"), &ole).unwrap();
     let found = s.ok(&["diff", "--files", "a.xls", "b.xls"]);
-    assert!(found.contains("Excel before 2007 (.xls)"), "{found}");
     assert!(
-        s.ok(&["show", "a.xls"])
-            .contains("Excel before 2007 (.xls)")
+        found.contains("rows are not compared: the file is not lines of text"),
+        "{found}"
+    );
+    let shown = s.ok(&["show", "a.xls"]);
+    assert!(
+        shown.contains("this is no table that rdv can read"),
+        "{shown}"
     )
+}
+/// Written by Excel itself, with the cells of `old` and `new`. Their formulas are real, and
+/// in `locked.xls` the first one has a password.
+const OLD: &[u8] = include_bytes!("old.xls");
+const NEW: &[u8] = include_bytes!("new.xls");
+const LOCKED: &[u8] = include_bytes!("locked.xls");
+#[test]
+fn a_workbook_of_before_2007_is_read() {
+    let s = Sandbox::new();
+    for (name, bytes) in [("old.xls", OLD), ("new.xls", NEW), ("locked.xls", LOCKED)] {
+        fs::write(s.0.join(name), bytes).unwrap()
+    }
+    let pair = ["diff", "--files", "old.xls", "new.xls", "--width", "200"];
+    let keyed = s.ok(&[&pair[..], &["--key", "firm"]].concat());
+    let title = keyed.lines().next().unwrap();
+    assert!(
+        title.contains("rows: 1 added, 1 removed, 2 changed"),
+        "{keyed}"
+    );
+    for part in [
+        "0.5->0.75",
+        "1->1.5",
+        "5->'5",
+        "2024-02-29",
+        "sheet: Data",
+        "other sheets that differ: Notes",
+        "sheets that only the new version has: Extra",
+    ] {
+        assert!(keyed.contains(part), "no {part} in\n{keyed}")
+    }
+    assert!(!keyed.contains("Raw"), "{keyed}");
+    let shown = s.ok(&["show", "old.xls", "--width", "200"]);
+    let title = shown.lines().next().unwrap();
+    assert!(
+        title.contains("  xls  ") && title.contains("4 rows, 6 columns"),
+        "{shown}"
+    );
+    for part in [
+        "sheets: Raw, Data (shown), Notes; for another: --sheet NAME",
+        "  Acme, Inc  ",
+        "2020-03-01",
+        "'007",
+        "two\\nlines",
+        "0.30000000000000004",
+        "TRUE",
+    ] {
+        assert!(shown.contains(part), "no {part} in\n{shown}")
+    }
+    // Both kinds of workbook read the same: these hold the same cells.
+    fs::write(s.0.join("old.xlsx"), book(&old(), false)).unwrap();
+    fs::write(s.0.join("new.xlsx"), book(&new(), false)).unwrap();
+    for pair in [["old.xls", "old.xlsx"], ["new.xlsx", "new.xls"]] {
+        let same = s.ok(&["diff", "--files", pair[0], pair[1]]);
+        assert!(
+            same.contains("rows: 0 added, 0 removed, 0 changed"),
+            "{same}"
+        );
+        assert!(same.contains("no value differs in any sheet"), "{same}")
+    }
+    let mixed = s.ok(&["diff", "--files", "old.xls", "new.xlsx", "--key", "firm"]);
+    assert!(
+        mixed.contains("rows: 1 added, 1 removed, 2 changed"),
+        "{mixed}"
+    );
+    let locked = s.ok(&["show", "locked.xls"]);
+    assert!(
+        locked.contains("rows cannot be shown: the workbook has a password"),
+        "{locked}"
+    );
+    let locked = s.ok(&["diff", "--files", "locked.xls", "old.xls"]);
+    let why = "rows are not compared: the old version: the workbook has a password";
+    assert!(locked.contains(why), "{locked}");
+    for line in s.ok(&[&pair[..], &["--json"]].concat()).lines() {
+        serde_json::from_str::<serde_json::Value>(line).unwrap();
+    }
 }
 /// An archive with one file that is stored as it is.
 fn zip_of(name: &str, data: &[u8]) -> Vec<u8> {

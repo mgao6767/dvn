@@ -276,7 +276,11 @@ impl Page<'_> {
             size => text.after(0, size)?.to_vec(),
         };
         let mut why = None;
-        let book = match excel::zipped(&head) {
+        let workbook = match excel::old(&head) {
+            true => "xls",
+            false => "xlsx",
+        };
+        let book = match excel::zipped(&head) || excel::old(&head) {
             true => {
                 let file = (self.size, open(true)?);
                 let room = excel::room(limits.1);
@@ -286,11 +290,10 @@ impl Page<'_> {
         };
         match book {
             Opened::Book(book) => match self.workbook(&book, out)? {
-                Some(reason) => why = Some(("xlsx", reason)),
+                Some(reason) => why = Some((workbook, reason)),
                 None => return Ok(()),
             },
-            Opened::Refused(reason) => why = Some(("xlsx", reason)),
-            Opened::Not if excel::old(&head) => why = Some(("xls", excel::OLD)),
+            Opened::Refused(reason) => why = Some((workbook, reason)),
             Opened::Not if self.opts.sheet.is_some() => return Err(crate::diff::no_workbook()),
             Opened::Not => {}
         }
@@ -538,7 +541,7 @@ impl Page<'_> {
         });
         let held = excel::Held(&book.text);
         let mut job = |rows: &mut dyn Rows| self.sheet(rows, note.clone(), out);
-        let size = book.text.len() as u64;
+        let size = (book.text.len() as u64, book.format);
         let shown = csv::single(size, &|| Ok(held), &self.opts.columns, &mut job)?;
         Ok(shown.err().map(|_| "the sheet cannot be read"))
     }

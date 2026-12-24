@@ -914,7 +914,7 @@ fn table_of<'a>(
 }
 /// That a sheet was asked for of files that have none.
 pub(crate) fn no_workbook() -> Error {
-    Error::invalid("--sheet is for Excel workbooks (.xlsx), and this is none").named("no-workbook")
+    Error::invalid("--sheet is for Excel workbooks, and this is none").named("no-workbook")
 }
 /// Some names, as a list for a person.
 fn listed(names: &[&String]) -> String {
@@ -943,19 +943,14 @@ fn workbook<'a>(
         Some(_) => Err(no_workbook()),
         None => Ok(None),
     };
-    let (zipped, olden) = {
+    let books = {
         let mut was = old.side()?;
         let before = Side::after(&mut was, 0, size(old))?;
         let after = Side::after(now, 0, size(new))?;
-        (
-            excel::zipped(before) && excel::zipped(after),
-            excel::old(before) && excel::old(after),
-        )
+        let book = |head: &[u8]| excel::zipped(head) || excel::old(head);
+        book(before) && book(after)
     };
-    if olden {
-        return Ok(Some(Table::Refused(excel::OLD.into())));
-    }
-    if !zipped {
+    if !books {
         return none();
     }
     let room = excel::room(limits.1);
@@ -1035,6 +1030,7 @@ fn workbook<'a>(
     };
     let sizes = (a.text.len() as u64, b.text.len() as u64);
     let book = table::csv::Workbook {
+        formats: (a.format, b.format),
         notes: &notes,
         same,
     };

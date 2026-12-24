@@ -4,7 +4,7 @@ use crate::{
     format::{Id, Reader},
     table::{Shape, Split},
 };
-use std::{borrow::Borrow, cell::RefCell, thread::LocalKey};
+use std::{borrow::Borrow, cell::RefCell, sync::Arc, thread::LocalKey};
 use zstd_safe::{CCtx, CParameter, DCtx};
 
 const ZERO: u8 = 0;
@@ -566,11 +566,16 @@ impl Table {
         self.shape.join(&self.side, &bytes)
     }
 }
+/// A buffer that nobody else changes. It is copied only if others hold it as well.
+pub(crate) fn own(bytes: Arc<Buffer>) -> Buffer {
+    Arc::try_unwrap(bytes).unwrap_or_else(|shared| Buffer::copy(&shared))
+}
+/// The chunk of a record and its depth. `base` finds the bases, which others may hold too.
 pub(crate) fn decode(
     input: &[u8],
     len: u32,
     remaining: u8,
-    mut base: impl FnMut(Id, Option<u32>) -> Result<(Buffer, u8)>,
+    mut base: impl FnMut(Id, Option<u32>) -> Result<(Arc<Buffer>, u8)>,
 ) -> Result<(Buffer, u8)> {
     let mut r = Reader(input);
     let tag = r.take(1)?[0];
@@ -587,11 +592,12 @@ pub(crate) fn decode(
             if remaining == 0 {
                 return Err(bad("delta chain exceeds its depth limit"));
             }
-            let (mut out, parent_depth) = base(r.id()?, Some(len))?;
+            let (parent, parent_depth) = base(r.id()?, Some(len))?;
             let depth = parent_depth + 1;
-            if out.len() != size || depth > remaining {
+            if parent.len() != size || depth > remaining {
                 return Err(bad("inconsistent delta base"));
             }
+            let mut out = own(parent);
             if tag == XOR {
                 for (b, x) in out.iter_mut().zip(&*decompress(r.0, size)?) {
                     *b ^= x
@@ -632,7 +638,11 @@ pub(crate) fn decode(
                 }
                 bases.push(bytes)
             }
-            Ok((undense(r.0, &row(bases), size)?, 1))
+            let bytes = match &bases[..] {
+                [one] => undense(r.0, one, size)?,
+                all => undense(r.0, &joined(all), size)?,
+            };
+            Ok((bytes, 1))
         }
         TABLE => {
             let table = Table::read(&mut r, size)?;
@@ -655,6 +665,18 @@ pub(crate) fn decode(
         }
         _ => Err(bad("unsupported chunk codec")),
     }
+}
+/// The same with bases that nobody else holds.
+#[cfg(test)]
+pub(crate) fn decode_alone(
+    input: &[u8],
+    len: u32,
+    remaining: u8,
+    mut base: impl FnMut(Id, Option<u32>) -> Result<(Buffer, u8)>,
+) -> Result<(Buffer, u8)> {
+    decode(input, len, remaining, |id, len| {
+        base(id, len).map(|(bytes, depth)| (Arc::new(bytes), depth))
+    })
 }
 #[cfg(test)]
 mod tests {
@@ -680,7 +702,7 @@ mod tests {
         let alone = independent(&raw).unwrap();
         assert!(alone.len() < raw.len() / 2);
         let (back, depth) =
-            decode(&alone, raw.len() as u32, 0, |_, _| Err(bad("no base"))).unwrap();
+            decode_alone(&alone, raw.len() as u32, 0, |_, _| Err(bad("no base"))).unwrap();
         assert!(back[..] == raw[..] && depth == 0);
         PACK.with(|slot| assert!(slot.borrow().as_ref().unwrap().sizeof() <= WORK));
         let ids = [[7; 32], [8; 32]];
@@ -703,7 +725,7 @@ mod tests {
             };
             Ok((Buffer::copy(half), 0))
         };
-        let (back, depth) = decode(&dense, raw.len() as u32, 1, halves).unwrap();
+        let (back, depth) = decode_alone(&dense, raw.len() as u32, 1, halves).unwrap();
         assert!(back[..] == raw[..] && depth == 1);
         // Without the bases, or with other ones, the frame does not give the chunk.
         let other = table(3, bases.len());
@@ -838,7 +860,7 @@ mod tests {
             .fill(&mut noise);
         for data in [vec![0; 1024], vec![3; 8192]] {
             let encoded = independent(&data).unwrap();
-            let (got, d) = decode(&encoded, data.len() as u32, 2, |_, _| panic!()).unwrap();
+            let (got, d) = decode_alone(&encoded, data.len() as u32, 2, |_, _| panic!()).unwrap();
             assert_eq!(got[..], data);
             assert_eq!(d, 0)
         }
@@ -855,11 +877,11 @@ mod tests {
                 assert_eq!(i, base_id);
                 Ok((noise.clone().into(), 1))
             };
-            let (got, d) = decode(&encoded, raw.len() as u32, 2, source).unwrap();
+            let (got, d) = decode_alone(&encoded, raw.len() as u32, 2, source).unwrap();
             assert_eq!(got[..], raw);
             assert_eq!(d, 2);
-            assert!(decode(&encoded, raw.len() as u32, 1, source).is_err());
-            assert!(decode(&encoded, raw.len() as u32, 0, |_, _| panic!()).is_err());
+            assert!(decode_alone(&encoded, raw.len() as u32, 1, source).is_err());
+            assert!(decode_alone(&encoded, raw.len() as u32, 0, |_, _| panic!()).is_err());
             assert!(delta(&raw, &noise, base_id, 2, raw.len()).is_none());
         }
         for body in [
@@ -872,7 +894,7 @@ mod tests {
             let mut encoded = vec![PATCH];
             encoded.extend(base_id);
             encoded.extend(body);
-            assert!(decode(&encoded, 8, 2, |_, _| Ok((vec![0; 8].into(), 0))).is_err());
+            assert!(decode_alone(&encoded, 8, 2, |_, _| Ok((vec![0; 8].into(), 0))).is_err());
         }
     }
 }

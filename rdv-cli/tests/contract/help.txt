@@ -1,0 +1,495 @@
+$ rdv --help
+Examples:
+  rdv show loans.dta                       columns and first rows of a table
+  rdv init && rdv add . && rdv commit -m "first version"
+  rdv diff --limit 0                       how much changed since the last commit
+  rdv diff --changes 101:200               part of a long list of changes
+  rdv diff HEAD~1 HEAD --json              every change, for a program
+
+Version control for large data files on one machine
+
+Usage: rdv [OPTIONS] <COMMAND>
+
+Commands:
+  init      Start a repository in the current folder
+  add       Track files, or all files in a folder
+  rm        Stop tracking files. The files and their history stay
+  status    Show what changed since the last commit
+  commit    Record the current contents of the tracked files
+  log       List the commits, the newest first
+  show      Show the columns and some rows of a file, from the disk or from a commit
+  diff      Show what differs between the working files and a commit, two commits, or any two files
+  checkout  Restore working files from a commit, or export one file with --output
+  revert    Undo the latest commit with a new commit
+  verify    Check every stored byte
+  recover   Finish or undo a checkout that was interrupted
+  gc        Remove what is no longer needed
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+      --json
+          One object of JSON to a line, for programs. The last one has the type "end"
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Limits:
+      --threads <N>
+          Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
+
+      --memory <SIZE>
+          Memory for buffers and caches, such as 64MiB or 2GiB [env: RDV_MEMORY]
+
+      --drive <KIND>
+          What kind of drive holds the repository [default: auto] [env: RDV_DRIVE]
+          
+          [possible values: auto, ssd, hdd]
+
+Every command answers on stdout and says what it left out. With --json it writes one object
+to a line and ends with one of the type "end". Errors go to stderr with a name in brackets
+and what can be done. Exit codes: 0 done, 1 differences (diff --exit-code), 2 wrong usage,
+3 conflict, 4 damaged data, 5 input, output or unsupported.
+
+A revision is HEAD, HEAD~N or the first 8 or more digits of a commit ID.
+Only file bytes and relative UTF-8 paths are versioned. Filesystem metadata, ACLs,
+timestamps, alternate streams, hard-link topology, sparse layout and xattrs are excluded.
+Close programs that write to tracked files before commit or checkout.
+Deleted bytes remain in history. Keep a separate backup for device loss.
+
+$ rdv init --help
+Start a repository in the current folder
+
+Usage: rdv init [OPTIONS]
+
+Options:
+      --json
+          One object of JSON to a line, for programs. The last one has the type "end"
+
+      --profile <PROFILE>
+          How files are cut into chunks
+
+          Possible values:
+          - fixed: Blocks of one size, for faster first commits of aligned data
+          - cdc:   Chunks that end where the content says, so inserted bytes move no later chunk
+          
+          [default: cdc]
+
+      --storage <STORAGE>
+          How chunks are stored
+
+          Possible values:
+          - compact: Compressed chunks, and changed chunks as differences from older ones
+          - raw:     Every chunk as it is
+          
+          [default: compact]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Limits:
+      --threads <N>
+          Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
+
+      --memory <SIZE>
+          Memory for buffers and caches, such as 64MiB or 2GiB [env: RDV_MEMORY]
+
+      --drive <KIND>
+          What kind of drive holds the repository [default: auto] [env: RDV_DRIVE]
+          
+          [possible values: auto, ssd, hdd]
+
+$ rdv add --help
+Track files, or all files in a folder
+
+Usage: rdv add [OPTIONS] <PATH>...
+
+Arguments:
+  <PATH>...  Files and folders to track. Put -- before a name that starts with a dash
+
+Options:
+      --json  One object of JSON to a line, for programs. The last one has the type "end"
+  -h, --help  Print help
+
+Limits:
+      --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
+      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: RDV_MEMORY]
+      --drive <KIND>   What kind of drive holds the repository [default: auto] [env: RDV_DRIVE] [possible values: auto, ssd, hdd]
+
+$ rdv rm --help
+Stop tracking files. The files and their history stay
+
+Usage: rdv rm [OPTIONS] --cached <PATH>...
+
+Arguments:
+  <PATH>...  Files to stop tracking
+
+Options:
+      --cached  Says that the working files stay. rdv never deletes them, so it is required
+      --json    One object of JSON to a line, for programs. The last one has the type "end"
+  -h, --help    Print help
+
+Limits:
+      --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
+      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: RDV_MEMORY]
+      --drive <KIND>   What kind of drive holds the repository [default: auto] [env: RDV_DRIVE] [possible values: auto, ssd, hdd]
+
+$ rdv status --help
+Show what changed since the last commit
+
+Usage: rdv status [OPTIONS]
+
+Options:
+      --exact      Read every tracked file instead of trusting its size and time
+      --json       One object of JSON to a line, for programs. The last one has the type "end"
+      --limit <N>  How many files to list [default: 100]
+  -h, --help       Print help
+
+Limits:
+      --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
+      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: RDV_MEMORY]
+      --drive <KIND>   What kind of drive holds the repository [default: auto] [env: RDV_DRIVE] [possible values: auto, ssd, hdd]
+
+$ rdv commit --help
+Record the current contents of the tracked files
+
+Usage: rdv commit [OPTIONS] --message <MESSAGE> [-- <PATH>...]
+
+Arguments:
+  [PATH]...
+          Only these files. The others stay as they were in the last commit
+
+Options:
+      --json
+          One object of JSON to a line, for programs. The last one has the type "end"
+
+  -m, --message <MESSAGE>
+          What this version is, for the log
+
+      --device <DEVICE>
+          Where chunk IDs are computed
+
+          Possible values:
+          - auto: The same as cpu: measured CUDA hashing did not speed commits up
+          - cpu
+          - cuda
+          
+          [default: auto]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Limits:
+      --threads <N>
+          Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
+
+      --memory <SIZE>
+          Memory for buffers and caches, such as 64MiB or 2GiB [env: RDV_MEMORY]
+
+      --drive <KIND>
+          What kind of drive holds the repository [default: auto] [env: RDV_DRIVE]
+          
+          [possible values: auto, ssd, hdd]
+
+$ rdv log --help
+List the commits, the newest first
+
+Usage: rdv log [OPTIONS] [-- <PATH>...]
+
+Arguments:
+  [PATH]...  Only commits that changed one of these files
+
+Options:
+      --json       One object of JSON to a line, for programs. The last one has the type "end"
+      --limit <N>  How many commits to list [default: 20, and all with --json]
+  -h, --help       Print help
+
+Limits:
+      --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
+      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: RDV_MEMORY]
+      --drive <KIND>   What kind of drive holds the repository [default: auto] [env: RDV_DRIVE] [possible values: auto, ssd, hdd]
+
+$ rdv show --help
+Show the columns and some rows of a file, from the disk or from a commit
+
+Usage: rdv show [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>
+          A file on the disk, or REV:PATH for one in a commit
+
+Options:
+      --json
+          One object of JSON to a line, for programs. The last one has the type "end"
+
+      --rows <A:B>
+          Rows to show by their numbers, such as 501:520, 501: or 7
+
+      --limit <N>
+          How many rows to show. 0 gives only the columns [default: 20, and all of them with --json or a range that has an end]
+
+      --columns <COLUMNS>
+          Only these columns, given by name or number
+
+      --full
+          One line for each column of a row, with nothing shortened
+
+      --width <N>
+          Characters in a line of the table [default: as wide as the terminal, else 120]
+
+      --color <WHEN>
+          When to colour the table. A pipe and NO_COLOR turn auto off
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Limits:
+      --threads <N>
+          Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
+
+      --memory <SIZE>
+          Memory for buffers and caches, such as 64MiB or 2GiB [env: RDV_MEMORY]
+
+      --drive <KIND>
+          What kind of drive holds the repository [default: auto] [env: RDV_DRIVE]
+          
+          [possible values: auto, ssd, hdd]
+
+Shows CSV and other text, SAS, Stata and Parquet files, from the disk or from history:
+
+  rdv show loans.dta
+  rdv show HEAD~3:loans.sas7bdat --rows 501:520 --columns loan,rate
+
+In files of text, rows are lines, and line 1 often holds the names of the columns.
+
+$ rdv diff --help
+Show what differs between the working files and a commit, two commits, or any two files
+
+Usage: rdv diff [OPTIONS] [REV]... [-- <PATH>...]
+
+Arguments:
+  [REV]...
+          Two commits to compare, one to compare the working files with, or two files in commits, each as REV:PATH [default: HEAD]
+
+  [PATH]...
+          Only these files
+
+Options:
+      --json
+          One object of JSON to a line, for programs. The last one has the type "end"
+
+      --numbers
+          Count the rows before each row shown, however much of the file that reads
+
+      --limit <N>
+          Changes to show for each file. 0 gives only the counts [default: 100, and all of them with --json or a range that has an end]
+
+      --changes <A:B>
+          Changes to show by their numbers, such as 101:200, 101: or 257
+
+      --only <KIND>
+          Only this kind of change
+          
+          [possible values: added, removed, changed]
+
+      --changed-in <COLUMNS>
+          Only rows that changed in one of these columns, given by name or number
+
+      --columns <COLUMNS>
+          Only these columns, given by name or number
+
+      --full
+          One line for each column of a change, with nothing shortened
+
+      --width <N>
+          Characters in a line of the table [default: as wide as the terminal, else 120]
+
+      --color <WHEN>
+          When to colour the table. A pipe and NO_COLOR turn auto off
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+      --stat
+          One line for each file, without reading content
+
+      --regions
+          The changed regions of each file
+
+      --bytes
+          Byte edits within changed regions, and how many bytes differ at the same offset
+
+      --exit-code
+          Exit with 1 if anything differs
+
+      --files <OLD> <NEW>
+          Compare these two files on the disk instead. This needs no repository
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Limits:
+      --threads <N>
+          Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
+
+      --memory <SIZE>
+          Memory for buffers and caches, such as 64MiB or 2GiB [env: RDV_MEMORY]
+
+      --drive <KIND>
+          What kind of drive holds the repository [default: auto] [env: RDV_DRIVE]
+          
+          [possible values: auto, ssd, hdd]
+
+In files of lines and in SAS and Stata files, diff shows the rows that differ as a table:
++++ added, --- removed, -> changed, with old->new in each cell that changed. Above the names
+of the columns, ! marks a row that says which ones were added (+++), removed (---) or moved
+(:). Columns that do not fit are left out as ..., those without changes first. Lines are
+numbered from 1, or given by their byte if counting them would read more than 1 GiB. A
+removed row has its place in the old version.
+
+Every change has a number, in the column #, which stays the same whatever else is asked for:
+
+  rdv diff --limit 0                      exact counts, and the columns that changed
+  rdv diff --changes 101:200              the next page
+  rdv diff --changes 257 --full           one change, with nothing shortened
+  rdv diff --only removed                 one kind of change
+  rdv diff --changed-in rate              only rows in which this column changed
+  rdv diff --columns loan,rate            only these columns
+  rdv diff --json > changes.jsonl         all of it, exactly, for a program
+
+  rdv diff --files old.csv new.csv               two files on the disk
+  rdv diff HEAD~3:prices.csv HEAD:prices_v2.csv  two files in the history
+
+Rows are paired in the order of the files, so sort both in the same way first.
+
+$ rdv checkout --help
+Restore working files from a commit, or export one file with --output
+
+Usage: rdv checkout [OPTIONS] <REV> [-- <PATH>...]
+
+Arguments:
+  <REV>
+          The commit to take the files from
+
+  [PATH]...
+          Only these files [default: every tracked file]
+
+Options:
+      --force
+          Discard pending changes to the files that are restored
+
+      --json
+          One object of JSON to a line, for programs. The last one has the type "end"
+
+      --output <DEST>
+          Write the one PATH as it was in REV to this new file, or to stdout if it is -, and change nothing else
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Limits:
+      --threads <N>
+          Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
+
+      --memory <SIZE>
+          Memory for buffers and caches, such as 64MiB or 2GiB [env: RDV_MEMORY]
+
+      --drive <KIND>
+          What kind of drive holds the repository [default: auto] [env: RDV_DRIVE]
+          
+          [possible values: auto, ssd, hdd]
+
+Checkout restores working files and what is tracked. HEAD stays at the latest commit, so
+commit the restored files to make them the newest version. A tracked file that is missing
+needs --force to come back in place.
+
+$ rdv revert --help
+Undo the latest commit with a new commit
+
+Usage: rdv revert [OPTIONS] <HEAD>
+
+Arguments:
+  <HEAD>  The commit to undo. Only HEAD can be undone
+
+Options:
+      --json  One object of JSON to a line, for programs. The last one has the type "end"
+  -h, --help  Print help
+
+Limits:
+      --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
+      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: RDV_MEMORY]
+      --drive <KIND>   What kind of drive holds the repository [default: auto] [env: RDV_DRIVE] [possible values: auto, ssd, hdd]
+
+$ rdv verify --help
+Check every stored byte
+
+Usage: rdv verify [OPTIONS]
+
+Options:
+      --json  One object of JSON to a line, for programs. The last one has the type "end"
+  -h, --help  Print help
+
+Limits:
+      --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
+      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: RDV_MEMORY]
+      --drive <KIND>   What kind of drive holds the repository [default: auto] [env: RDV_DRIVE] [possible values: auto, ssd, hdd]
+
+$ rdv recover --help
+Finish or undo a checkout that was interrupted
+
+Usage: rdv recover [OPTIONS]
+
+Options:
+      --json  One object of JSON to a line, for programs. The last one has the type "end"
+  -h, --help  Print help
+
+Limits:
+      --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
+      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: RDV_MEMORY]
+      --drive <KIND>   What kind of drive holds the repository [default: auto] [env: RDV_DRIVE] [possible values: auto, ssd, hdd]
+
+$ rdv gc --help
+Remove what is no longer needed
+
+Usage: rdv gc [OPTIONS]
+
+Options:
+      --dry-run  Only say what would be removed
+      --json     One object of JSON to a line, for programs. The last one has the type "end"
+  -h, --help     Print help
+
+Limits:
+      --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
+      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: RDV_MEMORY]
+      --drive <KIND>   What kind of drive holds the repository [default: auto] [env: RDV_DRIVE] [possible values: auto, ssd, hdd]
+
+$ rdv nonsense
+stderr: error[usage]: unrecognized subcommand 'nonsense'
+stderr: 
+stderr: Usage: rdv [OPTIONS] <COMMAND>
+stderr: 
+stderr: For more information, try '--help'.
+exit: 2
+
+$ rdv nonsense --json
+stderr: {"type":"error","error":"usage","message":"unrecognized subcommand 'nonsense'\n\nUsage: rdv [OPTIONS] <COMMAND>\n\nFor more information, try '--help'.","next":[],"exit":2}
+exit: 2
+
+$ rdv diff --limit few --json
+stderr: {"type":"error","error":"usage","message":"invalid value 'few' for '--limit <N>': invalid digit found in string\n\nFor more information, try '--help'.","next":[],"exit":2}
+exit: 2
+
+$ rdv commit
+stderr: error[usage]: the following required arguments were not provided:
+stderr:   --message <MESSAGE>
+stderr: 
+stderr: Usage: rdv commit --message <MESSAGE> [-- <PATH>...]
+stderr: 
+stderr: For more information, try '--help'.
+exit: 2
+

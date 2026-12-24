@@ -22,17 +22,20 @@ pub(crate) fn map<T: Sync, R: Send>(
     }
     let next = AtomicUsize::new(0);
     let done = Mutex::new(Vec::with_capacity(items.len()));
+    let watch = crate::watch::current();
     thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(|| {
-                let mut local = Vec::new();
-                while let Some((n, item)) = {
-                    let n = next.fetch_add(1, Ordering::Relaxed);
-                    items.get(n).map(|item| (n, item))
-                } {
-                    local.push((n, work(item)));
-                }
-                done.lock().unwrap().extend(local);
+                crate::watch::within(watch.clone(), || {
+                    let mut local = Vec::new();
+                    while let Some((n, item)) = {
+                        let n = next.fetch_add(1, Ordering::Relaxed);
+                        items.get(n).map(|item| (n, item))
+                    } {
+                        local.push((n, work(item)));
+                    }
+                    done.lock().unwrap().extend(local);
+                })
             });
         }
     });
@@ -70,6 +73,7 @@ where
     E: FnMut(R) -> Result<()>,
 {
     fn push<'e>(&mut self, scope: &'s Scope<'s, 'e>, item: T, cost: usize) -> Result<()> {
+        crate::watch::check()?;
         if self.threads <= 1 {
             return (self.emit)((self.work)(item)?);
         }
@@ -86,13 +90,16 @@ where
         if self.spawned < self.threads {
             self.spawned += 1;
             let (tasks, work) = (self.tasks.clone(), self.work);
+            let watch = crate::watch::current();
             scope.spawn(move || {
-                loop {
-                    let Ok(task) = tasks.lock().unwrap().recv() else {
-                        break;
-                    };
-                    let _ = task.answer.send(work(task.item));
-                }
+                crate::watch::within(watch, || {
+                    loop {
+                        let Ok(task) = tasks.lock().unwrap().recv() else {
+                            break;
+                        };
+                        let _ = task.answer.send(work(task.item));
+                    }
+                })
             });
         }
         while self.waiting.len() >= self.threads * 2

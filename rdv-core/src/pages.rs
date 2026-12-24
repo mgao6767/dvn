@@ -8,6 +8,7 @@ const FANOUT: usize = 256;
 pub const CDC_MIN: usize = 64 * 1024;
 pub const CDC_MAX: usize = 1024 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Profile {
     Fixed,
     Gear,

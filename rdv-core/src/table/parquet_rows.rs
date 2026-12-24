@@ -481,6 +481,21 @@ impl Cells {
             false => 9,
         }
     }
+    /// What kind of values it holds, for a program.
+    pub fn holds(&self) -> &'static str {
+        match self.kind {
+            Kind::Bool => "boolean",
+            Kind::Int | Kind::Unsigned | Kind::Half | Kind::Single | Kind::Double => "number",
+            Kind::Decimal { .. } => "number",
+            Kind::Date => "date",
+            Kind::Time(_) => "time",
+            Kind::Stamp(..) | Kind::OldStamp => "datetime",
+            Kind::Interval => "interval",
+            Kind::Uuid => "uuid",
+            Kind::Text => "text",
+            Kind::Bytes => "bytes",
+        }
+    }
     /// A column of one version whose values are only shown.
     pub fn shown(footer: &Footer<'_>, column: usize) -> Answer<Self> {
         let mut cells = Self::of(footer, column)?;
@@ -1118,6 +1133,24 @@ impl<'a, 'f, T: Text> Rows<'a, 'f, T> {
         self.settle(column, before);
         Ok(Ok(text))
     }
+    /// A value for a program: all of it, exactly.
+    pub fn full(&mut self, row: u64, column: usize) -> Result<Answer<Option<Vec<u8>>>> {
+        let mut values = Values::new(self.columns[column].stored);
+        let before = self.size(column);
+        if let Err(why) = self.next(column, row, 1, &mut values)? {
+            return Ok(Err(why));
+        }
+        let kind = self.columns[column].kind;
+        let mut found = None;
+        values.each(&self.levels, |_, raw| {
+            found = Some(match kind {
+                Kind::Text | Kind::Bytes => raw.bytes().to_vec(),
+                _ => raw.show(kind, false).into_bytes(),
+            })
+        });
+        self.settle(column, before);
+        Ok(Ok(found))
+    }
     /// `most` is how many bytes of unpacked pages may be kept from one call to the next, and
     /// `limit` how many a page may have.
     pub fn new(
@@ -1548,10 +1581,7 @@ pub(super) mod tests {
     use super::*;
     use crate::{
         format::{Id, id},
-        table::{
-            parquet::{describe, load},
-            show::Look,
-        },
+        table::parquet::{describe, load},
     };
     use parquet::{
         basic::{ConvertedType, LogicalType, TimeUnit},
@@ -2222,20 +2252,13 @@ pub(super) mod tests {
     }
     /// What `diff` says about two files.
     pub fn say(old: &[u8], new: &[u8], limits: (usize, usize)) -> String {
-        let mut out = Vec::new();
         let open = |which: bool| Ok(Mem(if which { new } else { old }));
         let sizes = (old.len() as u64, new.len() as u64);
-        let look = Look {
-            width: 100,
-            color: false,
-        };
         let room = (limits, 16 << 20);
-        let line = describe(sizes, &open, (20, &look), room, &mut out).unwrap();
-        format!(
-            "{}\n{}",
-            line.unwrap_or_default(),
-            String::from_utf8(out).unwrap()
-        )
+        let (_, line, below) = crate::report::tests::told(20, 100, |report| {
+            describe(sizes, &open, room, report).unwrap()
+        });
+        format!("{line}\n{below}")
     }
     #[test]
     fn a_panic_of_the_crate_is_only_a_reason() {

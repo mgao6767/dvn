@@ -29,6 +29,7 @@ const MIB: usize = 1 << 20;
 
 /// What kind of drive holds the repository.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Drive {
     /// Ask the system. A drive it says nothing about is treated like a hard disk, which
     /// costs an SSD less than the opposite mistake costs a hard disk.
@@ -39,6 +40,7 @@ pub enum Drive {
 }
 /// Limits for one opened repository.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Limits {
     /// Threads that read, hash and compress. A few more mostly wait for the drive.
     pub threads: usize,

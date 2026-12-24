@@ -109,7 +109,7 @@ def main():
         folder.mkdir()
         shutil.copy2(binary, folder / exe)
         for doc in ("README.md", "LICENSE", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "FORMAT.md",
-                    "docs/guide.md",
+                    "docs/guide.md", "docs/interface.md",
                     "docs/images/logo-light.svg", "docs/images/logo-dark.svg", "docs/images/diff.svg"):
             (folder / doc).parent.mkdir(exist_ok=True)
             shutil.copyfile(ROOT / doc, folder / doc)

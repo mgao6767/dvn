@@ -1,4 +1,4 @@
-use crate::{Repo, Result, format::*, model::load_tree};
+use crate::{Reclaimed, Repo, Result, format::*, model::load_tree};
 use std::{collections::BTreeSet, fs, path::PathBuf};
 fn generated_name(s: &str) -> bool {
     let mut pieces = s.split('-');
@@ -9,7 +9,7 @@ fn generated_name(s: &str) -> bool {
     }) && pieces.next().is_none()
 }
 impl Repo {
-    pub fn gc(&mut self, dry: bool) -> Result<String> {
+    pub fn gc(&mut self, dry: bool) -> Result<Reclaimed> {
         if !dry {
             self.mutation()?
         }
@@ -68,12 +68,13 @@ impl Repo {
                 sync_dir(&self.db.join(d))?;
             }
         }
-        let action = if dry { "reclaimable" } else { "reclaimed" };
-        let mut result = format!("{action} {stale_bytes} apparent bytes in {stale_count} files");
-        if savings > 0 {
-            result.push_str(&format!("; pack consolidation saves {savings} additional apparent bytes ({reduction} fewer packs)"))
-        }
-        Ok(result)
+        Ok(Reclaimed {
+            dry,
+            files: stale_count as u64,
+            bytes: stale_bytes,
+            packed_bytes: savings,
+            packs: if savings > 0 { reduction as u64 } else { 0 },
+        })
     }
     fn garbage(&self) -> Result<(Vec<PathBuf>, Vec<PathBuf>, u64)> {
         let mut live = BTreeSet::new();
@@ -138,6 +139,11 @@ impl Repo {
                     let mut recognised = true;
                     for file in fs::read_dir(&path)? {
                         let file = file?;
+                        let folder = file.file_name() == crate::checkout::FOLDER;
+                        if folder && file.file_type()?.is_file() {
+                            staged.push((file.path(), file.metadata()?.len()));
+                            continue;
+                        }
                         if !file.file_type()?.is_file()
                             || !file
                                 .file_name()

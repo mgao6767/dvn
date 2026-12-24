@@ -7,13 +7,13 @@
 //! those of any other table. The pages that were left out are only counted, up to the
 //! last row that is listed, to give the rows their numbers.
 use super::{
-    diff::{self, ASTRAY, Answer, Plan, Rows, Version},
+    diff::{self, ASTRAY, Answer, Plan, Rows, Value, Version},
     layout::{COMPRESSED, Column, Format, Head, Layout},
     sas::{self, Numbers},
-    show::{Look, Mark},
+    show::Mark,
 };
-use crate::{Result, diff::Span, rows::Text};
-use std::{io::Write, ops::Range};
+use crate::{Result, diff::Span, list::Entry, report::Report, rows::Text};
+use std::ops::Range;
 
 /// How the rows of a file are packed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -488,6 +488,9 @@ impl<T: Text> Rows for Reader<'_, T> {
     fn exact(&mut self, _: u64, column: usize, cell: &[u8]) -> Result<String> {
         Ok(self.packed.layout.exact(&self.columns()[column], cell))
     }
+    fn full(&mut self, _: u64, column: usize, cell: &[u8]) -> Result<Value> {
+        Ok(self.packed.layout.full(&self.columns()[column], cell))
+    }
     fn offset(&mut self, row: u64) -> Result<Option<u64>> {
         Ok(self.seek(row)?.then(|| {
             let (at, _) = self.places[(row - self.held.start) as usize];
@@ -496,6 +499,48 @@ impl<T: Text> Rows for Reader<'_, T> {
     }
     fn marked(&self) -> bool {
         self.marked
+    }
+}
+/// The rows of one table. Those of a compressed one are found up to the number `last`, for
+/// which its pages are read up to there. `other` is another view of the same text.
+pub(crate) fn single<'a, T: Text>(
+    laid: &'a Laid,
+    text: &'a mut T,
+    other: &mut T,
+    last: u64,
+) -> Result<Answer<Box<dyn Rows + 'a>>> {
+    let packed = match laid {
+        Laid::Plain(layout) => {
+            let rows = Version::new(layout, text);
+            return Ok(match layout.rows == 0 || rows.sound() {
+                true => Ok(Box::new(rows)),
+                false => Err(ASTRAY),
+            });
+        }
+        Laid::Packed(packed) => packed,
+    };
+    let mut rows = Reader::new(packed, text);
+    let other = std::cell::RefCell::new(other);
+    let all = rows.count();
+    let mut pages = 64;
+    loop {
+        let end = packed.pages.min(packed.first.saturating_add(pages));
+        let count = |packed: &Packed, pages: &[Range<u64>]| {
+            let other = &mut **other.borrow_mut();
+            let counts = pages.iter().map(|p| packed.count(other, p.clone()));
+            counts.collect::<Result<Option<Vec<_>>>>()
+        };
+        let found = rows.number(std::iter::once(packed.first..end), count)?;
+        let Some(found) = found.map(|counts| counts.iter().sum::<u64>()) else {
+            return Ok(Err(ASTRAY));
+        };
+        if found >= last.min(all) {
+            return Ok(Ok(Box::new(rows)));
+        }
+        if end == packed.pages {
+            return Ok(Err(ASTRAY));
+        }
+        pages *= 4
     }
 }
 enum Source<'a, T> {
@@ -522,14 +567,13 @@ pub(crate) fn describe<T: Text>(
     old: (&Laid, &mut T),
     new: (&Laid, &mut T),
     ranges: &[Span],
-    show: (usize, &Look),
     (memory, most, readers): (usize, u64, Option<&diff::Readers<'_, T>>),
     count: &Count<'_>,
-    out: &mut impl Write,
-) -> Result<Answer<String>> {
+    report: &mut Report<'_>,
+) -> Result<Answer<()>> {
     let both = match (old.0, new.0) {
         (Laid::Plain(a), Laid::Plain(b)) => {
-            return diff::describe((a, old.1), (b, new.1), ranges, show, memory, readers, out);
+            return diff::describe((a, old.1), (b, new.1), ranges, memory, readers, report);
         }
         (Laid::Packed(a), Laid::Packed(b)) => Some((a, b)),
         _ => None,
@@ -622,18 +666,23 @@ pub(crate) fn describe<T: Text>(
         }
     }
     spans.retain(|(x, y)| !x.is_empty() || !y.is_empty());
-    let mut numbers = |entries: &[diff::Entry]| {
-        let part = |entry: &diff::Entry| {
+    // The equal rows before each part, once they were counted.
+    let mut known: Option<Vec<u64>> = None;
+    let mut numbers = |entries: &[Entry], last: &Entry| {
+        let part = |entry: &Entry| {
             let row = diff::own(entry);
-            let start = |part: &Span| match entry.0 {
+            let start = |part: &Span| match entry.mark {
                 Mark::Removed => part.0.start,
                 _ => part.1.start,
             };
             parts.partition_point(|part| start(part) <= row) - 1
         };
-        let (Some((_, b)), Some(last)) = (both, entries.last()) else {
-            return diff::counted(entries);
+        let Some((_, b)) = both else {
+            return diff::counted(entries, last);
         };
+        if let Some(sums) = &known {
+            return Ok(Ok(Some(entries.iter().map(|e| sums[part(e)]).collect())));
+        }
         let ahead = &equal[..=part(last)];
         let bytes: u64 = ahead.iter().map(|p| (p.end - p.start) * b.size).sum();
         if bytes > most {
@@ -658,15 +707,16 @@ pub(crate) fn describe<T: Text>(
         if Some(before) > left {
             return Ok(Err(ASTRAY));
         }
-        let number = |entry| diff::own(entry) + sums[part(entry)] + 1;
-        Ok(Ok(Some(entries.iter().map(number).collect())))
+        let found = entries.iter().map(|e| sums[part(e)]).collect();
+        known = Some(sums);
+        Ok(Ok(Some(found)))
     };
     let plan = Plan {
         parts: spans,
         outside,
         numbers: &mut numbers,
     };
-    diff::compare(old.rows(), new.rows(), plan, show, memory, None, out)
+    diff::compare(old.rows(), new.rows(), plan, memory, None, report)
 }
 /// Whether the versions differ in what stands before their rows, and in what follows them.
 /// Pages of rows and the indexes between them are neither.
@@ -952,10 +1002,6 @@ mod tests {
             Laid::Plain(_) => panic!("not compressed"),
         }
     }
-    const LOOK: Look = Look {
-        width: 120,
-        color: false,
-    };
     /// What `diff` says, and which pieces of the files it read.
     #[allow(clippy::type_complexity)]
     fn told(
@@ -972,19 +1018,12 @@ mod tests {
             let count = |pages: &Range<u64>| packed.count(&mut text, pages.clone());
             pages.iter().map(count).collect()
         };
-        let mut out = Vec::new();
-        let line = describe(
-            (&old, &mut x),
-            (&new, &mut y),
-            ranges,
-            (limit, &LOOK),
-            (1 << 20, most, None),
-            &count,
-            &mut out,
-        )
-        .unwrap();
-        assert!(line.is_ok() || out.is_empty());
-        Ok((line?, String::from_utf8(out).unwrap(), [x.1, y.1]))
+        let (done, line, out) = crate::report::tests::told(limit as u64, 120, |report| {
+            let (old, new) = ((&old, &mut x), (&new, &mut y));
+            describe(old, new, ranges, (1 << 20, most, None), &count, report).unwrap()
+        });
+        assert!(done.is_ok() || (line.is_empty() && out.is_empty()));
+        done.map(|()| (line, out, [x.1, y.1]))
     }
     /// The stretches between equal blocks of 64 bytes at the same places.
     fn ranges(a: &[u8], b: &[u8]) -> Vec<Span> {
@@ -1193,7 +1232,7 @@ mod tests {
                 let (line, below, _) = told(&a, &b, near, 100, 1 << 30).unwrap();
                 assert_eq!(
                     line,
-                    "rows: 0 added, 1 removed, 3 changed; 899 rows, 4 columns"
+                    "rows: 0 added, 1 removed, 3 changed; 900 -> 899 rows, 4 columns"
                 );
                 assert_eq!(
                     below,

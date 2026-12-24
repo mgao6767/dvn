@@ -31,6 +31,7 @@ rdv gives a folder of data files what Git gives source code: a history, and an I
 - ⚡ **Fast.** A CSV file of 79 MB with 2 million rows takes 0.1 seconds to commit. Comparing two versions of it takes 0.1 to 0.5 seconds. [Measurements](benchmarks/README.md)
 - 📦 **Small.** That file takes 15 MB to store. 100 inserted rows add 0.03 MB, and all columns in another order add 1.4 MB.
 - 🔒 **Careful.** Every byte that is read is checked against its BLAKE3 hash. A commit that is interrupted leaves the old version or the new one, never half of each.
+- 🤖 **Ready for scripts and AI agents.** `--json` everywhere, errors that name the next step, and [an interface that stays the same](docs/interface.md).
 - 🪶 **Simple.** One program. No server, account or configuration.
 
 ## Install
@@ -74,9 +75,10 @@ rdv commit -m "Add missing loans"           # keep it
 rdv checkout --force HEAD~1 -- loans.csv    # or go back
 ```
 
-Comparing two files needs no repository:
+Looking into a file and comparing two files need no repository:
 
 ```sh
+rdv show loans.dta                            # columns and first rows
 rdv diff --files loans_v1.csv loans_v2.csv
 ```
 
@@ -88,6 +90,8 @@ rdv diff --files loans_v1.csv loans_v2.csv
 | **Undo a change** | Commit before something rewrites a file, and get it back byte for byte. |
 | **Keep every delivery** | Each revised file from a vendor or an agency is a commit. Export any earlier one with `rdv checkout HEAD~5 --output january.csv -- funds.csv`. |
 | **Know which data gave a result** | Write the commit ID from `rdv log` next to your results. `rdv verify` checks every stored byte against it. |
+
+**What does not get smaller:** each new version of a Parquet file, a compressed SAS file or a zip usually costs about as much as a full copy, because its bytes are packed already. [What helps](docs/guide.md#tables)
 
 The order of rows matters, so sort two files in the same way before comparing them. A renamed column counts as one removed and one added.
 
@@ -103,18 +107,21 @@ The order of rows matters, so sort two files in the same way before comparing th
 | Command | What it does |
 |---|---|
 | `rdv init` | Start a repository in this directory |
-| `rdv add -- PATH...` | Track files |
+| `rdv add -- PATH...` | Track files, or all files in a folder |
 | `rdv rm -- PATH...` | Stop tracking files. The files and their history stay |
-| `rdv status` | Show which files changed. `--exact` reads their contents |
-| `rdv commit -m MESSAGE` | Store all tracked files as they are now |
-| `rdv log` | List the commits |
-| `rdv diff [A B]` | Show the rows and columns that changed. `--stat` gives one line per file |
+| `rdv status` | Show which files changed. `--exact` reads all of them to be sure |
+| `rdv commit -m MESSAGE [-- PATH]` | Store all tracked files as they are now, or only some |
+| `rdv log [-- PATH]` | List the commits, or those that changed a file |
+| `rdv show FILE` | Show the columns and some rows of a table. `rdv show REV:PATH` takes it from the history |
+| `rdv diff [REV [REV]]` | Show the rows and columns that changed. `--limit 0` only counts them, and `--changes 101:200` shows that part of a long list |
 | `rdv diff --files OLD NEW` | Compare any two files, without a repository. `rdv diff REV:PATH REV:PATH` compares two files in the history |
 | `rdv checkout REV --output DEST -- PATH` | Export an earlier version to a new file |
 | `rdv checkout REV [-- PATH...]` | Put earlier versions back in place |
 | `rdv revert HEAD` | Undo the last commit with a new one |
 | `rdv verify` | Check every stored byte |
 | `rdv gc` | Remove what is no longer needed |
+
+Every command takes `--json`, for programs. [The interface](docs/interface.md) says what they can rely on.
 
 A few things to know:
 
@@ -157,7 +164,7 @@ flowchart LR
 
 ## Learn more
 
-[Guide](docs/guide.md) · [Measurements](benchmarks/README.md) · [Repository formats](FORMAT.md) · [Changes](CHANGELOG.md)
+[Guide](docs/guide.md) · [Interface](docs/interface.md) · [Measurements](benchmarks/README.md) · [Repository formats](FORMAT.md) · [Changes](CHANGELOG.md)
 
 ## Contribute
 

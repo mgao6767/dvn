@@ -13,14 +13,16 @@ use super::{
     diff::Answer,
     parquet_rows::{self, Cells, LARGE, LIMIT, NESTED, READER, SMALL, Stretches, WINDOW},
     parquet_table::{self, Opens},
-    show::Look,
+    show,
 };
 use crate::{
     Result, bad,
     diff::Span,
-    rows::{Text, group, lead, show},
+    report::{About, Report, Summary},
+    rows::show as shown,
+    rows::{Text, group, lead},
 };
-use std::{cmp::Ordering, io::Write, ops::Range};
+use std::{cmp::Ordering, ops::Range};
 
 const MAGIC: &[u8] = b"PAR1";
 /// Largest footer that is read.
@@ -686,7 +688,7 @@ fn count(n: usize, what: &str) -> String {
 }
 fn name(path: &Path<'_>) -> String {
     let names: Vec<&[u8]> = path.iter().map(|n| n.name).collect();
-    show(&names.join(&b'.'), NAME)
+    shown(&names.join(&b'.'), NAME)
 }
 /// The first of some names, and how many there are besides.
 fn list(all: impl ExactSizeIterator<Item = String>) -> String {
@@ -700,21 +702,20 @@ fn list(all: impl ExactSizeIterator<Item = String>) -> String {
 
 /// Describe two Parquet files of these sizes, the old and the new one, as
 /// `super::diff::describe` does. `memory` is for windows of rows, and `limits` are the
-/// threads and the memory for all else. None if either is no Parquet file or cannot be read
+/// threads and the memory for all else. False if either is no Parquet file or cannot be read
 /// as one.
 pub(crate) fn describe<T: Text + Send>(
     sizes: (u64, u64),
     open: &Opens<'_, T>,
-    show: (usize, &Look),
     (limits, memory): ((usize, usize), usize),
-    out: &mut Vec<u8>,
-) -> Result<Option<String>> {
+    report: &mut Report<'_>,
+) -> Result<bool> {
     let (mut old, mut new) = (open(false)?, open(true)?);
     let (Some(x), Some(y)) = (load(sizes.0, &mut old)?, load(sizes.1, &mut new)?) else {
-        return Ok(None);
+        return Ok(false);
     };
     let (Some(a), Some(b)) = (Footer::read(&x.0, x.1), Footer::read(&y.0, y.1)) else {
-        return Ok(None);
+        return Ok(false);
     };
     let mut found = pair(&a.columns, &b.columns);
     let nested = |p: &Pair| Cells::both((&a, p.old), (&b, p.new)).err() == Some(NESTED);
@@ -757,8 +758,8 @@ pub(crate) fn describe<T: Text + Send>(
     if let Some(parts) = parts {
         let notes = |rows| notes((&a, &b), &found, (&deep, &differ), rows);
         let room = (limits, memory);
-        match parquet_table::describe((&a, &b), open, (&all, parts), &notes, show, room, out)? {
-            Ok(line) => return Ok(Some(line)),
+        match parquet_table::describe((&a, &b), open, (&all, parts), &notes, room, report)? {
+            Ok(()) => return Ok(true),
             Err(reason) => why = Some(reason),
         }
     }
@@ -772,23 +773,72 @@ pub(crate) fn describe<T: Text + Send>(
     {
         lines.push(format!("changed rows are not listed: {why}"))
     }
-    for line in lines {
-        writeln!(out, "  {line}")?
-    }
-
     let rows = match a.rows == b.rows {
         true => format!("{} (same)", group(a.rows)),
         false => format!("{} -> {}", group(a.rows), group(b.rows)),
     };
     let columns = count(b.columns.len(), "column");
-    Ok(Some(match a.columns.len() == b.columns.len() {
+    let told = match a.columns.len() == b.columns.len() {
         true => format!("rows: {rows}; {columns}"),
         false => format!(
             "rows: {rows}; {} -> {columns}",
             group(a.columns.len() as u64)
         ),
-    }))
+    };
+    let shared: Vec<_> = {
+        let mut places: Vec<_> = found.pairs.iter().map(|p| (p.old, p.new)).collect();
+        places.sort_unstable();
+        places
+    };
+    let columns = show::columns((a.columns.len(), b.columns.len()), &shared);
+    let about = |c: show::Column| {
+        let path = match c.new {
+            Some(n) => &b.columns[n],
+            None => &a.columns[c.old.unwrap_or(0)],
+        };
+        let holds = |footer, n: Option<usize>| {
+            n.map(|n| Cells::shown(footer, n).map_or("nested", |cells| cells.holds()))
+        };
+        let pair = found.pairs.iter().find(|p| Some(p.new) == c.new);
+        let about = About {
+            name: Some(name(path)),
+            types: (holds(&a, c.old), holds(&b, c.new)),
+            changed: pair.and_then(|p| p.values?.ok()),
+        };
+        (c, about)
+    };
+    let columns: Vec<_> = columns.into_iter().map(about).collect();
+    let chosen = report.choose(&columns);
+    let summary = Summary {
+        format: "parquet",
+        compared: "columns",
+        told,
+        rows: Some((a.rows, b.rows)),
+        columns,
+        notes: lines,
+        ..Summary::default()
+    };
+    report.begin(&summary, &chosen, (0, 0))?;
+    Ok(true)
 }
+/// Do a job with the rows of one Parquet file of this size.
+pub(crate) fn single<T: Text + Send>(
+    size: u64,
+    open: &Opens<'_, T>,
+    limits: (usize, usize),
+    job: &mut dyn FnMut(&mut dyn super::diff::Rows) -> Result<()>,
+) -> Result<Answer<()>> {
+    let mut text = open(true)?;
+    let Some(bytes) = load(size, &mut text)? else {
+        return Ok(Err(FOOTLESS));
+    };
+    drop(text);
+    match Footer::read(&bytes.0, bytes.1) {
+        Some(footer) => parquet_table::single(&footer, open, limits, job).map(Ok),
+        None => Ok(Err(FOOTLESS)),
+    }
+}
+const FOOTLESS: &str = "its footer cannot be read";
 /// Columns with the number of row groups in which their stored bytes differ.
 fn stored(b: &Footer<'_>, which: &[&Pair], groups: usize, what: &str) -> String {
     let names = which.iter().enumerate().map(|(n, p)| {
@@ -1126,16 +1176,13 @@ mod tests {
             Ok(Mem { bytes, read: &read })
         };
         let sizes = (old.len() as u64, new.len() as u64);
-        let look = Look {
-            width: 100,
-            color: false,
-        };
         let room = ((2, 1 << 28), 16 << 20);
-        let mut out = Vec::new();
-        let head = describe(sizes, &open, (10, &look), room, &mut out).unwrap();
-        let below = String::from_utf8(out).unwrap();
-        assert!(head.is_some() || below.is_empty());
-        (head.map(|h| format!("{h}\n{below}")), read.into_inner())
+        let (done, head, below) = crate::report::tests::told(10, 100, |report| {
+            describe(sizes, &open, room, report).unwrap()
+        });
+        assert!(done || (head.is_empty() && below.is_empty()));
+        let said = done.then(|| format!("{head}\n{below}"));
+        (said, read.into_inner())
     }
     #[track_caller]
     /// The stored values of these files are no pages, so only their bytes are compared.

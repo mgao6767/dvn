@@ -29,13 +29,16 @@ pub fn component(s: &str) -> Result<()> {
         || s.chars()
             .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
     {
-        return Err(Error::invalid(format!("unsupported path component {s:?}")));
+        return Err(
+            Error::invalid(format!("no system-independent file name: {s:?}"))
+                .named("unsupported-path"),
+        );
     }
     Ok(())
 }
 pub fn key(s: &str) -> Result<()> {
     if s.len() > 4096 {
-        return Err(Error::invalid("relative path exceeds 4096 UTF-8 bytes"));
+        return Err(Error::invalid("the path is longer than 4096 bytes").named("unsupported-path"));
     }
     for c in s.split('/') {
         component(c)?;
@@ -56,7 +59,11 @@ pub fn names<'a>(paths: impl IntoIterator<Item = &'a String>) -> Result<()> {
             if let Some(prev) = prefixes.insert(prefix.to_lowercase(), entry.clone())
                 && prev != entry
             {
-                return Err(Error::conflict(format!("overlapping or aliased path: {p}")));
+                return Err(Error::conflict(format!(
+                    "{p} is the same as another path on some systems"
+                ))
+                .named("unsupported-path")
+                .about(p.clone()));
             }
         }
     }
@@ -68,18 +75,23 @@ pub fn relative(root: &Path, cwd: &Path, input: &str) -> Result<String> {
         || p.components()
             .any(|v| !matches!(v, Component::CurDir | Component::Normal(_)))
     {
-        return Err(Error::invalid(
-            "expected a relative path without parent components",
-        ));
+        return Err(Error::invalid(format!(
+            "{input}: expected a path below the current folder, without .."
+        ))
+        .named("unsupported-path"));
     }
     let full = cwd.join(p);
     let rel = full
         .strip_prefix(root)
-        .map_err(|_| Error::invalid("path outside repository"))?;
+        .map_err(|_| Error::invalid("path outside the repository").named("unsupported-path"))?;
     let mut parts = Vec::new();
     for c in rel.components() {
         if let Component::Normal(v) = c {
-            parts.push(v.to_str().ok_or_else(|| Error::invalid("non-UTF-8 path"))?)
+            parts.push(
+                v.to_str().ok_or_else(|| {
+                    Error::invalid("the path is not UTF-8").named("unsupported-path")
+                })?,
+            )
         }
     }
     let name = parts.join("/");
@@ -187,15 +199,16 @@ pub fn inspect(root: &Path, name: &str) -> Result<Option<fs::Metadata>> {
             || (iter.peek().is_some() && !m.is_dir())
             || (iter.peek().is_none() && !m.is_file())
         {
-            return Err(Error::conflict(format!(
-                "expected ordinary path: {}",
-                path.display()
-            )));
+            return Err(Error::conflict(format!("{name} is no ordinary file"))
+                .named("not-a-file")
+                .about(name));
         }
         if !spelled_exactly(&parent, &path, c)? {
-            return Err(Error::conflict(format!(
-                "path aliases another name: {name}"
-            )));
+            return Err(
+                Error::conflict(format!("{name} is spelled differently on the disk"))
+                    .named("unsupported-path")
+                    .about(name),
+            );
         }
         if iter.peek().is_none() {
             return Ok(Some(m));

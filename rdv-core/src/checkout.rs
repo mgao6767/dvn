@@ -1,5 +1,5 @@
 use crate::{
-    Error, Profile, Repo, Result, bad,
+    Error, FileState, Profile, Recovery, Repo, Restored, Result, bad,
     format::*,
     model::*,
     pack::Store,
@@ -13,6 +13,14 @@ use std::{
     io::Write,
     path::{Component, Path, PathBuf},
 };
+/// Beside the files of a checkout whose repository is outside the working folder: which
+/// folder that is, since nothing else ties them together.
+pub(crate) const FOLDER: &str = "folder";
+fn text(path: &Path) -> Result<&str> {
+    path.to_str().ok_or_else(|| {
+        Error::invalid("the name of the working folder is not UTF-8").named("unsupported-path")
+    })
+}
 struct Change {
     path: String,
     old: Option<Id>,
@@ -131,55 +139,70 @@ fn prepare_parents(root: &Path, path: &str) -> Result<()> {
 fn file_size(dir: &Path, profile: Profile, key: Id, loaded: Option<&Loaded>) -> Result<u64> {
     Ok(Cursor::open_loaded(dir, profile, key, loaded)?.size)
 }
+fn exists(dest: &Path) -> Error {
+    let dest = dest.display().to_string();
+    Error::conflict(format!(
+        "{dest} exists already, and rdv does not replace it"
+    ))
+    .named("destination-exists")
+    .about(dest)
+}
 impl Repo {
-    fn file_size(&self, key: Id) -> Result<u64> {
+    pub(crate) fn file_size(&self, key: Id) -> Result<u64> {
         file_size(&self.db.join("manifests"), self.profile, key, None)
     }
-    pub fn export(&self, rev: &str, p: &str, dest: &Path) -> Result<()> {
+    /// Write one file of a commit to a new place. Returns its size.
+    pub fn export(&self, rev: &str, p: &str, dest: &Path) -> Result<u64> {
         if dest.components().any(|c| matches!(c, Component::ParentDir)) {
-            return Err(Error::invalid("parent traversal in export path"));
+            return Err(
+                Error::invalid("the destination cannot contain ..").named("unsupported-path")
+            );
         }
         #[cfg(windows)]
         if dest.components().any(|c|matches!(c, Component::Prefix(prefix) if !matches!(prefix.kind(),std::path::Prefix::Disk(_) | std::path::Prefix::UNC(_, _)))) {
-            return Err(Error::invalid("unsupported Windows device path"));
+            return Err(Error::invalid("the destination is a device").named("unsupported-path"));
         }
         let tree = self.tree(Some(self.resolve(rev)?))?;
-        let key = *tree
-            .get(p)
-            .ok_or_else(|| Error::invalid(format!("path absent in {rev}: {p}")))?;
+        let key = *tree.get(p).ok_or_else(|| self.no_file(rev, p))?;
         let full = std::path::absolute(dest)?;
         let mut walk = PathBuf::new();
         for c in full.components() {
             walk.push(c);
             match c {
                 Component::Normal(name) => {
-                    paths::component(
-                        name.to_str()
-                            .ok_or_else(|| Error::invalid("non-UTF-8 export path"))?,
-                    )?;
+                    paths::component(name.to_str().ok_or_else(|| {
+                        Error::invalid("the destination is not UTF-8").named("unsupported-path")
+                    })?)?;
                     if let Ok(m) = fs::symlink_metadata(&walk)
                         && paths::link(&m)
                     {
-                        return Err(Error::conflict("linked export location"));
+                        return Err(Error::conflict("the destination is behind a link")
+                            .named("unsupported-path"));
                     }
                 }
                 Component::ParentDir => {
-                    return Err(Error::invalid("parent traversal in export path"));
+                    return Err(Error::invalid("the destination cannot contain ..")
+                        .named("unsupported-path"));
                 }
                 _ => {}
             }
         }
         let parent = full
             .parent()
-            .ok_or_else(|| Error::invalid("export needs a filename"))?
+            .ok_or_else(|| {
+                Error::invalid("the destination needs a file name").named("unsupported-path")
+            })?
             .canonicalize()?;
         if parent.starts_with(self.db.canonicalize()?) {
-            return Err(Error::invalid("cannot export inside .rdv"));
+            return Err(
+                Error::invalid("the destination cannot be inside .rdv").named("unsupported-path")
+            );
         }
         if full.try_exists()? {
-            return Err(Error::conflict("export destination already exists"));
+            return Err(exists(dest));
         }
-        crate::space::check(&parent, self.file_size(key)?)?;
+        let size = self.file_size(key)?;
+        crate::space::check(&parent, size)?;
         let tmp = parent.join(format!(".rdv-export-{}", unique()));
         let mut f = Steady::new(File::create_new(&tmp)?, &tmp);
         let result = (|| {
@@ -187,7 +210,7 @@ impl Repo {
             f.finish()?.sync_all()?;
             install_export(&tmp, &full).map_err(|e| {
                 if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    Error::conflict("export destination already exists")
+                    exists(dest)
                 } else {
                     Error::unsupported(format!("publishing verified export: {e}"))
                 }
@@ -197,33 +220,74 @@ impl Repo {
         if tmp.try_exists()? {
             fs::remove_file(tmp)?;
         }
-        result
+        result.map(|()| size)
     }
-    pub fn checkout(&mut self, rev: &str, selected: &[String], force: bool) -> Result<()> {
+    pub fn checkout(&mut self, rev: &str, selected: &[String], force: bool) -> Result<Restored> {
         self.mutation()?;
-        let tree = self.tree(Some(self.resolve(rev)?))?;
-        self.install(tree, selected, force, None)
+        let from = self.resolve(rev)?;
+        let tree = self.tree(Some(from))?;
+        for p in selected {
+            let known = tree.contains_key(p) || self.state.tracked.contains_key(p);
+            if !known && !self.tree(self.state.tip)?.contains_key(p) {
+                return Err(self.no_file(rev, p));
+            }
+        }
+        let files = self.install(tree, selected, force, Err(rev))?;
+        Ok(Restored {
+            from: hex(&from),
+            commit: None,
+            files,
+        })
     }
-    pub fn revert(&mut self, rev: &str) -> Result<()> {
+    pub fn revert(&mut self, rev: &str) -> Result<Restored> {
         self.mutation()?;
         if rev != "HEAD" {
-            return Err(Error::invalid("only revert HEAD is supported"));
+            return Err(Error::invalid("only the latest commit can be reverted")
+                .next("undo the latest commit", "rdv revert HEAD"));
         }
         let c = self.commit_obj(self.resolve("HEAD")?)?;
-        let parent = c
-            .parent
-            .ok_or_else(|| Error::invalid("first commit has no parent"))?;
+        let parent = c.parent.ok_or_else(|| {
+            Error::invalid("the first commit has nothing before it to go back to")
+                .named("unknown-revision")
+        })?;
         let tree_id = self.commit_obj(parent)?.tree;
         let tree = load_tree(&self.db.join("manifests"), tree_id)?;
-        self.install(tree, &[], false, Some(tree_id))
+        let files = self.install(tree, &[], false, Ok(tree_id))?;
+        Ok(Restored {
+            from: hex(&parent),
+            commit: self.state.tip.map(|tip| hex(&tip)),
+            files,
+        })
+    }
+    /// The error for a file whose content would be lost. `rev` is what was to be checked
+    /// out, if this is no revert.
+    fn pending(&self, p: &str, missing: bool, rev: Option<&str>) -> Error {
+        let word = crate::word(p);
+        let force = |rev| format!("rdv checkout --force {rev} -- {word}");
+        let e = |what: String| Error::conflict(what).named("pending-changes").about(p);
+        if missing {
+            let e = e(format!("{p} is tracked, and it is missing"));
+            let e = match rev {
+                Some(rev) => e.next("put it back", force(rev)),
+                None => e.next("put it back", force("HEAD")),
+            };
+            return e.next("leave it out", format!("rdv rm --cached -- {word}"));
+        }
+        let e = e(format!("{p} has changes that are not committed"))
+            .next("keep them", "rdv commit -m \"...\"");
+        match rev {
+            Some(rev) => e.next("destroy them", force(rev)),
+            None => e,
+        }
     }
     fn install(
         &mut self,
         target: Tree,
         selected: &[String],
         force: bool,
-        revert: Option<Id>,
-    ) -> Result<()> {
+        // The tree of the new commit of a revert, or else the name of the revision.
+        revert: std::result::Result<Id, &str>,
+    ) -> Result<Vec<(String, FileState)>> {
         let head = self.tree(self.state.tip)?;
         let mut state = self.state.clone();
         let mut changes = Vec::new();
@@ -249,16 +313,23 @@ impl Repo {
             let base = head.get(&p).copied();
             let new = target.get(&p).copied();
             if !tracked && base.is_none() && new.is_none() {
-                return Err(Error::invalid(format!("unknown path: {p}")));
+                let e = Error::invalid(format!("neither this version nor the last has a file {p}"));
+                return Err(e
+                    .named("unknown-path")
+                    .next("list the files", "rdv status --json")
+                    .about(p));
             }
             let actual = actual?;
             if !tracked && new.is_some() && actual.is_some() {
-                return Err(Error::conflict(format!("untracked collision: {p}")));
+                return Err(Error::conflict(format!(
+                    "{p} is not tracked, and it would be replaced"
+                ))
+                .named("destination-exists")
+                .next("track it", format!("rdv add -- {}", crate::word(&p)))
+                .about(p));
             }
             if !force && (tracked != base.is_some() || tracked && actual != base) {
-                return Err(Error::conflict(format!(
-                    "pending change: {p} (use --force to discard)"
-                )));
+                return Err(self.pending(&p, tracked && actual.is_none(), revert.err()));
             }
             if new.is_some() {
                 state.tracked.insert(p.clone(), None);
@@ -296,7 +367,7 @@ impl Repo {
         for (dir, needed) in space.values() {
             crate::space::check(dir, *needed)?;
         }
-        if let Some(tree) = revert {
+        if let Ok(tree) = revert {
             state.tip =
                 Some(self.new_commit(tree, &format!("Revert {}", hex(&self.resolve("HEAD")?)))?)
         }
@@ -311,6 +382,10 @@ impl Repo {
             changes,
         };
         fs::create_dir(&dir)?;
+        if self.apart {
+            let root = self.root.canonicalize()?;
+            synced_new(&dir.join(FOLDER), text(&root)?.as_bytes())?
+        }
         for (n, c) in plan
             .changes
             .iter()
@@ -329,14 +404,12 @@ impl Repo {
             self.recover()?;
             return Err(error);
         }
-        let installed = (|| {
+        // From here on, stopping halfway would help nobody.
+        let installed = crate::watch::within(None, || {
             for (n, c) in plan.changes.iter().enumerate() {
                 prepare_parents(&self.root, &c.path)?;
                 if self.working_id(&c.path, None)? != c.old {
-                    return Err(Error::conflict(format!(
-                        "worktree changed during checkout: {}",
-                        c.path
-                    )));
+                    return Err(scan::changed(&c.path));
                 }
                 let work = self.root.join(&c.path);
                 let dir = plan.stage(self, n);
@@ -350,18 +423,23 @@ impl Repo {
                 }
             }
             self.switch(key, state)
-        })();
+        });
         // Reopen HEAD during recovery if its rename succeeded but directory sync failed.
         if let Err(e) = installed {
-            return Err(Error {
-                code: e.code,
-                message: format!("{e}. Checkout journal retained. Run rdv recover."),
-            });
+            return Err(e
+                .told(|e| format!("{e}. The checkout is not finished"))
+                .next("undo or finish it", "rdv recover"));
         }
-        self.recover().map_err(|e| Error {
-            code: e.code,
-            message: format!("checkout published, cleanup pending: {e}"),
-        })
+        self.recover().map_err(|e| {
+            e.told(|e| format!("the files are restored, but cleaning up failed: {e}"))
+        })?;
+        let state = |c: &Change| match (c.old, c.new) {
+            (_, None) => FileState::Removed,
+            (None, _) => FileState::Added,
+            _ => FileState::Modified,
+        };
+        let files = plan.changes.iter().map(|c| (c.path.clone(), state(c)));
+        Ok(files.collect())
     }
     /// Write every new version beside the working files.
     fn stage(&self, store: &Store, plan: &Plan) -> Result<()> {
@@ -433,10 +511,13 @@ impl Repo {
         files.iter().for_each(|(n, _)| stop(&format!("staged-{n}")));
         Ok(())
     }
-    pub(crate) fn recover(&self) -> Result<()> {
+    pub(crate) fn recover(&self) -> Result<Recovery> {
+        crate::watch::within(None, || self.recover_now())
+    }
+    fn recover_now(&self) -> Result<Recovery> {
         let active = self.db.join("transactions/active");
         if !active.try_exists()? {
-            return Ok(());
+            return Ok(Recovery::Nothing);
         }
         let plan = Plan::load(&self.db)?;
         let published = self.state_id == plan.new;
@@ -448,11 +529,28 @@ impl Repo {
         if !metadata.is_dir() || paths::link(&metadata) {
             return Err(bad("invalid recovery directory"));
         }
+        let folder = dir.join(FOLDER);
+        if self.apart && folder.try_exists()? {
+            let was = read_small(&folder)?;
+            let was = Path::new(std::str::from_utf8(&was).map_err(|_| bad("invalid folder"))?);
+            // A folder that is gone was moved here.
+            if was.is_dir() && was != self.root.canonicalize()? {
+                let was = was.display().to_string();
+                return Err(Error::conflict(format!(
+                    "a checkout was interrupted in {was}. Open the repository with that folder first"
+                ))
+                .named("recovery-blocked")
+                .about(was));
+            }
+        }
         let conflict = |p: &str, stage: &Path| {
             Error::conflict(format!(
-                "checkout recovery needs attention for {p}. Move the working file to a new name and run rdv recover to put the original back. Its backup is in {}",
+                "an interrupted checkout cannot be undone, because {p} changed since. Move it to a new name first. What it was before is in {}",
                 stage.display()
             ))
+            .named("recovery-blocked")
+            .about(p)
+            .next("then put it back", "rdv recover")
         };
         for (n, c) in plan.changes.iter().enumerate().rev() {
             let stage = plan.stage(self, n);
@@ -525,7 +623,69 @@ impl Repo {
                 sync_dir(stage.parent().unwrap())?
             }
         }
+        if folder.try_exists()? {
+            fs::remove_file(folder)?
+        }
         fs::remove_dir(dir)?;
-        Ok(())
+        Ok(match published {
+            true => Recovery::Finished,
+            false => Recovery::Undone,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::OpenOptions;
+    #[test]
+    fn a_checkout_is_undone_only_in_its_own_folder() {
+        let dir = std::env::temp_dir().join(format!("rdv-apart-{}", unique()));
+        let (work, other, store) = (dir.join("work"), dir.join("other"), dir.join("store"));
+        fs::create_dir_all(&work).unwrap();
+        fs::create_dir(&other).unwrap();
+        Repo::init_apart(&work, &store, Profile::Gear, true).unwrap();
+        let open = |work: &Path, writable| {
+            let options = OpenOptions {
+                store: Some(store.clone()),
+                writable,
+                ..OpenOptions::default()
+            };
+            Repo::open_by(work, &options)
+        };
+        let old = open(&work, false).unwrap().state_id;
+        // A checkout that ended before it moved the first file.
+        let begin = || {
+            let plan = Plan {
+                old,
+                new: [7; 32],
+                dir: format!("txn-{}", unique()),
+                changes: Vec::new(),
+            };
+            let txn = store.join("transactions").join(&plan.dir);
+            fs::create_dir(&txn).unwrap();
+            let root = work.canonicalize().unwrap();
+            fs::write(txn.join(FOLDER), text(&root).unwrap()).unwrap();
+            let active = store.join("transactions/active");
+            publish(&active, &plan.bytes().unwrap()).unwrap()
+        };
+        begin();
+        assert_eq!(open(&other, true).err().unwrap().name, "recovery-blocked");
+        assert!(open(&other, false).unwrap().warning().is_some());
+        assert!(matches!(
+            open(&work, true).unwrap().recovery(),
+            Recovery::Undone
+        ));
+        begin();
+        // The folder itself was moved.
+        fs::remove_dir(&other).unwrap();
+        fs::rename(&work, &other).unwrap();
+        assert!(matches!(
+            open(&other, true).unwrap().recovery(),
+            Recovery::Undone
+        ));
+        let left = fs::read_dir(store.join("transactions")).unwrap().count();
+        assert_eq!(left, 0);
+        fs::remove_dir_all(dir).unwrap()
     }
 }

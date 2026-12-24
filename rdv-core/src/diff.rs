@@ -2,37 +2,68 @@ use crate::{
     Error, Limits, Profile, Repo, Result, bad,
     buffer::Buffer,
     format::*,
+    found::{DiffItem, Items, Sink, Written},
     guide::{self, Notes},
+    json,
+    list::{Kept, Pick},
     model::Manifest,
-    pack::Store,
+    pack::{Recent, Store},
     pages, paths,
+    report::{Head, Names, PAGE, Report, Summary},
     rows::{self, Form, Job, Tally, Text, Walk, group},
     scan,
     table::{
         self,
         packed::{self, Laid, Packed},
-        show::{BOLD, GREEN, Look, RED},
+        show::Look,
     },
 };
 use std::{
     collections::BTreeSet,
     fs::{self, File},
     io::{Read, Seek, SeekFrom, Write},
-    ops::Range,
+    ops::{ControlFlow, Range},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering::Relaxed},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
 };
 
+/// What happened to a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Change {
+    Added = 0,
+    Removed = 1,
+    Changed = 2,
+}
+/// How a comparison is shown. What is left out is always counted.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct DiffOptions {
     /// One line for each file, from what the repository records about it. No content is
     /// read.
     pub stat: bool,
     pub regions: bool,
     pub bytes: bool,
+    /// One object of JSON to a line, for programs.
     pub json: bool,
     /// Count the rows before each row shown, however much of the file that reads.
     pub numbers: bool,
-    pub limit: usize,
+    /// How many changes of a file to show. If not given, all of them in JSON and in a
+    /// range that has an end, and 100 otherwise.
+    pub limit: Option<u64>,
+    /// The first and the last change to show, counted from 1.
+    pub changes: Option<(u64, u64)>,
+    /// Show only this kind of change.
+    pub only: Option<Change>,
+    /// Show only rows that changed in one of these columns.
+    pub changed_in: Vec<String>,
+    /// Show only these columns.
+    pub columns: Vec<String>,
+    /// Show every change with a line for each column, and shorten nothing.
+    pub full: bool,
     /// Characters that a line of the table of rows may take.
     pub width: usize,
     /// Whether that view is coloured, with the codes that terminals know.
@@ -46,7 +77,12 @@ impl Default for DiffOptions {
             bytes: false,
             json: false,
             numbers: false,
-            limit: 100,
+            limit: None,
+            changes: None,
+            only: None,
+            changed_in: Vec::new(),
+            columns: Vec::new(),
+            full: false,
             width: 120,
             color: false,
         }
@@ -55,24 +91,82 @@ impl Default for DiffOptions {
 impl DiffOptions {
     /// Whether the rows that differ are shown, and none of the other views.
     pub fn plain(&self) -> bool {
-        !(self.stat || self.regions || self.bytes || self.json)
+        !(self.stat || self.regions || self.bytes)
+    }
+    /// How many changes to show.
+    pub(crate) fn most(&self) -> u64 {
+        match (self.limit, self.changes) {
+            (Some(limit), _) => limit,
+            (None, Some((_, to))) if to != u64::MAX => u64::MAX,
+            _ if self.json && self.plain() => u64::MAX,
+            _ => PAGE,
+        }
+    }
+    /// Whether nothing says which changes to show or how.
+    pub(crate) fn usual(&self) -> bool {
+        !(self.json || self.full)
+            && self.limit.is_none()
+            && self.changes.is_none()
+            && self.only.is_none()
+            && self.changed_in.is_empty()
+            && self.columns.is_empty()
+    }
+    /// The same for a program that gets the rows one by one.
+    fn items(&self) -> Result<Self> {
+        if !self.plain() {
+            return Err(Error::invalid("stat, regions and bytes are only written"));
+        }
+        Ok(Self {
+            json: true,
+            full: false,
+            ..self.clone()
+        })
+    }
+    fn check(&self) -> Result<()> {
+        let picks = self.changes.is_some()
+            || self.only.is_some()
+            || self.full
+            || !(self.changed_in.is_empty() && self.columns.is_empty());
+        if picks && !self.plain() {
+            return Err(Error::invalid(
+                "--stat, --regions and --bytes show no rows, so options that choose rows or columns cannot be used with them",
+            ));
+        }
+        match self.changes {
+            Some((from, to)) if from == 0 || to < from => Err(Error::invalid(
+                "changes are counted from 1, and a range starts with the smaller number",
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+/// What a comparison found.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Outcome {
+    pub compared: u64,
+    pub different: u64,
+    /// Whether every change was shown.
+    pub complete: bool,
+}
+impl Outcome {
+    /// Write the end of the answer. `same` says what was compared if nothing differs.
+    fn finish(&self, opts: &DiffOptions, same: &str, out: &mut dyn Write) -> Result<()> {
+        if opts.json {
+            let mut end = json::end();
+            end.number("files", self.different)
+                .number("compared", self.compared)
+                .flag("different", self.different != 0)
+                .flag("complete", self.complete);
+            writeln!(out, "{}", end.line())?
+        } else if self.different == 0 {
+            writeln!(out, "identical: {same}")?
+        }
+        Ok(())
     }
 }
 /// Rows are numbered without being asked if that reads no more than this much of a file.
 const NUMBERED: u64 = 1 << 30;
-fn quote(s: &str) -> String {
-    let mut out = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
-            _ => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
 pub(crate) type Gap = (Range<usize>, Range<usize>);
 fn gap<T: PartialEq>(
     a: &[T],
@@ -307,14 +401,14 @@ enum Origin<'a> {
     Working(File),
 }
 /// One version of a file, readable by several workers through sides of their own.
-struct Source<'a> {
+pub(crate) struct Source<'a> {
     chunks: &'a [(Id, u32)],
     offsets: Vec<u64>,
     store: &'a Store,
     working: Option<PathBuf>,
 }
 impl<'a> Source<'a> {
-    fn new(m: &'a Manifest, store: &'a Store, working: Option<PathBuf>) -> Self {
+    pub fn new(m: &'a Manifest, store: &'a Store, working: Option<PathBuf>) -> Self {
         Self {
             chunks: &m.chunks,
             offsets: offsets(m),
@@ -332,7 +426,7 @@ impl<'a> Source<'a> {
         let chunks = self.chunks.get(first..end).unwrap_or(&[]);
         chunks.iter().map(|c| c.1).max().unwrap_or(0) as usize
     }
-    fn side(&self) -> Result<Side<'_>> {
+    pub fn side(&self) -> Result<Side<'_>> {
         Ok(Side {
             chunks: self.chunks,
             offsets: &self.offsets,
@@ -340,22 +434,36 @@ impl<'a> Source<'a> {
                 Some(path) => Origin::Working(File::open(path)?),
                 None => Origin::Stored(self.store),
             },
-            held: [None; 2],
-            bytes: Default::default(),
+            held: Default::default(),
+            recent: Default::default(),
             last: 0,
             pair: false,
         })
     }
+    /// A side that holds two chunks, for a job that sets memory aside for reading two. It
+    /// also keeps chunks that others build on.
+    fn wide(&self) -> Result<Side<'_>> {
+        let mut side = self.side()?.pair();
+        side.recent = Arc::new(Mutex::new(self.store.recent()));
+        Ok(side)
+    }
+}
+/// The same for a job that reads two versions, which often build on the same chunks.
+fn sides<'a>(old: &'a Source<'_>, new: &'a Source<'_>) -> Result<(Side<'a>, Side<'a>)> {
+    let (old, mut new) = (old.wide()?, new.side()?.pair());
+    new.recent = old.recent.clone();
+    Ok((old, new))
 }
 /// Bytes that one worker compares at a time.
 const PART: u64 = 4 << 20;
 // Random access to one side of a comparison, holding a single validated chunk.
-struct Side<'a> {
+pub(crate) struct Side<'a> {
     chunks: &'a [(Id, u32)],
     offsets: &'a [u64],
     origin: Origin<'a>,
-    held: [Option<usize>; 2],
-    bytes: [Buffer; 2],
+    /// The chunks that are there, by their place in the file.
+    held: [Option<(usize, Arc<Buffer>)>; 2],
+    recent: Arc<Mutex<Recent>>,
     /// The slot that was used last.
     last: usize,
     /// Whether both slots are used.
@@ -363,7 +471,7 @@ struct Side<'a> {
 }
 impl<'a> Side<'a> {
     /// Hold two chunks, for a reader that goes back and forth across a boundary.
-    fn pair(mut self) -> Self {
+    pub fn pair(mut self) -> Self {
         self.pair = true;
         self
     }
@@ -371,31 +479,42 @@ impl<'a> Side<'a> {
         self.offsets.partition_point(|&start| start <= at) - 1
     }
     fn load(&mut self, n: usize) -> Result<&[u8]> {
-        let slot = match self.held.iter().position(|held| *held == Some(n)) {
+        let there = |held: &Option<(usize, _)>| held.as_ref().is_some_and(|held| held.0 == n);
+        let slot = match self.held.iter().position(there) {
             Some(slot) => slot,
-            None => {
-                let slot = if self.pair { 1 - self.last } else { 0 };
-                // Give the old chunk back before the next one needs memory.
-                self.held[slot] = None;
-                self.bytes[slot] = Buffer::default();
-                let (key, len) = self.chunks[n];
-                match &mut self.origin {
-                    Origin::Stored(store) => self.bytes[slot] = store.read(key, len)?,
-                    Origin::Working(file) => {
-                        self.bytes[slot] = Buffer::new(len as usize);
-                        file.seek(SeekFrom::Start(self.offsets[n]))?;
-                        file.read_exact(&mut self.bytes[slot])?;
-                        if id(b'B', &self.bytes[slot]) != key {
-                            return Err(Error::conflict("working file changed during diff"));
-                        }
-                    }
-                }
-                self.held[slot] = Some(n);
-                slot
-            }
+            None if self.pair => 1 - self.last,
+            None => 0,
         };
         self.last = slot;
-        Ok(&self.bytes[slot])
+        let held = &mut self.held[slot];
+        if !there(held) {
+            // Give the old chunk back before the next one needs memory.
+            *held = None;
+        }
+        let (_, bytes) = match held {
+            Some(held) => held,
+            None => {
+                let (key, len) = self.chunks[n];
+                let bytes = match &mut self.origin {
+                    Origin::Stored(store) => {
+                        store.read_near(key, len, &mut self.recent.lock().unwrap())?
+                    }
+                    Origin::Working(file) => {
+                        crate::watch::read(len as usize)?;
+                        let mut bytes = Buffer::new(len as usize);
+                        file.seek(SeekFrom::Start(self.offsets[n]))?;
+                        file.read_exact(&mut bytes)?;
+                        if id(b'B', &bytes) != key {
+                            return Err(Error::conflict("a file changed while it was read")
+                                .named("file-changed-during-read"));
+                        }
+                        Arc::new(bytes)
+                    }
+                };
+                held.insert((n, bytes))
+            }
+        };
+        Ok(bytes)
     }
     // Bytes from `at` to the end of its chunk or of the range.
     fn after(&mut self, at: u64, end: u64) -> Result<&[u8]> {
@@ -564,13 +683,13 @@ fn size(source: &Source<'_>) -> u64 {
 }
 /// Formats of tables that are no text.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Known {
+pub(crate) enum Known {
     Sas,
     Stata,
     Parquet,
 }
 /// What the first bytes of a file say it is.
-fn known(head: &[u8]) -> Option<Known> {
+pub(crate) fn known(head: &[u8]) -> Option<Known> {
     if head.starts_with(b"\0\0\0\0\0\0\0\0\0\0\0\0\xc2\xea\x81\x60") {
         Some(Known::Sas)
     } else if head.starts_with(b"<stata_dta>") || matches!(head, [114 | 115, 1 | 2, 1, ..]) {
@@ -586,8 +705,8 @@ fn known(head: &[u8]) -> Option<Known> {
 const TABLE: usize = 16 << 20;
 /// What became of the attempt to compare two versions as tables that are no text.
 enum Table {
-    /// What belongs on the line of the file, and what follows below it.
-    Told(String, Vec<u8>),
+    /// All was said.
+    Told,
     /// Why they cannot be compared.
     Refused(String),
     /// They are no such tables, or not both.
@@ -599,8 +718,8 @@ fn table_of<'a>(
     new: &'a Source<'_>,
     now: &mut Side<'a>,
     ranges: &[Span],
-    (limit, look): (usize, &Look),
     (limits, most): ((usize, usize), u64),
+    report: &mut Report<'_>,
 ) -> Result<Table> {
     if size(old) == 0 || size(new) == 0 {
         return Ok(Table::Other);
@@ -614,20 +733,22 @@ fn table_of<'a>(
         Some(other) if parquet == (other == Known::Parquet) => {}
         _ => return Ok(Table::Other),
     }
-    let mut below = Vec::new();
     if parquet {
         // Every worker reads for itself.
         let open = |which: bool| Ok(if which { new } else { old }.side()?.pair());
         let (sizes, room) = ((size(old), size(new)), (limits, TABLE));
-        let told = table::parquet::describe(sizes, &open, (limit, look), room, &mut below)?;
-        return Ok(match told {
-            Some(line) => Table::Told(line, below),
-            None => Table::Refused("a Parquet footer cannot be read".into()),
-        });
+        return Ok(
+            match table::parquet::describe(sizes, &open, room, report)? {
+                true => Table::Told,
+                false => Table::Refused("a Parquet footer cannot be read".into()),
+            },
+        );
     }
     let read = |side: &mut Side<'_>, size, which| {
         let layout = layout(side, size)?;
-        Ok::<_, Error>(layout.map_err(|why| format!("no table that diff can read: {which}: {why}")))
+        Ok::<_, Error>(
+            layout.map_err(|why| format!("the {which} is no table that diff can read: {why}")),
+        )
     };
     let (a, b) = match (
         read(&mut was, size(old), "old version")?,
@@ -641,7 +762,7 @@ fn table_of<'a>(
     let count = |which: bool, packed: &Packed, pages: &[Range<u64>]| {
         page_rows(limits, if which { right } else { left }, packed, pages)
     };
-    let open = |which: bool| Ok(if which { right } else { left }.side()?.pair());
+    let open = || sides(left, right);
     // Two chunks of each version.
     let cost = |(x, y): &Span| {
         let longest = left.longest(x).max(right.longest(y));
@@ -653,10 +774,10 @@ fn table_of<'a>(
         cost: &cost,
     };
     let room = (TABLE, most, Some(&readers));
-    let told = packed::describe(old, new, ranges, (limit, look), room, &count, &mut below)?;
+    let told = packed::describe(old, new, ranges, room, &count, report)?;
     Ok(match told {
-        Ok(line) => Table::Told(line, below),
-        Err(why) => Table::Refused(format!("rows are not compared: {why}")),
+        Ok(()) => Table::Told,
+        Err(why) => Table::Refused(why.to_string()),
     })
 }
 /// The layout of a table, or why there is none. That the file cannot be read, or that it
@@ -740,8 +861,8 @@ fn rows_of(
     new: &Source<'_>,
     mut now: Side<'_>,
     ranges: &[Span],
-    limit: usize,
-) -> Result<Option<(Tally, Form)>> {
+    opts: &DiffOptions,
+) -> Result<Option<(Tally, Kept, Form)>> {
     let frame = &rows::FRAME;
     // The first two lines tell how the fields of a row are separated and what they are
     // called.
@@ -801,17 +922,17 @@ fn rows_of(
             && len == y.end - y.start
             && rows::lead(&mut old.side()?.pair(), &mut new.side()?.pair(), x, y)? == len
         {
-            return Ok(Some((Tally::default(), form)));
+            return Ok(Some((Tally::default(), Kept::default(), form)));
         }
         // Equal chunks may hold other values where columns moved, and quotes anywhere in
         // the file tell whether lines are rows. So every line is compared.
         let whole = [(0..sizes.0, 0..sizes.1)];
-        match lines_of(limits, old, new, &whole, &form, limit)? {
-            (Walk::Done, mut tally) => {
+        match lines_of(limits, old, new, &whole, &form, &form.pick(opts))? {
+            (Walk::Done, mut tally, kept) => {
                 settle(&mut tally, sizes, (was_head, now_head));
-                return Ok(Some((tally, form)));
+                return Ok(Some((tally, kept, form)));
             }
-            (Walk::Open, _) => {}
+            (Walk::Open, ..) => {}
             _ => return Ok(None),
         }
     }
@@ -819,10 +940,10 @@ fn rows_of(
         Some(_) => form.quoted(),
         None => form,
     };
-    match lines_of(limits, old, new, ranges, &form, limit)? {
-        (Walk::Done, mut tally) => {
+    match lines_of(limits, old, new, ranges, &form, &form.pick(opts))? {
+        (Walk::Done, mut tally, kept) => {
             settle(&mut tally, sizes, (was_head, now_head));
-            Ok(Some((tally, form)))
+            Ok(Some((tally, kept, form)))
         }
         _ => Ok(None),
     }
@@ -831,8 +952,7 @@ fn rows_of(
 /// bytes if they hold names.
 fn settle(tally: &mut Tally, sizes: (u64, u64), heads: (u64, u64)) {
     let rows = (sizes.0 - tally.bytes.0, sizes.1 - tally.bytes.1);
-    tally.all = rows == heads;
-    tally.condense()
+    tally.all = rows == heads
 }
 /// The lines that differ within these ranges, and how the comparison ended. The lines count
 /// only if it was done.
@@ -842,8 +962,8 @@ fn lines_of(
     new: &Source<'_>,
     ranges: &[Span],
     form: &Form,
-    limit: usize,
-) -> Result<(Walk, Tally)> {
+    pick: &Pick,
+) -> Result<(Walk, Tally, Kept)> {
     let frame = &rows::FRAME;
     let (comma, shared) = (form.comma, form.shared.as_ref());
     // Each range is widened to whole lines by the worker that compares it. Where a line
@@ -852,7 +972,7 @@ fn lines_of(
         let ranges = match settled {
             true => match rows::settle(&mut old.side()?, ranges, size(old), frame)? {
                 Some(spans) => spans,
-                None => return Ok((Walk::NotText, Tally::default())),
+                None => return Ok((Walk::NotText, Tally::default(), Kept::default())),
             },
             false => ranges.to_vec(),
         };
@@ -860,7 +980,7 @@ fn lines_of(
         // after it are skipped, so the answer never depends on which worker was first.
         let first = AtomicU64::new(u64::MAX);
         let mut verdict = Walk::Done;
-        let mut tally = Tally::default();
+        let (mut tally, mut kept) = (Tally::default(), Kept::default());
         // Parts that are known, the range that is planned after them, and jobs so far.
         let (mut parts, mut next, mut n) = (Vec::new(), 0, 0);
         let mut by = Vec::new();
@@ -874,8 +994,13 @@ fn lines_of(
                     let longest = old.longest(&wide(x)).max(new.longest(&wide(y)));
                     // Two chunks of each side, and two windows with what is noted about
                     // their lines.
-                    let windows =
-                        ((x.end - x.start + y.end - y.start) as usize).min(2 * frame.most);
+                    let bytes = (x.end - x.start + y.end - y.start) as usize;
+                    let windows = bytes.min(2 * frame.most);
+                    // Where all changes are listed, there may be one for every two bytes.
+                    let list = match pick.most <= PAGE {
+                        true => 0,
+                        false => (4 * bytes).min(crate::list::HELD),
+                    };
                     // Only where both sides are longer than a window, all of them may be searched.
                     let least = (x.end - x.start).min(y.end - y.start);
                     let search = if least > frame.most as u64 {
@@ -888,14 +1013,15 @@ fn lines_of(
                     2 * (old.store.cost(longest) + crate::buffer::footprint(longest))
                         + copies * windows
                         + search
+                        + list
                 },
                 |(n, job): (u64, Job)| {
                     let mut part = Tally::default();
                     if n > first.load(Relaxed) {
                         return Ok((part, Walk::Done));
                     }
-                    let (mut a, mut b) = (old.side()?.pair(), new.side()?.pair());
-                    let mut take = |row: rows::Row<'_>| part.take(row, form, limit);
+                    let (mut a, mut b) = sides(old, new)?;
+                    let mut take = |row: rows::Row<'_>| part.take(row, form, pick);
                     let end =
                         rows::walk(&mut a, &mut b, job, comma, shared, (frame, &by), &mut take)?;
                     if end != Walk::Done {
@@ -906,7 +1032,7 @@ fn lines_of(
                 |(part, end)| {
                     if verdict == Walk::Done {
                         match end {
-                            Walk::Done => tally.join(part, limit),
+                            Walk::Done => tally.join(part, pick, &mut kept)?,
                             end => verdict = end,
                         }
                     }
@@ -943,11 +1069,11 @@ fn lines_of(
         }
         match verdict {
             Walk::Stuck => {}
-            end => return Ok((end, tally)),
+            end => return Ok((end, tally, kept)),
         }
     }
     // Ranges of whole lines cannot be stuck.
-    Ok((Walk::NotText, Tally::default()))
+    Ok((Walk::NotText, Tally::default(), Kept::default()))
 }
 /// Places in a long range where rows of both versions belong together.
 fn guide(
@@ -981,7 +1107,7 @@ fn guide(
             },
             |(second, piece): (bool, rows::Piece)| {
                 let (source, reading) = side(second);
-                let found = rows::note(&mut source.side()?.pair(), &piece, reading, ask, frame)?;
+                let found = rows::note(&mut source.wide()?, &piece, reading, ask, frame)?;
                 Ok((second, found))
             },
             |(second, found)| {
@@ -1000,10 +1126,15 @@ fn guide(
         Ok(notes)
     })
 }
-/// Line breaks before each of the places, which ascend.
-fn breaks(limits: (usize, usize), source: &Source<'_>, places: &[u64]) -> Result<Vec<u64>> {
+/// Line breaks between `from` and each of the places, which ascend and are not before it.
+fn breaks(
+    limits: (usize, usize),
+    source: &Source<'_>,
+    from: u64,
+    places: &[u64],
+) -> Result<Vec<u64>> {
     let mut counts = Vec::with_capacity(places.len());
-    counts.resize(places.partition_point(|&p| p == 0), 0);
+    counts.resize(places.partition_point(|&p| p <= from), 0);
     let end = places.last().copied().unwrap_or(0);
     let mut before = 0;
     crate::parallel::ordered(
@@ -1037,7 +1168,7 @@ fn breaks(limits: (usize, usize), source: &Source<'_>, places: &[u64]) -> Result
             Ok(())
         },
         |push| {
-            (0..end)
+            (from..end)
                 .step_by(PART as usize)
                 .try_for_each(|at| push(at..end.min(at + PART)))
         },
@@ -1049,6 +1180,7 @@ struct Pair<'a> {
     kind: &'static str,
     /// What to call them. A file with versions has one name, the second.
     names: (Option<&'a str>, &'a str),
+    ids: (Option<Id>, Option<Id>),
     changes: pages::Changes,
     /// Where they are on the disk, unless they are stored.
     places: (Option<PathBuf>, Option<PathBuf>),
@@ -1056,10 +1188,28 @@ struct Pair<'a> {
     store: Option<&'a Store>,
 }
 impl Pair<'_> {
-    fn label(&self, show: impl Fn(&str) -> String) -> String {
-        match self.names {
-            (Some(old), new) => format!("{} -> {}", show(old), show(new)),
-            (None, name) => show(name),
+    /// What to say about it, and where.
+    fn report<'b>(
+        &self,
+        opts: &'b DiffOptions,
+        names: &'b mut Names,
+        out: &'b mut dyn Sink<DiffItem>,
+    ) -> Report<'b> {
+        Report {
+            out,
+            opts,
+            look: Look {
+                width: opts.width,
+                color: opts.color,
+            },
+            head: Head {
+                kind: self.kind,
+                names: (self.names.0.map(str::to_string), self.names.1.to_string()),
+                ids: self.ids,
+                sizes: (self.changes.old_size, self.changes.new_size),
+            },
+            names,
+            partial: false,
         }
     }
     /// The ranges without an equal chunk on the other side, and the new chunks in them.
@@ -1086,213 +1236,164 @@ impl Pair<'_> {
             Source::new(new, store, self.places.1.clone()),
         )
     }
-    /// The rows that differ, for a person.
+    /// The rows that differ.
     fn table(
         &self,
-        mut out: &mut dyn Write,
+        report: &mut Report<'_>,
         ranges: &[Span],
-        opts: &DiffOptions,
         limits: (usize, usize),
     ) -> Result<()> {
-        let (old_size, new_size) = (self.changes.old_size, self.changes.new_size);
-        let old_un: u64 = ranges.iter().map(|(x, _)| x.end - x.start).sum();
-        let new_un: u64 = ranges.iter().map(|(_, y)| y.end - y.start).sum();
+        let opts = report.opts;
+        let mut summary = Summary {
+            compared: "none",
+            ..Summary::default()
+        };
+        if self.kind != "modified" {
+            return report.begin(&summary, &[], (0, 0));
+        }
         let (left, right) = self.sources();
-        let sizes = format!("{} -> {} bytes", group(old_size), group(new_size));
-        let look = Look {
-            width: opts.width,
-            color: opts.color,
+        let mut now = right.side()?.pair();
+        let most = match opts.numbers || opts.json {
+            true => u64::MAX,
+            false => NUMBERED,
         };
-        let path = self.label(|name| rows::show(name.as_bytes(), usize::MAX));
-        let title = |out: &mut dyn Write, what: &str| {
-            let style = match self.kind {
-                "added" => GREEN.bold(),
-                "removed" => RED.bold(),
-                _ => BOLD,
-            };
-            let line = look.paint(style, &format!("{}\t{path}\t{what}", self.kind));
-            writeln!(out, "{line}")
+        let why = match table_of(&left, &right, &mut now, ranges, (limits, most), report)? {
+            Table::Told => return Ok(()),
+            Table::Refused(why) => why,
+            Table::Other if formats_differ(&left, &right)? => {
+                "the versions are in different formats".into()
+            }
+            Table::Other => match rows_of(limits, &left, &right, now, ranges, opts)? {
+                Some((tally, kept, form)) => {
+                    let again = rows::Again {
+                        limits,
+                        open: &|| sides(&left, &right),
+                        cost: &|(x, y)| {
+                            let longest = left.longest(x).max(right.longest(y));
+                            2 * (left.store.cost(longest) + crate::buffer::footprint(longest))
+                        },
+                        breaks: &|from, places| breaks(limits, &right, from, places),
+                        most,
+                    };
+                    return rows::print(report, &again, (tally, kept), &form);
+                }
+                None => "the file is not lines of text".into(),
+            },
         };
-        let mut found = None;
-        let mut why = "not lines of text".to_string();
-        if self.kind == "modified" {
-            let mut now = right.side()?.pair();
-            let most = if opts.numbers { u64::MAX } else { NUMBERED };
-            let room = (limits, most);
-            let show = (opts.limit, &look);
-            match table_of(&left, &right, &mut now, ranges, show, room)? {
-                Table::Told(line, below) => {
-                    title(out, &format!("{line} ({sizes})"))?;
-                    out.write_all(&below)?;
-                    return Ok(());
-                }
-                Table::Refused(reason) => why = reason,
-                Table::Other if formats_differ(&left, &right)? => {
-                    why = "in different formats".into()
-                }
-                Table::Other => found = rows_of(limits, &left, &right, now, ranges, opts.limit)?,
-            }
+        let old: u64 = ranges.iter().map(|(x, _)| x.end - x.start).sum();
+        let new: u64 = ranges.iter().map(|(_, y)| y.end - y.start).sum();
+        summary.compared = "bytes";
+        summary.told = format!("bytes: {} replaced by {}", group(old), group(new));
+        summary.notes = vec![format!("rows are not compared: {why}")];
+        if !opts.json {
+            summary.notes.push("to list the edits: --bytes".into())
         }
-        match found {
-            Some((tally, form)) => {
-                let places: Vec<_> = tally.entries.iter().map(|e| e.new.start).collect();
-                let near = places.last().is_none_or(|&last| last <= NUMBERED);
-                let counts = (opts.numbers || near)
-                    .then(|| breaks(limits, &right, &places))
-                    .transpose()?;
-                let rows = format!(
-                    "rows: {} added, {} removed, {} changed{} ({sizes})",
-                    group(tally.added),
-                    group(tally.removed),
-                    group(tally.changed),
-                    form.told()
-                );
-                title(out, &rows)?;
-                let (mut old, mut new) = (left.side()?.pair(), right.side()?.pair());
-                let sides = (&mut old, &mut new);
-                rows::print(&mut out, sides, &tally, &form, counts.as_deref(), &look)?
-            }
-            None if self.kind == "added" => title(out, &format!("{} bytes", group(new_size)))?,
-            None if self.kind == "removed" => title(out, &format!("{} bytes", group(old_size)))?,
-            None => title(
-                out,
-                &format!(
-                    "{sizes}, {} replaced by {}; {why}, --bytes lists the edits",
-                    group(old_un),
-                    group(new_un)
-                ),
-            )?,
-        }
-        Ok(())
+        report.begin(&summary, &[], (0, 0))
     }
     /// The views of bytes and chunks. `counts` are new chunks that the old side lacks, and
     /// those that the repository lacks, if there is one.
     fn figures(
         &self,
-        out: &mut dyn Write,
-        first: bool,
+        report: &mut Report<'_>,
         ranges: &[Span],
         (absent, misses): (usize, Option<usize>),
-        opts: &DiffOptions,
         limits: (usize, usize),
     ) -> Result<()> {
-        let kind = self.kind;
+        let opts = report.opts;
+        let limit = usize::try_from(opts.most()).unwrap_or(usize::MAX);
         let (old_size, new_size) = (self.changes.old_size, self.changes.new_size);
         let old_un: u64 = ranges.iter().map(|(x, _)| x.end - x.start).sum();
         let new_un: u64 = ranges.iter().map(|(_, y)| y.end - y.start).sum();
-        let reused = self.changes.old_size - old_un;
+        let reused = old_size - old_un;
+        let mut line = report.object();
         if opts.json {
-            if !first {
-                write!(out, ",")?
-            }
-            write!(
-                out,
-                "{{\"path\":{},\"change\":\"{kind}\",\"old_bytes\":{},\"new_bytes\":{},\"aligned_reused_bytes\":{reused},\"old_unmatched_bytes\":{old_un},\"new_unmatched_bytes\":{new_un},\"objects_absent_from_old\":{absent}",
-                quote(self.names.1),
-                old_size,
-                new_size
-            )?;
-            if let Some(old) = self.names.0 {
-                write!(out, ",\"old_path\":{}", quote(old))?
-            }
+            line.number("aligned_reused_bytes", reused)
+                .number("old_unmatched_bytes", old_un)
+                .number("new_unmatched_bytes", new_un)
+                .number("objects_absent_from_old", absent as u64);
             if let Some(misses) = misses {
-                write!(out, ",\"repository_misses\":{misses}")?
+                line.number("repository_misses", misses as u64);
             }
         } else {
-            write!(
-                out,
-                "{kind}\t{}\t{} -> {} bytes, {} unchanged, {} replaced by {}, {} chunks not in the old version",
-                self.label(str::to_string),
+            let mut told = format!(
+                "{} -> {} bytes, {} unchanged, {} replaced by {}, {} chunk{} not in the old version",
                 group(old_size),
                 group(new_size),
                 group(reused),
                 group(old_un),
                 group(new_un),
-                group(absent as u64)
-            )?;
-            match misses {
-                Some(misses) => writeln!(out, ", {} not stored yet", group(misses as u64))?,
-                None => writeln!(out)?,
+                group(absent as u64),
+                if absent == 1 { "" } else { "s" }
+            );
+            if let Some(misses) = misses {
+                told.push_str(&format!(", {} not stored yet", group(misses as u64)))
             }
+            report.title(&told)?
         }
+        let range = |r: &Range<u64>| format!("[{},{}]", r.start, r.end);
+        let both = |(x, y): &Span| format!("{{\"old\":{},\"new\":{}}}", range(x), range(y));
+        // Say how much of a list is missing.
+        let more = |out: &mut dyn Write, shown: usize, what: &str| {
+            writeln!(
+                out,
+                "  first {} {what} shown. More: --limit N",
+                group(shown as u64)
+            )
+        };
         if opts.regions {
+            let shown = &ranges[..ranges.len().min(limit)];
+            let truncated = shown.len() < ranges.len();
+            report.partial |= truncated;
             if opts.json {
-                write!(out, ",\"regions\":[")?
-            }
-            for (n, (x, y)) in ranges.iter().take(opts.limit).enumerate() {
-                if opts.json {
-                    if n > 0 {
-                        write!(out, ",")?
-                    }
-                    write!(
-                        out,
-                        "{{\"old\":[{},{}],\"new\":[{},{}]}}",
-                        x.start, x.end, y.start, y.end
-                    )?
-                } else {
+                line.raw("regions", &json::list(shown.iter().map(both)))
+                    .flag("regions_truncated", truncated);
+            } else {
+                for (x, y) in shown {
                     writeln!(
-                        out,
+                        report.out,
                         "  old [{}, {}) new [{}, {})",
                         x.start, x.end, y.start, y.end
                     )?
                 }
-            }
-            if opts.json {
-                write!(out, "],\"regions_truncated\":{}", ranges.len() > opts.limit)?
-            } else if ranges.len() > opts.limit {
-                writeln!(out, "  remaining regions omitted")?
+                if truncated {
+                    let of = format!("of {} regions", group(ranges.len() as u64));
+                    more(report.out, shown.len(), &of)?
+                }
             }
         }
         if opts.bytes {
             let (left, right) = self.sources();
-            let edits = refine_all(limits, &left, &right, ranges, opts.limit)?;
+            let edits = refine_all(limits, &left, &right, ranges, limit)?;
             // Without shifted content both views describe the same bytes.
             let in_place = ranges.iter().all(|(x, y)| x == y);
             let mut moved = Edits::default();
             if !in_place {
                 let common = old_size.min(new_size);
-                moved = refine_all(limits, &left, &right, &[(0..common, 0..common)], opts.limit)?;
+                moved = refine_all(limits, &left, &right, &[(0..common, 0..common)], limit)?;
                 if old_size != new_size {
                     let tail = common..old_size.max(new_size);
-                    moved.push((tail.clone(), tail), opts.limit)
+                    moved.push((tail.clone(), tail), limit)
                 }
             }
             let details = if in_place { &edits } else { &moved };
+            report.partial |= details.truncated || edits.truncated;
             if opts.json {
-                write!(
-                    out,
-                    ",\"positional_bytes_changed\":{},\"positional_ranges\":[",
-                    details.old
-                )?;
-                for (n, (r, _)) in details.spans.iter().enumerate() {
-                    if n != 0 {
-                        write!(out, ",")?
-                    }
-                    write!(out, "[{},{}]", r.start, r.end)?
-                }
-                write!(
-                    out,
-                    "],\"positional_ranges_truncated\":{},\"edited_old_bytes\":{},\"edited_new_bytes\":{},\"byte_edits\":[",
-                    details.truncated, edits.old, edits.new
-                )?;
-                for (n, (x, y)) in edits.spans.iter().enumerate() {
-                    if n != 0 {
-                        write!(out, ",")?
-                    }
-                    write!(
-                        out,
-                        "{{\"old\":[{},{}],\"new\":[{},{}]}}",
-                        x.start, x.end, y.start, y.end
-                    )?
-                }
-                write!(out, "],\"byte_edits_truncated\":{}", edits.truncated)?
+                let places = details.spans.iter().map(|(r, _)| range(r));
+                line.number("positional_bytes_changed", details.old)
+                    .raw("positional_ranges", &json::list(places))
+                    .flag("positional_ranges_truncated", details.truncated)
+                    .number("edited_old_bytes", edits.old)
+                    .number("edited_new_bytes", edits.new)
+                    .raw("byte_edits", &json::list(edits.spans.iter().map(both)))
+                    .flag("byte_edits_truncated", edits.truncated);
             } else {
+                let out = &mut *report.out;
                 writeln!(out, "  positional_bytes_changed {}", details.old)?;
                 for (r, _) in &details.spans {
                     writeln!(out, "  positional [{}, {})", r.start, r.end)?
                 }
                 if details.truncated {
-                    writeln!(out, "  remaining ranges omitted")?
+                    more(out, details.spans.len(), "ranges")?
                 }
                 writeln!(out, "  edited_bytes {} -> {}", edits.old, edits.new)?;
                 if !in_place {
@@ -1304,13 +1405,13 @@ impl Pair<'_> {
                         )?
                     }
                     if edits.truncated {
-                        writeln!(out, "  remaining edits omitted")?
+                        more(out, edits.spans.len(), "edits")?
                     }
                 }
             }
         }
         if opts.json {
-            write!(out, "}}")?
+            writeln!(report.out, "{}", line.line())?
         }
         Ok(())
     }
@@ -1333,8 +1434,29 @@ pub fn diff_files(
     new: &Path,
     limits: Limits,
     opts: &DiffOptions,
-    mut out: impl Write,
-) -> Result<bool> {
+    out: impl Write,
+) -> Result<Outcome> {
+    files(old, new, limits, opts, &mut Written(out))
+}
+/// The same as data, one file and then one row after another. The options for how it is
+/// written are left aside. Break ends the work with an error of the kind `Cancelled`.
+pub fn diff_files_items(
+    old: &Path,
+    new: &Path,
+    limits: Limits,
+    opts: &DiffOptions,
+    each: impl FnMut(DiffItem) -> ControlFlow<()>,
+) -> Result<Outcome> {
+    files(old, new, limits, &opts.items()?, &mut Items(each))
+}
+fn files(
+    old: &Path,
+    new: &Path,
+    limits: Limits,
+    opts: &DiffOptions,
+    out: &mut dyn Sink<DiffItem>,
+) -> Result<Outcome> {
+    opts.check()?;
     let limits = limits.check()?;
     limits.apply(false);
     let shares = limits.reading();
@@ -1342,26 +1464,27 @@ pub fn diff_files(
     let store = Store::load(Path::new(""), &[], Profile::Gear, false)?.limited(limits);
     let read = |path: &Path| {
         let name = path.display();
-        let named = |e: Error| Error {
-            code: e.code,
-            message: format!("{name}: {}", e.message),
+        let named = |e: Error| {
+            e.told(|message| format!("{name}: {message}"))
+                .about(name.to_string())
         };
         // Links are followed, since these are names that a person gave.
         let full = fs::canonicalize(path).map_err(|e| named(e.into()))?;
         let (true, Some(dir), Some(file)) = (full.is_file(), full.parent(), full.file_name())
         else {
-            return Err(Error::invalid(format!("{name}: expected a file")));
+            return Err(named(Error::invalid("this is no file").named("not-a-file")));
         };
-        let file = file
-            .to_str()
-            .ok_or_else(|| Error::invalid(format!("{name}: non-UTF-8 name")))?;
+        let file = file.to_str().ok_or_else(|| {
+            named(Error::invalid("the name is not UTF-8").named("unsupported-path"))
+        })?;
         let mut chunks = Vec::new();
+        let mut builder = pages::Builder::new(Profile::Gear, None);
         let (size, _) = scan::scan(dir, file, Profile::Gear, shares.both(), None, |i, b| {
             chunks.push((i, b.len() as u32));
-            Ok(())
+            builder.push(i, b.len() as u32)
         })
         .map_err(named)?;
-        Ok((Manifest { size, chunks }, full))
+        Ok(((Manifest { size, chunks }, builder.finish()?), full))
     };
     let ((a, was), (b, now)) = (read(old)?, read(new)?);
     let names = (old.display().to_string(), new.display().to_string());
@@ -1372,29 +1495,32 @@ pub fn diff_files(
         &store,
         opts,
         shares.both(),
-        &mut out,
+        out,
     )
 }
 /// Compare two files that need not be versions of each other.
 fn two(
     (old_name, new_name): (&str, &str),
-    (old, new): (Manifest, Manifest),
+    ((old, old_id), (new, new_id)): ((Manifest, Id), (Manifest, Id)),
     places: (Option<PathBuf>, Option<PathBuf>),
     store: &Store,
     opts: &DiffOptions,
     limits: (usize, usize),
-    out: &mut dyn Write,
-) -> Result<bool> {
-    let different = old.chunks != new.chunks;
-    if opts.json {
-        write!(out, "{{\"schema_version\":1,\"files\":[")?
-    }
-    if different {
+    out: &mut dyn Sink<DiffItem>,
+) -> Result<Outcome> {
+    let mut outcome = Outcome {
+        compared: 1,
+        different: u64::from(old.chunks != new.chunks),
+        complete: true,
+    };
+    let mut seen = Names::default();
+    if outcome.different != 0 {
         let mut known: Vec<_> = old.chunks.iter().map(|c| c.0).collect();
         known.sort_unstable();
         let pair = Pair {
             kind: "modified",
             names: (Some(old_name), new_name),
+            ids: (Some(old_id), Some(new_id)),
             changes: pages::Changes {
                 old_size: old.size,
                 new_size: new.size,
@@ -1404,33 +1530,67 @@ fn two(
             store: Some(store),
         };
         let (ranges, ids) = pair.unmatched();
+        let mut report = pair.report(opts, &mut seen, out);
         if opts.plain() {
-            pair.table(out, &ranges, opts, limits)?
+            pair.table(&mut report, &ranges, limits)?
         } else {
             let absent = ids.iter().filter(|i| known.binary_search(i).is_err());
-            pair.figures(out, true, &ranges, (absent.count(), None), opts, limits)?
+            pair.figures(&mut report, &ranges, (absent.count(), None), limits)?
         }
+        outcome.complete = !report.partial
     }
-    if opts.json {
-        writeln!(out, "]}}")?
-    }
-    Ok(different)
+    seen.check(opts)?;
+    let show = |name: &str| rows::show(name.as_bytes(), usize::MAX);
+    let same = format!("{} and {}", show(old_name), show(new_name));
+    outcome.finish(opts, &same, out)?;
+    Ok(outcome)
 }
 impl Repo {
+    /// The error for a path that a revision does not have.
+    pub(crate) fn no_file(&self, rev: &str, path: &str) -> Error {
+        let e = Error::invalid(format!("{rev} has no file {path}"))
+            .named("unknown-path")
+            .about(path);
+        match self.log(Some(0), &[path.to_string()]) {
+            Ok(_) => e.next(
+                "find its commits",
+                format!("rdv log -- {}", crate::word(path)),
+            ),
+            Err(_) => e.next("list the files", "rdv status --json"),
+        }
+    }
     /// Compare two committed files, each given by a revision and a path.
     pub fn diff_between(
         &self,
         old: (&str, &str),
         new: (&str, &str),
         opts: &DiffOptions,
-        mut out: impl Write,
-    ) -> Result<bool> {
+        out: impl Write,
+    ) -> Result<Outcome> {
+        self.between(old, new, opts, &mut Written(out))
+    }
+    /// The same as data, as from [`diff_files_items`].
+    pub fn diff_between_items(
+        &self,
+        old: (&str, &str),
+        new: (&str, &str),
+        opts: &DiffOptions,
+        each: impl FnMut(DiffItem) -> ControlFlow<()>,
+    ) -> Result<Outcome> {
+        self.between(old, new, &opts.items()?, &mut Items(each))
+    }
+    fn between(
+        &self,
+        old: (&str, &str),
+        new: (&str, &str),
+        opts: &DiffOptions,
+        out: &mut dyn Sink<DiffItem>,
+    ) -> Result<Outcome> {
+        opts.check()?;
         let read = |(rev, path): (&str, &str)| {
             let tree = self.tree(Some(self.resolve(rev)?))?;
-            let file = tree
-                .get(path)
-                .ok_or_else(|| Error::invalid(format!("{rev} has no file {path}")))?;
-            Ok::<_, Error>((self.manifest(*file)?, format!("{rev}:{path}")))
+            let file = tree.get(path).ok_or_else(|| self.no_file(rev, path))?;
+            Ok::<_, Error>(((self.manifest(*file)?, *file), format!("{rev}:{path}")))
         };
         let ((a, was), (b, now)) = (read(old)?, read(new)?);
         let (names, limits) = ((&was[..], &now[..]), self.shares().both());
@@ -1441,28 +1601,52 @@ impl Repo {
             &self.store()?,
             opts,
             limits,
-            &mut out,
+            out,
         )
     }
+    /// Compare the working files with the last commit or with one revision, or compare two
+    /// revisions.
     pub fn diff(
         &self,
         revs: &[String],
         selected: &[String],
         opts: &DiffOptions,
-        mut out: impl Write,
-    ) -> Result<bool> {
-        if !matches!(revs.len(), 0 | 2) {
-            return Err(Error::invalid("diff accepts zero or two revisions"));
+        out: impl Write,
+    ) -> Result<Outcome> {
+        self.differences(revs, selected, opts, &mut Written(out))
+    }
+    /// The same as data, one file and then its rows after another. The options for how it
+    /// is written are left aside. Break ends the work with an error of the kind `Cancelled`.
+    pub fn diff_items(
+        &self,
+        revs: &[String],
+        selected: &[String],
+        opts: &DiffOptions,
+        each: impl FnMut(DiffItem) -> ControlFlow<()>,
+    ) -> Result<Outcome> {
+        self.differences(revs, selected, &opts.items()?, &mut Items(each))
+    }
+    fn differences(
+        &self,
+        revs: &[String],
+        selected: &[String],
+        opts: &DiffOptions,
+        out: &mut dyn Sink<DiffItem>,
+    ) -> Result<Outcome> {
+        opts.check()?;
+        if revs.len() > 2 {
+            return Err(Error::invalid(
+                "diff compares two revisions, or one with the working files",
+            ));
         }
         let old = self.tree(if revs.is_empty() {
             self.state.tip
         } else {
             Some(self.resolve(&revs[0])?)
         })?;
-        let stored = if revs.is_empty() {
-            None
-        } else {
-            Some(self.tree(Some(self.resolve(&revs[1])?))?)
+        let stored = match revs.get(1) {
+            Some(rev) => Some(self.tree(Some(self.resolve(rev)?))?),
+            None => None,
         };
         let mut names: BTreeSet<_> = old.keys().cloned().collect();
         if let Some(t) = &stored {
@@ -1473,13 +1657,24 @@ impl Repo {
         if !selected.is_empty() {
             for p in selected {
                 if !names.contains(p) {
-                    return Err(Error::invalid(format!("unknown path: {p}")));
+                    return Err(Error::invalid(format!(
+                        "{p} is in neither of the versions that are compared"
+                    ))
+                    .named("unknown-path")
+                    .about(p.clone())
+                    .next("list the files", "rdv status --json"));
                 }
             }
             names = selected.iter().cloned().collect()
         }
-        // Rows are what a person reads. The other views are for programs and for looking
-        // into how a file is stored.
+        let mut outcome = Outcome {
+            compared: names.len() as u64,
+            different: 0,
+            complete: true,
+        };
+        let mut seen = Names::default();
+        // Rows are what is asked for most. The other views are for looking into how a file
+        // is stored.
         let plain = opts.plain();
         // Both sides of a historical summary are committed, so it needs no pack lookups.
         let store = if stored.is_none() || opts.bytes || plain {
@@ -1504,11 +1699,7 @@ impl Repo {
                 .collect();
             names.retain(|p| !same.contains(p));
         }
-        let mut different = false;
         let mut old_ids = None;
-        if opts.json {
-            write!(out, "{{\"schema_version\":1,\"files\":[")?
-        }
         for p in names {
             let old_id = old.get(&p).copied();
             let mut scanned = None;
@@ -1574,14 +1765,17 @@ impl Repo {
             let pair = Pair {
                 kind,
                 names: (None, &p),
+                ids: (old_id, new_id),
                 changes,
                 places: (None, working),
                 store: store.as_ref(),
             };
             let (ranges, ids) = pair.unmatched();
+            outcome.different += 1;
+            let mut report = pair.report(opts, &mut seen, &mut *out);
             if plain {
-                pair.table(&mut out, &ranges, opts, shares.both())?;
-                different = true;
+                pair.table(&mut report, &ranges, shares.both())?;
+                outcome.complete &= !report.partial;
                 continue;
             }
             if !ids.is_empty() && old_ids.is_none() {
@@ -1609,13 +1803,13 @@ impl Repo {
                 }
             }
             let counts = (absent, Some(misses));
-            pair.figures(&mut out, !different, &ranges, counts, opts, shares.both())?;
-            different = true
+            pair.figures(&mut report, &ranges, counts, shares.both())?;
+            outcome.complete &= !report.partial
         }
-        if opts.json {
-            writeln!(out, "]}}")?
-        }
-        Ok(different)
+        seen.check(opts)?;
+        let same = crate::report::files(outcome.compared);
+        outcome.finish(opts, &same, out)?;
+        Ok(outcome)
     }
 }
 #[cfg(test)]

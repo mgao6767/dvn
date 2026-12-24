@@ -1,6 +1,7 @@
 //! Where the rows and columns of a whole file are, from the start of the file.
 use super::{
     Shape,
+    diff::Value as Full,
     fixed::{Fixed, Run},
 };
 use crate::{Result, rows};
@@ -17,6 +18,15 @@ pub(crate) enum Format {
     Sas,
     Stata,
     Parquet,
+}
+impl Format {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sas => "sas",
+            Self::Stata => "stata",
+            Self::Parquet => "parquet",
+        }
+    }
 }
 /// How to show the value of a column.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -241,6 +251,32 @@ impl Layout {
             _ => None,
         }
         .unwrap_or_else(|| plain(v, v))
+    }
+    /// The value for a program: all of it, exactly.
+    pub fn full(&self, column: &Column, cell: &[u8]) -> Full {
+        match column.kind {
+            Kind::Text => return Full::Text(self.unpadded(cell).to_vec()),
+            Kind::Other => return Full::NotRead("long string"),
+            _ => {}
+        }
+        // A clock shows milliseconds. A time that has more to it is given as its number.
+        let short = |v: f64| (v * 1000.0).round() / 1000.0 == v;
+        let v = match self.decoded(column, cell) {
+            Some(Value::Missing(None)) => return Full::Missing,
+            Some(Value::Real(v)) => v,
+            Some(Value::Single(v)) => v.into(),
+            _ => return Full::Text(self.show(column, cell).into_bytes()),
+        };
+        let clear = match column.kind {
+            Kind::DateTime | Kind::Time => short(v),
+            Kind::Millis => v.fract() == 0.0,
+            _ => !v.is_nan(),
+        };
+        let text = match clear {
+            true => self.show(column, cell),
+            false => self.exact(column, cell),
+        };
+        Full::Text(text.into_bytes())
     }
     /// The bytes of a text without what fills up its width.
     fn unpadded<'a>(&self, cell: &'a [u8]) -> &'a [u8] {

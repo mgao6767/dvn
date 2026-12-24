@@ -37,6 +37,7 @@ Continuous integration runs the same commands on Windows, Linux and macOS.
 - **Stored data must stay readable.** Do not change the existing fixtures in `rdv-core/tests/fixtures` and `rdv-cli/tests/fixtures`, or how IDs are computed. A new way to store data needs a new header, a section in [FORMAT.md](FORMAT.md) and a pinned example in a test.
 - **A crash must be safe at every step.** Add a stop point and a test when you change what is written, or in which order.
 - **IDs and restored files do not depend on threads, memory, drive or CPU.** Commands stay within `--memory`.
+- **Output is a promise.** [docs/interface.md](docs/interface.md) says what may change. The tests compare the output of every command with the files in `rdv-cli/tests/contract`. If you mean to change it, run them once with `RDV_BLESS=1`, read the difference in those files, and note it in the change log.
 - **Measure speed claims.** Use release builds, compare with the previous version on the same drive, and repeat the runs. [benchmarks/README.md](benchmarks/README.md) has the procedure.
 - **Use established crates for solved problems.** A well-tested crate is better than our own version of the same thing. The command uses `blake3`, `zstd-safe`, `clap` and, on Unix, `libc`. `parquet` decodes Parquet pages, which `snap`, `flate2`, `lz4_flex` and `zstd-safe` unpack. `zstd-safe` builds the Zstandard C library, so building rdv needs a C compiler. A new dependency needs a licence that fits and a notice in the packages, which `scripts/package.py` checks.
 

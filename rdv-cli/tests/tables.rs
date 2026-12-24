@@ -6,6 +6,8 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+mod contract;
+mod library;
 struct Sandbox(PathBuf);
 static SEQ: AtomicU64 = AtomicU64::new(0);
 impl Sandbox {
@@ -453,10 +455,16 @@ fn files_of_fixed_rows_keep_their_columns() {
         restores(&s, name, &versions);
         let diff = |a: usize, b: usize| s.ok(&["diff", &format!("HEAD~{a}"), &format!("HEAD~{b}")]);
         let moved = diff(4, 3);
-        let tags: Vec<&str> = moved.lines().nth(1).unwrap().split_whitespace().collect();
+        let tags: Vec<&str> = moved
+            .lines()
+            .find(|l| l.contains("  !"))
+            .unwrap()
+            .split_whitespace()
+            .collect();
         assert!(tags[0] == "!" && tags[1..].contains(&":"), "{moved}");
         let more = diff(3, 2);
-        let mut lines = more.lines().skip(1).map(|line| line.split_whitespace());
+        let lines = more.lines().skip_while(|l| !l.contains("  !"));
+        let mut lines = lines.map(|line| line.split_whitespace());
         assert!(lines.next().unwrap().eq(["!", "+++"]), "{more}");
         assert!(lines.next().unwrap().any(|name| name == "flag"), "{more}");
         let cells = diff(2, 1);
@@ -644,10 +652,10 @@ fn sas_and_stata_files_are_compared_with_each_other() {
         for pair in [[old, "b.dta"], ["b.dta", old]] {
             let found = s.ok(&[&["diff", "--files"][..], &pair].concat());
             assert!(
-                found.contains("\trows: 0 added, 0 removed, 1 changed; "),
+                found.contains("  rows: 0 added, 0 removed, 1 changed; "),
                 "{found}"
             );
-            assert!(found.contains("\n  11,235  ->"), "{found}");
+            assert!(found.contains("\n  1  11,235  ->"), "{found}");
         }
     }
 }
@@ -689,7 +697,10 @@ fn rows_of_compressed_sas_files_are_compared() {
                 .ends_with("rows: 0 added, 0 removed, 1 changed; 60,000 rows, 5 columns"),
             "{one:?}"
         );
-        assert!(one.1.contains("\n  41,235  ->   10687  14->61"), "{one:?}");
+        assert!(
+            one.1.contains("\n  1  41,235  ->   10687  14->61"),
+            "{one:?}"
+        );
         for options in [
             &["--numbers"][..],
             &["--threads", "1", "--memory", "32MiB"],
@@ -700,9 +711,12 @@ fn rows_of_compressed_sas_files_are_compared() {
         let gone = diff(4, 3, &[]);
         assert!(
             gone.0
-                .contains("0 added, 1 removed, 0 changed; 59,999 rows")
+                .contains("0 added, 1 removed, 0 changed; 60,000 -> 59,999 rows")
         );
-        assert!(gone.1.contains("\n  20,001  ---  10333     20"), "{gone:?}");
+        assert!(
+            gone.1.contains("\n  1  20,001  ---  10333     20"),
+            "{gone:?}"
+        );
         let all = diff(3, 2, &[]);
         assert!(all.0.contains("0 added, 0 removed, 59,999 changed;"));
         assert!(
@@ -835,23 +849,24 @@ fn rows_of_parquet_files_are_compared() {
         format!("{}\n{below}", &line[..line.rfind(" (").unwrap()])
     };
     let expected = [
-        "modified\tt.parquet\trows: 0 added, 0 removed, 2 changed; 100,000 rows, 4 columns\n\
-         \x20    row  @@      id  price       venue        tags\n\
-         \x20      3  ->       3  18.5->null  north        (not compared)\n\
-         \x20 70,002  ->   70002  509.25      south->east  (not compared)\n\
-         \x20 nested columns are not compared, but their stored bytes are the same: tags\n",
-        "modified\tt.parquet\trows: 0 added, 1 removed, 0 changed; 99,999 rows, 4 columns\n\
-         \x20    row  @@      id  price  venue  tags\n\
-         \x20 45,001  ---  45001    250         (not compared)\n\
-         \x20 nested columns are not compared, and their stored bytes differ: tags\n",
-        "modified\tt.parquet\trows: 0 added, 0 removed, 0 changed; 99,999 rows, 4 columns\n\
+        "modified  t.parquet  rows: 0 added, 0 removed, 2 changed; 100,000 rows, 4 columns\n\
+         \x20 changed in: price (1), venue (1)\n\
+         \x20 nested columns are not compared, but their stored bytes are the same: tags\n\
+         \x20 #     row  @@      id  price       venue        tags\n\
+         \x20 1       3  ->       3  18.5->null  north        (not compared)\n\
+         \x20 2  70,002  ->   70002  509.25      south->east  (not compared)\n",
+        "modified  t.parquet  rows: 0 added, 1 removed, 0 changed; 100,000 -> 99,999 rows, 4 columns\n\
+         \x20 nested columns are not compared, and their stored bytes differ: tags\n\
+         \x20 #     row  @@      id  price  venue  tags\n\
+         \x20 1  45,001  ---  45001    250         (not compared)\n",
+        "modified  t.parquet  rows: 0 added, 0 removed, 0 changed; 99,999 rows, 4 columns\n\
          \x20 nested columns are not compared, and their stored bytes differ: tags\n\
          \x20 stored in another way, with the same values: id (4 of 4 row groups), price (4 of 4), venue (4 of 4)\n\
          \x20 all other values in the rows are unchanged\n",
-        "modified\tt.parquet\trows: 0 added, 0 removed, 0 changed; 99,999 rows, 4 columns\n\
+        "modified  t.parquet  rows: 0 added, 0 removed, 0 changed; 99,999 rows, 4 columns\n\
          \x20 nested columns are not compared, and their stored bytes differ: tags\n\
          \x20 all other values in the rows are unchanged\n",
-        "modified\tt.parquet\trows: 99,999 (same); 4 columns\n\
+        "modified  t.parquet  rows: 99,999 (same); 4 columns\n\
          \x20 the row groups differ, so columns were not compared\n\
          \x20 changed rows are not listed: a page is damaged, or stored in a way that rdv does not know\n",
     ];

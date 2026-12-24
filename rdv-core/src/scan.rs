@@ -23,7 +23,7 @@ pub struct Stamp {
     change_time: (i64, i64),
 }
 impl Stamp {
-    fn from_file(f: &File) -> Result<Self> {
+    pub fn from_file(f: &File) -> Result<Self> {
         let m = f.metadata()?;
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
@@ -242,11 +242,23 @@ pub fn scan(
         |key, (), bytes| chunk(key, &bytes).map(|()| None),
     )?;
     if stamp(root, p)?.as_ref() != Some(&before) {
-        return Err(Error::conflict(format!(
-            "input missing or changed during scan: {p}"
-        )));
+        return Err(changed(p));
     }
     Ok((size, before))
+}
+/// The error for a file that another program writes to.
+pub(crate) fn changed(p: &str) -> Error {
+    Error::conflict(format!(
+        "{p} changed while it was read. Close what writes to it"
+    ))
+    .named("file-changed-during-read")
+    .about(p)
+}
+/// The error for a tracked file that is not there.
+pub(crate) fn missing(p: &str) -> Error {
+    Error::conflict(format!("{p} is missing"))
+        .named("file-not-found")
+        .about(p)
 }
 /// Read a file as canonical chunks. The open file must stay the same, and the caller still
 /// has to compare [`stamp`] with the result, in case the path now leads elsewhere.
@@ -265,9 +277,13 @@ pub(crate) fn scan_with<R: Send>(
     work: impl Fn(Id, Option<Id>, Place<'_>, &[u8]) -> Result<R> + Sync,
     mut emit: impl FnMut(Id, R, Buffer) -> Result<Option<u64>>,
 ) -> Result<(u64, Stamp)> {
-    let unstable = || Error::conflict(format!("input missing or changed during scan: {p}"));
+    let mut emit = |key, result, bytes: Buffer| {
+        crate::watch::read(bytes.len())?;
+        emit(key, result, bytes)
+    };
+    let unstable = || changed(p);
     if paths::inspect(root, p)?.is_none() {
-        return Err(unstable());
+        return Err(missing(p));
     }
     let open = || -> Result<File> {
         let mut opts = File::options();

@@ -168,7 +168,7 @@ fn gc_preserves_delta_only_bases_and_removes_unreachable_chunks() {
     repo.write_revision_file("HEAD", "a", &mut recovered)
         .unwrap();
     assert_eq!(recovered, a);
-    assert!(repo.verify().unwrap().contains("2 chunks"));
+    assert_eq!(repo.verify().unwrap().chunks, 2);
     drop(repo);
     fs::remove_dir_all(dir).unwrap()
 }
@@ -456,7 +456,7 @@ fn mutated_records_never_panic() {
             )
             .unwrap();
         let read = |record: &[u8]| {
-            codec::decode(record, raw.len() as u32, 2, |_, _| {
+            codec::decode_alone(record, raw.len() as u32, 2, |_, _| {
                 Ok((raw.to_vec().into(), 0))
             })
         };
@@ -471,17 +471,17 @@ fn mutated_records_never_panic() {
             let changed = mutate(record);
             let _ = codec::form(&changed);
             let _ = codec::shape(&changed);
-            let read = codec::decode(&changed, raw.len() as u32, 2, |_, _| {
+            let read = codec::decode_alone(&changed, raw.len() as u32, 2, |_, _| {
                 Ok((raw.clone().into(), 0))
             });
             assert!(read.is_err() || read.is_ok_and(|(back, _)| back.len() == raw.len()));
         }
         rejected += usize::from(State::decode(&mutate(&state)).is_err());
-        let _ = codec::decode(&mutate(&patch), 16, 2, |_, _| Ok((vec![0; 16].into(), 0)));
-        let _ = codec::decode(&mutate(&compressed), 4096, 2, |_, _| {
+        let _ = codec::decode_alone(&mutate(&patch), 16, 2, |_, _| Ok((vec![0; 16].into(), 0)));
+        let _ = codec::decode_alone(&mutate(&compressed), 4096, 2, |_, _| {
             Err(crate::bad("no base"))
         });
-        let _ = codec::decode(&mutate(&dense), 1024, 2, |_, _| {
+        let _ = codec::decode_alone(&mutate(&dense), 1024, 2, |_, _| {
             Ok((data[..4096].to_vec().into(), 0))
         });
         for record in [&patch, &dense[..]] {

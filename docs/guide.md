@@ -1,6 +1,6 @@
 # Guide
 
-The [README](../README.md) shows the everyday commands. This page explains how they behave and what the options do.
+The [README](../README.md) shows the everyday commands. This page explains how they behave and what the options do. Scripts and AI agents find what they can rely on in [the interface](interface.md).
 
 New repositories use content-defined chunking, deduplicate across paths and revisions, compress suitable chunks with Zstandard, and store sparse edits against an earlier block when that saves space. Each delta chain has at most two links, and a long run of small edits keeps reusing the same nearby base. Fixed 256 KiB blocks are also available for aligned workloads. The repository records that choice at initialisation.
 
@@ -8,18 +8,21 @@ New repositories use content-defined chunking, deduplicate across paths and revi
 
 **Checkout keeps HEAD at the latest commit.** A whole-tree checkout restores the selected revision's tracked set. A path-limited checkout changes only those paths. Commit the restored bytes to record another revision. `revert HEAD` on a clean tree creates a new commit with the parent's tree.
 
-- `add` registers paths. Commit reads the bytes then present on disk. `rm --cached` schedules untracking and preserves working bytes.
-- `status` compares size, identity and timestamp hints. `status --exact` and commit read file contents.
-- `diff` shows the rows that differ as a table, for delimited text, SAS, Stata and Parquet files. [How to read it](#reading-a-diff). Without revisions it compares the working files with the last commit, and `diff A B` compares two commits. [Any two files](#comparing-any-two-files) can be compared as well. An old row and a new row at the same place count as one changed row if their first fields are equal or if at least half of their fields are. The first line of each file counts the rows and names the columns that were added or removed. The first line gives the column names if none of its fields is a number and the row below it has one. Otherwise columns go by number. Rows of which only the line break changed are counted and not listed. Lines without columns, such as JSON lines, are shown whole.
+- `add` registers files, and every file below a folder. Commit reads the bytes then present on disk. `rm --cached` schedules untracking and preserves working bytes.
+- `status` says for each file whether it changed. A file of another size did. A file of the same size with another time is read, and one with the same size, time and identity is taken as unchanged. `status --exact` and commit read every file.
+- `show FILE` shows the columns and the first 20 rows of a CSV, SAS, Stata or Parquet file or of other text, from the disk or, as `show HEAD~3:loans.dta`, from a commit. `--rows 501:520`, `--limit`, `--columns` and `--full` choose what to show.
+- `commit -m MESSAGE -- PATH` commits only these files and does not read the others, which keep their changes for a later commit.
+- `log -- PATH` lists only the commits that changed a file.
+- `diff` shows the rows that differ as a table, for delimited text, SAS, Stata and Parquet files. [How to read it](#reading-a-diff). Without revisions it compares the working files with the last commit, `diff REV` compares them with another one, and `diff A B` compares two commits. [Any two files](#comparing-any-two-files) can be compared as well. An old row and a new row at the same place count as one changed row if their first fields are equal or if at least half of their fields are. The first line of each file counts the rows and names the columns that were added or removed. The first line gives the column names if none of its fields is a number and the row below it has one. Otherwise columns go by number. Rows of which only the line break changed are counted and not listed. Lines without columns, such as JSON lines, are shown whole.
 - If the columns of a table have other names or another order than before, rows are compared by the names both versions share. A renamed column counts as one removed and one added: `diff` does not guess. SAS and Stata files are compared in the same way, with dates and numbers written out. What was not compared is said: the long strings of a Stata file, for example, or that a SAS file holds rows marked as deleted, which `diff` does not tell from the others. Compressed SAS files (`COMPRESS=CHAR` or `BINARY`) are unpacked while they are compared, also against a version that is not compressed or compressed in the other way.
 - For Parquet, `diff` unpacks the columns whose stored bytes differ and compares their values. Columns that are only stored in another way, for example after a change of the compression level, are named as such. Columns that hold lists or structures are not compared, and `diff` says whether their stored bytes differ. Where the values of a column cannot be read, because it is packed with Brotli or has pages above 16 MiB, `diff` shows no table. It names the columns whose stored bytes differ and gives the reason.
-- What lies between two listed rows was compared and is the same in every column that both versions have. The list is not always the shortest one: a block of rows that moved a long way shows as removed and added. `--limit N` caps the rows listed per file, 100 unless you say otherwise, and the counts stay exact.
+- What lies between two listed rows was compared and is the same in every column that both versions have. The list is not always the shortest one: a block of rows that moved a long way shows as removed and added. Every change has a number, and [any part of a long list](interface.md#a-part-or-all-of-it) can be asked for. `--limit N` caps the changes listed per file, 100 unless you say otherwise, and the counts stay exact.
 - In text files each row has the number of its line, counting from 1. A quoted value with a line break makes a row take several lines. In SAS, Stata and Parquet files the first row of data is row 1. A removed row has the number it had in the old version. Numbering means counting the line breaks before a row, so `diff` does it by itself only if that reads at most 1 GiB of the file, and gives the byte where the row starts otherwise. In a compressed SAS file the rows on the pages before a row have to be counted, with the same limit. `--numbers` counts in any case.
 - A file with a zero byte or a line longer than 4 MiB where it is compared is not taken for lines. `diff` then gives its sizes and how many bytes its changed chunks hold.
-- `diff --stat` prints one line per file from repository metadata and reads no content. `--regions` describes chunk alignment. `--bytes` narrows each unmatched region to a list of byte edits. Copying the unchanged bytes and substituting the listed ranges turns the old file into the new one. It also counts `positional_bytes_changed`, which compares equal offsets and so counts nearly everything after an insertion. Neither list is a minimal edit script. `--limit N` caps each list per file, and the counts stay exact. `--json` includes truncation indicators.
-- `checkout --force REV -- PATH` can recover a missing tracked file in place or discard pending bytes. Export refuses an existing destination. Checkout and export both protect untracked files.
+- `diff --stat` prints one line per file from repository metadata and reads no content. `--regions` describes chunk alignment. `--bytes` narrows each unmatched region to a list of byte edits. Copying the unchanged bytes and substituting the listed ranges turns the old file into the new one. It also counts `positional_bytes_changed`, which compares equal offsets and so counts nearly everything after an insertion. Neither list is a minimal edit script. `--limit N` caps each list per file, and the counts stay exact.
+- `checkout REV --output DEST -- PATH` writes one file as it was to a new place, and `--output -` to stdout. `checkout --force REV -- PATH` can recover a missing tracked file in place or discard pending bytes. Export refuses an existing destination. Checkout and export both protect untracked files.
 - `gc --dry-run` reports reclaimable apparent file lengths. `gc` verifies reachable history before collecting obsolete state, abandoned objects and recognised temporary files. GC also combines adjacent small packs, leaves packs of 256 MiB or more alone while everything in them is in use, verifies their complete history, and publishes the new catalogue before collecting superseded packs.
-- `rdv --help` lists commands and revision syntax. Exit codes are 0 for success, 1 for differences with `diff --exit-code`, 2 for usage, 3 for conflicts, 4 for integrity and 5 for I/O or unsupported operations.
+- `rdv --help` lists commands and revision syntax. `--json` works with every command. [Its lines, the exit codes and the names of errors](interface.md)
 
 ## Comparing any two files
 
@@ -28,7 +31,7 @@ $ rdv diff --files old.csv new.csv               # two files on the disk, no rep
 $ rdv diff HEAD~3:prices.csv HEAD:prices_v2.csv  # two files in the history
 ```
 
-- The output is the same as for two versions of one file, with both names in the first line, and `--stat`, `--regions`, `--bytes`, `--json`, `--limit` and `--exit-code` work as usual. `--json` gives the old name as `old_path` and has no `repository_misses`.
+- The output is the same as for two versions of one file, with both names in the first line, and all options work as usual.
 - `--files` reads both files whole, also with `--stat`, because nothing is recorded about them. It writes nothing, and it stops with an error if a file changes while it is read.
 - In `REV:PATH` the path is relative to the current folder, as everywhere in rdv.
 - The order of rows matters, because a dataset in another order is another file. Rows are paired in the order of the files. Added columns, filtered rows and dropped years do not disturb that: rows without an equal partner are paired by the columns that stayed the same. Two files that are sorted differently show most rows as removed and added, so sort both in the same way first.
@@ -50,18 +53,21 @@ $ rdv diff HEAD~3:prices.csv HEAD:prices_v2.csv  # two files in the history
 
 ```console
 $ rdv diff
-modified  loans.csv  rows: 0 added, 1 removed, 1 changed; columns: start added; grade removed (72 -> 85 bytes)
-        !                 ---                +++
-  line  @@   loan  state  grade  rate        start
-     3  ->     42  NY     B      4.16->9.99  2021-03-01
-     4  ---   100  TX     C      3.95
+modified  loans.csv  rows: 1 added, 1 removed, 1 changed; columns: start added; grade removed (72 -> 106 bytes)
+  changed in: rate (1)
   line 1 was taken as the column names; values in columns that came or went are not compared
+           !                 ---                +++
+  #  line  @@   loan  state  grade  rate        start
+  1     3  ->     42  NY     B      4.16->9.99  2021-03-01
+  2     4  ---   100  TX     C      3.95
+  3     4  +++    55  WA            3.1         2022-05-01
 ```
 
-The marks are those of the [Tabular Diff Format](https://specs.frictionlessdata.io/tabular-diff), with a column of row numbers in front:
+The marks are those of the [Tabular Diff Format](https://specs.frictionlessdata.io/tabular-diff), with the number of each change and of its row in front:
 
 | Mark | Meaning |
 |---|---|
+| `#` | The number of a change, for `--changes` |
 | `@@` | The column names |
 | `!` | What happened to the columns: `+++` added, `---` removed, `:` moved. This line is there only if something did |
 | `+++` | An added row |
@@ -72,7 +78,8 @@ The marks are those of the [Tabular Diff Format](https://specs.frictionlessdata.
 - **Width.** The table is as wide as the terminal, or 120 characters in a pipe. `--width N` sets it. Where not all columns fit, the first one and those with changes come first, long values are shortened to the part that differs, and a line says how many columns with changes are missing.
 - **Colour.** Added is green, removed is red. `--color always` or `never` overrides the choice that rdv makes by itself, which is no colour in a pipe or with `NO_COLOR` set.
 - **A column that changed in every row** is shown by its first five rows and one line that says so.
-- The output is for reading. It is not a patch and leaves out unchanged rows. For programs there is `--json`, which describes the changed bytes.
+- **Nothing shortened.** `--full` gives every column of a change its own line, and `--changes 2 --full` does so for one change.
+- The table is for reading. For programs, `--json` gives every changed row with all its values.
 
 ## What a new version takes
 

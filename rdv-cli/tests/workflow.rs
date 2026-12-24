@@ -369,13 +369,13 @@ fn compact_sparse_history_survives_every_gc_publication_phase() {
             let mut data = versions[n - 1].clone();
             data[n * 1023] ^= 255;
             s.write("rows", &data);
-            let result = s.ok(&["commit", "-m", &format!("v{n}")]);
+            let result = s.ok(&["commit", "--json", "-m", &format!("v{n}")]);
             if n <= 2 {
                 let size: usize = result
-                    .split("logical bytes, ")
+                    .split("\"stored_bytes\":")
                     .nth(1)
                     .unwrap()
-                    .split(' ')
+                    .split(',')
                     .next()
                     .unwrap()
                     .parse()
@@ -615,7 +615,7 @@ fn history_stays_readable_during_recovery_conflict() {
         let out = s.run(args);
         assert!(out.status.success(), "{args:?}");
         assert!(
-            String::from_utf8_lossy(&out.stderr).contains("recovery"),
+            String::from_utf8_lossy(&out.stderr).contains("warning[recovery-blocked]"),
             "{args:?}"
         );
     }
@@ -666,7 +666,7 @@ fn commit_killed_between_metadata_renames_can_be_retried() {
     }
     s.ok(&add);
     crash(&s, &["commit", "-m", "killed"], "record-renamed");
-    assert!(s.ok(&["log"]).is_empty());
+    assert_eq!(s.ok(&["log"]), "no commits yet\n");
     s.ok(&["commit", "-m", "retried"]);
     s.ok(&["verify"]);
     s.ok(&["gc"]);
@@ -687,9 +687,8 @@ fn unchanged_commit_refreshes_status_after_checkout() {
     s.ok(&["commit", "-m", "back"]);
     s.ok(&["checkout", "--force", "HEAD"]);
     s.ok(&["revert", "HEAD"]);
-    assert!(s.ok(&["status"]).contains("needs exact scan"));
     assert!(s.ok(&["commit", "-m", "none"]).starts_with("unchanged "));
-    assert!(!s.ok(&["status"]).contains("needs exact scan"));
+    assert_eq!(s.ok(&["status"]), "clean: 2 files\n");
 }
 fn noise(seed: u64, len: usize) -> Vec<u8> {
     let mut x = seed;
@@ -701,6 +700,12 @@ fn noise(seed: u64, len: usize) -> Vec<u8> {
         word.copy_from_slice(&x.to_le_bytes()[..word.len()]);
     }
     bytes
+}
+/// The one file that a comparison in JSON tells about.
+fn file_line(text: &str) -> serde_json::Value {
+    let line = text.lines().next().unwrap();
+    assert!(line.starts_with("{\"type\":\"file\","), "{text}");
+    serde_json::from_str(line).unwrap()
 }
 // Rebuild the new bytes from the old ones and the reported edits alone.
 fn replay(file: &serde_json::Value, old: &[u8], new: &[u8]) -> Vec<u8> {
@@ -756,7 +761,7 @@ fn byte_edits_replay_to_the_new_file() {
         s.write("x", &old);
         s.ok(&["add", "--", "x"]);
         s.ok(&["commit", "-m", "old"]);
-        let first = s.ok(&["log"])[7..71].to_owned();
+        let first = s.ok(&["log"])[7..19].to_owned();
         for (new, most) in &cases {
             s.write("x", new);
             let flags = ["--bytes", "--json", "--limit", "9999999"];
@@ -765,8 +770,8 @@ fn byte_edits_replay_to_the_new_file() {
             working.push(&first);
             working.push("HEAD");
             s.ok(&["commit", "-m", "new"]);
-            let stored: serde_json::Value = serde_json::from_str(&s.ok(&working)).unwrap();
-            let file = &stored["files"][0];
+            let stored = file_line(&s.ok(&working));
+            let file = &stored;
             assert!(replay(file, &old, new) == *new, "{profile}");
             if profile == "cdc" {
                 let edited = file["edited_old_bytes"]
@@ -781,7 +786,7 @@ fn byte_edits_replay_to_the_new_file() {
             s.write("x", new);
             let mut live = vec!["diff"];
             live.extend(flags);
-            let live: serde_json::Value = serde_json::from_str(&s.ok(&live)).unwrap();
+            let live = file_line(&s.ok(&live));
             assert_eq!(live, stored);
         }
     }
@@ -891,7 +896,7 @@ fn any_two_files_are_compared() {
     let two = ["diff", "--files", "old.csv", "sub/new.csv"];
     let found = s.ok(&two);
     let (title, below) = found.split_once('\n').unwrap();
-    let start = format!("modified\told.csv -> sub/new.csv\t{rows}");
+    let start = format!("modified  old.csv -> sub/new.csv  {rows}");
     assert!(title.starts_with(&start), "{title}");
     assert!(below.contains("---     10  n70 ") && below.contains("n0->changed  0->1"));
     for limits in [["--threads", "1"], ["--memory", "32MiB"]] {
@@ -905,14 +910,14 @@ fn any_two_files_are_compared() {
         Some(1)
     );
     let same = ["diff", "--exit-code", "--files", "old.csv", "same.csv"];
-    assert!(s.ok(&same).is_empty());
+    assert_eq!(s.ok(&same), "identical: old.csv and same.csv\n");
     assert_eq!(
         s.ok(&[&same[..], &["--json"]].concat()),
-        "{\"schema_version\":1,\"files\":[]}\n"
+        "{\"type\":\"end\",\"schema\":2,\"files\":0,\"compared\":1,\"different\":false,\"complete\":true}\n"
     );
     let stat = s.ok(&[&two[..], &["--stat"]].concat());
     assert!(
-        stat.starts_with("modified\told.csv -> sub/new.csv\t"),
+        stat.starts_with("modified  old.csv -> sub/new.csv  "),
         "{stat}"
     );
     assert!(stat.ends_with(" chunks not in the old version\n"), "{stat}");
@@ -921,18 +926,21 @@ fn any_two_files_are_compared() {
     assert!(json.contains("\"byte_edits\":[{") && !json.contains("repository_misses"));
     assert!(
         s.ok(&["diff", "--files", "empty.csv", "old.csv"])
-            .starts_with("modified\tempty.csv")
+            .starts_with("modified  empty.csv")
     );
     s.write("p.parquet", b"PAR1\0\0\0\0PAR1");
     for pair in [["old.csv", "p.parquet"], ["p.parquet", "old.csv"]] {
         let found = s.ok(&[&["diff", "--files"][..], &pair].concat());
-        assert!(found.contains("; in different formats, "), "{found}");
+        assert!(
+            found.contains("\n  rows are not compared: the versions are in different formats\n"),
+            "{found}"
+        );
     }
     fail(&["diff", "--files", "old.csv", "gone.csv"], 5, "gone.csv: ");
     fail(
         &["diff", "--files", "old.csv", "sub"],
         2,
-        "sub: expected a file",
+        "sub: this is no file",
     );
     fail(&["diff", "--files", "old.csv"], 2, "");
     fail(
@@ -940,7 +948,11 @@ fn any_two_files_are_compared() {
         2,
         "",
     );
-    fail(&["diff", "old.csv", "same.csv"], 2, "diff --files OLD NEW");
+    fail(
+        &["diff", "old.csv", "same.csv"],
+        2,
+        "rdv diff --files old.csv same.csv",
+    );
     assert!(!s.0.join(".rdv").exists());
 
     s.ok(&["init"]);
@@ -949,12 +961,12 @@ fn any_two_files_are_compared() {
     s.write("old.csv", b"id\n1\n");
     s.ok(&["commit", "-m", "other"]);
     let stored = s.ok(&["diff", "HEAD~1:old.csv", "HEAD:sub/new.csv"]);
-    let start = format!("modified\tHEAD~1:old.csv -> HEAD:sub/new.csv\t{rows}");
+    let start = format!("modified  HEAD~1:old.csv -> HEAD:sub/new.csv  {rows}");
     assert!(stored.starts_with(&start), "{stored}");
     assert_eq!(stored.split_once('\n').unwrap().1, below);
     assert!(
         s.ok(&["diff", "HEAD~1:sub/new.csv", "HEAD:sub/new.csv"])
-            .is_empty()
+            .starts_with("identical: ")
     );
     fail(&["diff", "HEAD:old.csv", "HEAD"], 2, "expected REV:PATH");
     fail(
@@ -967,7 +979,11 @@ fn any_two_files_are_compared() {
         2,
         "already names",
     );
-    fail(&["diff", "old.csv", "same.csv"], 2, "diff --files OLD NEW");
+    fail(
+        &["diff", "old.csv", "same.csv"],
+        2,
+        "rdv diff --files old.csv same.csv",
+    );
 }
 #[test]
 fn diff_lists_the_rows_that_differ() {
@@ -999,20 +1015,23 @@ fn diff_lists_the_rows_that_differ() {
             _ => format!("{},{:03},{:03}", n / 1_000_000, n / 1000 % 1000, n % 1000),
         };
         let expected = format!(
-            "modified\tb.bin\t4 -> 4 bytes, 4 replaced by 4; not lines of text, --bytes lists the edits\n\
-             added\tnew.csv\t8 bytes\n\
-             modified\tt.csv\trows: 1 added, 1 removed, 1 changed ({} -> {} bytes)\n\
-             \x20   line  @@   id     name         amount\n\
-             \x20     12  ---  10     n70          370.10\n\
-             \x20 30,001  +++  X      added        2.00\n\
-             \x20 45,002  ->   45000  n0->changed  0.00->1.00\n",
+            "modified  b.bin  bytes: 4 replaced by 4 (4 -> 4 bytes)\n  \
+             rows are not compared: the file is not lines of text\n  \
+             to list the edits: --bytes\n\
+             added  new.csv  8 bytes\n\
+             modified  t.csv  rows: 1 added, 1 removed, 1 changed ({} -> {} bytes)\n  \
+             changed in: name (1), amount (1)\n\
+             \x20 #    line  @@   id     name         amount\n\
+             \x20 1      12  ---  10     n70          370.10\n\
+             \x20 2  30,001  +++  X      added        2.00\n\
+             \x20 3  45,002  ->   45000  n0->changed  0.00->1.00\n",
             group(old.len()),
             group(new.len()),
         );
         assert_eq!(s.ok(&["diff"]), expected, "{profile}");
         assert_eq!(s.run(&["diff", "--exit-code"]).status.code(), Some(1));
         s.ok(&["commit", "-m", "new"]);
-        assert!(s.ok(&["diff"]).is_empty());
+        assert_eq!(s.ok(&["diff"]), "identical: 3 files\n");
         // The same from the repository alone, whatever the workers and the memory.
         for limits in [
             &[][..],
@@ -1025,10 +1044,10 @@ fn diff_lists_the_rows_that_differ() {
         let few = s.ok(&["diff", "--limit", "1", "HEAD~1", "HEAD", "--", "t.csv"]);
         assert!(
             few.ends_with(
-                "\n  line  @@   id  name  amount\n\
-                 \x20   12  ---  10  n70   370.10\n\
-                 \x20 and 2 more rows, which --limit shows\n\
-                 \x20 changed rows differ in: name in 1, amount in 1\n"
+                "\n  changed in: name (1), amount (1)\n\
+                 \x20 #  line  @@   id  name  amount\n\
+                 \x20 1    12  ---  10  n70   370.10\n\
+                 \x20 change 1 of 3. Next: --changes 2\n"
             ),
             "{few}"
         );
@@ -1063,17 +1082,17 @@ fn diff_lists_the_rows_that_differ() {
         let found = s.ok(&["diff", "--limit", "3"]);
         let expected = format!(
             "rows: {added} added, {removed} removed, {changed} changed ({} -> {} bytes)\n\
-             \x20 line  @@   id    name         amount   note\n\
-             \x20  152  ->   150   n150->other  4650->1  steady-filler\n\
-             \x20  452  +++  N450  new          2        steady-filler\n\
-             \x20  752  ---  750   n750         23250    steady-filler\n  \
-             and {} more rows, which --limit shows\n  \
-             changed rows differ in: name in {changed}, amount in {changed}\n",
+             \x20 changed in: name ({changed}), amount ({changed})\n\
+             \x20 #  line  @@   id    name         amount   note\n\
+             \x20 1   152  ->   150   n150->other  4650->1  steady-filler\n\
+             \x20 2   452  +++  N450  new          2        steady-filler\n\
+             \x20 3   752  ---  750   n750         23250    steady-filler\n\
+             \x20 changes 1 to 3 of {}. Next: --changes 4:6\n",
             group(text("id,name,amount,note", &rows).len()),
             group(text("id,name,amount,note", &edit).len()),
-            group(added + removed + changed - 3),
+            group(added + removed + changed),
         );
-        assert_eq!(found, format!("modified\tt.csv\t{expected}"), "{profile}");
+        assert_eq!(found, format!("modified  t.csv  {expected}"), "{profile}");
         assert_eq!(
             s.ok(&["--threads", "1", "--memory", "32", "diff", "--limit", "3"]),
             found
@@ -1092,54 +1111,54 @@ fn diff_tells_rows_from_other_content() {
             "end",
             b"a,1\nb,2",
             b"a,1\nb,2\nc,3\n",
-            "rows: 1 added, 0 removed, 1 changed (7 -> 12 bytes)\n  line  @@   1  2\n     3  +++  c  3\n  changed rows differ in: the line break only in 1\n  the last line of the old version has no line break\n",
+            "rows: 1 added, 0 removed, 1 changed (7 -> 12 bytes)\n  changed in: the line break only (1)\n  the last line of the old version has no line break\n  #  line  @@   1  2\n  2     3  +++  c  3\n  1 change is of the line break only and not listed: --full\n",
         ),
         (
             "crlf",
             b"a,1\r\nb,2\r\n",
             b"a,1\r\nb,3\r\n",
-            "rows: 0 added, 0 removed, 1 changed (10 -> 10 bytes)\n  line  @@   1  2\n     2  ->   b  2->3\n",
+            "rows: 0 added, 0 removed, 1 changed (10 -> 10 bytes)\n  changed in: column 2 (1)\n  #  line  @@   1  2\n  1     2  ->   b  2->3\n",
         ),
         // Rows that only went from one kind of line break to the other are counted.
         (
             "breaks",
             b"a,1\r\nb,2\r\nc,3\r\n",
             b"a,1\nb,9\nc,3\n",
-            "rows: 0 added, 0 removed, 3 changed (15 -> 12 bytes)\n  line  @@   1  2\n     2  ->   b  2->9\n  changed rows differ in: column 2 in 1, the line break only in 2\n",
+            "rows: 0 added, 0 removed, 3 changed (15 -> 12 bytes)\n  changed in: column 2 (1), the line break only (2)\n  #  line  @@   1  2\n  2     2  ->   b  2->9\n  2 changes are of the line break only and not listed: --full\n",
         ),
         // A separator between quotes belongs to its field, and a tab can separate too.
         (
             "quoted",
             b"k\tv\n1\t\"a\tb\"\n",
             b"k\tv\n1\t\"a\tc\"\n",
-            "rows: 0 added, 0 removed, 1 changed (12 -> 12 bytes)\n  line  @@   k  v\n     2  ->   1  \"a\\tb\"->\"a\\tc\"\n",
+            "rows: 0 added, 0 removed, 1 changed (12 -> 12 bytes)\n  changed in: v (1)\n  #  line  @@   k  v\n  1     2  ->   1  \"a\\tb\"->\"a\\tc\"\n",
         ),
         // Lines without fields are compared as lines.
         (
             "words",
             b"one\ntwo\nthree\n",
             b"one\n2\nthree\n",
-            "rows: 1 added, 1 removed, 0 changed (14 -> 12 bytes)\n  line  @@\n     2  ---  two\n     2  +++  2\n",
+            "rows: 1 added, 1 removed, 0 changed (14 -> 12 bytes)\n  #  line  @@\n  1     2  ---  two\n  2     2  +++  2\n",
         ),
         // What would move the cursor of a terminal is written out.
         (
             "escape",
             b"a,1\n",
             b"a,\x1b[2J\n",
-            "rows: 0 added, 0 removed, 1 changed (4 -> 7 bytes)\n  line  @@   1  2\n     1  ->   a  1->\\u{1b}[2J\n",
+            "rows: 0 added, 0 removed, 1 changed (4 -> 7 bytes)\n  changed in: column 2 (1)\n  #  line  @@   1  2\n  1     1  ->   a  1->\\u{1b}[2J\n",
         ),
         (
             "empty",
             b"a,1\n",
             b"",
-            "rows: 0 added, 1 removed, 0 changed (4 -> 0 bytes)\n  line  @@   1  2\n     1  ---  a  1\n",
+            "rows: 0 added, 1 removed, 0 changed (4 -> 0 bytes)\n  #  line  @@   1  2\n  1     1  ---  a  1\n",
         ),
         // A column that every row gained is named once.
         (
             "wider",
             b"id,v\n1,2\n",
             b"id,v,w\n1,2,3\n",
-            "rows: 0 added, 0 removed, 0 changed; columns: w added (9 -> 13 bytes)\n        !           +++\n  line  @@   id  v  w\n  line 1 was taken as the column names; values in columns that came or went are not compared\n  all other values are unchanged\n",
+            "rows: 0 added, 0 removed, 0 changed; columns: w added (9 -> 13 bytes)\n  line 1 was taken as the column names; values in columns that came or went are not compared\n  all other values are unchanged\n           !           +++\n  #  line  @@   id  v  w\n",
         ),
     ];
     for (name, old, _, _) in files {
@@ -1151,14 +1170,14 @@ fn diff_tells_rows_from_other_content() {
         s.write(name, new);
         assert_eq!(
             s.ok(&["diff", "--", name]),
-            format!("modified\t{name}\t{expected}"),
+            format!("modified  {name}  {expected}"),
             "{name}"
         );
     }
     s.ok(&["commit", "-m", "new"]);
     for (name, _, _, expected) in files {
         let found = s.ok(&["diff", "HEAD~1", "HEAD", "--", name]);
-        assert_eq!(found, format!("modified\t{name}\t{expected}"), "{name}");
+        assert_eq!(found, format!("modified  {name}  {expected}"), "{name}");
     }
 }
 #[test]
@@ -1197,16 +1216,21 @@ fn diff_compares_lines_longer_than_chunks() {
         let lines: Vec<&str> = found.lines().collect();
         assert_eq!(long.len(), 3_145_755);
         let rows =
-            "modified\tlong\trows: 1 added, 1 removed, 0 changed (3,145,755 -> 3,145,755 bytes)";
+            "modified  long  rows: 1 added, 1 removed, 0 changed (3,145,755 -> 3,145,755 bytes)";
         assert_eq!(lines[0], rows, "{profile}");
-        assert_eq!(lines[1], "  line  @@");
-        for (line, start) in lines[2..4].iter().zip(["     3  ---  ", "     3  +++  "]) {
+        assert_eq!(lines[1], "  #  line  @@");
+        for (line, start) in lines[2..4]
+            .iter()
+            .zip(["  1     3  ---  ", "  2     3  +++  "])
+        {
             assert!(line.starts_with(start) && line.ends_with('…'), "{line}");
             assert_eq!(line.chars().count(), 120);
         }
-        assert!(lines[4].starts_with("modified\tother\t2,097,152 -> 2,097,152 bytes, "));
-        assert!(lines[4].ends_with("; not lines of text, --bytes lists the edits"));
-        assert_eq!(lines.len(), 5, "{found}");
+        assert_eq!(lines[4], "  2 values shortened: --full");
+        assert!(lines[5].starts_with("modified  other  bytes: "));
+        assert!(lines[5].ends_with(" (2,097,152 -> 2,097,152 bytes)"));
+        let why = "  rows are not compared: the file is not lines of text";
+        assert_eq!(lines[6..], [why, "  to list the edits: --bytes"], "{found}");
         s.ok(&["commit", "-m", "new"]);
         for threads in ["1", "4"] {
             let stored = s.ok(&["--threads", threads, "diff", "HEAD~1", "HEAD"]);
@@ -1238,13 +1262,13 @@ fn diff_compares_lines_longer_than_chunks() {
         for threads in ["1", "4"] {
             let found = s.ok(&["--threads", threads, "diff"]);
             let lines: Vec<&str> = found.lines().collect();
-            assert_eq!(lines.len(), 2, "{profile} {threads} {found}");
-            for (line, name) in lines.iter().zip(["after", "before"]) {
-                assert!(line.starts_with(&format!("modified\t{name}\t")), "{found}");
+            assert_eq!(lines.len(), 6, "{profile} {threads} {found}");
+            for (part, name) in lines.chunks(3).zip(["after", "before"]) {
                 assert!(
-                    line.ends_with("; not lines of text, --bytes lists the edits"),
+                    part[0].starts_with(&format!("modified  {name}  bytes: ")),
                     "{found}"
                 );
+                assert_eq!(part[1..], [why, "  to list the edits: --bytes"], "{found}");
             }
         }
     }
@@ -1304,10 +1328,11 @@ fn subdirectory_paths_revision_prefixes_and_format_rejection() {
     };
     assert_eq!(call(&["init"]).status.code(), Some(3));
     assert!(call(&["add", "--", "test file"]).status.success());
-    let tip = s.ok(&["commit", "-m", "empty file"]);
+    let done = s.ok(&["commit", "-m", "empty file"]);
+    let tip = done.strip_prefix("committed ").unwrap();
     assert!(
-        s.ok(&["status", "--exact"])
-            .contains("unchanged\t資料/test file")
+        s.ok(&["status", "--exact", "--json"])
+            .contains("\"path\":\"資料/test file\",\"state\":\"unchanged\"")
     );
     let out = call(&["checkout", &tip[..8], "--output", "new", "--", "test file"]);
     assert!(out.status.success(), "{:?}", out.stderr);
@@ -1356,12 +1381,9 @@ fn diff_and_orphan_gc_contracts() {
     let before = s.read(".rdv/HEAD");
     let dry = s.ok(&["gc", "--dry-run"]);
     let done = s.ok(&["gc"]);
-    assert_eq!(dry.replace("reclaimable", "reclaimed"), done);
+    assert_eq!(dry.replace("removable", "removed"), done);
     assert_eq!(s.read(".rdv/HEAD"), before);
-    assert!(
-        s.ok(&["gc", "--dry-run"])
-            .contains("0 apparent bytes in 0 files")
-    );
+    assert_eq!(s.ok(&["gc", "--dry-run"]), "nothing to remove\n");
     s.ok(&["verify"]);
     s.write("x", b"12345");
     s.ok(&["commit", "-m", "noop"]);
@@ -1428,14 +1450,14 @@ fn many_paths_and_cross_file_reuse_after_return_to_earlier_state() {
     s.ok(&["add", "--", "duplicate"]);
     assert!(
         s.ok(&["commit", "-m", "copy interval"])
-            .contains("0 new payload bytes")
+            .contains("; 0 bytes stored")
     );
     s.ok(&["rm", "--cached", "--", "duplicate"]);
     assert!(
         s.ok(&["commit", "-m", "back to initial"])
-            .contains("0 new payload bytes")
+            .contains("; 0 bytes stored")
     );
-    assert!(s.ok(&["diff", "HEAD~2", "HEAD"]).is_empty());
+    assert!(s.ok(&["diff", "HEAD~2", "HEAD"]).starts_with("identical: "));
     s.remove("duplicate");
     s.remove("source");
     for path in &paths {
@@ -1724,7 +1746,7 @@ fn many_small_files_restore_beside_large_ones() {
     s.write(&name(7), b"mine");
     assert_eq!(s.run(&["checkout", "HEAD~1"]).status.code(), Some(3));
     assert_eq!(s.read(&name(7)), b"mine");
-    assert!(s.ok(&["status", "--exact"]).contains("modified\tf7"));
+    assert!(s.ok(&["status", "--exact"]).contains("  modified  f7\n"));
     s.ok(&["checkout", "--force", "HEAD~1"]);
     holds(1);
 }
@@ -2095,117 +2117,117 @@ fn diff_compares_columns_by_name() {
             "added",
             "id,a,b\n1,2,3\n4,5,6\n",
             "id,x,a,b\n1,0,2,3\n4,0,5,6\n",
-            "0 added, 0 removed, 0 changed; columns: x added\n        !        +++\n  line  @@   id  x    a  b\n  line 1 was taken as the column names; values in columns that came or went are not compared\n  all other values are unchanged\n",
+            "0 added, 0 removed, 0 changed; columns: x added\n  line 1 was taken as the column names; values in columns that came or went are not compared\n  all other values are unchanged\n           !        +++\n  #  line  @@   id  x    a  b\n",
         ),
         (
             "removed",
             "id,a,b\n1,2,3\n4,5,6\n",
             "id,b\n1,3\n4,6\n",
-            "0 added, 0 removed, 0 changed; columns: a removed\n        !        ---\n  line  @@   id  a    b\n  line 1 was taken as the column names; values in columns that came or went are not compared\n  all other values are unchanged\n",
+            "0 added, 0 removed, 0 changed; columns: a removed\n  line 1 was taken as the column names; values in columns that came or went are not compared\n  all other values are unchanged\n           !        ---\n  #  line  @@   id  a    b\n",
         ),
         (
             "moved",
             "id,a,b\n1,2,3\n4,5,6\n",
             "b,id,a\n3,1,2\n6,4,5\n",
-            "0 added, 0 removed, 0 changed\n        !    :\n  line  @@   b  id  a\n  all values are unchanged\n",
+            "0 added, 0 removed, 0 changed\n  all values are unchanged\n           !    :\n  #  line  @@   b  id  a\n",
         ),
         (
             "renamed",
             "id,a,b\n1,2,3\n4,5,6\n",
             "id,c,b\n1,2,3\n4,5,6\n",
-            "0 added, 0 removed, 0 changed; columns: c added; a removed\n        !        ---  +++\n  line  @@   id  a    c    b\n  line 1 was taken as the column names; values in columns that came or went are not compared\n  all other values are unchanged\n",
+            "0 added, 0 removed, 0 changed; columns: c added; a removed\n  line 1 was taken as the column names; values in columns that came or went are not compared\n  all other values are unchanged\n           !        ---  +++\n  #  line  @@   id  a    c    b\n",
         ),
         // The same bytes below names that traded places are other values.
         (
             "traded",
             "id,a,b\n1,2,2\n4,5,6\n",
             "id,b,a\n1,2,2\n4,5,6\n",
-            "0 added, 0 removed, 1 changed\n        !              :\n  line  @@   id  b     a\n     3  ->    4  6->5  5->6\n",
+            "0 added, 0 removed, 1 changed\n  changed in: b (1), a (1)\n           !              :\n  #  line  @@   id  b     a\n  1     3  ->    4  6->5  5->6\n",
         ),
         // An edit, a new row and a removed one next to a new column.
         (
             "edited",
             "id,a,b\n1,2,3\n4,5,6\n7,8,9\n10,11,12\n",
             "id,x,a,b\n1,0,2,3\n4,0,5,-6\n99,0,1,1\n10,0,11,12\n",
-            "1 added, 1 removed, 1 changed; columns: x added\n        !        +++\n  line  @@   id    x  a  b\n     3  ->    4    0  5  6->-6\n     4  ---   7       8  9\n     4  +++  99    0  1  1\n  line 1 was taken as the column names; values in columns that came or went are not compared\n",
+            "1 added, 1 removed, 1 changed; columns: x added\n  changed in: b (1)\n  line 1 was taken as the column names; values in columns that came or went are not compared\n           !        +++\n  #  line  @@   id    x  a  b\n  1     3  ->    4    0  5  6->-6\n  2     4  ---   7       8  9\n  3     4  +++  99    0  1  1\n",
         ),
         (
             "renamed and edited",
             "id,a,b\n1,2,3\n4,5,6\n",
             "id,c,b\n1,2,3\n4,5,7\n",
-            "0 added, 0 removed, 1 changed; columns: c added; a removed\n        !        ---  +++\n  line  @@   id    a    c  b\n     3  ->    4    5    5  6->7\n  line 1 was taken as the column names; values in columns that came or went are not compared\n",
+            "0 added, 0 removed, 1 changed; columns: c added; a removed\n  changed in: b (1)\n  line 1 was taken as the column names; values in columns that came or went are not compared\n           !        ---  +++\n  #  line  @@   id    a    c  b\n  1     3  ->    4    5    5  6->7\n",
         ),
         // A row without a field for every name is shown as it is.
         (
             "ragged",
             "id,a\n1,2\n3,4\n",
             "id,a,x\n1,2,0\n3,4\n",
-            "0 added, 0 removed, 1 changed; columns: x added\n        !           +++\n  line  @@   id  a  x\n     3  ->   3,4\n  line 1 was taken as the column names; values in columns that came or went are not compared\n  1 changed row does not have these columns and is shown as a line\n",
+            "0 added, 0 removed, 1 changed; columns: x added\n  line 1 was taken as the column names; values in columns that came or went are not compared\n  1 changed row does not have these columns and is shown as a line\n           !           +++\n  #  line  @@   id  a  x\n  1     3  ->   3,4\n",
         ),
         (
             "breaks",
             "id,a\r\n1,2\r\n3,4\r\n",
             "id,a,x\n1,2,0\n3,4,0\n",
-            "0 added, 0 removed, 3 changed; columns: x added\n        !           +++\n  line  @@   id  a  x\n  line 1 was taken as the column names; values in columns that came or went are not compared\n  changed rows differ in: the line break only in 3\n",
+            "0 added, 0 removed, 3 changed; columns: x added\n  changed in: the line break only (3)\n  line 1 was taken as the column names; values in columns that came or went are not compared\n  3 changes are of the line break only and not listed: --full\n",
         ),
         // Names that are used twice cannot tell which column is which.
         (
             "twice",
             "id,a,a\n1,2,3\n",
             "id,a,a,a\n1,2,3,4\n",
-            "0 added, 0 removed, 2 changed\n  line  @@\n     1  ->   id,a,a->id,a,a,a\n     2  ->   1,2,3->1,2,3,4\n  the column names in line 1 differ, so whole lines were compared\n",
+            "0 added, 0 removed, 2 changed\n  the column names in line 1 differ, so whole lines were compared\n  #  line  @@\n  1     1  ->   id,a,a->id,a,a,a\n  2     2  ->   1,2,3->1,2,3,4\n",
         ),
         (
             "hostile",
             "id,a\n1,2\n",
             "id,a,\x1b[2J\n1,\x1b[2J,0\n",
-            "0 added, 0 removed, 1 changed; columns: \\u{1b}[2J added\n        !                            +++\n  line  @@   id  a             \\u{1b}[2J\n     2  ->    1  2->\\u{1b}[2J          0\n  line 1 was taken as the column names; values in columns that came or went are not compared\n",
+            "0 added, 0 removed, 1 changed; columns: \\u{1b}[2J added\n  changed in: a (1)\n  line 1 was taken as the column names; values in columns that came or went are not compared\n           !                            +++\n  #  line  @@   id  a             \\u{1b}[2J\n  1     2  ->    1  2->\\u{1b}[2J          0\n",
         ),
         // The third line of the file has three fields, but it is part of a longer one.
         (
             "quoted",
             "id,a,b\n1,2,\"x\n3,4,5\n6\"\n",
             "id,c,b\n1,2,\"x\n3,9,5\n6\"\n",
-            "0 added, 0 removed, 2 changed; columns: c added; a removed\n  line  @@\n     1  ->   id,a,b->id,c,b\n     3  ->   3,4,5->3,9,5\n  columns added: c\n  columns removed: a\n  a quote is open where a line ends, so whole lines were compared\n",
+            "0 added, 0 removed, 2 changed; columns: c added; a removed\n  a quote is open where a line ends, so whole lines were compared\n  #  line  @@\n  1     1  ->   id,a,b->id,c,b\n  2     3  ->   3,4,5->3,9,5\n",
         ),
         // A first line of data that looks like names is called what it was taken for.
         (
             "headerless",
             "ann,x,k\nbob,5,k\n",
             "eve,x,k\nbob,5,k\n",
-            "0 added, 0 removed, 0 changed; columns: eve added; ann removed\n        !    ---  +++\n  line  @@   ann  eve  x  k\n  line 1 was taken as the column names; values in columns that came or went are not compared\n  all other values are unchanged\n",
+            "0 added, 0 removed, 0 changed; columns: eve added; ann removed\n  line 1 was taken as the column names; values in columns that came or went are not compared\n  all other values are unchanged\n           !    ---  +++\n  #  line  @@   ann  eve  x  k\n",
         ),
         (
             "latin",
             "id,a\n1,2\n2,\u{202e}\n",
             "id,a\n1,2\n2,\u{2066}\n",
-            "0 added, 0 removed, 1 changed\n  line  @@   id  a\n     3  ->    2  \\u{202e}->\\u{2066}\n",
+            "0 added, 0 removed, 1 changed\n  changed in: a (1)\n  #  line  @@   id  a\n  1     3  ->    2  \\u{202e}->\\u{2066}\n",
         ),
         (
             "long",
             "id,a\n1,0123456789012345678901234567890123456789012345678901234567890\n",
             "id,a\n1,0123456789012345678901234567890123456789012345678901234567891\n",
-            "0 added, 0 removed, 1 changed\n  line  @@   id  a\n     2  ->    1  …45678901234567890->…45678901234567891\n",
+            "0 added, 0 removed, 1 changed\n  changed in: a (1)\n  #  line  @@   id  a\n  1     2  ->    1  …45678901234567890->…45678901234567891\n  1 value shortened: --full\n",
         ),
         // Objects are no table, though commas are in them.
         (
             "json",
             "{\"a\":1,\"b\":2}\n{\"a\":3,\"b\":4}\n",
             "{\"a\":1,\"b\":2}\n{\"a\":3,\"b\":5}\n",
-            "0 added, 0 removed, 1 changed\n  line  @@\n     2  ->   {\"a\":3,\"b\":4}->{\"a\":3,\"b\":5}\n",
+            "0 added, 0 removed, 1 changed\n  #  line  @@\n  1     2  ->   {\"a\":3,\"b\":4}->{\"a\":3,\"b\":5}\n",
         ),
         // Every row changed in the same column.
         (
             "every",
             "id,a\n1,2\n2,3\n3,4\n4,5\n5,6\n6,7\n",
             "id,a\n1,0\n2,0\n3,0\n4,0\n5,0\n6,0\n",
-            "0 added, 0 removed, 6 changed\n  line  @@   id  a\n     2  ->    1  2->0\n     3  ->    2  3->0\n     4  ->    3  4->0\n     5  ->    4  5->0\n     6  ->    5  6->0\n  column a changed in all 6 rows\n",
+            "0 added, 0 removed, 6 changed\n  column a changed in all 6 rows\n  #  line  @@   id  a\n  1     2  ->    1  2->0\n  2     3  ->    2  3->0\n  3     4  ->    3  4->0\n  4     5  ->    4  5->0\n  5     6  ->    5  6->0\n  changes 1 to 5 of 6. Next: --changes 6\n",
         ),
     ];
     let expected = |(name, old, new, told): (&str, &str, &str, &str)| {
         let (counts, below) = told.split_once('\n').unwrap();
         let sizes = format!("({} -> {} bytes)", old.len(), new.len());
-        format!("modified\t{name}\trows: {counts} {sizes}\n{below}")
+        format!("modified  {name}  rows: {counts} {sizes}\n{below}")
     };
     for (name, old, _, _) in files {
         s.write(name, old.as_bytes());
@@ -2253,25 +2275,37 @@ fn diff_compares_long_tables_by_name() {
         let found = s.ok(&["diff"]);
         assert!(
             found.starts_with(
-                "modified\tt.csv\trows: 1 added, 1 removed, 4 changed; columns: extra added ("
+                "modified  t.csv  rows: 1 added, 1 removed, 4 changed; columns: extra added ("
             ),
             "{profile}: {found}"
         );
-        let below: Vec<&str> = found.lines().skip(1).collect();
+        let below: Vec<&str> = found.lines().skip(3).collect();
         let words = |n: usize| below[n].split_whitespace().collect::<Vec<_>>();
         assert_eq!(words(0), ["!", ":", "+++"]);
         assert_eq!(
             words(1),
-            ["line", "@@", "name", "id", "extra", "amount", "note"]
+            ["#", "line", "@@", "name", "id", "extra", "amount", "note"]
         );
         let amount = format!("{}->0", value(7));
         assert_eq!(
             words(2),
-            ["9", "->", "n7", "7", "7", &amount, "steady-filler-of-a-row"]
+            [
+                "1",
+                "9",
+                "->",
+                "n7",
+                "7",
+                "7",
+                &amount,
+                "steady-filler-of-a-row"
+            ]
         );
-        assert_eq!(words(4), ["123,458", "+++", "new", "X1", "0", "1", "came"]);
         assert_eq!(
-            *below.last().unwrap(),
+            words(4),
+            ["3", "123,458", "+++", "new", "X1", "0", "1", "came"]
+        );
+        assert_eq!(
+            found.lines().nth(2).unwrap(),
             "  line 1 was taken as the column names; values in columns that came or went are not compared"
         );
         s.ok(&["commit", "-m", "new"]);
@@ -2292,10 +2326,14 @@ fn diff_compares_long_tables_by_name() {
         let found = s.ok(&["diff"]);
         assert!(found.contains("rows: 0 added, 0 removed, 400,000 changed ("));
         assert!(
-            found.ends_with("\n  column amount changed in all 400,000 rows\n"),
+            found.contains("\n  column amount changed in all 400,000 rows\n"),
             "{found}"
         );
-        assert_eq!(found.lines().count(), 8, "{found}");
+        assert!(
+            found.contains("\n  changes 1 to 5 of 400,000. Next: --changes 6:105\n"),
+            "{found}"
+        );
+        assert_eq!(found.lines().count(), 10, "{found}");
     }
 }
 #[test]
@@ -2323,19 +2361,26 @@ fn diff_says_why_a_table_is_not_compared() {
     stata[20] = b'x';
     parquet[50] = 1;
     for (name, bytes, why) in [
-        ("sas", &sas, "no table that diff can read: old version: "),
+        (
+            "sas",
+            &sas,
+            "the old version is no table that diff can read: ",
+        ),
         (
             "stata",
             &stata,
-            "rows are not compared: neither version has rows, ",
+            "rows are not compared: neither version has rows\n",
         ),
-        ("parquet", &parquet, "a Parquet footer cannot be read, "),
+        ("parquet", &parquet, "a Parquet footer cannot be read\n"),
     ] {
         s.write(name, bytes);
         let found = s.ok(&["diff", "--", name]);
         assert!(found.contains(why), "{name}: {found}");
         assert!(!found.contains("not lines of text"), "{found}");
-        assert!(found.ends_with(", --bytes lists the edits\n"), "{found}");
+        assert!(
+            found.ends_with("\n  to list the edits: --bytes\n"),
+            "{found}"
+        );
     }
 }
 #[test]
@@ -2350,7 +2395,7 @@ fn diff_draws_a_table_of_any_width_and_colour() {
     s.ok(&["commit", "-m", "old"]);
     s.write("loans.csv", new.as_bytes());
     let head = format!(
-        "modified\tloans.csv\trows: 0 added, 1 removed, 1 changed; columns: start added; grade removed ({} -> {} bytes)\n",
+        "modified  loans.csv  rows: 0 added, 1 removed, 1 changed; columns: start added; grade removed ({} -> {} bytes)\n",
         old.len(),
         new.len()
     );
@@ -2359,21 +2404,22 @@ fn diff_draws_a_table_of_any_width_and_colour() {
     assert_eq!(
         plain,
         format!(
-            "{head}        !                 ---                +++\n\
-             \x20 line  @@   loan  state  grade  rate        start\n\
-             \x20    3  ->     42  NY     B      4.16->9.99  2021-03-01\n\
-             \x20    4  ---   100  TX     C      3.95\n{note}"
+            "{head}  changed in: rate (1)\n{note}\
+             \x20          !                 ---                +++\n\
+             \x20 #  line  @@   loan  state  grade  rate        start\n\
+             \x20 1     3  ->     42  NY     B      4.16->9.99  2021-03-01\n\
+             \x20 2     4  ---   100  TX     C      3.95\n"
         )
     );
     assert_eq!(
         s.ok(&["diff", "--width", "40"]),
         format!(
-            "{head}        !                 ---    ...\n\
-             \x20 line  @@   loan  state  grade  ...\n\
-             \x20    3  ->     42  NY     B      ...\n\
-             \x20    4  ---   100  TX     C      ...\n\
-             \x20 2 columns with changes are not shown; a wider terminal or --width shows more\n\
-             \x20 columns added: start\n{note}  changed rows differ in: rate in 1\n"
+            "{head}  changed in: rate (1)\n{note}\
+             \x20          !                 ---    ...\n\
+             \x20 #  line  @@   loan  state  grade  ...\n\
+             \x20 1     3  ->     42  NY     B      ...\n\
+             \x20 2     4  ---   100  TX     C      ...\n\
+             \x20 2 columns left out, 2 with changes: --full\n"
         )
     );
     // Colours add nothing but their codes, and only to the table.

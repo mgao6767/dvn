@@ -1,0 +1,181 @@
+# The interface
+
+This page is for scripts, programs and AI agents that run rdv. It says what they can rely on, and how to get a part or all of a long answer. The [guide](guide.md) explains what the commands do.
+
+## Rules
+
+1. **Every command answers,** also if there is nothing to say: `clean: 3 files`, `identical: 3 files`, `nothing to remove`.
+2. **Counts are exact, and what is left out is said,** with the option that shows it.
+3. **The same question gives the same answer,** byte for byte, for any number of threads and any memory limit. In a pipe, the text does not depend on a terminal.
+4. **stdout is the answer.** Errors and warnings go to stderr, and the exit code says how it went.
+5. **Nothing waits for an answer.** There are no prompts and no pager. A command waits only while another program uses the same repository. No configuration file changes what a command does.
+6. **What an error suggests can be run as it is written.** If it destroys something, it says so.
+
+## What stays stable
+
+| Part | Promise |
+|---|---|
+| Commands, options, exit codes, names of errors | Removed or changed only in a major version |
+| `--json` | A new version may add fields, types of lines and values such as a new format. Any other change raises `schema`. Ignore what you do not know |
+| Text | May get clearer in a minor version, and the [change log](../CHANGELOG.md) says so. It is for reading, not for parsing |
+
+Before 1.0, a minor version may break a promise, but only with an entry in the change log. The [output of every command](../rdv-cli/tests/contract) is kept with the source and compared byte for byte on Windows, Linux and macOS, so nothing changes by accident.
+
+## A part, or all of it
+
+A comparison can have millions of changes. The text shows the first ones and says how to go on:
+
+```console
+$ rdv diff --limit 1
+modified  loans.csv  rows: 1 added, 1 removed, 1 changed; columns: start added; grade removed (72 -> 106 bytes)
+  changed in: rate (1)
+  line 1 was taken as the column names; values in columns that came or went are not compared
+           !                 ---                +++
+  #  line  @@   loan  state  grade  rate        start
+  1     3  ->     42  NY     B      4.16->9.99  2021-03-01
+  change 1 of 3. Next: --changes 2
+```
+
+Every change has a number, in the column `#`. It stays the same whatever else is asked for, as long as both versions stay the same.
+
+| Question | Option |
+|---|---|
+| How much changed, and in which columns? | `--limit 0` |
+| The next part | `--changes 101:200`, `--changes 101:` |
+| One change with all its columns, nothing shortened | `--changes 257 --full` |
+| Only one kind of change | `--only added`, `removed` or `changed` |
+| Only rows that changed in a column | `--changed-in rate` |
+| Only some columns | `--columns loan,rate` |
+| Everything, for a program | `--json > changes.jsonl` |
+
+- **Options combine:** `--changed-in rate --columns loan,rate --limit 20` is a small answer from a large comparison.
+- **A filter hides nothing.** The first line counts all changes, whatever the filter.
+- **Start with `--limit 0`** if you do not know how much to expect.
+- **Each call compares again.** To go through a long list, write it to a file once with `--json` and search that file.
+- **Files on the disk can change between two calls.** The parts belong together only if `old_id` and `new_id` are the same in both. Between two commits nothing can change.
+
+`rdv show` has the same options for the rows of one file: `--rows 501:520`, `--limit`, `--columns` and `--full`. It takes a file on the disk, for which it needs no repository, or a file in a commit: `rdv show HEAD~3:loans.dta`.
+
+## JSON
+
+`--json` works with every command. It writes one object to a line, in UTF-8. There is no limit unless you give one, so a program never gets a part without asking for it.
+
+```console
+$ rdv diff --json
+{"type":"file","path":"loans.csv","change":"modified", ... ,"added":1,"removed":1,"changed":1,"matching":3,"shown":3,"columns":[{"name":"loan","old":0,"new":0,"changed":0},{"name":"state","old":1,"new":1,"changed":0},{"name":"grade","old":2},{"name":"rate","old":3,"new":2,"changed":1},{"name":"start","new":3}],"notes":[ ... ]}
+{"type":"row","n":1,"change":"changed","old_line":3,"new_line":3,"differs":[3],"old":["42","NY","B","4.16"],"new":["42","NY","9.99","2021-03-01"]}
+{"type":"row","n":2,"change":"removed","old_line":4,"old":["100","TX","C","3.95"]}
+{"type":"row","n":3,"change":"added","new_line":4,"new":["55","WA","3.1","2022-05-01"]}
+{"type":"end","schema":2,"files":1,"compared":1,"different":true,"complete":true}
+```
+
+**The last line has the type `end`.** If it is missing, the answer is not complete: the command failed or was stopped. `schema` is 2. The only command without it is `checkout --output -`, which writes the bytes of the file and nothing else.
+
+### Values
+
+| In the file | In JSON |
+|---|---|
+| Any value | A string. JSON numbers would damage large integers |
+| A missing value | `null`. Special missing values of SAS and Stata keep their names, such as `".a"` |
+| A value of delimited text | The characters between the delimiters as they are, with their quotes. An empty one is `""` |
+| Bytes that are not UTF-8 | `{"base64":"..."}` |
+| A value that rdv does not read, such as a list in Parquet | `{"not_read":"nested"}` |
+
+### Lines of `diff`
+
+A `file` line comes before the rows of that file. Files that did not change have none.
+
+| Field | Meaning |
+|---|---|
+| `path`, `old_path` | The file. `old_path` is there only if two files with their own names were compared |
+| `change` | `added`, `removed` or `modified` |
+| `old_id`, `new_id` | What the contents are. Use them only to see whether contents are equal |
+| `old_bytes`, `new_bytes` | Sizes |
+| `format` | `csv`, `tsv`, `text`, `sas`, `stata`, `parquet`, or `null` if rdv does not know it |
+| `compared` | `rows`, `columns` or `bytes` if rows could not be compared, or `none` if there is only one version. A note gives the reason |
+| `old_rows`, `new_rows` | Rows in the table, or `null` where rdv did not count them, as in text |
+| `added`, `removed`, `changed` | All changed rows, whatever the options, or `null` if rows were not compared |
+| `matching`, `shown` | Changes that the filters let through, and how many of them follow |
+| `columns` | The columns of the rows below. `name` is `null` if the column has none, and `type` is there if the format has types. `old` and `new` are places in the lists of values, counted from 0, and are missing if that version has no such column. `moved` is `true` if it stands among other columns than before. `changed` counts the rows that changed in it |
+| `notes` | Sentences for people |
+
+A `row` line is one change:
+
+| Field | Meaning |
+|---|---|
+| `n` | Its number, for `--changes` |
+| `change` | `added`, `removed` or `changed` |
+| `old_line`, `new_line` | Its line, counted from 1, in text. In other tables they are `old_row` and `new_row` |
+| `old`, `new` | All values in each version, in the order of that version |
+| `differs` | Places in `columns` where the row changed |
+| `irregular` | `true` if a line does not have as many values as there are columns |
+| `line_break` | The old and the new end of the line, if they differ |
+
+These rows are exact. Take the rows of the old version, remove and add what they say, and you have the rows of the new version.
+
+`end` counts the `files` that differ and those that were `compared`. `different` says whether anything differs. `complete` is `false` if a filter or a limit left something out.
+
+With `--stat`, `--regions` or `--bytes` there are no rows, and the `file` line has these fields instead:
+
+| Option | Fields |
+|---|---|
+| All three | `aligned_reused_bytes`, `old_unmatched_bytes`, `new_unmatched_bytes`, `objects_absent_from_old`, and in a repository `repository_misses` |
+| `--regions` | `regions`, `regions_truncated` |
+| `--bytes` | `positional_bytes_changed`, `positional_ranges`, `positional_ranges_truncated`, `edited_old_bytes`, `edited_new_bytes`, `byte_edits`, `byte_edits_truncated` |
+
+A range is `[first, end]`, counted from 0, without the byte at `end`.
+
+### Lines of the other commands
+
+| Command | Lines | Fields of `end` |
+|---|---|---|
+| `show` | One `file` with `path`, `format`, `bytes`, `lines` or `rows`, `columns` and `notes`. A `row` for each row with `line` or `row`, and `values` | `shown`, `complete` |
+| `status` | A `file` with `path` and `state` for every tracked file: `unchanged`, `added`, `modified`, `removed` or `missing` | `files`, `pending`, `clean` |
+| `add`, `rm` | A `file` with `path` and `tracked`, which is `true` or `false` now, for every file that it concerns | `files`, `already_tracked`, `skipped` |
+| `commit` | One `commit` with `id`, `new`, `added`, `modified`, `removed`, `tracked_bytes`, `stored_bytes`, `reused_bytes` and `repeated_bytes`. `new` is `false` if nothing had changed. After `commit -- PATH`, `tracked_bytes` and `reused_bytes` are about these files only | |
+| `log` | A `commit` with `id`, `parent`, `time`, `added`, `modified`, `removed` and `message`, the newest first | `commits`, `shown`, `complete` |
+| `checkout`, `revert` | A `file` with `path` and `state` for every file that changed on the disk | `from`, `commit` (the new one, or `null`), `files` |
+| `checkout --output` | | `path`, `bytes` |
+| `verify` | A `damaged` line with `path` and `commit` for every version of a file that cannot be read | `sound`, `damaged`. If all is well also `commits`, `file_versions` and `chunks`, otherwise `unreadable_commits` and `unreadable_from` |
+| `gc` | | `dry_run`, `files`, `bytes`, `packed_bytes`, `fewer_packs` |
+| `recover` | | `checkout`: `nothing`, `undone` or `finished` |
+
+## Errors
+
+```console
+$ rdv checkout HEAD~1
+error[pending-changes]: loans.csv has changes that are not committed
+  keep them:    rdv commit -m "..."
+  destroy them: rdv checkout --force HEAD~1 -- loans.csv
+```
+
+With `--json`, the same is one line on stderr:
+
+```json
+{"type":"error","error":"pending-changes","message":"loans.csv has changes that are not committed","path":"loans.csv","next":[{"purpose":"keep them","command":"rdv commit -m \"...\""},{"purpose":"destroy them","command":"rdv checkout --force HEAD~1 -- loans.csv"}],"exit":3}
+```
+
+A warning has the type `warning` and no `exit`, and the command does its work. Names in suggested commands are quoted so that PowerShell and `sh` both read them as they are.
+
+| Exit code | Meaning | Names |
+|---|---|---|
+| 0 | Done | |
+| 1 | Something differs, only with `diff --exit-code` | |
+| 2 | Wrong usage | `usage`, `not-a-repository`, `unknown-revision`, `unknown-path`, `unknown-column`, `unsupported-path`, `not-a-file` |
+| 3 | A conflict with what is on the disk | `conflict`, `pending-changes`, `destination-exists`, `file-not-found`, `file-changed-during-read`, `recovery-blocked`, `repository-busy` |
+| 4 | Stored data is damaged | `damaged-data` |
+| 5 | Input, output, or not supported | `input-output`, `permission-denied`, `no-space`, `cancelled`, `unsupported` |
+
+Act on the name. It says more than the code, and for `file-not-found`, `not-a-file` and `unsupported-path` the code depends on where rdv noticed it. `repository-busy` and `cancelled` come only from the library. If a reader such as `head` closes the pipe early, rdv stops and exits with 0.
+
+## From a program in Rust
+
+`rdv-core` is the library under the command. It gives the same answers as data: counts, columns and rows come one after another through a function of yours, and the lines of `--json` are written from the same types. A program can follow slow work and stop it, limit how long it waits for a busy repository, and keep the history outside the working folder.
+
+It is not on crates.io. Take it from this repository with a tag, and read its documentation with `cargo doc --open -p rdv-core`:
+
+```toml
+rdv-core = { git = "https://github.com/mgao6767/rdv", tag = "v0.2.0" }
+```
+
+Before 1.0, a minor version may change the library, and the change log says so.

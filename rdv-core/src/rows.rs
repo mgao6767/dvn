@@ -13,15 +13,17 @@
 //! columns that came or went are named once instead of with every row.
 
 use crate::{
-    Result,
+    DiffOptions, Result,
     diff::{Gap, Span, align, common_suffix},
     format::Id,
+    found::Held,
     guide::{self, Ask, Fields, Known, Notes},
-    table::show::{self, Both, Cell, Column, Kept, Look, Mark, Table},
+    list::{Entry, Found, Kept, Pick},
+    report::{self, About, Counts, Listed, Report, Summary},
+    table::show::{self, Both, Cell, Column, Left, Mark, Shown, Table, VALUE},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::Write,
     ops::Range,
 };
 
@@ -242,7 +244,6 @@ impl Form {
         let all: Vec<_> = fields(content(line), comma).collect();
         (all.len() == count).then_some(all)
     }
-    /// The columns to show.
     /// The columns that only one version has, for the line that names the file.
     pub fn told(&self) -> String {
         let only = |from: &Names, other: &Names| {
@@ -256,10 +257,39 @@ impl Form {
         let (was, now) = &self.names;
         came_and_went(only(now, was), only(was, now))
     }
-    fn columns(&self) -> Vec<Column> {
+    /// Whether the first line names the columns.
+    pub fn has_names(&self) -> bool {
+        !self.names.1.is_empty()
+    }
+    pub fn columns(&self) -> Vec<Column> {
         match self.whole {
             true => Vec::new(),
             false => show::columns(self.counts, &self.places),
+        }
+    }
+    /// The name of a column, if the first line tells it.
+    pub fn name(&self, column: &Column) -> Option<&[u8]> {
+        let (was, names) = &self.names;
+        let name = match *column {
+            Column { new: Some(n), .. } => names.get(n),
+            Column { old, .. } => old.and_then(|n| was.get(n)),
+        };
+        name.map(|name| name.as_slice())
+    }
+    /// The columns of which one has to differ in a change that is listed.
+    pub fn pick(&self, opts: &DiffOptions) -> Pick {
+        let columns = self.columns();
+        let named = |c: &Column| self.name(c).map(|name| show(name, usize::MAX));
+        let names: Vec<_> = columns.iter().map(named).collect();
+        let within = Report::within(opts, &names)
+            .map(|all| all.into_iter().filter_map(|c| columns[c].new).collect());
+        Pick::new(opts, within)
+    }
+    pub fn format(&self) -> &'static str {
+        match self.comma {
+            Some(b'\t') => "tsv",
+            Some(_) if !self.whole || !self.names.1.is_empty() => "csv",
+            _ => "text",
         }
     }
 }
@@ -1368,8 +1398,6 @@ pub(crate) fn sniff(start: &[u8]) -> (Option<u8>, Vec<Vec<u8>>) {
     (Some(comma), if named { names } else { Vec::new() })
 }
 
-/// Characters of one value that are shown.
-pub(crate) const VALUE: usize = 48;
 /// Columns that are counted apart.
 const COUNTED: usize = 4096;
 /// Rows that are shown as examples where every row changed in the same way.
@@ -1403,16 +1431,13 @@ pub(crate) fn differing(a: &[u8], b: &[u8], most: usize) -> (String, String) {
     // One of them holds as text what stands for a byte in the other.
     (cut(write(a, most, true)), cut(write(b, most, true)))
 }
-/// Where a row is. The side that has no row says where it would be. The row itself is read
-/// again when it is shown.
-pub(crate) struct Entry {
-    pub old: Range<u64>,
-    pub new: Range<u64>,
-    /// Rows added less rows removed before this one.
-    net: i64,
-    mark: Mark,
+/// Whether a text has more characters than these.
+pub(crate) fn longer(bytes: &[u8], most: usize) -> bool {
+    let count =
+        |chunk: std::str::Utf8Chunk<'_>| chunk.valid().chars().count() + chunk.invalid().len();
+    bytes.len() > most && bytes.utf8_chunks().map(count).sum::<usize>() > most
 }
-/// What differs in one file: every row counted, the first ones kept.
+/// What differs in one file: every row counted, and those kept that were asked for.
 #[derive(Default)]
 pub(crate) struct Tally {
     pub added: u64,
@@ -1422,7 +1447,7 @@ pub(crate) struct Tally {
     columns: Vec<u64>,
     /// Changed rows that do not have the columns of the table.
     reshaped: u64,
-    /// Changed rows of which only the line break differs. They are counted, not shown.
+    /// Changed rows of which only the line break differs. A table does not show them.
     endings: u64,
     /// Bytes of all these rows in the old and in the new version.
     pub bytes: (u64, u64),
@@ -1430,55 +1455,55 @@ pub(crate) struct Tally {
     pub all: bool,
     /// Whether one of these rows of the old and of the new version has no line break.
     open: (bool, bool),
-    pub entries: Vec<Entry>,
+    pub found: Found,
 }
 impl Tally {
-    pub fn take(&mut self, row: Row<'_>, form: &Form, limit: usize) {
+    pub fn take(&mut self, row: Row<'_>, form: &Form, pick: &Pick) {
         self.bytes.0 += row.old.end - row.old.start;
         self.bytes.1 += row.new.end - row.new.start;
         let net = self.added as i64 - self.removed as i64;
         let open = |line: &[u8]| !line.is_empty() && !line.ends_with(b"\n");
         self.open.0 |= open(row.was);
         self.open.1 |= open(row.now);
-        let mark = match (row.was.is_empty(), row.now.is_empty()) {
+        let (mark, picked) = match (row.was.is_empty(), row.now.is_empty()) {
             (false, true) => {
                 self.removed += 1;
-                Mark::Removed
+                (Mark::Removed, pick.takes(Mark::Removed, |_| false))
             }
             (true, _) => {
                 self.added += 1;
-                Mark::Added
+                (Mark::Added, pick.takes(Mark::Added, |_| false))
             }
             (false, false) => {
                 self.changed += 1;
-                if !self.compare(row.was, row.now, form) {
-                    self.endings += 1;
-                    return;
-                }
-                Mark::Changed
+                (Mark::Changed, self.compare(row.was, row.now, form, pick))
             }
         };
-        if self.entries.len() < limit {
-            self.entries.push(Entry {
+        if picked {
+            let entry = Entry {
+                n: self.rows(),
+                mark,
                 old: row.old,
                 new: row.new,
                 net,
-                mark,
-            })
+            };
+            self.found.take(pick, entry)
         }
     }
-    /// Count the columns in which a row changed. False if it is only the line break.
-    fn compare(&mut self, was: &[u8], now: &[u8], form: &Form) -> bool {
+    /// Count the columns in which a row changed. Tells whether the row is to be listed.
+    fn compare(&mut self, was: &[u8], now: &[u8], form: &Form, pick: &Pick) -> bool {
         let rows = (
             form.split(was, form.counts.0),
             form.split(now, form.counts.1),
         );
+        let mark = Mark::Changed;
         let (Some(was), Some(now)) = rows else {
             if form.shared.is_none() && content(was) == content(now) {
-                return false;
+                self.endings += 1;
+                return pick.endings && pick.takes(mark, |_| false);
             }
             self.reshaped += u64::from(!form.whole);
-            return true;
+            return pick.takes(mark, |_| false);
         };
         let mut differs = false;
         let mut late = false;
@@ -1492,11 +1517,17 @@ impl Tally {
             late |= count == COUNTED;
             differs = true
         }
-        differs
+        if !differs {
+            self.endings += 1;
+            return pick.endings && pick.takes(mark, |_| false);
+        }
+        let place = |j: &usize| form.places.iter().find(|(_, new)| new == j);
+        pick.takes(mark, |j| place(j).is_some_and(|&(i, j)| was[i] != now[j]))
     }
     /// Append what was found in the next part of the file.
-    pub fn join(&mut self, part: Tally, limit: usize) {
+    pub fn join(&mut self, part: Tally, pick: &Pick, kept: &mut Kept) -> Result<()> {
         let net = self.added as i64 - self.removed as i64;
+        kept.join(part.found, pick, self.rows(), net)?;
         self.added += part.added;
         self.removed += part.removed;
         self.changed += part.changed;
@@ -1512,21 +1543,10 @@ impl Tally {
         for (all, n) in self.columns.iter_mut().zip(part.columns) {
             *all += n
         }
-        let room = limit.saturating_sub(self.entries.len());
-        self.entries
-            .extend(part.entries.into_iter().take(room).map(|mut entry| {
-                entry.net += net;
-                entry
-            }));
+        Ok(())
     }
     pub fn rows(&self) -> u64 {
         self.added + self.removed + self.changed
-    }
-    /// Keep a few examples if every row of the file changed in the same columns.
-    pub fn condense(&mut self) {
-        if self.throughout() {
-            self.entries.truncate(EXAMPLES)
-        }
     }
     fn throughout(&self) -> bool {
         self.all && self.added + self.removed == 0 && throughout(&self.columns, self.changed)
@@ -1565,7 +1585,7 @@ pub(crate) fn frequent(columns: &[u64], name: impl Fn(usize) -> String) -> Vec<S
     let mut parts: Vec<String> = found
         .iter()
         .take(8)
-        .map(|&(n, count)| format!("{} in {}", name(n), group(*count)))
+        .map(|&(n, count)| format!("{} ({})", name(n), group(*count)))
         .collect();
     if found.len() > 8 {
         parts.push(format!("{} more columns", group(found.len() as u64 - 8)))
@@ -1589,7 +1609,7 @@ pub(crate) fn listed<'a>(names: impl Iterator<Item = &'a [u8]>) -> Option<String
     (!list.is_empty()).then(|| list.join(", "))
 }
 
-/// A number with its thousands apart.
+/// The columns that only one version has.
 pub(crate) fn came_and_went(added: Option<String>, removed: Option<String>) -> String {
     let told = |names: Option<String>, what| names.map(|names| format!("{names} {what}"));
     match (told(added, "added"), told(removed, "removed")) {
@@ -1598,6 +1618,7 @@ pub(crate) fn came_and_went(added: Option<String>, removed: Option<String>) -> S
         _ => String::new(),
     }
 }
+/// A number with its thousands apart.
 pub(crate) fn group(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
@@ -1661,14 +1682,40 @@ struct Lines<'a, T> {
     entries: &'a [Entry],
     /// Line breaks before each row in the new version, if they were counted.
     counts: Option<&'a [u64]>,
-    columns: Vec<Column>,
-    kept: Kept,
+    columns: &'a [Column],
+    /// The columns that are shown, by their places in the old and in the new version.
+    order: (Vec<usize>, Vec<usize>),
+    /// Whether the rows are changes, and not just lines of one file.
+    changes: bool,
+    kept: show::Kept,
     /// The row that was loaded, and where its fields are if they are the columns.
     row: Both,
     mark: Mark,
     fields: Option<(Places, Places)>,
 }
-impl<T: Text> Lines<'_, T> {
+impl<'a, T: Text> Lines<'a, T> {
+    /// `counts` are the line breaks before each entry.
+    fn new(
+        (old, new): (&'a mut T, &'a mut T),
+        form: &'a Form,
+        columns: &'a [Column],
+        (entries, counts): (&'a [Entry], Option<&'a [u64]>),
+    ) -> Self {
+        Self {
+            old,
+            new,
+            form,
+            entries,
+            counts,
+            columns,
+            order: (show::order(columns, false), show::order(columns, true)),
+            changes: true,
+            kept: show::Kept::default(),
+            row: Both::default(),
+            mark: Mark::Changed,
+            fields: None,
+        }
+    }
     fn fields(&self, line: &[u8], count: usize) -> Option<Places> {
         // A side without a row has no fields, and lacks none.
         if line.is_empty() {
@@ -1701,42 +1748,55 @@ impl<T: Text> Lines<'_, T> {
     }
 }
 /// A cell for two texts that differ.
-fn changed(was: &[u8], now: &[u8], most: usize) -> Cell {
+fn changed(was: &[u8], now: &[u8], most: usize) -> Shown {
     let (a, b) = differing(was, now, most);
     // Blanks at an end are seen only next to something else.
-    match was.trim_ascii() == now.trim_ascii() {
+    let cell = match was.trim_ascii() == now.trim_ascii() {
         true => Cell::Changed(format!("\"{a}\""), format!("\"{b}\"")),
         false => Cell::Changed(a, b),
-    }
+    };
+    (cell, longer(was, most) || longer(now, most))
+}
+fn value(text: &[u8], most: usize) -> Shown {
+    (Cell::Value(show(text, most)), longer(text, most))
 }
 impl<T: Text> Table for Lines<'_, T> {
     fn columns(&self) -> &[Column] {
-        &self.columns
+        self.columns
     }
-    fn name(&self, column: usize) -> String {
-        let (was, names) = &self.form.names;
-        let (from, n) = match self.columns[column] {
-            Column { new: Some(n), .. } => (names, n),
-            Column { old, .. } => (was, old.unwrap_or(0)),
-        };
-        match from.get(n) {
-            Some(name) => show(name, VALUE),
-            None => (n + 1).to_string(),
+    fn name(&self, column: usize, most: usize) -> String {
+        let column = &self.columns[column];
+        match self.form.name(column) {
+            Some(name) => show(name, most),
+            None => (column.new.or(column.old).unwrap_or(0) + 1).to_string(),
         }
     }
     fn rows(&self) -> usize {
         self.entries.len()
     }
+    fn number(&self, row: usize) -> Option<u64> {
+        self.changes.then(|| self.entries[row].n)
+    }
     fn place(&self, row: usize) -> String {
         let entry = &self.entries[row];
         let removed = entry.mark == Mark::Removed;
-        group(match self.counts {
-            // A removed row is numbered as the old version had it.
-            Some(counts) if removed => (counts[row] as i64 - entry.net) as u64 + 1,
-            Some(counts) => counts[row] + 1,
-            None if removed => entry.old.start,
-            None => entry.new.start,
-        })
+        // A removed row is numbered as the old version had it.
+        let line = match self.places(row) {
+            (Some(old), _) if removed => old,
+            (_, Some(new)) => new,
+            _ if removed => entry.old.start,
+            _ => entry.new.start,
+        };
+        group(line)
+    }
+    fn places(&self, row: usize) -> (Option<u64>, Option<u64>) {
+        let entry = &self.entries[row];
+        let line = self.counts.map(|counts| counts[row] + 1);
+        (
+            line.filter(|_| entry.mark != Mark::Added)
+                .map(|line| line.wrapping_add_signed(-entry.net)),
+            line.filter(|_| entry.mark != Mark::Removed),
+        )
     }
     fn load(&mut self, row: usize) -> Result<Mark> {
         let entry = &self.entries[row];
@@ -1757,137 +1817,286 @@ impl<T: Text> Table for Lines<'_, T> {
     fn aligned(&self) -> bool {
         self.fields.is_some()
     }
-    fn whole(&self, most: usize) -> Cell {
+    fn whole(&self, most: usize) -> Shown {
         let (was, now) = (content(&self.row.0), content(&self.row.1));
         match self.mark {
             Mark::Changed if was != now => changed(was, now, most),
-            Mark::Removed => Cell::Value(show(was, most)),
-            _ => Cell::Value(show(now, most)),
+            Mark::Removed => value(was, most),
+            _ => value(now, most),
         }
     }
     fn differs(&self, column: usize) -> bool {
         matches!(self.pair(column), (Some(was), Some(now)) if was != now)
     }
-    fn cell(&mut self, column: usize) -> Result<Option<Cell>> {
+    fn cell(&mut self, column: usize, most: usize) -> Result<Option<Shown>> {
         Ok(match self.pair(column) {
-            (Some(was), Some(now)) if was != now => Some(changed(was, now, VALUE)),
-            (was, now) => now.or(was).map(|field| Cell::Value(show(field, VALUE))),
+            (Some(was), Some(now)) if was != now => Some(changed(was, now, most)),
+            (was, now) => now.or(was).map(|field| value(field, most)),
         })
     }
-}
-/// Write the rows of one file as a table, and below it what else is to be said. `counts`
-/// holds the line breaks before each row in the new version, if they were counted.
-pub(crate) fn print<T: Text>(
-    out: &mut impl Write,
-    (old, new): (&mut T, &mut T),
-    tally: &Tally,
-    form: &Form,
-    counts: Option<&[u64]>,
-    look: &Look,
-) -> Result<()> {
-    let columns = form.columns();
-    let differ = columns.iter().any(Column::differs);
-    let mut complete = true;
-    if differ || !tally.entries.is_empty() {
-        let label = if counts.is_some() { "line" } else { "byte" };
-        let mut lines = Lines {
-            old,
-            new,
-            form,
-            entries: &tally.entries,
-            counts,
-            columns,
-            kept: Kept::default(),
-            row: Both::default(),
-            mark: Mark::Changed,
-            fields: None,
-        };
-        complete = show::print(&mut lines, label, look, out)?
-    }
-    let (was, names) = &form.names;
-    if was != names {
-        let list = |from: &Names, other: &Names| {
-            let other: BTreeSet<_> = other.iter().collect();
-            let only = from.iter().filter(|name| !other.contains(name));
-            listed(only.map(|name| name.as_slice()))
-        };
-        let (added, removed) = (list(names, was), list(was, names));
-        let alike = added.is_none() && removed.is_none();
-        if form.whole {
-            // No column is shown that could have a tag.
-            for (what, list) in [("added", added), ("removed", removed)] {
-                if let Some(list) = list {
-                    look.note(out, &format!("columns {what}: {list}"))?
-                }
+    fn values(&mut self, new: bool, each: &mut dyn FnMut(Held<'_>)) -> Result<()> {
+        let line = content(if new { &self.row.1 } else { &self.row.0 });
+        let mut push = |field: &[u8]| each(Held::Text(field));
+        match (&self.fields, self.form.comma) {
+            (Some((was, now)), _) => {
+                let (all, order) = match new {
+                    true => (now, &self.order.1),
+                    false => (was, &self.order.0),
+                };
+                order.iter().for_each(|&n| push(&line[all[n].clone()]))
             }
-            let why = match form.quote {
-                true => "a quote is open where a line ends",
-                false => "the column names in line 1 differ",
+            (None, Some(comma)) if !self.form.whole => fields(line, comma).for_each(push),
+            _ => push(line),
+        }
+        Ok(())
+    }
+    fn endings(&self) -> Option<(&[u8], &[u8])> {
+        let end = |line: &'_ [u8]| content(line).len();
+        let (was, now) = (&self.row.0, &self.row.1);
+        let ends = (&was[end(was)..], &now[end(now)..]);
+        (self.mark == Mark::Changed && ends.0 != ends.1).then_some(ends)
+    }
+}
+/// Lines of one file as a table, and how many lines come before each of them. The first text
+/// is not read.
+pub(crate) fn page<'a, T: Text>(
+    (old, new): (&'a mut T, &'a mut T),
+    form: &'a Form,
+    columns: &'a [Column],
+    (entries, counts): (&'a [Entry], &'a [u64]),
+) -> impl Table + 'a {
+    Lines {
+        changes: false,
+        ..Lines::new((old, new), form, columns, (entries, Some(counts)))
+    }
+}
+type Breaks<'a> = dyn Fn(u64, &[u64]) -> Result<Vec<u64>> + 'a;
+/// How the rows that are listed are read again.
+pub(crate) struct Again<'a, T> {
+    pub limits: (usize, usize),
+    /// Other views of the old and the new version.
+    pub open: &'a (dyn Fn() -> Result<(T, T)> + Sync),
+    /// Memory for reading these stretches of bytes, old and new.
+    pub cost: &'a dyn Fn(&Span) -> usize,
+    /// Line breaks of the new version between a place and each of others that ascend.
+    pub breaks: &'a Breaks<'a>,
+    /// Up to where line breaks are counted.
+    pub most: u64,
+}
+/// Say what changed in one file.
+pub(crate) fn print<T: Text>(
+    report: &mut Report<'_>,
+    again: &Again<'_, T>,
+    (tally, mut kept): (Tally, Kept),
+    form: &Form,
+) -> Result<()> {
+    let opts = report.opts;
+    let all = form.columns();
+    let differ = all.iter().any(Column::differs);
+    let throughout = tally.throughout();
+    // A few examples do if every row of the file changed in the same columns.
+    let condensed = throughout && opts.usual();
+    let silent = match opts.changed_in.is_empty() && opts.only.is_none_or(|m| m == Mark::Changed) {
+        true if !(opts.json || opts.full) => tally.endings,
+        _ => 0,
+    };
+    let mut listed = Listed::new(&kept, silent);
+    let columns: Vec<(Column, About)> = match form.whole {
+        // The line is the only column.
+        true => vec![(
+            Column {
+                old: Some(0),
+                new: Some(0),
+                moved: false,
+            },
+            About::default(),
+        )],
+        false => all.iter().map(|c| (*c, tally.about(form, c))).collect(),
+    };
+    let chosen = report.choose(&columns);
+    let summary = Summary {
+        format: form.format(),
+        compared: "rows",
+        told: format!(
+            "rows: {} added, {} removed, {} changed{}",
+            group(tally.added),
+            group(tally.removed),
+            group(tally.changed),
+            form.told()
+        ),
+        counts: Some(Counts {
+            added: tally.added,
+            removed: tally.removed,
+            changed: tally.changed,
+        }),
+        rows: None,
+        changed_in: tally.changed_in(form, throughout),
+        notes: tally.notes(form),
+        columns,
+    };
+    report.begin(&summary, &chosen, (kept.matching, kept.list.len()))?;
+    let columns: Vec<Column> = match form.whole {
+        true => Vec::new(),
+        false => chosen.iter().map(|&c| all[c]).collect(),
+    };
+    let last = kept.list.last.take().map_or(0, |last| last.new.start);
+    let count = kept.list.len();
+    let numbered = opts.json || last <= again.most || condensed;
+    let label = if numbered { "line" } else { "byte" };
+    let look = report.look;
+    let written = report.form();
+    let mut left = Left::default();
+    let mut reading = kept.list.read()?;
+    let mut before = (0, 0);
+    // Without rows, the head of the table still says where the columns are.
+    let moved = columns.iter().any(|c| c.moved);
+    let mut first = differ && (tally.rows() == 0 || moved) && !opts.json && !opts.full;
+    loop {
+        let mut entries = reading.next(report::BATCH)?;
+        if condensed {
+            entries.truncate(EXAMPLES)
+        }
+        if entries.is_empty() && !first {
+            break;
+        }
+        first = false;
+        listed.add(&entries);
+        let places: Vec<u64> = entries.iter().map(|e| e.new.start).collect();
+        let mut counts = None;
+        if numbered {
+            let mut found = (again.breaks)(before.0, &places)?;
+            found.iter_mut().for_each(|n| *n += before.1);
+            if let (Some(&place), Some(&count)) = (places.last(), found.last()) {
+                before = (place, count)
+            }
+            counts = Some(found)
+        }
+        if !opts.json && !opts.full {
+            let (mut old, mut new) = (again.open)()?;
+            let mut table = Lines::new(
+                (&mut old, &mut new),
+                form,
+                &columns,
+                (&entries, counts.as_deref()),
+            );
+            let some = show::print(&mut table, label, &look, report.out)?;
+            left.values += some.values;
+            left.columns = left.columns.max(some.columns)
+        } else {
+            let bytes = |e: &Entry| e.old.end - e.old.start + e.new.end - e.new.start;
+            let hull = |part: &Range<usize>| {
+                let (a, b) = (&entries[part.start], &entries[part.end - 1]);
+                (a.old.start..b.old.end, a.new.start..b.new.end)
             };
-            look.note(out, &format!("{why}, so whole lines were compared"))?
-        } else if !alike {
-            // That the first line holds names is a guess, and the reader should know.
-            look.note(
-                out,
-                "line 1 was taken as the column names; values in columns that came or went are not compared",
+            crate::parallel::ordered(
+                again.limits,
+                |part: &Range<usize>| {
+                    let size: u64 = entries[part.clone()].iter().map(bytes).sum();
+                    (again.cost)(&hull(part)) + 4 * size as usize
+                },
+                |part| {
+                    let (mut old, mut new) = (again.open)()?;
+                    let some = (
+                        &entries[part.clone()],
+                        counts.as_ref().map(|all| &all[part]),
+                    );
+                    let mut table = Lines::new((&mut old, &mut new), form, &columns, some);
+                    report::write(&mut table, label, (written, &look))
+                },
+                |rows| report::put(report.out, rows),
+                |push| {
+                    let jobs = report::jobs(entries.len(), |n| bytes(&entries[n]));
+                    jobs.into_iter().try_for_each(push)
+                },
             )?
         }
-        if form.shared.is_some() && tally.rows() == 0 {
-            let other = if alike { "" } else { "other " };
-            look.note(out, &format!("all {other}values are unchanged"))?
+        if condensed {
+            break;
         }
     }
-    let name = |n: usize| match names.get(n) {
-        _ if n >= COUNTED => "later columns".into(),
-        Some(name) => show(name, VALUE),
-        None => format!("column {}", n + 1),
-    };
-    if tally.throughout() {
+    listed.more += count - listed.shown;
+    listed.condensed = condensed;
+    report.finish(tally.rows(), listed, left)
+}
+impl Tally {
+    fn about(&self, form: &Form, column: &Column) -> About {
+        let both = column.old.is_some() && column.new.is_some();
+        About {
+            name: form.name(column).map(|name| show(name, usize::MAX)),
+            types: (None, None),
+            // Columns that are far to the right are not counted each.
+            changed: column
+                .new
+                .filter(|&n| both && n < COUNTED)
+                .map(|n| self.columns.get(n).copied().unwrap_or(0)),
+        }
+    }
+    fn changed_in(&self, form: &Form, throughout: bool) -> Option<String> {
+        let names = &form.names.1;
         let name = |n: usize| match names.get(n) {
-            Some(_) => name(n),
-            None => group(n as u64 + 1),
+            _ if n >= COUNTED => "later columns".into(),
+            Some(name) => show(name, VALUE),
+            None if throughout => group(n as u64 + 1),
+            None => format!("column {}", n + 1),
         };
-        let all = everywhere(&tally.columns, tally.changed, name);
-        look.note(out, &all)?
-    } else {
-        let rest = tally.rows() - tally.endings - tally.entries.len() as u64;
-        if rest != 0 {
-            let rest = group(rest);
-            look.note(out, &format!("and {rest} more rows, which --limit shows"))?
+        if throughout {
+            return Some(everywhere(&self.columns, self.changed, name));
         }
-        // The table says which columns changed, unless rows or columns are missing from it.
-        if rest != 0 || !complete || tally.endings != 0 {
-            let mut parts = frequent(&tally.columns, name);
-            if tally.endings != 0 {
-                parts.push(format!("the line break only in {}", group(tally.endings)))
-            }
-            if !parts.is_empty() {
-                look.note(
-                    out,
-                    &format!("changed rows differ in: {}", parts.join(", ")),
-                )?
-            }
+        let mut parts = frequent(&self.columns, name);
+        if self.endings != 0 {
+            parts.push(format!("the line break only ({})", group(self.endings)))
         }
+        (!parts.is_empty()).then(|| format!("changed in: {}", parts.join(", ")))
     }
-    if tally.reshaped != 0 {
-        let what = match tally.reshaped {
-            1 => "1 changed row does not have these columns and is shown as a line".into(),
-            n => format!(
+    /// What else is to be said.
+    fn notes(&self, form: &Form) -> Vec<String> {
+        let mut notes = Vec::new();
+        let (was, names) = &form.names;
+        if was != names {
+            let list = |from: &Names, other: &Names| {
+                let other: BTreeSet<_> = other.iter().collect();
+                let only = from.iter().filter(|name| !other.contains(name));
+                listed(only.map(|name| name.as_slice()))
+            };
+            let (added, removed) = (list(names, was), list(was, names));
+            let alike = added.is_none() && removed.is_none();
+            if form.whole {
+                let why = match form.quote {
+                    true => "a quote is open where a line ends",
+                    false => "the column names in line 1 differ",
+                };
+                notes.push(format!("{why}, so whole lines were compared"))
+            } else if !alike {
+                // That the first line holds names is a guess, and the reader should know.
+                notes.push(
+                    "line 1 was taken as the column names; values in columns that came or went are not compared"
+                        .into(),
+                )
+            }
+            if form.shared.is_some() && self.rows() == 0 {
+                let other = if alike { "" } else { "other " };
+                notes.push(format!("all {other}values are unchanged"))
+            }
+        }
+        match self.reshaped {
+            0 => {}
+            1 => notes
+                .push("1 changed row does not have these columns and is shown as a line".into()),
+            n => notes.push(format!(
                 "{} changed rows do not have these columns and are shown as lines",
                 group(n)
-            ),
+            )),
+        }
+        let last = match self.open {
+            (true, false) => Some("old"),
+            (false, true) => Some("new"),
+            _ => None,
         };
-        look.note(out, &what)?
+        notes.extend(
+            last.map(|last| format!("the last line of the {last} version has no line break")),
+        );
+        notes
     }
-    let last = match tally.open {
-        (true, false) => "old",
-        (false, true) => "new",
-        _ => return Ok(()),
-    };
-    look.note(
-        out,
-        &format!("the last line of the {last} version has no line break"),
-    )
 }
 
 #[cfg(test)]
@@ -2521,10 +2730,11 @@ mod tests {
                 }
                 let start = |all: &str| all.lines().take(2).collect::<Vec<_>>().join("\n");
                 let form = Form::read(start(&old).as_bytes(), start(&new).as_bytes());
+                let pick = Pick::new(&DiffOptions::default(), None);
                 let mut tally = Tally::default();
                 for job in jobs {
                     let end = walk(&mut a, &mut b, job, comma, by, (&SMALL, &[]), &mut |row| {
-                        tally.take(row, &form, 100)
+                        tally.take(row, &form, &pick)
                     });
                     assert_eq!(end.unwrap(), Walk::Done);
                 }
@@ -2540,13 +2750,7 @@ mod tests {
                         false => (2, 2, cell, 0),
                     };
                     assert_eq!(counts, expected, "{now} in parts: {parts}");
-                    let mut out = Vec::new();
-                    let look = Look {
-                        width: 200,
-                        color: false,
-                    };
-                    print(&mut out, (&mut a, &mut b), &tally, &form, None, &look).unwrap();
-                    let out = String::from_utf8(out).unwrap();
+                    let out = printed((old.as_bytes(), new.as_bytes()), tally, &form, 200, &pick);
                     let shown = out.contains("9->\"other, quoted\"");
                     assert_eq!(shown, cell == 1, "{now}: {out}");
                 }
@@ -2586,6 +2790,30 @@ mod tests {
         assert_eq!(end.unwrap(), Walk::Open);
         assert!(open(b"1,\"x") && !open(b"1,\"x\"\"y\"") && !open(b""));
     }
+    /// What is said about rows whose lines are not counted.
+    fn printed(
+        (old, new): (&[u8], &[u8]),
+        tally: Tally,
+        form: &Form,
+        width: usize,
+        pick: &Pick,
+    ) -> String {
+        let mut whole = Tally::default();
+        let mut kept = Kept::default();
+        whole.join(tally, pick, &mut kept).unwrap();
+        let again = Again {
+            limits: (1, 1 << 20),
+            open: &|| Ok((Mem::new(old, blocks), Mem::new(new, blocks))),
+            cost: &|_| 0,
+            breaks: &|_, places| Ok(vec![0; places.len()]),
+            most: 0,
+        };
+        let limit = pick.most;
+        let told = report::tests::told(limit, width, |report| {
+            print(report, &again, (whole, kept), form).unwrap()
+        });
+        told.2
+    }
     #[test]
     fn late_columns_keep_their_number_and_count_once() {
         let row = |a: &str, b: &str| format!("k{},{a},{b}\n", ",0".repeat(5000));
@@ -2595,6 +2823,11 @@ mod tests {
         let (was, now) = (text("1", "2"), text("3", "4"));
         let form = Form::read(&was, &now);
         let start = names.join(",").len() + 1;
+        let one = DiffOptions {
+            limit: Some(1),
+            ..DiffOptions::default()
+        };
+        let pick = Pick::new(&one, None);
         let mut tally = Tally::default();
         for _ in 0..2 {
             let row = Row {
@@ -2603,22 +2836,16 @@ mod tests {
                 was: &was[start..],
                 now: &now[start..],
             };
-            tally.take(row, &form, 1)
+            tally.take(row, &form, &pick)
         }
-        let mut out = Vec::new();
-        let look = Look {
-            width: 60,
-            color: false,
-        };
-        let (mut a, mut b) = (Mem::new(&was, blocks), Mem::new(&now, blocks));
-        print(&mut out, (&mut a, &mut b), &tally, &form, None, &look).unwrap();
-        let out = String::from_utf8(out).unwrap();
+        let out = printed((&was, &now), tally, &form, 63, &pick);
         assert_eq!(
             out,
             "    byte  @@   x  x  x  x  x  x  x  x  x  ...  right  x\n\
              \x20 10,010  ->   k  0  0  0  0  0  0  0  0  ...  1->3   2->4\n\
-             \x20 and 1 more rows, which --limit shows\n\
-             \x20 changed rows differ in: later columns in 2\n"
+             \x20 changed in: later columns (2)\n\
+             \x20 change 1 of 2. Next: --changes 2\n\
+             \x20 4,992 columns left out: --full\n"
         );
     }
     #[test]
@@ -2645,7 +2872,7 @@ mod tests {
         assert_eq!(show("a\u{200b}\tb".as_bytes(), 9), "a\\u{200b}\\tb");
         assert_eq!(
             changed(b"a", b"a ", VALUE),
-            Cell::Changed("\"a\"".into(), "\"a \"".into())
+            (Cell::Changed("\"a\"".into(), "\"a \"".into()), false)
         );
         assert_eq!(show("éé".as_bytes(), 1), "é…");
     }

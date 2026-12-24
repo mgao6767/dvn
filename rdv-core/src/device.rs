@@ -215,7 +215,8 @@ pub(crate) fn scan<R: Send>(
                     }
                 };
                 if span.len == 0 {
-                    return Err(Error::conflict("input ended early during scan"));
+                    return Err(Error::conflict("a file became shorter while it was read")
+                        .named("file-changed-during-read"));
                 }
                 batch.messages.push((used, PREFIX + span.len));
                 used += padded(PREFIX + span.len);
@@ -341,7 +342,8 @@ fn fill(
             part[..PREFIX].copy_from_slice(&domain(b'B', span.len as u64));
             part[end..].fill(0);
             if span.unread && read(*worker, &mut part[PREFIX..end], span.offset)? != span.len {
-                return Err(Error::conflict("input ended early during scan"));
+                return Err(Error::conflict("a file became shorter while it was read")
+                    .named("file-changed-during-read"));
             }
         }
         Ok(())

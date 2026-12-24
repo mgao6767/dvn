@@ -1,13 +1,28 @@
 use anstream::AutoStream;
 use clap::{Args, ColorChoice, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
-use rdv_core::{Device, DiffOptions, Drive, Error, Limits, Profile, Repo, Result, diff_files};
+use rdv_core::{
+    Change, Device, DiffOptions, Drive, Error, Limits, Outcome, Profile, Repo, Result, ShowOptions,
+    diff_files, json, show_file,
+};
 use std::{
     env,
-    io::{self, IsTerminal, Write},
+    io::{self, BufWriter, IsTerminal, Write},
     path::{Path, PathBuf},
     time::Instant,
 };
+const EXAMPLES: &str = "\
+Examples:
+  rdv show loans.dta                       columns and first rows of a table
+  rdv init && rdv add . && rdv commit -m \"first version\"
+  rdv diff --limit 0                       how much changed since the last commit
+  rdv diff --changes 101:200               part of a long list of changes
+  rdv diff HEAD~1 HEAD --json              every change, for a program";
 const NOTES: &str = "\
+Every command answers on stdout and says what it left out. With --json it writes one object
+to a line and ends with one of the type \"end\". Errors go to stderr with a name in brackets
+and what can be done. Exit codes: 0 done, 1 differences (diff --exit-code), 2 wrong usage,
+3 conflict, 4 damaged data, 5 input, output or unsupported.
+
 A revision is HEAD, HEAD~N or the first 8 or more digits of a commit ID.
 Only file bytes and relative UTF-8 paths are versioned. Filesystem metadata, ACLs,
 timestamps, alternate streams, hard-link topology, sparse layout and xattrs are excluded.
@@ -21,6 +36,16 @@ of the columns, ! marks a row that says which ones were added (+++), removed (--
 numbered from 1, or given by their byte if counting them would read more than 1 GiB. A
 removed row has its place in the old version.
 
+Every change has a number, in the column #, which stays the same whatever else is asked for:
+
+  rdv diff --limit 0                      exact counts, and the columns that changed
+  rdv diff --changes 101:200              the next page
+  rdv diff --changes 257 --full           one change, with nothing shortened
+  rdv diff --only removed                 one kind of change
+  rdv diff --changed-in rate              only rows in which this column changed
+  rdv diff --columns loan,rate            only these columns
+  rdv diff --json > changes.jsonl         all of it, exactly, for a program
+
   rdv diff --files old.csv new.csv               two files on the disk
   rdv diff HEAD~3:prices.csv HEAD:prices_v2.csv  two files in the history
 
@@ -29,12 +54,22 @@ const CHECKOUT: &str = "\
 Checkout restores working files and what is tracked. HEAD stays at the latest commit, so
 commit the restored files to make them the newest version. A tracked file that is missing
 needs --force to come back in place.";
+const SHOW: &str = "\
+Shows CSV and other text, SAS, Stata and Parquet files, from the disk or from history:
+
+  rdv show loans.dta
+  rdv show HEAD~3:loans.sas7bdat --rows 501:520 --columns loan,rate
+
+In files of text, rows are lines, and line 1 often holds the names of the columns.";
 
 /// Version control for large data files on one machine
 #[derive(Parser)]
 #[command(name = "rdv", bin_name = "rdv", version, max_term_width = 100)]
-#[command(after_long_help = NOTES)]
+#[command(before_long_help = EXAMPLES, after_long_help = NOTES)]
 struct Cli {
+    /// One object of JSON to a line, for programs. The last one has the type "end"
+    #[arg(long, global = true)]
+    json: bool,
     #[command(flatten)]
     limits: LimitArgs,
     #[command(subcommand)]
@@ -99,9 +134,9 @@ enum Command {
         #[arg(long, value_enum, default_value = "compact")]
         storage: Storage,
     },
-    /// Track files
+    /// Track files, or all files in a folder
     Add {
-        /// Files to track. Put -- before a name that starts with a dash
+        /// Files and folders to track. Put -- before a name that starts with a dash
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<String>,
     },
@@ -119,6 +154,9 @@ enum Command {
         /// Read every tracked file instead of trusting its size and time
         #[arg(long)]
         exact: bool,
+        /// How many files to list [default: 100]
+        #[arg(long, value_name = "N")]
+        limit: Option<u64>,
     },
     /// Record the current contents of the tracked files
     Commit {
@@ -128,10 +166,23 @@ enum Command {
         /// Where chunk IDs are computed
         #[arg(long, value_enum, default_value = "auto")]
         device: Hasher,
+        /// Only these files. The others stay as they were in the last commit
+        #[arg(last = true, value_name = "PATH")]
+        paths: Vec<String>,
     },
-    /// List the commits
-    Log,
-    /// Show what differs between the working files and HEAD, two commits, or any two files
+    /// List the commits, the newest first
+    Log {
+        /// How many commits to list [default: 20, and all with --json]
+        #[arg(long, value_name = "N")]
+        limit: Option<u64>,
+        /// Only commits that changed one of these files
+        #[arg(last = true, value_name = "PATH")]
+        paths: Vec<String>,
+    },
+    /// Show the columns and some rows of a file, from the disk or from a commit
+    #[command(after_long_help = SHOW)]
+    Show(ShowArgs),
+    /// Show what differs between the working files and a commit, two commits, or any two files
     #[command(after_long_help = DIFF)]
     Diff(DiffArgs),
     /// Restore working files from a commit, or export one file with --output
@@ -140,7 +191,8 @@ enum Command {
         /// Discard pending changes to the files that are restored
         #[arg(long)]
         force: bool,
-        /// Write the one PATH as it was in REV to this new file, and change nothing else
+        /// Write the one PATH as it was in REV to this new file, or to stdout if it is -, and
+        /// change nothing else
         #[arg(long, value_name = "DEST")]
         output: Option<PathBuf>,
         /// The commit to take the files from
@@ -171,9 +223,25 @@ struct DiffArgs {
     /// Count the rows before each row shown, however much of the file that reads
     #[arg(long)]
     numbers: bool,
-    /// Rows to show for each file [default: 100]
+    /// Changes to show for each file. 0 gives only the counts [default: 100, and all of them
+    /// with --json or a range that has an end]
     #[arg(long, value_name = "N")]
-    limit: Option<usize>,
+    limit: Option<u64>,
+    /// Changes to show by their numbers, such as 101:200, 101: or 257
+    #[arg(long, value_name = "A:B", value_parser = range)]
+    changes: Option<(u64, u64)>,
+    /// Only this kind of change
+    #[arg(long, value_enum, value_name = "KIND")]
+    only: Option<Only>,
+    /// Only rows that changed in one of these columns, given by name or number
+    #[arg(long, value_name = "COLUMNS", value_delimiter = ',')]
+    changed_in: Vec<String>,
+    /// Only these columns, given by name or number
+    #[arg(long, value_name = "COLUMNS", value_delimiter = ',')]
+    columns: Vec<String>,
+    /// One line for each column of a change, with nothing shortened
+    #[arg(long)]
+    full: bool,
     /// Characters in a line of the table [default: as wide as the terminal, else 120]
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(40..=10_000))]
     width: Option<u16>,
@@ -189,63 +257,120 @@ struct DiffArgs {
     /// Byte edits within changed regions, and how many bytes differ at the same offset
     #[arg(long)]
     bytes: bool,
-    /// Machine-readable output
-    #[arg(long)]
-    json: bool,
     /// Exit with 1 if anything differs
     #[arg(long)]
     exit_code: bool,
     /// Compare these two files on the disk instead. This needs no repository
     #[arg(long, num_args = 2, value_names = ["OLD", "NEW"], conflicts_with_all = ["revs", "paths"])]
     files: Option<Vec<PathBuf>>,
-    /// Two commits to compare, or two files in commits, each as REV:PATH [default: the
-    /// working files against HEAD]
+    /// Two commits to compare, one to compare the working files with, or two files in commits,
+    /// each as REV:PATH [default: HEAD]
     #[arg(value_name = "REV")]
     revs: Vec<String>,
     /// Only these files
     #[arg(last = true, value_name = "PATH")]
     paths: Vec<String>,
 }
+#[derive(Clone, Copy, ValueEnum)]
+enum Only {
+    Added,
+    Removed,
+    Changed,
+}
+#[derive(Args)]
+struct ShowArgs {
+    /// A file on the disk, or REV:PATH for one in a commit
+    #[arg(value_name = "FILE")]
+    file: String,
+    /// Rows to show by their numbers, such as 501:520, 501: or 7
+    #[arg(long, value_name = "A:B", value_parser = range)]
+    rows: Option<(u64, u64)>,
+    /// How many rows to show. 0 gives only the columns [default: 20, and all of them with
+    /// --json or a range that has an end]
+    #[arg(long, value_name = "N")]
+    limit: Option<u64>,
+    /// Only these columns, given by name or number
+    #[arg(long, value_name = "COLUMNS", value_delimiter = ',')]
+    columns: Vec<String>,
+    /// One line for each column of a row, with nothing shortened
+    #[arg(long)]
+    full: bool,
+    /// Characters in a line of the table [default: as wide as the terminal, else 120]
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(40..=10_000))]
+    width: Option<u16>,
+    /// When to colour the table. A pipe and NO_COLOR turn auto off
+    #[arg(long, value_enum, default_value = "auto", value_name = "WHEN")]
+    color: ColorChoice,
+}
+/// A range of numbers from 1, of which the end may be left out, or one number.
+fn range(text: &str) -> std::result::Result<(u64, u64), String> {
+    let number = |text: &str| text.parse::<u64>().ok().filter(|&n| n != 0);
+    let found = match text.split_once(':') {
+        None => number(text).map(|n| (n, n)),
+        Some((from, "")) => number(from).map(|n| (n, u64::MAX)),
+        Some((from, to)) => number(from).zip(number(to)).filter(|(a, b)| a <= b),
+    };
+    found.ok_or_else(|| "a range from 1 on, such as 101:200, 101: or 257".into())
+}
+/// Write an answer to stdout, coloured if that is wanted.
+fn answer<R>(
+    choice: ColorChoice,
+    paint: bool,
+    write: impl FnOnce(bool, &mut dyn Write) -> Result<R>,
+) -> Result<R> {
+    let choice = match choice {
+        ColorChoice::Auto => anstream::ColorChoice::Auto,
+        ColorChoice::Always => anstream::ColorChoice::Always,
+        ColorChoice::Never => anstream::ColorChoice::Never,
+    };
+    let painted = AutoStream::new(io::stdout(), choice);
+    let color = paint && painted.current_choice() != anstream::ColorChoice::Never;
+    // Without colour nothing stands between rdv and the output.
+    let mut out: BufWriter<Box<dyn Write>> = BufWriter::with_capacity(
+        64 << 10,
+        match color {
+            true => Box::new(painted.lock()),
+            false => Box::new(io::stdout().lock()),
+        },
+    );
+    let done = write(color, &mut out);
+    // What was found before an error is part of the answer.
+    let flushed = out.flush();
+    let done = done?;
+    flushed?;
+    Ok(done)
+}
 impl DiffArgs {
     /// Run a comparison with these options, and return the exit code.
     fn show(
-        &self,
-        compare: impl FnOnce(&DiffOptions, &mut dyn Write) -> Result<bool>,
+        self,
+        json: bool,
+        compare: impl FnOnce(&DiffOptions, &mut dyn Write) -> Result<Outcome>,
     ) -> Result<i32> {
-        let mut opts = DiffOptions {
-            stat: self.stat,
-            regions: self.regions,
-            bytes: self.bytes,
-            json: self.json,
-            numbers: self.numbers,
-            ..DiffOptions::default()
-        };
-        if let Some(limit) = self.limit {
-            opts.limit = limit
-        }
+        let mut opts = DiffOptions::default();
+        opts.stat = self.stat;
+        opts.regions = self.regions;
+        opts.bytes = self.bytes;
+        opts.json = json;
+        opts.numbers = self.numbers;
+        opts.limit = self.limit;
+        opts.changes = self.changes;
+        opts.only = self.only.map(|only| match only {
+            Only::Added => Change::Added,
+            Only::Removed => Change::Removed,
+            Only::Changed => Change::Changed,
+        });
+        opts.changed_in = self.changed_in;
+        opts.columns = self.columns;
+        opts.full = self.full;
         opts.width = self.width.map_or_else(terminal, usize::from);
-        let choice = match self.color {
-            ColorChoice::Auto => anstream::ColorChoice::Auto,
-            ColorChoice::Always => anstream::ColorChoice::Always,
-            ColorChoice::Never => anstream::ColorChoice::Never,
-        };
-        let painted = AutoStream::new(io::stdout(), choice);
-        opts.color = opts.plain() && painted.current_choice() != anstream::ColorChoice::Never;
-        // Without colour nothing stands between rdv and the output.
-        let different = match opts.color {
-            true => compare(&opts, &mut painted.lock())?,
-            false => compare(&opts, &mut io::stdout().lock())?,
-        };
-        Ok(i32::from(self.exit_code && different))
+        let paint = opts.plain() && !json;
+        let found = answer(self.color, paint, |color, out| {
+            opts.color = color;
+            compare(&opts, out)
+        })?;
+        Ok(i32::from(self.exit_code && found.different != 0))
     }
-}
-/// Ends with a usage error of checkout, for what the parser cannot know.
-fn usage(message: &str) -> ! {
-    let mut all = Cli::command();
-    all.build();
-    let checkout = all.find_subcommand_mut("checkout");
-    let checkout = checkout.expect("checkout is a command");
-    checkout.error(ErrorKind::ValueValidation, message).exit()
 }
 /// The limits from the options, or else from the environment.
 fn limits(args: &LimitArgs) -> Result<Limits> {
@@ -304,68 +429,119 @@ fn terminal() -> usize {
 fn paths(repo: &Repo, cwd: &Path, raw: &[String]) -> Result<Vec<String>> {
     raw.iter().map(|s| repo.path(cwd, s)).collect()
 }
-fn execute() -> Result<i32> {
-    if env::args_os().len() < 2 {
-        Cli::command().print_long_help()?;
-        return Ok(0);
-    }
-    let cli = Cli::parse();
+/// Say how a problem in the options ends: help and the version are answers, and all else is
+/// an error.
+fn parse(json: bool) -> std::result::Result<Cli, i32> {
+    Cli::try_parse().map_err(|e| {
+        let answer = matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion);
+        if answer {
+            let _ = e.print();
+        } else {
+            let text = e.render().to_string();
+            let text = text.trim_start_matches("error: ").trim_end();
+            report(&Error::invalid(text), json)
+        }
+        e.exit_code()
+    })
+}
+fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
+    let json = cli.json;
     let limits = limits(&cli.limits)?;
-    let cwd = env::current_dir()?;
-    let start = Instant::now();
     let command = cli.command;
+    // What most commands answer: text for a person, or JSON.
+    let say = |text: &dyn Fn() -> String, lines: &dyn Fn() -> String| -> Result<i32> {
+        let mut out = io::stdout().lock();
+        out.write_all(if json { lines() } else { text() }.as_bytes())?;
+        out.flush()?;
+        Ok(0)
+    };
     if let Command::Init { profile, storage } = command {
         let profile = match profile {
             Chunks::Fixed => Profile::Fixed,
             Chunks::Cdc => Profile::Gear,
         };
-        Repo::init_with_storage(&cwd, profile, matches!(storage, Storage::Compact))?;
-        println!("initialised {}", cwd.display());
-        return Ok(0);
+        Repo::init_with_storage(cwd, profile, matches!(storage, Storage::Compact))?;
+        let path = cwd.display().to_string();
+        return say(&|| format!("initialised {path}\n"), &|| {
+            format!("{}\n", json::end().text("path", &path).line())
+        });
     }
-    if let Command::Checkout { paths, .. } = &command {
-        // A list of paths that turned out empty must not restore everything.
-        if paths.is_empty() && env::args_os().any(|arg| arg == "--") {
-            usage("no path follows --")
+    // A list of paths that turned out empty must not stand for everything.
+    if let Command::Checkout { paths, .. } | Command::Commit { paths, .. } = &command
+        && paths.is_empty()
+        && env::args_os().any(|arg| arg == "--")
+    {
+        return Err(Error::invalid("no path follows --"));
+    }
+    if let Command::Checkout {
+        paths,
+        output,
+        force,
+        ..
+    } = &command
+        && output.is_some()
+        && (paths.len() != 1 || *force)
+    {
+        return Err(Error::invalid(
+            "--output takes one path after -- and no --force",
+        ));
+    }
+    let command = match command {
+        Command::Show(args) => return show(args, json, limits, cwd),
+        Command::Diff(mut args) if args.files.is_some() => {
+            let files = args.files.take().unwrap_or_default();
+            return args.show(json, |opts, out| {
+                diff_files(&files[0], &files[1], limits, opts, out)
+            });
         }
-    }
+        command => command,
+    };
     let writer = match &command {
         // Export only reads the repository, so it works beside an unresolved checkout.
         Command::Checkout { output, .. } => output.is_none(),
         Command::Gc { dry_run, .. } => !dry_run,
-        Command::Status { .. } | Command::Log | Command::Diff(_) | Command::Verify => false,
+        Command::Status { .. } | Command::Log { .. } | Command::Diff(_) | Command::Verify => false,
         _ => true,
     };
     // Two names of files without --files are a likely slip.
-    let mut slip = false;
-    if let Command::Diff(args) = &command {
-        if let Some([old, new]) = args.files.as_deref() {
-            return args.show(|opts, out| diff_files(old, new, limits, opts, out));
-        }
-        slip = args.revs.len() == 2 && args.revs.iter().all(|name| cwd.join(name).is_file());
-    }
-    let hint = |e: Error| match slip && e.code == 2 {
-        true => Error::invalid(format!(
-            "{e}. To compare two files, use diff --files OLD NEW"
-        )),
-        false => e,
+    let slip = match &command {
+        Command::Diff(args) => match &args.revs[..] {
+            [a, b] if cwd.join(a).is_file() && cwd.join(b).is_file() => {
+                let (a, b) = (rdv_core::word(a), rdv_core::word(b));
+                Some(format!("rdv diff --files {a} {b}"))
+            }
+            [a] if cwd.join(a).is_file() => Some(format!("rdv diff -- {}", rdv_core::word(a))),
+            _ => None,
+        },
+        _ => None,
     };
-    let mut repo = Repo::open_with(&cwd, writer, limits).map_err(hint)?;
-    if let Some(warning) = repo.warning() {
-        eprintln!("rdv: warning: {warning}");
-    }
-    let output = match command {
-        Command::Init { .. } => unreachable!(),
-        Command::Add { paths: raw } => {
-            repo.track(&paths(&repo, &cwd, &raw)?, true)?;
-            String::new()
+    let hint = |e: Error| match &slip {
+        Some(command) if e.code == 2 => e.next("compare these files", command.clone()),
+        _ => e,
+    };
+    let mut repo = open(cwd, writer, limits, json).map_err(hint)?;
+    match command {
+        Command::Init { .. } | Command::Show(_) => unreachable!("they were done before"),
+        Command::Add { paths } => {
+            let (files, skipped) = repo.find(cwd, &paths)?;
+            let mut done = repo.track(&files, true)?;
+            done.skipped = skipped;
+            say(&|| done.text(true), &|| done.json(true))
         }
         Command::Rm { paths: raw, .. } => {
-            repo.track(&paths(&repo, &cwd, &raw)?, false)?;
-            String::new()
+            let done = repo.track(&paths(&repo, cwd, &raw)?, false)?;
+            say(&|| done.text(false), &|| done.json(false))
         }
-        Command::Status { exact } => repo.status(exact)?,
-        Command::Commit { message, device } => {
+        Command::Status { exact, limit } => {
+            let status = repo.status(exact)?;
+            say(&|| status.text(limit), &|| status.json())
+        }
+        Command::Commit {
+            message,
+            device,
+            paths: raw,
+        } => {
+            let files = paths(&repo, cwd, &raw)?;
             repo.set_device(match device {
                 Hasher::Auto | Hasher::Cpu => Device::Cpu,
                 Hasher::Cuda => Device::Cuda {
@@ -373,41 +549,63 @@ fn execute() -> Result<i32> {
                     batch_mib: 64,
                 },
             });
-            let interactive = io::stderr().is_terminal();
+            let start = Instant::now();
+            let interactive = io::stderr().is_terminal() && !json;
             let mut last = start;
-            format!(
-                "{} ({:.3}s)",
-                repo.commit_with_progress(&message, limits.threads, limits.memory_mib, |p| {
-                    if interactive && last.elapsed().as_secs() >= 1 {
-                        let _ = writeln!(
-                            io::stderr().lock(),
-                            "{} MiB scanned, {} MiB encoded — {}",
-                            p.logical_bytes >> 20,
-                            p.new_payload_bytes >> 20,
-                            p.path
-                        );
-                        last = Instant::now();
-                    }
-                    std::ops::ControlFlow::Continue(())
-                })?,
-                start.elapsed().as_secs_f64()
-            )
+            let done = repo.commit_files(&message, &files, |p| {
+                if interactive && last.elapsed().as_secs() >= 1 {
+                    let _ = writeln!(
+                        io::stderr().lock(),
+                        "{} MiB scanned, {} MiB encoded: {}",
+                        p.logical_bytes >> 20,
+                        p.new_payload_bytes >> 20,
+                        p.path
+                    );
+                    last = Instant::now();
+                }
+                std::ops::ControlFlow::Continue(())
+            })?;
+            say(&|| done.text(), &|| done.json())?;
+            if interactive {
+                eprintln!("{:.3} s", start.elapsed().as_secs_f64())
+            }
+            Ok(0)
         }
-        Command::Log => repo.log()?,
+        Command::Log { limit, paths: raw } => {
+            let limit = limit.or((!json).then_some(20));
+            let log = repo.log(limit, &paths(&repo, cwd, &raw)?)?;
+            say(&|| log.text(), &|| log.json())
+        }
         Command::Revert { rev } => {
-            repo.revert(&rev)?;
-            "reverted HEAD".into()
+            let done = repo.revert(&rev)?;
+            say(&|| done.text(), &|| done.json())
         }
-        Command::Verify => repo.verify()?,
-        Command::Recover => "recovery complete".into(),
-        Command::Gc { dry_run } => repo.gc(dry_run)?,
+        Command::Verify => match repo.verify() {
+            Ok(done) => say(&|| done.text(), &|| done.json()),
+            Err(e) if e.code == 4 => {
+                // The answer is what is lost, and the error says why.
+                let damage = repo.damage()?;
+                say(&|| damage.text(), &|| damage.json())?;
+                Err(e)
+            }
+            Err(e) => Err(e),
+        },
+        Command::Recover => {
+            let done = repo.recovery();
+            say(&|| done.text(), &|| done.json())
+        }
+        Command::Gc { dry_run } => {
+            let done = repo.gc(dry_run)?;
+            say(&|| done.text(), &|| done.json())
+        }
         Command::Diff(args) => {
-            let paths = paths(&repo, &cwd, &args.paths)?;
+            let paths = paths(&repo, cwd, &args.paths)?;
             let named = |text: &str| match text.split_once(':') {
-                Some((rev, path)) => Ok((rev.to_string(), repo.path(&cwd, path)?)),
+                Some((rev, path)) => Ok((rev.to_string(), repo.path(cwd, path)?)),
                 None => Err(Error::invalid(format!("expected REV:PATH, not {text}"))),
             };
-            let pair = match &args.revs[..] {
+            let revs = args.revs.clone();
+            let pair = match &revs[..] {
                 [old, new] if old.contains(':') || new.contains(':') => {
                     if !paths.is_empty() {
                         return Err(Error::invalid("REV:PATH already names the file"));
@@ -416,12 +614,12 @@ fn execute() -> Result<i32> {
                 }
                 _ => None,
             };
-            return args.show(|opts, out| match &pair {
+            args.show(json, |opts, out| match &pair {
                 Some((old, new)) => {
                     repo.diff_between((&old.0, &old.1), (&new.0, &new.1), opts, out)
                 }
-                None => repo.diff(&args.revs, &paths, opts, out).map_err(hint),
-            });
+                None => repo.diff(&revs, &paths, opts, out).map_err(hint),
+            })
         }
         Command::Checkout {
             force,
@@ -429,34 +627,118 @@ fn execute() -> Result<i32> {
             rev,
             paths: raw,
         } => {
-            let selected = paths(&repo, &cwd, &raw)?;
-            if let Some(dest) = output {
-                if selected.len() != 1 || force {
-                    usage("--output takes one path after -- and no --force")
-                }
-                repo.export(&rev, &selected[0], &dest)?
-            } else {
-                repo.checkout(&rev, &selected, force)?
+            let selected = paths(&repo, cwd, &raw)?;
+            let Some(dest) = output else {
+                let done = repo.checkout(&rev, &selected, force)?;
+                return say(&|| done.text(), &|| done.json());
+            };
+            if dest.as_os_str() == "-" {
+                // The bytes of the file are the whole answer.
+                answer(ColorChoice::Never, false, |_, out| {
+                    repo.write_revision_file(&rev, &selected[0], out)
+                })?;
+                return Ok(0);
             }
-            String::new()
-        }
-    };
-    if !output.is_empty() {
-        let mut out = io::stdout().lock();
-        out.write_all(output.as_bytes())?;
-        if !output.ends_with('\n') {
-            writeln!(out)?
+            let size = repo.export(&rev, &selected[0], &dest)?;
+            let dest = dest.display().to_string();
+            say(&|| format!("wrote {size} bytes to {dest}\n"), &|| {
+                let mut end = json::end();
+                format!("{}\n", end.text("path", &dest).number("bytes", size).line())
+            })
         }
     }
+}
+fn open(cwd: &Path, writer: bool, limits: Limits, json: bool) -> Result<Repo> {
+    let repo = Repo::open_with(cwd, writer, limits)?;
+    if let Some(warning) = repo.warning() {
+        match json {
+            true => eprintln!("{}", warning.warning_json()),
+            false => eprint!("{}", warning.warning_text()),
+        }
+    }
+    Ok(repo)
+}
+fn show(args: ShowArgs, json: bool, limits: Limits, cwd: &Path) -> Result<i32> {
+    let mut opts = ShowOptions::default();
+    opts.rows = args.rows;
+    opts.limit = args.limit;
+    opts.columns = args.columns;
+    opts.full = args.full;
+    opts.json = json;
+    opts.width = args.width.map_or_else(terminal, usize::from);
+    let file = Path::new(&args.file);
+    // A drive such as C: is no revision.
+    let stored = match args.file.split_once(':') {
+        Some((rev, path)) if rev.len() > 1 && !cwd.join(file).exists() => Some((rev, path)),
+        _ => None,
+    };
+    let repo = match stored {
+        Some((_, path)) => {
+            let repo = open(cwd, false, limits, json)?;
+            let path = repo.path(cwd, path)?;
+            Some((repo, path))
+        }
+        None => None,
+    };
+    answer(args.color, !json, |color, out| {
+        opts.color = color;
+        match (&repo, stored) {
+            (Some((repo, path)), Some((rev, _))) => repo.show(rev, path, &opts, out),
+            _ => show_file(file, limits, &opts, out),
+        }
+    })?;
     Ok(0)
 }
+fn report(e: &Error, json: bool) {
+    match json {
+        true => eprintln!("{}", e.json()),
+        false => eprint!("{}", e.text()),
+    }
+}
+/// Where the repository is, if not here. Paths in errors start there.
+fn root(cwd: &Path) -> Option<&Path> {
+    let mut above = cwd.ancestors();
+    let root = above.find(|dir| dir.join(".rdv").is_dir())?;
+    (root != cwd).then_some(root)
+}
 fn main() {
-    let code = match execute() {
-        Ok(n) => n,
-        Err(e) => {
-            eprintln!("rdv: {e}");
-            e.code
-        }
+    if env::args_os().len() < 2 {
+        let _ = Cli::command().print_long_help();
+        return;
+    }
+    // The parser may fail before it knows, and then the error has to be JSON as well.
+    let before = env::args_os().take_while(|arg| arg != "--");
+    let json = before.into_iter().any(|arg| arg == "--json");
+    let run = |cli: Cli| {
+        let cwd = env::current_dir()?;
+        // These name files from here and not from the root.
+        let here = match &cli.command {
+            Command::Show(args) => cwd.join(&args.file).exists(),
+            Command::Diff(args) => args.files.is_some(),
+            _ => false,
+        };
+        execute(cli, &cwd).map_err(|mut e| {
+            if !here
+                && let Some(root) = root(&cwd)
+                && e.next.iter().any(|(_, command)| command.contains(" -- "))
+            {
+                let root = rdv_core::word(&root.display().to_string());
+                e.next.insert(0, ("first go to", format!("cd {root}")))
+            }
+            e
+        })
+    };
+    let code = match parse(json) {
+        Err(code) => code,
+        Ok(cli) => match run(cli) {
+            Ok(code) => code,
+            // Whoever reads the answer has seen enough, as with `head`.
+            Err(e) if e.name == "output-closed" => 0,
+            Err(e) => {
+                report(&e, json);
+                e.code
+            }
+        },
     };
     std::process::exit(code)
 }

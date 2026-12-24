@@ -1,6 +1,30 @@
 # Changes
 
-rdv follows [semantic versioning](https://semver.org). Before 1.0, a minor version may add a repository format. New versions keep reading the older formats.
+rdv follows [semantic versioning](https://semver.org). Before 1.0, a minor version may add a repository format or change [the interface](docs/interface.md). New versions keep reading the older formats.
+
+## 0.2.0 (unreleased)
+
+An interface that people, scripts and AI agents can rely on. [What stays the same, and all fields of `--json`](https://github.com/mgao6767/rdv/blob/main/docs/interface.md). Repositories stay as they are: 0.1.0 and 0.2.0 read each other's.
+
+New:
+
+- `rdv show FILE` shows the columns and rows of CSV, SAS, Stata and Parquet files and of other text, from the disk or as `REV:PATH` from a commit. `--rows`, `--limit`, `--columns` and `--full` choose what to show.
+- Any part of a comparison: every change has a number, and `diff` takes `--changes 101:200`, `--only added|removed|changed`, `--changed-in COLUMN`, `--columns` and `--full`. What is left out is counted, with the option that shows it.
+- `--json` works with every command. For `diff` it now gives every changed row with all its values.
+- Errors have a name, such as `error[pending-changes]`, and suggest commands that can be run as they are.
+- `diff REV` compares the working files with a commit, `log -- PATH` lists the commits that changed a file, `log --limit N` the last ones, `add FOLDER` tracks what is in it, and `checkout --output -` writes to stdout.
+- `commit -- PATH` commits only some files.
+- `init` keeps `.rdv` out of Git with a `.gitignore` in it.
+- For programs in Rust, `rdv-core` gives every answer as data: `diff_items`, `show_items` and their relatives hand over one row at a time. A `Watch` tells how much was read and stops the work, `OpenOptions` limits how long to wait for a busy repository, and `init_apart` keeps the history outside the working folder.
+
+Changed:
+
+- `diff --json` has another form, `schema` 2: one object to a line, with the last one of the type `end`.
+- `diff` puts the counts and notes above the rows and numbers the changes.
+- `status` gives a definite answer. It reads a file whose time changed and whose size did not, instead of asking for an exact scan.
+- Enums and option structs of `rdv-core` can grow. Start from `Default` and set the fields.
+- Comparing two versions from the history takes about a sixth less time: chunks that others build on are unpacked once where they were unpacked again for each neighbour.
+- Every command answers, also if there was nothing to do, and no longer prints times or the number of workers.
 
 ## 0.1.0 (2026-12-24)
 

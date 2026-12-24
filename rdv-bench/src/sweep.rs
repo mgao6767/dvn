@@ -116,13 +116,9 @@ pub(super) fn run(dir: &Path, c: &Config) -> Result<()> {
             sparse(&mut current, &mut state);
             fs::write(work.join("data"), &current)?;
             let start = Instant::now();
-            let summary = repo.commit("next")?;
+            let done = repo.commit("next")?;
             commit_ms += millis(start);
-            base_bytes += summary
-                .split(", ")
-                .find_map(|part| part.strip_suffix(" candidate base bytes"))
-                .ok_or("commit summary lacks base bytes")?
-                .parse::<u64>()?;
+            base_bytes += done.base_bytes;
         }
         let growth = sizes(&work.join(".rdv"))? - initial;
         let mut restored = Vec::with_capacity(current.len());

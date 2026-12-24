@@ -119,6 +119,47 @@ impl Drop for Taken<'_> {
     }
 }
 
+/// Chunks that stand alone and that one reader held last, the latest at the end. Neighbours
+/// build on the same ones, and so do two versions of a file. Every one of them was checked
+/// against its ID when it was read.
+#[derive(Default)]
+pub(crate) struct Recent {
+    held: VecDeque<(Id, Arc<Buffer>)>,
+    /// Memory that all of them may take.
+    room: usize,
+}
+#[cfg(test)]
+impl Recent {
+    pub fn count(&self) -> usize {
+        self.held.len()
+    }
+    pub fn fits(&self) -> bool {
+        self.held.iter().map(|(_, b)| b.capacity()).sum::<usize>() <= self.room
+    }
+}
+impl Recent {
+    fn get(&mut self, key: &Id, len: u32) -> Option<Arc<Buffer>> {
+        let same = |(id, bytes): &(Id, Arc<Buffer>)| id == key && bytes.len() == len as usize;
+        let found = self.held.iter().rposition(same)?;
+        let entry = self.held.remove(found)?;
+        let bytes = entry.1.clone();
+        self.held.push_back(entry);
+        Some(bytes)
+    }
+    fn put(&mut self, key: Id, bytes: &Arc<Buffer>) {
+        if bytes.capacity() > self.room {
+            return;
+        }
+        let mut held: usize = self.held.iter().map(|(_, b)| b.capacity()).sum();
+        while held + bytes.capacity() > self.room
+            && let Some((_, oldest)) = self.held.pop_front()
+        {
+            held -= oldest.capacity()
+        }
+        self.held.push_back((key, bytes.clone()))
+    }
+}
+
 /// What is known about the tables in both versions of a file.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Tables<'a> {
@@ -322,6 +363,15 @@ impl Store {
         // Those of a table are split as they come, and are gone once the frame is read.
         2 * self.base_room() + codec::READ
     }
+    /// Room for chunks that a reader keeps while it has set `base_cost` aside twice, which
+    /// a job does that holds two chunks or reads two versions. It decodes one chunk at a
+    /// time, and that takes only half of it.
+    pub fn recent(&self) -> Recent {
+        Recent {
+            held: VecDeque::new(),
+            room: self.base_cost().saturating_sub(codec::READ),
+        }
+    }
     /// Memory that the bases of one dense chunk may take. A writer picks bases whose
     /// buffers fit in here, which is a little stricter than the limit on their length.
     fn base_room(&self) -> usize {
@@ -472,23 +522,33 @@ impl Store {
     }
     /// Check a chunk with its bases, and list the position of every record involved.
     pub fn verify_chunk(&self, id: Id, len: u32) -> Result<Vec<(usize, u32)>> {
+        crate::watch::read(len as usize)?;
         let mut seen = Vec::with_capacity(1);
         let end = (self.segments.len(), 0);
-        self.decode(id, Some(len), end, codec::MAX_DEPTH, &mut |e| {
-            seen.push((e.segment, e.position));
-        })?;
+        let mut visit = |e: Entry| seen.push((e.segment, e.position));
+        self.decode(
+            id,
+            Some(len),
+            end,
+            codec::MAX_DEPTH,
+            &mut visit,
+            &mut Recent::default(),
+        )?;
         Ok(seen)
     }
     pub fn read(&self, i: Id, len: u32) -> Result<Buffer> {
-        Ok(self
-            .decode(
-                i,
-                Some(len),
-                (self.segments.len(), 0),
-                codec::MAX_DEPTH,
-                &mut |_| {},
-            )?
-            .0)
+        Ok(codec::own(self.read_near(
+            i,
+            len,
+            &mut Recent::default(),
+        )?))
+    }
+    /// The same for a reader that keeps what it held last.
+    pub fn read_near(&self, i: Id, len: u32, recent: &mut Recent) -> Result<Arc<Buffer>> {
+        crate::watch::read(len as usize)?;
+        let end = (self.segments.len(), 0);
+        let most = codec::MAX_DEPTH;
+        Ok(self.decode(i, Some(len), end, most, &mut |_| {}, recent)?.0)
     }
     /// An old chunk that stands alone, which other new chunks probably need as well.
     fn base(&self, key: Id, len: u32) -> Result<Arc<Buffer>> {
@@ -499,22 +559,22 @@ impl Store {
             return Ok(bytes.clone());
         }
         let end = (self.segments.len(), 0);
-        let (bytes, depth) = self.decode(key, Some(len), end, 0, &mut |_| {})?;
+        let alone = &mut Recent::default();
+        let (bytes, depth) = self.decode(key, Some(len), end, 0, &mut |_| {}, alone)?;
         if depth != 0 {
             return Err(bad("inconsistent delta base"));
         }
-        let bytes = Arc::new(bytes);
         *held = Some(bytes.clone());
         drop(held);
         self.benches.trim(room);
         Ok(bytes)
     }
     /// Keep an old chunk that stands alone and was decoded already.
-    fn keep(&self, key: Id, bytes: Buffer) {
+    fn keep(&self, key: Id, bytes: Arc<Buffer>) {
         let room = self.limits.benches() * KEPT * crate::buffer::USUAL;
         let place = self.benches.base(key, bytes.len(), room);
         if let Ok(mut held) = place.try_lock() {
-            held.get_or_insert_with(|| Arc::new(bytes));
+            held.get_or_insert(bytes);
         }
         self.benches.trim(room)
     }
@@ -906,7 +966,10 @@ impl Store {
         let len = bytes.len() as u32;
         let load = |(base, dense): (Id, bool)| -> Result<_> {
             let end = (self.segments.len(), 0);
-            let read = || self.decode(base, Some(len), end, codec::MAX_DEPTH, &mut |_| {});
+            let read = || {
+                let (most, alone) = (codec::MAX_DEPTH, &mut Recent::default());
+                self.decode(base, Some(len), end, most, &mut |_| {}, alone)
+            };
             let (old, depth) = if dense {
                 self.benches.with(self.limits.benches(), |_| read())?
             } else {
@@ -958,6 +1021,8 @@ impl Store {
         }
         Ok(out)
     }
+    /// A chunk and its depth. One that is found among the recent ones is not read again, and
+    /// the index still has to say that it is where a base may be.
     fn decode(
         &self,
         i: Id,
@@ -965,13 +1030,18 @@ impl Store {
         before: (usize, u64),
         remaining: u8,
         visit: &mut impl FnMut(Entry),
-    ) -> Result<(Buffer, u8)> {
+        recent: &mut Recent,
+    ) -> Result<(Arc<Buffer>, u8)> {
         let e = self
             .find(&i)?
             .ok_or_else(|| bad(format!("missing chunk {}", hex(&i))))?;
         let len = e.len;
         if expected.is_some_and(|n| n != len) || (e.segment, e.offset) >= before {
             return Err(bad("manifest and index disagree on length"));
+        }
+        if let Some(bytes) = recent.get(&i, len) {
+            visit(e);
+            return Ok((bytes, 0));
         }
         let mut record = Buffer::new(36 + e.stored as usize);
         read_at(&*self.pack_file(e.pack)?, &mut record, e.offset)?;
@@ -988,7 +1058,8 @@ impl Store {
             // A reader sets memory aside for bases of at most this length.
             let mut room = self.max_chunk() * codec::BASE_CHUNKS;
             codec::decode(&record[36..], len, remaining, |base, len| {
-                let found = self.decode(base, len, (e.segment, e.offset), remaining - 1, visit)?;
+                let before = (e.segment, e.offset);
+                let found = self.decode(base, len, before, remaining - 1, visit, recent)?;
                 room = room
                     .checked_sub(found.0.len())
                     .ok_or_else(|| bad("bases of a chunk are too long"))?;
@@ -999,6 +1070,10 @@ impl Store {
             return Err(bad("chunk checksum mismatch"));
         }
         visit(e);
+        let data = Arc::new(data);
+        if depth == 0 {
+            recent.put(i, &data)
+        }
         Ok((data, depth))
     }
     // Preserve physical order so every delta still follows its base after consolidation.
@@ -1118,6 +1193,7 @@ impl Store {
         let hashes = crate::parallel::map(workers, &parts, |&(s, n)| {
             let start = n * PART;
             let mut bytes = Buffer::new((s.record_bytes - start).min(PART) as usize);
+            crate::watch::read(bytes.len())?;
             read_at(&*self.pack_file(s.pack)?, &mut bytes, 8 + start)?;
             // A lone part is the whole input and needs the final form of the hash.
             Ok(if s.record_bytes <= PART {
@@ -1138,7 +1214,7 @@ impl Store {
                 _ => tree::root(own),
             };
             if s.digest != Some(*found.as_bytes()) {
-                return Err(bad("physical pack checksum mismatch"));
+                return Err(bad("a pack of stored data does not match its checksum"));
             }
         }
         Ok(())

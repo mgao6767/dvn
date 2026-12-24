@@ -6,7 +6,12 @@
 //!
 //! Nothing here holds all rows. They are gone through three times: to find the columns
 //! that changed, to measure the columns that may fit, and to print.
-use crate::{Result, rows};
+pub(crate) use crate::diff::Change as Mark;
+use crate::{
+    Result, Row, RowDiff, ShowItem, Value,
+    found::{Each, Held, give},
+    json, rows,
+};
 use anstyle::{AnsiColor, Style};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -36,19 +41,12 @@ impl Look {
             false => text.into(),
         }
     }
-    /// A line below the table.
-    pub fn note(&self, out: &mut impl Write, text: &str) -> Result<()> {
+    /// A line above or below the table.
+    pub fn note(&self, out: &mut (impl Write + ?Sized), text: &str) -> Result<()> {
         Ok(writeln!(out, "  {}", self.paint(DIM, text))?)
     }
 }
 
-/// What happened to a row.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) enum Mark {
-    Added,
-    Removed,
-    Changed,
-}
 /// Where a column is in the old and in the new version. One of them has it at least.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Column {
@@ -147,23 +145,46 @@ impl Cell {
         std::iter::once(one).chain(two).map(|text| text.as_str())
     }
 }
+/// A cell, and whether some of it is missing.
+pub(crate) type Shown = (Cell, bool);
 /// The rows to show. Everything about a row is asked after it was loaded.
 pub(crate) trait Table {
     fn columns(&self) -> &[Column];
-    /// The name of a column, or its number.
-    fn name(&self, column: usize) -> String;
+    /// The name of a column, or its number, in at most this many characters.
+    fn name(&self, column: usize, most: usize) -> String;
     fn rows(&self) -> usize;
+    /// The number of a change. None if the rows are no changes.
+    fn number(&self, row: usize) -> Option<u64>;
     /// Where a row is.
     fn place(&self, row: usize) -> String;
+    /// Where it is in the old and in the new version, as a number from 1.
+    fn places(&self, row: usize) -> (Option<u64>, Option<u64>);
     fn load(&mut self, row: usize) -> Result<Mark>;
     /// Whether the row has the columns of the table. If not, it is shown as one text.
     fn aligned(&self) -> bool;
     /// The text of such a row, of about `most` characters.
-    fn whole(&self, most: usize) -> Cell;
+    fn whole(&self, most: usize) -> Shown;
     /// Whether a changed row differs in a column that both versions have.
     fn differs(&self, column: usize) -> bool;
-    /// None if the version that the row is from lacks the column.
-    fn cell(&mut self, column: usize) -> Result<Option<Cell>>;
+    /// A cell with values of at most this many characters. None if the version that the row
+    /// is from lacks the column.
+    fn cell(&mut self, column: usize, most: usize) -> Result<Option<Shown>>;
+    /// Tell the exact values that the row has in the old version or, if true, in the new
+    /// one.
+    fn values(&mut self, new: bool, each: &mut dyn FnMut(Held<'_>)) -> Result<()>;
+    /// How the lines of a changed row end, if not in the same way.
+    fn endings(&self) -> Option<(&[u8], &[u8])> {
+        None
+    }
+}
+/// Characters of one value that are shown.
+pub(crate) const VALUE: usize = 48;
+/// The places of the columns in one version, in its order.
+pub(crate) fn order(columns: &[Column], new: bool) -> Vec<usize> {
+    let place = |c: &Column| if new { c.new } else { c.old };
+    let mut all: Vec<usize> = columns.iter().filter_map(place).collect();
+    all.sort_unstable();
+    all
 }
 /// An old and a new row.
 pub(crate) type Both = Rc<(Vec<u8>, Vec<u8>)>;
@@ -275,7 +296,7 @@ fn arrow(texts: &[&str]) -> String {
     }
     arrow
 }
-fn number(text: &str) -> bool {
+fn numeric(text: &str) -> bool {
     let digits = text.trim().trim_matches('"');
     // Missing values of SAS and Stata are a point, or a point and a letter.
     digits.parse::<f64>().is_ok() || digits.starts_with('.') && digits.len() <= 2
@@ -333,15 +354,17 @@ enum Slot {
     },
 }
 struct Plan {
-    /// Widths of the columns for places and for tags, and what is left for the others.
+    /// Widths of the columns for numbers, places and tags, and what is left for the others.
+    /// Rows that are no changes have neither numbers nor tags.
+    number: Option<usize>,
     place: usize,
     tag: usize,
     room: usize,
     slots: Vec<Slot>,
     /// The arrow of each row.
     arrows: Vec<u8>,
-    /// Columns with changes that are not shown.
-    hidden: Vec<usize>,
+    /// Columns that are not shown, and how many of them have changes.
+    hidden: (usize, usize),
 }
 /// The width that some of `all` columns take together, if none is wider than `most`.
 fn total(
@@ -388,23 +411,29 @@ fn plan(table: &mut impl Table, label: &str, width: usize) -> Result<Plan> {
         .take(width / (1 + SPACE) + 1)
         .map(|c| {
             let measure = Measure {
-                width: table.name(c).width().max(columns[c].tag().0.len()),
+                width: table.name(c, VALUE).width().max(columns[c].tag().0.len()),
                 ..Measure::default()
             };
             (c, measure)
         })
         .collect();
     let mut place = label.width();
+    let numbered = table.rows() == 0 || table.number(0).is_some();
+    let mut number = numbered.then_some(1);
     let mut arrows = Vec::with_capacity(table.rows());
     for n in 0..table.rows() {
         place = place.max(table.place(n).width());
+        number = number.max(table.number(n).map(|n| n.to_string().len()));
         let mark = table.load(n)?;
         let cells: Vec<(usize, Cell)> = match table.aligned() {
             true => measures
                 .keys()
-                .filter_map(|&c| Some(table.cell(c).transpose()?.map(|cell| (c, cell))))
+                .filter_map(|&c| {
+                    let cell = table.cell(c, VALUE).transpose()?;
+                    Some(cell.map(|(cell, _)| (c, cell)))
+                })
                 .collect::<Result<_>>()?,
-            false => vec![(0, table.whole(width))],
+            false => vec![(0, table.whole(width).0)],
         };
         let len = match mark {
             Mark::Changed => {
@@ -421,7 +450,7 @@ fn plan(table: &mut impl Table, label: &str, width: usize) -> Result<Plan> {
             let measure = measures.get_mut(c).expect("a cell of a measured column");
             let taken = match cell {
                 Cell::Value(text) => {
-                    let number = number(text);
+                    let number = numeric(text);
                     measure.numbers |= number;
                     measure.others |= !number && !text.is_empty();
                     text.width()
@@ -435,7 +464,8 @@ fn plan(table: &mut impl Table, label: &str, width: usize) -> Result<Plan> {
         }
     }
     let tag = arrows.iter().fold(3, |most, &len| most.max(len.into()));
-    let room = width.saturating_sub(3 * SPACE + place + tag).max(1);
+    let ahead = number.map_or(0, |number| number + tag + 2 * SPACE);
+    let room = width.saturating_sub(2 * SPACE + place + ahead).max(1);
 
     let fits = |shown: &BTreeSet<usize>, most| total(shown, &measures, columns.len(), most) <= room;
     let mut shown: BTreeSet<usize> = first.into_iter().collect();
@@ -476,36 +506,56 @@ fn plan(table: &mut impl Table, label: &str, width: usize) -> Result<Plan> {
         }
         next = c + 1
     }
-    let hidden = which(true).filter(|c| !shown.contains(c)).collect();
+    let hidden = which(true).filter(|c| !shown.contains(c)).count();
     Ok(Plan {
+        number,
         place,
         tag,
         room,
         slots,
         arrows,
-        hidden,
+        hidden: (columns.len() - shown.len(), hidden),
     })
 }
 
+/// What a table leaves out.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub(crate) struct Left {
+    /// Columns that are not shown, and how many of them have changes.
+    pub columns: (usize, usize),
+    /// Values of which only a part is shown.
+    pub values: u64,
+}
 /// Print the rows as a table no wider than asked for. `label` says what the places are.
 pub(crate) fn print(
     table: &mut impl Table,
     label: &str,
     look: &Look,
-    out: &mut impl Write,
-) -> Result<bool> {
-    // Room for a place, a tag and one short cell, and no more than a person can use.
+    out: &mut (impl Write + ?Sized),
+) -> Result<Left> {
+    let mut out = out;
+    // Room for a number, a place, a tag and one short cell, and no more than a person can
+    // use.
     let plan = plan(table, label, look.width.clamp(40, 10_000))?;
     let columns = table.columns().to_vec();
-    let start = |place: (Style, &str), tag: (Style, &str)| {
+    let mut left = Left {
+        columns: plan.hidden,
+        values: 0,
+    };
+    let start = |number: (Style, &str), place: (Style, &str), tag: (Style, &str)| {
         let mut line = Line::new(look);
+        if let Some(width) = plan.number {
+            line.fill(&[number], width, true)
+        }
         line.fill(&[place], plan.place, true);
-        line.fill(&[tag], plan.tag, false);
+        if plan.number.is_some() {
+            line.fill(&[tag], plan.tag, false)
+        }
         line
     };
     let gap = |line: &mut Line<'_>| line.fill(&[(DIM, GAP)], GAP.len(), false);
     if columns.iter().any(Column::differs) {
-        let mut line = start((PLAIN, ""), (BOLD, "!"));
+        let mut line = start((PLAIN, ""), (PLAIN, ""), (BOLD, "!"));
         for slot in &plan.slots {
             match *slot {
                 Slot::Gap => gap(&mut line),
@@ -515,18 +565,19 @@ pub(crate) fn print(
                 }
             }
         }
-        line.end(out)?
+        line.end(&mut out)?
     }
-    let mut line = start((BOLD, label), (BOLD, "@@"));
+    let mut line = start((BOLD, "#"), (BOLD, label), (BOLD, "@@"));
     for slot in &plan.slots {
         match *slot {
             Slot::Gap => gap(&mut line),
             Slot::Column { at, width, right } => {
-                line.fill(&[(BOLD, &cut(&table.name(at), width))], width, right)
+                let name = cut(&table.name(at, VALUE), width);
+                line.fill(&[(BOLD, &name)], width, right)
             }
         }
     }
-    line.end(out)?;
+    line.end(&mut out)?;
     for (n, &len) in plan.arrows.iter().enumerate() {
         let mark = table.load(n)?;
         let arrow = format!("{}>", "-".repeat(usize::from(len).saturating_sub(1)));
@@ -535,19 +586,30 @@ pub(crate) fn print(
             Mark::Removed => ("---", RED),
             Mark::Changed => (&*arrow, YELLOW),
         };
-        let mut line = start((DIM, &table.place(n)), (style, tag));
-        let fill = |line: &mut Line<'_>, cell: &Cell, width: usize, right, style| match cell {
-            Cell::Value(text) => line.fill(&[(style, &cut(text, width))], width, right),
-            Cell::Changed(was, now) => {
-                let (was, now) = share(was, now, width.saturating_sub(arrow.len()));
-                let pieces = [(RED, &*was), (PLAIN, &*arrow), (GREEN, &*now)];
-                line.fill(&pieces, width, right)
-            }
+        let number = table.number(n).map_or(String::new(), |n| n.to_string());
+        let mut line = start((DIM, &number), (DIM, &table.place(n)), (style, tag));
+        let mut fill = |line: &mut Line<'_>, (cell, short): &Shown, width: usize, right, style| {
+            let missing = match cell {
+                Cell::Value(text) => {
+                    let part = cut(text, width);
+                    line.fill(&[(style, &part)], width, right);
+                    part != *text
+                }
+                Cell::Changed(was, now) => {
+                    let (a, b) = share(was, now, width.saturating_sub(arrow.len()));
+                    line.fill(&[(RED, &a), (PLAIN, &arrow), (GREEN, &b)], width, right);
+                    (&a, &b) != (was, now)
+                }
+            };
+            left.values += u64::from(missing || *short)
         };
-        let row = if mark == Mark::Changed { PLAIN } else { style };
+        let row = match table.number(n) {
+            Some(_) if mark != Mark::Changed => style,
+            _ => PLAIN,
+        };
         if !table.aligned() {
             fill(&mut line, &table.whole(plan.room), plan.room, false, row);
-            line.end(out)?;
+            line.end(&mut out)?;
             continue;
         }
         for slot in &plan.slots {
@@ -559,36 +621,225 @@ pub(crate) fn print(
                         (Mark::Changed, _, None) => RED,
                         _ => row,
                     };
-                    let cell = table.cell(at)?.unwrap_or(Cell::Value(String::new()));
+                    let empty = || (Cell::Value(String::new()), false);
+                    let cell = table.cell(at, VALUE)?.unwrap_or_else(empty);
                     fill(&mut line, &cell, width, right, style)
                 }
             }
         }
-        line.end(out)?
+        line.end(&mut out)?
     }
-    if !plan.hidden.is_empty() {
-        let (s, are) = if plan.hidden.len() == 1 {
-            ("", "is")
-        } else {
-            ("s", "are")
+    Ok(left)
+}
+/// Print every row in full, with a line for each column.
+pub(crate) fn print_full(
+    table: &mut impl Table,
+    label: &str,
+    look: &Look,
+    out: &mut impl Write,
+) -> Result<()> {
+    let columns = table.columns().to_vec();
+    for n in 0..table.rows() {
+        let mark = table.load(n)?;
+        let (what, style) = match mark {
+            Mark::Added => (" added", GREEN),
+            Mark::Removed => (" removed", RED),
+            Mark::Changed => (" changed", YELLOW),
         };
-        let count = rows::group(plan.hidden.len() as u64);
-        look.note(
-            out,
-            &format!(
-                "{count} column{s} with changes {are} not shown; a wider terminal or --width shows more"
-            ),
-        )?;
-        // The row of tags would have said this.
-        for (what, tag) in [("added", "+++"), ("removed", "---"), ("moved", ":")] {
-            let those = plan.hidden.iter().filter(|&&c| columns[c].tag().0 == tag);
-            let names: Vec<String> = those.map(|&c| table.name(c)).collect();
-            if let Some(names) = rows::listed(names.iter().map(|name| name.as_bytes())) {
-                look.note(out, &format!("columns {what}: {names}"))?
+        let place = format!("{label} {}", table.place(n));
+        match table.number(n) {
+            Some(n) => {
+                let head = format!("change {n}: {place}");
+                writeln!(
+                    out,
+                    "  {}{}",
+                    look.paint(BOLD, &head),
+                    look.paint(style, what)
+                )?
             }
+            None => writeln!(out, "  {}", look.paint(BOLD, &place))?,
+        }
+        let mut say = |name: &str, tag: &str, cell: &Cell| -> Result<()> {
+            let name = look.paint(BOLD, name);
+            match cell {
+                Cell::Value(text) if text.is_empty() => writeln!(out, "    {name}{tag}:")?,
+                Cell::Value(text) => writeln!(out, "    {name}{tag}: {text}")?,
+                Cell::Changed(was, now) => {
+                    let (was, now) = (look.paint(RED, was), look.paint(GREEN, now));
+                    writeln!(out, "    {name}{tag}: {was} -> {now}")?
+                }
+            }
+            Ok(())
+        };
+        if let Some((was, now)) = table.endings() {
+            let shown = |end: &[u8]| match end {
+                [] => "none".into(),
+                end => rows::show(end, usize::MAX),
+            };
+            say("line break", "", &Cell::Changed(shown(was), shown(now)))?
+        }
+        if !table.aligned() {
+            match table.whole(usize::MAX).0 {
+                Cell::Changed(was, now) => {
+                    say("old", "", &Cell::Value(was))?;
+                    say("new", "", &Cell::Value(now))?
+                }
+                cell => say("text", "", &cell)?,
+            }
+            continue;
+        }
+        for (c, column) in columns.iter().enumerate() {
+            let Some((cell, _)) = table.cell(c, usize::MAX)? else {
+                continue;
+            };
+            let tag = match (column.old, column.new) {
+                (None, _) if mark == Mark::Changed => " (new column)",
+                (_, None) if mark == Mark::Changed => " (removed column)",
+                _ => "",
+            };
+            say(&table.name(c, usize::MAX), tag, &cell)?
         }
     }
-    Ok(plan.hidden.is_empty())
+    Ok(())
+}
+/// Write every row as a line of JSON.
+pub(crate) fn print_json(table: &mut impl Table, label: &str, out: &mut impl Write) -> Result<()> {
+    let values = |table: &mut _, new| {
+        let mut all = String::from("[");
+        Table::values(table, new, &mut |value| {
+            if all.len() > 1 {
+                all.push(',')
+            }
+            value.write(&mut all)
+        })?;
+        all.push(']');
+        Ok(all)
+    };
+    for n in 0..table.rows() {
+        let row = exact(table, n, &values)?;
+        let mut line = json::Object::new("row");
+        let Some(number) = row.number else {
+            if let Some((place, values)) = row.new {
+                line.number(label, place);
+                if row.irregular {
+                    line.flag("irregular", true);
+                }
+                line.raw("values", &values);
+            }
+            writeln!(out, "{}", line.line())?;
+            continue;
+        };
+        line.number("n", number).text("change", row.mark.name());
+        for (what, side) in [("old", &row.old), ("new", &row.new)] {
+            if let Some((place, _)) = side {
+                line.number(&format!("{what}_{label}"), *place);
+            }
+        }
+        if row.irregular {
+            line.flag("irregular", true);
+        } else if row.mark == Mark::Changed {
+            let differs = row.differs.iter().map(usize::to_string);
+            line.raw("differs", &json::list(differs));
+        }
+        if let Some((was, now)) = &row.line_break {
+            line.raw(
+                "line_break",
+                &json::list([json::bytes(was), json::bytes(now)]),
+            );
+        }
+        for (what, side) in [("old", row.old), ("new", row.new)] {
+            if let Some((_, values)) = side {
+                line.raw(what, &values);
+            }
+        }
+        writeln!(out, "{}", line.line())?
+    }
+    Ok(())
+}
+/// All that is known about a row, with its exact values as V.
+struct Exact<V> {
+    number: Option<u64>,
+    mark: Mark,
+    old: Option<(u64, V)>,
+    new: Option<(u64, V)>,
+    irregular: bool,
+    differs: Vec<usize>,
+    line_break: Option<(Vec<u8>, Vec<u8>)>,
+}
+fn exact<T: Table, V: PartialEq>(
+    table: &mut T,
+    n: usize,
+    values: &impl Fn(&mut T, bool) -> Result<V>,
+) -> Result<Exact<V>> {
+    let columns = table.columns().len();
+    let mark = table.load(n)?;
+    let (old, new) = table.places(n);
+    let mut side = |place: Option<u64>, new| {
+        place
+            .map(|place| Ok::<_, crate::Error>((place, values(table, new)?)))
+            .transpose()
+    };
+    let (old, new) = (side(old, false)?, side(new, true)?);
+    let aligned = table.aligned();
+    let irregular = !aligned && columns != 0;
+    let line_break = table.endings().map(|(a, b)| (a.to_vec(), b.to_vec()));
+    let differs = match mark {
+        Mark::Changed if aligned => (0..columns).filter(|&c| table.differs(c)).collect(),
+        // The whole line is the only column.
+        Mark::Changed if !irregular => {
+            let same = old.as_ref().map(|o| &o.1) == new.as_ref().map(|n| &n.1);
+            match line_break.is_some() && same {
+                true => vec![],
+                false => vec![0],
+            }
+        }
+        _ => vec![],
+    };
+    Ok(Exact {
+        number: table.number(n),
+        mark,
+        old,
+        new,
+        irregular,
+        differs,
+        line_break,
+    })
+}
+fn kept<T: Table>(table: &mut T, new: bool) -> Result<Vec<Value>> {
+    let mut all = Vec::new();
+    table.values(new, &mut |value| all.push(value.keep()))?;
+    Ok(all)
+}
+/// Changes as data.
+pub(crate) fn changes<T: Table>(table: &mut T) -> Result<Vec<RowDiff>> {
+    let side =
+        |side: Option<(u64, Vec<Value>)>| side.map(|(number, values)| Row { number, values });
+    let mut all = Vec::with_capacity(table.rows());
+    for n in 0..table.rows() {
+        let row = exact(table, n, &kept)?;
+        all.push(RowDiff {
+            n: row.number.unwrap_or(0),
+            change: row.mark,
+            old: side(row.old),
+            new: side(row.new),
+            differs: row.differs,
+            irregular: row.irregular,
+            line_break: row.line_break,
+        })
+    }
+    Ok(all)
+}
+/// Rows of one file as data, one after another.
+pub(crate) fn each_row<T: Table>(table: &mut T, each: &mut Each<'_, ShowItem>) -> Result<()> {
+    for n in 0..table.rows() {
+        let row = exact(table, n, &kept)?;
+        if let Some((number, values)) = row.new {
+            let irregular = row.irregular;
+            let row = Row { number, values };
+            give(each, ShowItem::Row { row, irregular })?
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -605,8 +856,17 @@ mod tests {
         fn columns(&self) -> &[Column] {
             &self.columns
         }
-        fn name(&self, column: usize) -> String {
+        fn name(&self, column: usize, _: usize) -> String {
             self.names[column].clone()
+        }
+        fn number(&self, row: usize) -> Option<u64> {
+            Some(row as u64 + 1)
+        }
+        fn places(&self, _: usize) -> (Option<u64>, Option<u64>) {
+            (None, None)
+        }
+        fn values(&mut self, _: bool, _: &mut dyn FnMut(Held<'_>)) -> Result<()> {
+            Ok(())
         }
         fn rows(&self) -> usize {
             self.rows.len()
@@ -622,14 +882,16 @@ mod tests {
         fn aligned(&self) -> bool {
             self.rows[self.at].1.len() == self.columns.len()
         }
-        fn whole(&self, _: usize) -> Cell {
-            self.rows[self.at].1[0].clone().unwrap()
+        fn whole(&self, _: usize) -> Shown {
+            (self.rows[self.at].1[0].clone().unwrap(), false)
         }
         fn differs(&self, column: usize) -> bool {
             matches!(self.rows[self.at].1[column], Some(Cell::Changed(..)))
         }
-        fn cell(&mut self, column: usize) -> Result<Option<Cell>> {
-            Ok(self.rows[self.at].1[column].clone())
+        fn cell(&mut self, column: usize, _: usize) -> Result<Option<Shown>> {
+            Ok(self.rows[self.at].1[column]
+                .clone()
+                .map(|cell| (cell, false)))
         }
     }
     /// Columns that are in both versions. A cell `a>b` is a changed one.
@@ -648,7 +910,9 @@ mod tests {
             at: 0,
         }
     }
+    /// The table without the numbers of the changes, which take three characters here.
     fn printed(sheet: &mut Sheet, width: usize) -> String {
+        let width = width + 3;
         let print = |sheet: &mut Sheet, color| {
             let mut out = Vec::new();
             print(sheet, "row", &Look { width, color }, &mut out).unwrap();
@@ -657,10 +921,10 @@ mod tests {
         let (plain, painted) = (print(sheet, false), print(sheet, true));
         assert!(painted.contains("\x1b["));
         assert_eq!(stripped(&painted), plain);
-        for line in plain.lines().filter(|line| !line.contains("--width")) {
+        for line in plain.lines() {
             assert!(line.width() <= width && !line.ends_with(' '), "{line:?}")
         }
-        plain
+        plain.lines().map(|l| format!("  {}\n", &l[5..])).collect()
     }
     fn stripped(text: &str) -> String {
         let mut parts = text.split("\x1b[");
@@ -733,9 +997,14 @@ mod tests {
         assert_eq!(
             printed(&mut table, 40),
             "  row  @@   c0    c1    c2    c3    ...\n\
-             \x20   1  ->   0->1  0->1  0->1  0->1  ...\n\
-             \x20 2,996 columns with changes are not shown; a wider terminal or --width shows more\n"
+             \x20   1  ->   0->1  0->1  0->1  0->1  ...\n"
         );
+        let look = Look {
+            width: 43,
+            color: false,
+        };
+        let left = print(&mut table, "row", &look, &mut Vec::new()).unwrap();
+        assert_eq!((left.columns, left.values), ((2996, 2996), 0));
     }
     #[test]
     fn wide_characters_and_arrows_keep_the_columns_straight() {

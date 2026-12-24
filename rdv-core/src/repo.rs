@@ -1,5 +1,6 @@
 use crate::{
-    Error, Limits, Result, bad,
+    Committed, Damage, Damaged, Error, FileState, Limits, Log, Logged, Recovery, Result, Status,
+    Tracked, Verified, bad,
     buffer::Buffer,
     format::*,
     limits::Shares,
@@ -13,17 +14,19 @@ use crate::{
 };
 use std::{
     cell::Cell,
-    collections::BTreeSet,
-    fs::{self, File},
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, TryLockError},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::OnceLock,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub struct Repo {
     pub(crate) root: PathBuf,
     pub(crate) db: PathBuf,
+    /// Whether the repository is outside the working folder.
+    pub(crate) apart: bool,
     pub(crate) state: State,
     pub(crate) state_id: Id,
     pub(crate) profile: Profile,
@@ -32,7 +35,8 @@ pub struct Repo {
     pub(crate) dense: bool,
     _lock: File,
     writable: bool,
-    warning: Option<String>,
+    warning: Option<Error>,
+    recovery: Recovery,
     delta_depth: u8,
     device: Device,
     pub(crate) limits: Limits,
@@ -247,6 +251,7 @@ struct SmallFile {
     size: u64,
     stamp: scan::Stamp,
 }
+#[non_exhaustive]
 pub struct CommitProgress<'a> {
     pub path: &'a str,
     pub file_bytes: u64,
@@ -255,6 +260,7 @@ pub struct CommitProgress<'a> {
 }
 /// Where commits compute chunk IDs. The IDs are the same everywhere.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Device {
     #[default]
     Cpu,
@@ -276,7 +282,6 @@ fn now() -> Result<i64> {
 }
 fn utc(ns: i64) -> String {
     let seconds = ns.div_euclid(1_000_000_000);
-    let fraction = ns.rem_euclid(1_000_000_000);
     let day = seconds.div_euclid(86400) + 719468;
     let clock = seconds.rem_euclid(86400);
     // Number days from March 1 so the leap day falls at the end of its year.
@@ -289,11 +294,75 @@ fn utc(ns: i64) -> String {
     let month = if m < 10 { m + 3 } else { m - 9 };
     let year = era * 400 + y + i64::from(month <= 2);
     format!(
-        "{year:04}-{month:02}-{dom:02}T{:02}:{:02}:{:02}.{fraction:09}Z",
+        "{year:04}-{month:02}-{dom:02}T{:02}:{:02}:{:02}Z",
         clock / 3600,
         clock / 60 % 60,
         clock % 60
     )
+}
+/// Files added, modified and removed between two versions.
+fn count(old: &Tree, new: &Tree) -> (u64, u64, u64) {
+    let added = new.keys().filter(|p| !old.contains_key(*p)).count();
+    let removed = old.keys().filter(|p| !new.contains_key(*p)).count();
+    let modified = new
+        .iter()
+        .filter(|(p, f)| old.get(*p).is_some_and(|old| old != *f))
+        .count();
+    (added as u64, modified as u64, removed as u64)
+}
+/// How to open a repository.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct OpenOptions {
+    /// Where the history is, if not in `.rdv` in the folder or in one above it.
+    pub store: Option<PathBuf>,
+    /// Whether it will be changed. There can be one writer or any number of readers.
+    pub writable: bool,
+    pub limits: Limits,
+    /// How long to wait while another program uses it. None waits until it is free, and
+    /// zero does not wait. When the time is over, the error has the kind `Busy`.
+    pub wait: Option<Duration>,
+}
+fn acquire(lock: &File, writable: bool, wait: Option<Duration>) -> Result<()> {
+    if wait.is_none() && crate::watch::current().is_none() {
+        let locked = match writable {
+            true => lock.lock(),
+            false => lock.lock_shared(),
+        };
+        return Ok(locked?);
+    }
+    let start = Instant::now();
+    loop {
+        let tried = if writable {
+            lock.try_lock()
+        } else {
+            lock.try_lock_shared()
+        };
+        match tried {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::Error(e)) => return Err(e.into()),
+            Err(TryLockError::WouldBlock) => {}
+        }
+        crate::watch::check()?;
+        let left = wait.map(|wait| wait.saturating_sub(start.elapsed()));
+        if left.is_some_and(|left| left.is_zero()) {
+            return Err(
+                Error::conflict("another program uses the repository").named("repository-busy")
+            );
+        }
+        let pause = Duration::from_millis(20);
+        std::thread::sleep(left.map_or(pause, |left| left.min(pause)))
+    }
+}
+/// Both are full names.
+fn separate(work: &Path, store: &Path) -> Result<()> {
+    if store.starts_with(work) || work.starts_with(store) {
+        return Err(Error::invalid(
+            "the folder for the history has to be outside the working folder, and not around it",
+        )
+        .named("unsupported-path"));
+    }
+    Ok(())
 }
 const DIRS: [&str; 6] = [
     "commits",
@@ -312,10 +381,46 @@ impl Repo {
     }
     pub fn init_with_storage(cwd: &Path, profile: Profile, compact: bool) -> Result<()> {
         if paths::existing_repo(cwd)?.is_some() {
-            return Err(Error::conflict("already inside a repository"));
+            return Err(Error::conflict("this folder is in a repository already")
+                .named("destination-exists"));
         }
-        let db = cwd.join(".rdv");
-        fs::create_dir(&db)?;
+        Self::create(&cwd.join(".rdv"), profile, compact)?;
+        sync_dir(cwd)
+    }
+    /// Keep the history of the folder `work` in the new folder `store`, which is neither
+    /// inside `work` nor around it. Nothing is written to `work`. To open it, name both in
+    /// [`OpenOptions`]. The repository does not record where `work` is, so that can be moved.
+    pub fn init_apart(work: &Path, store: &Path, profile: Profile, compact: bool) -> Result<()> {
+        let unnamed =
+            || Error::invalid("the folder for the history needs a name").named("unsupported-path");
+        let work = work.canonicalize()?;
+        let store = std::path::absolute(store)?;
+        let name = store.file_name().ok_or_else(unnamed)?;
+        let parent = store.parent().ok_or_else(unnamed)?;
+        // Look where it would be before any folder is made.
+        let mut there = parent;
+        while !there.try_exists()? {
+            there = there.parent().ok_or_else(unnamed)?
+        }
+        let rest = store.strip_prefix(there).map_err(|_| unnamed())?;
+        if rest.components().any(|c| c.as_os_str() == "..") {
+            return Err(unnamed());
+        }
+        separate(&work, &there.canonicalize()?.join(rest))?;
+        fs::create_dir_all(parent)?;
+        Self::create(&parent.join(name), profile, compact)?;
+        sync_dir(parent)
+    }
+    fn create(db: &Path, profile: Profile, compact: bool) -> Result<()> {
+        fs::create_dir(db).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                let db = db.display().to_string();
+                Error::conflict(format!("{db} exists already"))
+                    .named("destination-exists")
+                    .about(db)
+            }
+            _ => e.into(),
+        })?;
         let lock = File::create_new(db.join("lock"))?;
         lock.lock()?;
         for dir in DIRS {
@@ -323,19 +428,46 @@ impl Repo {
         }
         let key = put(&db.join("states"), b'S', &State::default().encode()?)?;
         publish(&db.join("HEAD"), hex(&key).as_bytes())?;
+        // Data in a folder that Git tracks is not to end up in Git through the back door.
+        synced_new(&db.join(".gitignore"), b"*\n")?;
         synced_new(&db.join("FORMAT"), profile.header(compact))?;
-        sync_dir(&db)?;
-        sync_dir(cwd)
+        sync_dir(db)
     }
     pub fn open(cwd: &Path, writable: bool) -> Result<Self> {
         Self::open_with(cwd, writable, Limits::default())
     }
     /// Open a repository whose operations keep to these limits.
     pub fn open_with(cwd: &Path, writable: bool, limits: Limits) -> Result<Self> {
-        let limits = limits.check()?;
-        let root = paths::existing_repo(cwd)?
-            .ok_or_else(|| Error::invalid("outside an rdv repository"))?;
-        let db = root.join(".rdv");
+        let options = OpenOptions {
+            writable,
+            limits,
+            ..OpenOptions::default()
+        };
+        Self::open_by(cwd, &options)
+    }
+    /// Open the repository of a folder in the way that the options say.
+    pub fn open_by(cwd: &Path, options: &OpenOptions) -> Result<Self> {
+        let (limits, writable) = (options.limits.check()?, options.writable);
+        let none = |what: &str| Error::invalid(what).named("not-a-repository");
+        let (root, db) = match &options.store {
+            None => {
+                let root = paths::existing_repo(cwd)?.ok_or_else(|| {
+                    none("this folder is in no repository of rdv")
+                        .next("start one here", "rdv init")
+                })?;
+                let db = root.join(".rdv");
+                (root, db)
+            }
+            Some(store) => {
+                if !store.join("FORMAT").is_file() {
+                    return Err(none(
+                        "the folder for the history holds no repository of rdv",
+                    ));
+                }
+                separate(&cwd.canonicalize()?, &store.canonicalize()?)?;
+                (std::path::absolute(cwd)?, std::path::absolute(store)?)
+            }
+        };
         for name in DIRS.into_iter().chain(["lock", "FORMAT", "HEAD"]) {
             let m = fs::symlink_metadata(db.join(name)).map_err(|e| bad(format!("{name}: {e}")))?;
             if paths::link(&m)
@@ -349,14 +481,10 @@ impl Repo {
             }
         }
         let lock = File::open(db.join("lock"))?;
-        if writable {
-            lock.lock()?
-        } else {
-            lock.lock_shared()?
-        }
+        acquire(&lock, writable, options.wait)?;
         if !writable && db.join("transactions/active").try_exists()? {
             lock.unlock()?;
-            lock.lock()?
+            acquire(&lock, true, options.wait)?
         }
         let (profile, compact) = Profile::from_header(&read_small(&db.join("FORMAT"))?)?;
         // Compact packs may hold dense chunks from the first commit.
@@ -369,6 +497,7 @@ impl Repo {
         let mut repo = Self {
             root,
             db,
+            apart: options.store.is_some(),
             state,
             state_id,
             profile,
@@ -377,16 +506,15 @@ impl Repo {
             _lock: lock,
             writable,
             warning: None,
+            recovery: Recovery::Nothing,
             delta_depth: crate::codec::MAX_DEPTH,
             device: Device::Cpu,
             limits,
         };
         match repo.recover() {
             // Published history does not depend on the unresolved working files.
-            Err(e) if !writable && e.kind() == crate::ErrorKind::Conflict => {
-                repo.warning = Some(e.message)
-            }
-            other => other?,
+            Err(e) if !writable && e.kind() == crate::ErrorKind::Conflict => repo.warning = Some(e),
+            other => repo.recovery = other?,
         }
         Ok(repo)
     }
@@ -409,8 +537,12 @@ impl Repo {
         self.delta_depth = depth.min(crate::codec::MAX_DEPTH)
     }
     /// Describes an interrupted checkout that a reader had to leave unresolved.
-    pub fn warning(&self) -> Option<&str> {
-        self.warning.as_deref()
+    pub fn warning(&self) -> Option<&Error> {
+        self.warning.as_ref()
+    }
+    /// How a checkout that was interrupted ended when the repository was opened.
+    pub fn recovery(&self) -> Recovery {
+        self.recovery
     }
     pub(crate) fn mutation(&self) -> Result<()> {
         if self.db.join("transactions/active").try_exists()? {
@@ -473,26 +605,81 @@ impl Repo {
             }
         }
     }
-    pub fn track(&mut self, paths: &[String], add: bool) -> Result<()> {
+    /// The files that are meant by these names, in which a folder stands for all files in
+    /// it, and how many links and repositories in folders were left out.
+    pub fn find(&self, cwd: &Path, inputs: &[String]) -> Result<(Vec<String>, u64)> {
+        let mut found = BTreeSet::new();
+        let mut skipped = 0;
+        for input in inputs {
+            let full = cwd.join(input);
+            let folder = fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir() && !paths::link(&m));
+            if !folder {
+                found.insert(self.path(cwd, input)?);
+                continue;
+            }
+            // The same rules as for a file, whose name does not matter here.
+            let start = self.path(cwd, &format!("{input}/x"))?;
+            let mut folders = vec![start[..start.len() - 1].to_string()];
+            while let Some(folder) = folders.pop() {
+                for item in fs::read_dir(self.root.join(&folder))? {
+                    let item = item?;
+                    let name = item.file_name();
+                    let own = name.eq_ignore_ascii_case(".rdv");
+                    if own || name.eq_ignore_ascii_case(".git") {
+                        continue;
+                    }
+                    let meta = item.metadata()?;
+                    let name = name.to_str().ok_or_else(|| {
+                        Error::invalid(format!("a name in {folder} is not UTF-8"))
+                            .named("unsupported-path")
+                    })?;
+                    let path = format!("{folder}{name}");
+                    let other = meta.is_dir() && item.path().join(".rdv").try_exists()?;
+                    if paths::link(&meta) || other || !(meta.is_dir() || meta.is_file()) {
+                        skipped += 1
+                    } else if meta.is_dir() {
+                        folders.push(path + "/")
+                    } else {
+                        paths::key(&path).map_err(|e| e.about(path.clone()))?;
+                        found.insert(path);
+                    }
+                }
+            }
+        }
+        Ok((found.into_iter().collect(), skipped))
+    }
+    pub fn track(&mut self, paths: &[String], add: bool) -> Result<Tracked> {
         self.mutation()?;
         let mut state = self.state.clone();
+        let mut done = Tracked::default();
         for p in paths {
             crate::paths::key(p)?;
-            if add {
-                if crate::paths::inspect(&self.root, p)?.is_none() {
-                    return Err(Error::conflict(format!("missing file: {p}")));
+            if !add {
+                if state.tracked.remove(p).is_none() {
+                    return Err(Error::invalid(format!("{p} is not tracked"))
+                        .named("unknown-path")
+                        .about(p.clone())
+                        .next("list the files", "rdv status --json"));
                 }
-                state.tracked.entry(p.clone()).or_insert(None);
-            } else if state.tracked.remove(p).is_none() {
-                return Err(Error::invalid(format!("untracked path: {p}")));
+                done.changed.push(p.clone());
+                continue;
             }
+            if crate::paths::inspect(&self.root, p)?.is_none() {
+                return Err(scan::missing(p));
+            }
+            if state.tracked.contains_key(p) {
+                done.already += 1;
+                continue;
+            }
+            state.tracked.insert(p.clone(), None);
+            done.changed.push(p.clone())
         }
         crate::paths::names(state.tracked.keys())?;
         if state.tracked != self.state.tracked {
             let key = self.stage_state(&mut state)?;
             self.switch(key, state)?;
         }
-        Ok(())
+        Ok(done)
     }
     pub(crate) fn commit_obj(&self, key: Id) -> Result<Commit> {
         Commit::load(&self.db.join("commits"), key)
@@ -529,37 +716,56 @@ impl Repo {
         .limited(self.limits))
     }
     pub(crate) fn resolve(&self, rev: &str) -> Result<Id> {
-        let mut tip = self.state.tip;
-        if rev == "HEAD" || rev.starts_with("HEAD~") {
-            let depth = if rev == "HEAD" {
-                0
+        let first = |n: u64| {
+            if n == 0 {
+                "HEAD".into()
             } else {
-                rev[5..]
-                    .parse::<u64>()
-                    .map_err(|_| Error::invalid("bad HEAD distance"))?
-            };
-            for _ in 0..depth {
-                tip = self
-                    .commit_obj(tip.ok_or_else(|| Error::invalid("revision outside history"))?)?
-                    .parent
+                format!("HEAD~{n}")
             }
-            return tip.ok_or_else(|| Error::invalid("revision outside history"));
+        };
+        let wrong = |why: String| {
+            Error::invalid(why)
+                .named("unknown-revision")
+                .next("list the commits", "rdv log")
+        };
+        let Some(mut tip) = self.state.tip else {
+            return Err(Error::invalid("there are no commits yet").named("unknown-revision"));
+        };
+        if rev == "HEAD" || rev.starts_with("HEAD~") {
+            let depth = match rev.strip_prefix("HEAD~") {
+                None => 0,
+                Some(depth) => depth
+                    .parse::<u64>()
+                    .map_err(|_| wrong(format!("{rev}: expected a number after HEAD~")))?,
+            };
+            for n in 0..depth {
+                tip = self.commit_obj(tip)?.parent.ok_or_else(|| {
+                    wrong(format!(
+                        "{rev} does not exist. The first commit is {}",
+                        first(n)
+                    ))
+                })?
+            }
+            return Ok(tip);
         }
         if !(8..=64).contains(&rev.len()) || !rev.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(Error::invalid("expected HEAD, HEAD~N or 8–64 hex digits"));
+            return Err(wrong(format!(
+                "{rev} is no revision. Expected HEAD, HEAD~N or at least 8 digits of a commit ID"
+            )));
         }
         let prefix = rev.to_ascii_lowercase();
         let mut found = None;
-        while let Some(i) = tip {
+        let mut next = Some(tip);
+        while let Some(i) = next {
             if hex(&i).starts_with(&prefix) {
                 if found.is_some() {
-                    return Err(Error::invalid("ambiguous revision"));
+                    return Err(wrong(format!("more than one commit starts with {rev}")));
                 }
                 found = Some(i)
             }
-            tip = self.commit_obj(i)?.parent;
+            next = self.commit_obj(i)?.parent;
         }
-        found.ok_or_else(|| Error::invalid("unknown revision"))
+        found.ok_or_else(|| wrong(format!("no commit starts with {rev}")))
     }
     pub(crate) fn new_commit(&self, tree: Id, message: &str) -> Result<Id> {
         Commit {
@@ -570,7 +776,7 @@ impl Repo {
         }
         .save(&self.db.join("commits"))
     }
-    pub fn commit(&mut self, message: &str) -> Result<String> {
+    pub fn commit(&mut self, message: &str) -> Result<Committed> {
         self.commit_with_limits(message, self.limits.threads, self.limits.memory_mib)
     }
     pub fn commit_with_limits(
@@ -578,7 +784,7 @@ impl Repo {
         message: &str,
         threads: usize,
         memory_mib: usize,
-    ) -> Result<String> {
+    ) -> Result<Committed> {
         self.commit_with_progress(message, threads, memory_mib, |_| {
             std::ops::ControlFlow::Continue(())
         })
@@ -590,24 +796,71 @@ impl Repo {
         message: &str,
         threads: usize,
         memory_mib: usize,
-        mut progress: impl FnMut(CommitProgress<'_>) -> std::ops::ControlFlow<()>,
-    ) -> Result<String> {
+        progress: impl FnMut(CommitProgress<'_>) -> std::ops::ControlFlow<()>,
+    ) -> Result<Committed> {
         let usual = self.limits;
         self.set_limits(Limits {
             threads,
             memory_mib,
             ..usual
         })?;
-        let result = self.commit_now(message, &mut progress);
+        let result = self.commit_files(message, &[], progress);
         self.set_limits(usual)?;
         result
+    }
+    /// Commit only these files, or all tracked files if none is named. The others stay as
+    /// they were in the last commit and are not read.
+    pub fn commit_files(
+        &mut self,
+        message: &str,
+        files: &[String],
+        mut progress: impl FnMut(CommitProgress<'_>) -> std::ops::ControlFlow<()>,
+    ) -> Result<Committed> {
+        self.commit_now(message, files, &mut progress)
+            .map_err(|e| match e.path.clone() {
+                Some(p) if e.name == "file-not-found" => {
+                    let word = crate::word(&p);
+                    let known = self.tree(self.state.tip).is_ok_and(|t| t.contains_key(&p));
+                    let e = e.next("leave it out", format!("rdv rm --cached -- {word}"));
+                    match known {
+                        true => e.next(
+                            "put it back",
+                            format!("rdv checkout --force HEAD -- {word}"),
+                        ),
+                        false => e,
+                    }
+                }
+                _ => e,
+            })
     }
     fn commit_now(
         &mut self,
         message: &str,
+        files: &[String],
         progress: &mut dyn FnMut(CommitProgress<'_>) -> std::ops::ControlFlow<()>,
-    ) -> Result<String> {
+    ) -> Result<Committed> {
         self.mutation()?;
+        let previous = self.tree(self.state.tip)?;
+        let mut names: Vec<String> = self.state.tracked.keys().cloned().collect();
+        let mut tree = Tree::new();
+        if !files.is_empty() {
+            let chosen: BTreeSet<&String> = files.iter().collect();
+            let known = |p| previous.contains_key(p) || self.state.tracked.contains_key(p);
+            if let Some(p) = chosen.iter().find(|p| !known(**p)) {
+                let e = Error::invalid(format!("{p} is not tracked"))
+                    .named("unknown-path")
+                    .about(p.to_string());
+                return Err(match paths::inspect(&self.root, p)? {
+                    Some(_) => e.next("track it", format!("rdv add -- {}", crate::word(p))),
+                    None => e.next("list the files", "rdv status --json"),
+                });
+            }
+            names.retain(|p| chosen.contains(p));
+            tree = previous.clone();
+            tree.retain(|p, _| !chosen.contains(p));
+            // A file may be where another one was that is not part of this commit.
+            paths::names(tree.keys().chain(&names))?
+        }
         let gpu = crate::device::Gpu::open(self.device)?;
         let history = self.store()?;
         let mut view = history.share();
@@ -619,19 +872,16 @@ impl Repo {
         let shares = self.limits.writing(&packs).aside(history.bench_cost());
         let workers = shares.workers;
         let mut writer = Writer::new(&packs, &tmp, &mut view, shares.both(), shares.into());
-        let mut tree = Tree::new();
         let mut stamps = Vec::new();
         let mut state = self.state.clone();
         let mut total = 0u64;
         let manifests = self.db.join("manifests");
         let records = Records::new(&manifests);
-        let previous = self.tree(self.state.tip)?;
         let base_of = |p: &String| previous.get(p).copied().filter(|_| self.compact);
         let encode =
             |key: Id, base: Option<Id>, place: Place<'_>, bytes: &[u8], tables: Known<'_>| {
                 history.encode(&key, bytes, base, place, tables, self.delta_depth)
             };
-        let names: Vec<String> = state.tracked.keys().cloned().collect();
         let mut rest = &names[..];
         while !rest.is_empty() {
             // Group neighbouring small files so that workers can share them. A large file
@@ -743,7 +993,7 @@ impl Repo {
                     })
                     .is_break()
                     {
-                        return Err(Error::unsupported("commit cancelled before publication"));
+                        return Err(crate::watch::cancelled());
                     }
                     Ok(place)
                 };
@@ -831,9 +1081,7 @@ impl Repo {
             if scan::stamp(&self.root, p)?.as_ref() == Some(stamp) {
                 return Ok(());
             }
-            Err(Error::conflict(format!(
-                "input changed before publication: {p}"
-            )))
+            Err(scan::changed(p))
         })
         .into_iter()
         .collect::<Result<()>>()?;
@@ -845,43 +1093,90 @@ impl Repo {
                 let key = self.stage_state(&mut state)?;
                 self.switch(key, state)?;
             }
-            return Ok(format!("unchanged {} (0 new payload bytes)", hex(&tip)));
+            return Ok(Committed {
+                id: hex(&tip),
+                new: false,
+                added: 0,
+                modified: 0,
+                removed: 0,
+                tracked_bytes: total,
+                stored_bytes: 0,
+                reused_bytes: total,
+                repeated_bytes: 0,
+                base_bytes,
+            });
         }
         let tip = self.new_commit(tree_id, message)?;
         state.tip = Some(tip);
         let key = self.stage_state(&mut state)?;
         self.switch(key, state)?;
-        Ok(format!(
-            "{}  {total} logical bytes, {payload} new payload bytes, {reused} bytes reused from history, {pending} bytes reused within commit, {base_bytes} candidate base bytes, {workers} workers",
-            hex(&tip)
-        ))
+        let (added, modified, removed) = count(&previous, &tree);
+        Ok(Committed {
+            id: hex(&tip),
+            new: true,
+            added,
+            modified,
+            removed,
+            tracked_bytes: total,
+            stored_bytes: payload,
+            reused_bytes: reused,
+            repeated_bytes: pending,
+            base_bytes,
+        })
     }
-    pub fn log(&self) -> Result<String> {
-        let mut out = String::new();
+    /// The newest commits, at most `limit` of them. If there are paths, only commits that
+    /// changed one of them count.
+    pub fn log(&self, limit: Option<u64>, paths: &[String]) -> Result<Log> {
+        let limit = limit.unwrap_or(u64::MAX);
+        let mut log = Log {
+            commits: Vec::new(),
+            all: 0,
+            paths: paths.to_vec(),
+        };
+        let mut unseen: BTreeSet<&String> = paths.iter().collect();
         let mut tip = self.state.tip;
-        let mut tree = self.tree(tip)?;
+        let mut tree = None;
         while let Some(i) = tip {
             let c = self.commit_obj(i)?;
-            let parent = self.tree(c.parent)?;
-            let added = tree.keys().filter(|p| !parent.contains_key(*p)).count();
-            let modified = tree
-                .iter()
-                .filter(|(p, f)| parent.get(*p).is_some_and(|old| old != *f))
-                .count();
-            let removed = parent.keys().filter(|p| !tree.contains_key(*p)).count();
-            out.push_str(&format!(
-                "commit {}\nparent {}\n{}\n{added} added, {modified} modified, {removed} removed\n{}\n\n",
-                hex(&i),
-                c.parent.map(|p| hex(&p)).unwrap_or_else(|| "-".into()),
-                utc(c.time),
-                c.message
-            ));
             tip = c.parent;
-            tree = parent;
+            // Without paths, the rest is only counted.
+            if paths.is_empty() && log.all >= limit {
+                log.all += 1;
+                continue;
+            }
+            let new = match tree.take() {
+                Some(tree) => tree,
+                None => self.tree(Some(i))?,
+            };
+            let old = self.tree(c.parent)?;
+            unseen.retain(|p| !new.contains_key(*p));
+            if paths.is_empty() || paths.iter().any(|p| old.get(p) != new.get(p)) {
+                log.all += 1;
+                if log.all <= limit {
+                    let (added, modified, removed) = count(&old, &new);
+                    log.commits.push(Logged {
+                        id: hex(&i),
+                        parent: c.parent.map(|p| hex(&p)),
+                        time: utc(c.time),
+                        added,
+                        modified,
+                        removed,
+                        message: c.message,
+                    })
+                }
+            }
+            tree = Some(old)
         }
-        Ok(out)
+        match unseen.first() {
+            Some(p) => Err(Error::invalid(format!("no commit has a file {p}"))
+                .named("unknown-path")
+                .about(p.to_string())),
+            None => Ok(log),
+        }
     }
-    pub fn status(&self, exact: bool) -> Result<String> {
+    /// The state of every file that is tracked or was committed last. A file with the size
+    /// and the time that it had then counts as unchanged. With `exact`, it is read as well.
+    pub fn status(&self, exact: bool) -> Result<Status> {
         let head = self.tree(self.state.tip)?;
         let paths: Vec<_> = head
             .keys()
@@ -889,20 +1184,26 @@ impl Repo {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let describe = |p: &&String| -> Result<Option<&'static str>> {
+        let describe = |p: &&String| -> Result<Option<FileState>> {
             let p = *p;
             let Some(hint) = self.state.tracked.get(p) else {
-                return Ok(Some("scheduled removal"));
+                return Ok(Some(FileState::Removed));
             };
             let Some(stamp) = scan::stamp(&self.root, p)? else {
-                return Ok(Some("missing"));
+                return Ok(Some(FileState::Missing));
             };
-            Ok(match head.get(p) {
-                None => Some("added"),
-                Some(_) if exact => None,
-                Some(_) if hint.is_some() && stamp.hint() == *hint => Some("apparently unchanged"),
-                Some(_) => Some("needs exact scan"),
-            })
+            let Some(committed) = head.get(p) else {
+                return Ok(Some(FileState::Added));
+            };
+            let now = stamp.hint();
+            if !exact && hint.is_some() && now == *hint {
+                return Ok(Some(FileState::Unchanged));
+            }
+            // Another size is another content, and nothing has to be read to know it.
+            let size = self.file_size(*committed)?;
+            Ok(now
+                .is_some_and(|now| now.0 != size)
+                .then_some(FileState::Modified))
         };
         // Asking for a file's times takes little work, and more threads only compete.
         let known = crate::parallel::map(self.limits.threads.min(4), &paths, describe);
@@ -914,22 +1215,22 @@ impl Repo {
             .map(|(p, _)| (p.as_str(), head.get(*p).copied()))
             .collect();
         let mut found = self.working_ids(&scans).into_iter().zip(&scans);
-        let mut out = String::new();
+        let mut files = Vec::with_capacity(paths.len());
         for (p, known) in paths.iter().zip(known) {
             let state = match known {
                 Some(state) => state,
                 None => {
                     let (id, (_, committed)) = found.next().ok_or_else(|| bad("lost a file"))?;
-                    if id? == *committed {
-                        "unchanged"
-                    } else {
-                        "modified"
+                    match id? {
+                        None => FileState::Missing,
+                        id if id == *committed => FileState::Unchanged,
+                        _ => FileState::Modified,
                     }
                 }
             };
-            out.push_str(&format!("{state}\t{p}\n"));
+            files.push((p.to_string(), state))
         }
-        Ok(out)
+        Ok(Status { files })
     }
     /// Hash a working file. Its committed version only speeds up finding the same chunks.
     pub(crate) fn working_id(&self, p: &str, earlier: Option<Id>) -> Result<Option<Id>> {
@@ -1004,16 +1305,79 @@ impl Repo {
     pub fn write_revision_file(&self, rev: &str, path: &str, out: impl Write) -> Result<()> {
         paths::key(path)?;
         let tree = self.tree(Some(self.resolve(rev)?))?;
-        let key = tree
-            .get(path)
-            .ok_or_else(|| Error::invalid(format!("path absent in {rev}: {path}")))?;
+        let key = tree.get(path).ok_or_else(|| self.no_file(rev, path))?;
         self.restore(&self.store()?, *key, self.shares().both(), None, out)
     }
-    pub fn verify(&self) -> Result<String> {
+    /// Read and check every stored byte.
+    pub fn verify(&self) -> Result<Verified> {
         let store = self.store()?;
         Ok(self.verify_store(&store)?.0)
     }
-    pub(crate) fn verify_store(&self, store: &Store) -> Result<(String, crate::pack::Marks)> {
+    /// Find every version of a file that cannot be restored, after `verify` failed.
+    pub fn damage(&self) -> Result<Damage> {
+        let store = self.store()?;
+        let manifests = self.db.join("manifests");
+        let mut damage = Damage::default();
+        let mut files: BTreeMap<Id, bool> = BTreeMap::new();
+        let mut chunks: BTreeMap<Id, bool> = BTreeMap::new();
+        let mut known = BTreeSet::new();
+        let mut tip = self.state.tip;
+        while let Some(id) = tip {
+            let Ok(commit) = self.commit_obj(id) else {
+                damage.history = Some(hex(&id));
+                break;
+            };
+            tip = commit.parent;
+            let Ok(tree) = load_tree(&manifests, commit.tree) else {
+                damage.commits.push(hex(&id));
+                continue;
+            };
+            for (path, file) in tree {
+                let sound = match files.get(&file) {
+                    Some(sound) => *sound,
+                    None => {
+                        let sound = self.sound(&store, file, &mut chunks)?;
+                        files.insert(file, sound);
+                        sound
+                    }
+                };
+                if !sound && known.insert((path.clone(), file)) {
+                    damage.files.push(Damaged {
+                        path,
+                        commit: hex(&id),
+                    })
+                }
+            }
+        }
+        Ok(damage)
+    }
+    /// Whether all chunks of a file can be read. `known` are those that were tried.
+    fn sound(&self, store: &Store, file: Id, known: &mut BTreeMap<Id, bool>) -> Result<bool> {
+        let Ok(manifest) = self.manifest(file) else {
+            return Ok(false);
+        };
+        let new: BTreeMap<Id, u32> = manifest
+            .chunks
+            .iter()
+            .filter(|(id, _)| !known.contains_key(id))
+            .copied()
+            .collect();
+        crate::parallel::ordered(
+            self.shares().both(),
+            |&(_, n)| store.cost(n as usize),
+            |(id, n)| match store.verify_chunk(id, n) {
+                Err(e) if e.kind() == crate::ErrorKind::Cancelled => Err(e),
+                read => Ok((id, read.is_ok())),
+            },
+            |(id, sound)| {
+                known.insert(id, sound);
+                Ok(())
+            },
+            |push| new.into_iter().try_for_each(push),
+        )?;
+        Ok(manifest.chunks.iter().all(|(id, _)| known[id]))
+    }
+    pub(crate) fn verify_store(&self, store: &Store) -> Result<(Verified, crate::pack::Marks)> {
         store.verify_physical()?;
         let mut tip = self.state.tip;
         let mut commits = 0;
@@ -1065,11 +1429,11 @@ impl Repo {
             .map(|w| u64::from(w.count_ones()))
             .sum();
         Ok((
-            format!(
-                "verified {commits} commits, {} file manifests, {} chunks",
-                files.len(),
-                chunks
-            ),
+            Verified {
+                commits,
+                files: files.len() as u64,
+                chunks,
+            },
             marks,
         ))
     }
@@ -1101,5 +1465,57 @@ mod tests {
         // A chunk without a guess takes no turn.
         guesses.record(Some(false));
         assert!(guesses.filter(None).is_none() && guesses.filter(base).is_none());
+    }
+    #[test]
+    fn chunks_read_near_others_are_the_same() {
+        let root = std::env::temp_dir().join(format!("rdv-near-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        Repo::init(&root).unwrap();
+        let mut repo = Repo::open(&root, true).unwrap();
+        // A column is added, and later rows go, so chunks build on several older ones.
+        let row = |n: u64, wide: bool| {
+            let x = n.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let more = if wide {
+                format!(",{}", x >> 50)
+            } else {
+                String::new()
+            };
+            format!("{n},{:016x},{}{more}\n", x ^ x >> 29, x >> 40)
+        };
+        let all = 0..60_000u64;
+        let versions: [String; 3] = [
+            all.clone().map(|n| row(n, false)).collect(),
+            all.clone().map(|n| row(n, true)).collect(),
+            all.filter(|n| n % 5000 > 9).map(|n| row(n, true)).collect(),
+        ];
+        let mut files = Vec::new();
+        for text in &versions {
+            fs::write(root.join("t.csv"), text).unwrap();
+            repo.track(&["t.csv".into()], true).unwrap();
+            repo.commit("next").unwrap();
+            let tree = repo.tree(repo.state.tip).unwrap();
+            files.push(repo.manifest(tree["t.csv"]).unwrap());
+        }
+        let store = repo.store().unwrap();
+        let (mut recent, mut none) = (store.recent(), crate::pack::Recent::default());
+        for pair in files.windows(2) {
+            let longest = pair[0].chunks.len().max(pair[1].chunks.len());
+            for n in 0..longest {
+                for &(key, len) in pair.iter().filter_map(|file| file.chunks.get(n)) {
+                    let bytes = store.read(key, len).unwrap();
+                    assert!(id(b'B', &bytes) == key);
+                    for recent in [&mut recent, &mut none] {
+                        assert!(store.read_near(key, len, recent).unwrap()[..] == bytes[..]);
+                        assert!(recent.fits());
+                        // A wrong length is found out, however recent the chunk is.
+                        assert!(store.read_near(key, len + 1, recent).is_err());
+                    }
+                }
+            }
+        }
+        assert!(recent.count() > 1 && none.count() == 0);
+        drop(repo);
+        fs::remove_dir_all(root).unwrap();
     }
 }

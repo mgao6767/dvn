@@ -371,7 +371,8 @@ pub(crate) fn scan<R: Send>(
                 return Err(bad("chunk differs from its searched parts"));
             }
         } else if read(worker, bytes, job.offset)? != job.len {
-            return Err(Error::conflict("input ended early during scan"));
+            return Err(Error::conflict("a file became shorter while it was read")
+                .named("file-changed-during-read"));
         }
         if let (&Bytes::Search(lead), Some(gear)) = (&job.source, &gear) {
             let mut marks = Vec::new();
@@ -644,7 +645,8 @@ pub(crate) fn scan<R: Send>(
                 }
             };
             if len == 0 {
-                return Err(Error::conflict("input ended early during scan"));
+                return Err(Error::conflict("a file became shorter while it was read")
+                    .named("file-changed-during-read"));
             }
             let guess = matches!(source, Bytes::Guess { .. });
             let cost = chunk_cost(len);

@@ -5,18 +5,16 @@
 //! versions have are decoded for every row that may differ, and all others only for the
 //! rows that are shown.
 use super::{
-    diff::{self, Answer, Plan},
+    diff::{self, Answer, Plan, Value},
     layout::{Column, Format, Kind},
     parquet::{Footer, Path},
     parquet_rows::{Cells, LIMIT, NESTED, NULL, READER, Rows, SMALL, WINDOW},
-    show::Look,
 };
-use crate::{
-    Result,
-    diff::Span,
-    rows::{Text, listed},
+use crate::{Result, diff::Span, report::Report, rows::Text};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
 };
-use std::{collections::BTreeMap, ops::Range};
 
 /// Bytes of rows that are decoded ahead of the walker, and most rows of them.
 const AHEAD: u64 = 8 << 20;
@@ -76,10 +74,12 @@ impl<T: Text + Send> Ahead<'_, '_, T> {
     fn decode(&mut self, rows: Range<u64>, width: usize) -> Result<bool> {
         let done: Vec<Result<Answer<()>>> = std::thread::scope(|scope| {
             let workers = self.workers.iter_mut();
+            let watch = crate::watch::current();
             let running: Vec<_> = workers
                 .map(|(worker, cells)| {
                     let rows = rows.clone();
-                    scope.spawn(move || worker.read(rows, cells))
+                    let watch = watch.clone();
+                    scope.spawn(move || crate::watch::within(watch, || worker.read(rows, cells)))
                 })
                 .collect();
             running
@@ -116,11 +116,13 @@ struct Side<'a, 'f, T> {
     /// All columns of the file, and where each one is among those that are decoded.
     columns: Vec<Column>,
     places: Vec<Option<usize>>,
+    /// What the columns hold.
+    holds: Vec<&'static str>,
     ahead: Ahead<'a, 'f, T>,
     /// Why rows could not be read.
     why: Option<&'static str>,
     /// Columns that this version alone has and that could not be shown, with the reason.
-    unread: BTreeMap<usize, &'static str>,
+    unread: BTreeSet<(usize, &'static str)>,
     notes: Option<&'a Notes<'a>>,
 }
 impl<'a, 'f, T: Text + Send> Side<'a, 'f, T> {
@@ -136,6 +138,10 @@ impl<'a, 'f, T: Text + Send> Side<'a, 'f, T> {
         let mut columns = Vec::with_capacity(cells.len());
         let mut places = Vec::with_capacity(cells.len());
         let mut decoded = 0;
+        let holds = cells
+            .iter()
+            .map(|c| c.as_ref().map_or("nested", Cells::holds));
+        let holds = holds.collect();
         for (path, cells) in footer.columns.iter().zip(&cells) {
             let width = cells.as_ref().map_or(0, Cells::width) as u32;
             columns.push(Column {
@@ -171,6 +177,7 @@ impl<'a, 'f, T: Text + Send> Side<'a, 'f, T> {
             width: start as usize,
             columns,
             places,
+            holds,
             ahead: Ahead {
                 workers,
                 parts,
@@ -178,18 +185,18 @@ impl<'a, 'f, T: Text + Send> Side<'a, 'f, T> {
                 bytes: Vec::new(),
             },
             why: None,
-            unread: BTreeMap::new(),
+            unread: BTreeSet::new(),
             notes: None,
         })
     }
     fn text(&mut self, row: u64, column: usize, exact: bool) -> Result<String> {
         let Some(place) = self.places[column] else {
-            return Ok("(not compared)".into());
+            return Ok(diff::SKIPPED.into());
         };
         Ok(match self.rows.show(row, place, exact)? {
             Ok(text) => text.unwrap_or_else(|| NULL.into()),
             Err(why) => {
-                self.unread.entry(column).or_insert(why);
+                self.unread.insert((column, why));
                 "(not readable)".into()
             }
         })
@@ -226,22 +233,29 @@ impl<T: Text + Send> diff::Rows for Side<'_, '_, T> {
     fn exact(&mut self, row: u64, column: usize, _: &[u8]) -> Result<String> {
         self.text(row, column, true)
     }
+    fn full(&mut self, row: u64, column: usize, _: &[u8]) -> Result<Value> {
+        let Some(place) = self.places[column] else {
+            return Ok(Value::NotRead("nested"));
+        };
+        Ok(match self.rows.full(row, place)? {
+            Ok(Some(value)) => Value::Text(value),
+            Ok(None) => Value::Missing,
+            Err(why) => Value::NotRead(why),
+        })
+    }
+    fn holds(&self, column: usize) -> &'static str {
+        self.holds[column]
+    }
     /// Rows are not in one place of the file. They have numbers instead.
     fn offset(&mut self, _: u64) -> Result<Option<u64>> {
         Ok(None)
     }
     fn notes(&self, rows: u64) -> Option<Vec<String>> {
-        let mut notes = self.notes.map_or(Vec::new(), |notes| notes(rows));
-        let mut reasons: BTreeMap<&str, Vec<&[u8]>> = BTreeMap::new();
-        for (&column, why) in &self.unread {
-            let name = self.columns[column].name.as_bytes();
-            reasons.entry(why).or_default().push(name)
-        }
-        for (why, names) in reasons {
-            let names = listed(names.into_iter()).unwrap_or_default();
-            notes.push(format!("not readable: {names} ({why})"))
-        }
-        Some(notes)
+        Some(self.notes.map_or(Vec::new(), |notes| notes(rows)))
+    }
+    fn unread(&self) -> Vec<(String, &'static str)> {
+        let name = |&(column, why): &(usize, _)| (self.columns[column].name.clone(), why);
+        self.unread.iter().map(name).collect()
     }
 }
 /// The name of a column in the table.
@@ -267,10 +281,9 @@ pub(super) fn describe<T: Text + Send>(
     open: &Opens<'_, T>,
     (pairs, parts): (&[(usize, usize)], Vec<Span>),
     notes: &Notes<'_>,
-    show: (usize, &Look),
     (limits, memory): ((usize, usize), usize),
-    out: &mut Vec<u8>,
-) -> Result<Answer<String>> {
+    report: &mut Report<'_>,
+) -> Result<Answer<()>> {
     if ambiguous(a, b) {
         return Ok(Err("two columns have the same name"));
     }
@@ -301,15 +314,25 @@ pub(super) fn describe<T: Text + Send>(
         outside: (false, false),
         numbers: &mut diff::counted,
     };
-    let mut table = Vec::new();
-    let told = diff::compare(&mut old, &mut new, plan, show, memory, None, &mut table)?;
-    Ok(match told {
-        Ok(line) => {
-            out.append(&mut table);
-            Ok(line)
-        }
-        Err(why) => Err(old.why.or(new.why).unwrap_or(why)),
-    })
+    let told = diff::compare(&mut old, &mut new, plan, memory, None, report)?;
+    Ok(told.map_err(|why| old.why.or(new.why).unwrap_or(why)))
+}
+
+/// Do a job with the rows of one file.
+pub(super) fn single<T: Text + Send>(
+    footer: &Footer<'_>,
+    open: &Opens<'_, T>,
+    limits: (usize, usize),
+    job: &mut dyn FnMut(&mut dyn diff::Rows) -> Result<()>,
+) -> Result<()> {
+    let cells = (0..footer.columns.len()).map(|n| Cells::shown(footer, n).ok());
+    job(&mut Side::new(
+        (footer, true),
+        open,
+        cells.collect(),
+        Vec::new(),
+        limits,
+    )?)
 }
 
 #[cfg(test)]
@@ -394,7 +417,7 @@ mod tests {
         check(
             &old,
             &file(&fewer, &[600, 398], false),
-            "rows: 0 added, 2 removed, 0 changed; 998 rows, 3 columns\n\
+            "rows: 0 added, 2 removed, 0 changed; 1,000 -> 998 rows, 3 columns\n\
              \x20 row  @@    id  name           price\n\
              \x20 651  ---  650  word30word30   162.5\n\
              \x20 652  ---  651                162.75\n",
@@ -402,7 +425,7 @@ mod tests {
         check(
             &file(&fewer, &[600, 398], false),
             &old,
-            "rows: 2 added, 0 removed, 0 changed; 1,000 rows, 3 columns\n\
+            "rows: 2 added, 0 removed, 0 changed; 998 -> 1,000 rows, 3 columns\n\
              \x20 row  @@    id  name           price\n\
              \x20 651  +++  650  word30word30   162.5\n\
              \x20 652  +++  651                162.75\n",
@@ -411,7 +434,7 @@ mod tests {
         check(
             &old,
             &more,
-            "rows: 2 added, 0 removed, 0 changed; 1,002 rows, 3 columns\n\
+            "rows: 2 added, 0 removed, 0 changed; 1,000 -> 1,002 rows, 3 columns\n\
              \x20   row  @@     id  name             price\n\
              \x20 1,001  +++  1000  word16             250\n\
              \x20 1,002  +++  1001  aword25aword25  250.25\n",
@@ -529,7 +552,7 @@ mod tests {
         check(
             &old,
             &file(&without(&first, 7..8), &[299, 200], false),
-            "rows: 0 added, 1 removed, 0 changed; 499 rows, 4 columns\n\
+            "rows: 0 added, 1 removed, 0 changed; 500 -> 499 rows, 4 columns\n\
              \x20 row  @@   id  s.part          name      price\n\
              \x20   8  ---   7  (not compared)  aaword49   1.75\n\
              \x20 nested columns are not compared, and their stored bytes differ: s.part\n",
@@ -590,7 +613,7 @@ mod tests {
         let new = file(&next, &[50_000, rows - 50_003], true);
         let one = say(&old, &new, ONE);
         assert!(
-            one.starts_with("rows: 0 added, 3 removed, 2 changed; 89,997 rows"),
+            one.starts_with("rows: 0 added, 3 removed, 2 changed; 90,000 -> 89,997 rows"),
             "{one}"
         );
         for limits in [(1, 1 << 30), (2, 1 << 30), (7, 1 << 30), (7, 1 << 28)] {
@@ -631,7 +654,7 @@ mod tests {
                 assert!(!said.contains("not readable"), "{said}");
                 let table = said.contains(" changed; ");
                 // A table counts all rows, or there is none.
-                assert!(!table || said.contains("; 2,000 rows, 3 columns"), "{said}");
+                assert!(!table || said.contains(" 2,000 rows, 3 columns"), "{said}");
                 told += usize::from(table);
                 refused += usize::from(!table)
             }

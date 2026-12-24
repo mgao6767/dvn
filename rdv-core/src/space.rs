@@ -212,9 +212,10 @@ pub fn check(dir: &Path, needed: u64) -> Result<()> {
         && free < needed
     {
         return Err(Error::unsupported(format!(
-            "restore needs {needed} bytes on {}, {free} available",
+            "restoring needs {needed} bytes on {}, and {free} are free",
             dir.display()
-        )));
+        ))
+        .named("no-space"));
     }
     Ok(())
 }

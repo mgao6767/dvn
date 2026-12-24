@@ -6,7 +6,7 @@ This page is for scripts, programs and AI agents that run rdv. It says what they
 
 1. **Every command answers,** also if there is nothing to say: `clean: 3 files`, `identical: 3 files`, `nothing to remove`.
 2. **Counts are exact, and what is left out is said,** with the option that shows it.
-3. **The same question gives the same answer,** byte for byte, for any number of threads and any memory limit. In a pipe, the text does not depend on a terminal.
+3. **The same question gives the same answer,** byte for byte, for any number of threads and any memory limit. In a pipe, the text does not depend on a terminal and has no colours.
 4. **stdout is the answer.** Errors and warnings go to stderr, and the exit code says how it went.
 5. **Nothing waits for an answer.** There are no prompts and no pager. A command waits only while another program uses the same repository. No configuration file changes what a command does. A lock, `rdv.lock`, changes [what the working files are compared with](git.md#the-lock).
 6. **What an error suggests can be run as it is written.** If it destroys something, it says so.
@@ -186,7 +186,7 @@ Act on the name. It says more than the code, and for `file-not-found`, `not-a-fi
 It is not on crates.io. Take it from this repository with a tag, and read its documentation with `cargo doc --open -p rdv-core`:
 
 ```toml
-rdv-core = { git = "https://github.com/mgao6767/rdv", tag = "v0.2.0" }
+rdv-core = { git = "https://github.com/mgao6767/rdv", tag = "v0.2.1" }
 ```
 
 Before 1.0, a minor version may change the library, and the change log says so.

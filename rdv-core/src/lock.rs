@@ -5,7 +5,7 @@
 //! and not with the last commit. It comes from outside, so it may name content that is not
 //! in this repository.
 use crate::{
-    Error, Limits, Profile, Repo, Result,
+    Error, Limits, Profile, Repo, Result, Tone,
     format::*,
     model::{Hint, Tree, tree_id},
     paths, scan,
@@ -192,6 +192,14 @@ impl LockState {
             Self::Changed => "changed",
             Self::Different => "different",
             Self::Missing => "missing",
+        }
+    }
+    #[doc(hidden)]
+    pub fn tone(self) -> Tone {
+        match self {
+            Self::Same => Tone::Good,
+            Self::Other | Self::Changed | Self::Different => Tone::Care,
+            Self::Missing => Tone::Bad,
         }
     }
 }

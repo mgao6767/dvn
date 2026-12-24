@@ -2406,6 +2406,55 @@ fn diff_says_why_a_table_is_not_compared() {
         );
     }
 }
+/// Text without the codes of its colours.
+fn bare(text: &str) -> String {
+    let mut parts = text.split("\x1b[");
+    let first = parts.next().unwrap().to_string();
+    parts.fold(first, |out, part| out + part.split_once('m').unwrap().1)
+}
+/// Where the words are the same, the colours still have to say what they mean.
+#[test]
+fn colours_mean_the_same_in_every_command() {
+    let s = Sandbox::new();
+    let paint = |args: &[&str]| s.ok(&[args, &["--color", "always"]].concat());
+    let (green, red, yellow) = ("\x1b[32m", "\x1b[31m", "\x1b[33m");
+    let good = "\x1b[1m\x1b[32m";
+    assert!(paint(&["init"]).starts_with(&format!("{good}initialised\x1b[0m ")));
+    for name in ["same.csv", "old.csv"] {
+        s.write(name, b"a\n1\n")
+    }
+    assert!(paint(&["add", "."]).starts_with(good));
+    let done = paint(&["commit", "-m", "first"]);
+    assert!(done.starts_with(&format!("{good}committed\x1b[0m {yellow}")));
+    assert!(done.contains(&format!("{green}2 added\x1b[0m, \x1b[2m0 modified\x1b[0m")));
+    assert!(paint(&["status"]).starts_with(&format!("{good}clean:\x1b[0m 2 files")));
+    assert!(paint(&["verify"]).starts_with(good));
+    s.write("same.csv", b"a\n2\n");
+    fs::remove_file(s.0.join("old.csv")).unwrap();
+    s.write("new.csv", b"a\n1\n");
+    paint(&["add", "new.csv"]);
+    let status = paint(&["status"]);
+    assert!(status.starts_with("\x1b[1m\x1b[33mpending:"), "{status}");
+    for line in [
+        format!("{green}added   \x1b[0m  new.csv"),
+        format!("{red}missing \x1b[0m  old.csv"),
+        format!("{yellow}modified\x1b[0m  same.csv"),
+    ] {
+        assert!(status.contains(&line), "{status}")
+    }
+    // An error is red, and so is the advice that destroys something.
+    let out = s.run(&["checkout", "HEAD", "--color", "always"]);
+    let told = String::from_utf8(out.stderr).unwrap();
+    assert!(told.starts_with("\x1b[1m\x1b[31merror[pending-changes]:\x1b[0m "));
+    assert!(told.contains("\x1b[1mrdv commit"), "{told}");
+    assert!(told.contains(&format!("{red}rdv checkout --force")));
+    // The option works before the command too, and nothing is coloured without it here.
+    let first = s.ok(&["--color", "always", "status"]);
+    assert_eq!(first, status);
+    assert!(!s.ok(&["status"]).contains('\x1b'));
+    let wrong = |color| s.run(&["log", "--limit", "few", color]).stderr;
+    assert!(!wrong("--color=never").contains(&0x1b));
+}
 #[test]
 fn diff_draws_a_table_of_any_width_and_colour() {
     let s = Sandbox::new();
@@ -2445,18 +2494,15 @@ fn diff_draws_a_table_of_any_width_and_colour() {
              \x20 2 columns left out, 2 with changes: --full\n"
         )
     );
-    // Colours add nothing but their codes, and only to the table.
+    // Colours add nothing but their codes.
     let painted = s.ok(&["diff", "--color", "always"]);
     assert!(painted.contains("\x1b[31m4.16\x1b[0m->\x1b[32m9.99\x1b[0m"));
-    let mut parts = painted.split("\x1b[");
-    let mut stripped = parts.next().unwrap().to_string();
-    parts.for_each(|part| stripped += part.split_once('m').unwrap().1);
-    assert_eq!(stripped, plain);
+    assert_eq!(bare(&painted), plain);
     assert_eq!(s.ok(&["diff", "--color", "never"]), plain);
     for view in ["--stat", "--regions", "--bytes", "--json"] {
         let painted = s.ok(&["diff", view, "--color", "always", "--width", "40"]);
-        assert_eq!(painted, s.ok(&["diff", view]));
-        assert!(!painted.contains('\x1b'));
+        assert_eq!(bare(&painted), s.ok(&["diff", view]));
+        assert_eq!(painted.contains('\x1b'), view != "--json");
     }
     assert_eq!(s.run(&["diff", "--width", "39"]).status.code(), Some(2));
 }

@@ -3,8 +3,10 @@
 //! `.gitattributes` beside `.rdv`, and in this clone `info/exclude`, four hooks and two
 //! settings.
 use crate::answer::{self, Connected, Mark, Shared};
+use anstream::ColorChoice;
 use rdv_core::{
-    DiffOptions, Error, Limits, Lock, LockState, OpenOptions, Outcome, Repo, Result, json,
+    DiffOptions, Error, Limits, Lock, LockState, OpenOptions, Outcome, Paint, Repo, Result, Tone,
+    json,
 };
 use std::{
     collections::BTreeSet,
@@ -488,7 +490,7 @@ pub fn keep_ignored(repo: &Repo, json: bool) -> Vec<String> {
 pub fn warn(e: &Error, json: bool) {
     match json {
         true => eprintln!("{}", e.warning_json()),
-        false => eprint!("{}", e.warning_text()),
+        false => crate::tell(|paint| e.warning_painted(paint)),
     }
 }
 /// Whether a line gives a file all that this line of rdv does, whatever else it says.
@@ -922,7 +924,9 @@ pub fn hooked(args: &[String], limits: Limits) {
         "pre-commit" => look(folder, limits),
         _ => Ok(None),
     };
+    let mut tone = Tone::Strong;
     let line = line.unwrap_or_else(|e| {
+        tone = Tone::Care;
         let what = match e.name {
             "repository-busy" => "rdv checkout --lock",
             _ => "rdv status --lock",
@@ -935,7 +939,8 @@ pub fn hooked(args: &[String], limits: Limits) {
         ))
     });
     if let Some(line) = line {
-        let _ = writeln!(io::stderr().lock(), "rdv: {}", rdv_core::visible(&line));
+        let line = rdv_core::visible(&line);
+        crate::tell(|paint| format!("{} {line}\n", paint.head(tone, "rdv:")))
     }
 }
 fn advice(folder: &str, command: &str) -> String {
@@ -1180,7 +1185,8 @@ fn list(
             _ => ("modified", format!("{} -> {}", count(a), count(b))),
         };
         if !opts.json {
-            writeln!(out, "{kind}  {path}  not held here ({sizes} bytes)")?;
+            let line = format!("{kind}  {path}  not held here ({sizes} bytes)");
+            writeln!(out, "{}", Paint(opts.color).title(kind, &line))?;
             continue;
         }
         let mut line = json::Object::new("file");
@@ -1216,36 +1222,39 @@ fn list(
             .flag("complete", done.complete);
         writeln!(out, "{}", end.line())?
     } else if done.different == 0 {
-        writeln!(out, "identical: {}", answer::files(done.compared))?
+        let head = Paint(opts.color).head(Tone::Good, "identical:");
+        writeln!(out, "{head} {}", answer::files(done.compared))?
     }
     Ok(done)
 }
 /// What `git diff` shows for a lock. Git ends if this fails, so it says what is wrong and
 /// does not.
 pub fn driver(args: &[String], limits: Limits, terminal: usize) -> Result<()> {
+    let tty = io::stdout().is_terminal();
+    let color = match painted(tty) {
+        false => ColorChoice::Never,
+        true if tty => ColorChoice::Auto,
+        // Into the pager of Git, which knows colours.
+        true => ColorChoice::Always,
+    };
     let (path, sides, other) = match args {
         [path] => {
-            let mut out = io::stdout().lock();
-            return Ok(writeln!(out, "unmerged  {}", rdv_core::visible(path))?);
+            return crate::answer(color, true, |color, out| {
+                let head = Paint(color).tone(Tone::Care, "unmerged");
+                Ok(writeln!(out, "{head}  {}", rdv_core::visible(path))?)
+            });
         }
         [path, old, _, _, new, _, _] => (path, [old, new].map(PathBuf::from), None),
         // A renamed file comes with its new name and with what Git says about it.
         [path, old, _, _, new, _, _, to, ..] => (path, [old, new].map(PathBuf::from), Some(to)),
         _ => return Err(Error::invalid("expected the arguments that Git gives")),
     };
-    let tty = io::stdout().is_terminal();
     let paged = env::var_os("GIT_PAGER_IN_USE").is_some();
     let mut opts = DiffOptions::default();
     let columns = env::var("COLUMNS").ok().and_then(|n| n.parse().ok());
     opts.width = match columns {
         Some(width) if paged && !tty => usize::clamp(width, 40, 10_000),
         _ => terminal,
-    };
-    let color = match painted(tty) {
-        false => clap::ColorChoice::Never,
-        true if tty => clap::ColorChoice::Auto,
-        // Into the pager of Git, which knows colours.
-        true => clap::ColorChoice::Always,
     };
     let cwd = env::current_dir()?;
     let near = |path: &str| {
@@ -1267,7 +1276,8 @@ pub fn driver(args: &[String], limits: Limits, terminal: usize) -> Result<()> {
     };
     crate::answer(color, true, |color, out| {
         opts.color = color;
-        writeln!(out, "{}", rdv_core::visible(&title))?;
+        let paint = Paint(color);
+        writeln!(out, "{}", paint.strong(&rdv_core::visible(&title)))?;
         let all = |_: &Repo, _: &[String]| Ok(Vec::new());
         let open = || open(place, false, limits);
         let shown = compare(&sides, &[], &opts, open, all, out);
@@ -1275,7 +1285,8 @@ pub fn driver(args: &[String], limits: Limits, terminal: usize) -> Result<()> {
         if e.name == "output-closed" {
             return Err(e);
         }
-        writeln!(out, "  {}", rdv_core::visible(&e.message))?;
+        let why = paint.tone(Tone::Care, &rdv_core::visible(&e.message));
+        writeln!(out, "  {why}")?;
         // What the locks say is better than nothing, for instance beside a long commit.
         if e.name == "repository-busy" {
             list(&side(&sides[0])?, &side(&sides[1])?, &[], &opts, out)?;

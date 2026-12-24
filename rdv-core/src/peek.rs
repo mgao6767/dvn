@@ -7,6 +7,7 @@ use crate::{
     json,
     list::Entry,
     pack::Store,
+    paint::BOLD,
     report::{self, named, unknown},
     rows::{self, Form, Text, group},
     scan,
@@ -384,7 +385,7 @@ impl Page<'_> {
             facts.format.unwrap_or("unknown format"),
             parts.join(", ")
         );
-        writeln!(out, "{}", look.paint(show::BOLD, &title))?;
+        writeln!(out, "{}", look.paint(BOLD, &title))?;
         if !chosen.is_empty() {
             let most = if self.opts.full { usize::MAX } else { NAMED };
             let columns = columns.take(most).map(|(n, (name, kind))| {

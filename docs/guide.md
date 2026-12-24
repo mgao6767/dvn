@@ -76,7 +76,7 @@ The marks are those of the [Tabular Diff Format](https://specs.frictionlessdata.
 | `...` | Columns that are left out |
 
 - **Width.** The table is as wide as the terminal, or 120 characters in a pipe. `--width N` sets it. Where not all columns fit, the first one and those with changes come first, long values are shortened to the part that differs, and a line says how many columns with changes are missing.
-- **Colour.** Added is green, removed is red. `--color always` or `never` overrides the choice that rdv makes by itself, which is no colour in a pipe or with `NO_COLOR` set.
+- **Colour.** Every command uses the same colours: green for what is new or in order, red for what is gone or wrong, yellow for what changed or needs a look, bold for what to read first and grey for what can wait. A suggested command that destroys something is red. `--color always` or `never` overrides the choice that rdv makes by itself, which is no colour in a pipe or with `NO_COLOR` set. The words are the same with and without colours.
 - **A column that changed in every row** is shown by its first five rows and one line that says so.
 - **Nothing shortened.** `--full` gives every column of a change its own line, and `--changes 2 --full` does so for one change.
 - The table is for reading. For programs, `--json` gives every changed row with all its values.

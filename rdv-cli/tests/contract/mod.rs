@@ -12,10 +12,13 @@ use std::{fs, path::Path, process::Command};
 struct Record {
     s: Sandbox,
     text: String,
+    /// Whether all text is coloured. Without the codes it has to be the same.
+    painted: bool,
 }
 impl Record {
-    fn new() -> Self {
+    fn new(painted: bool) -> Self {
         Self {
+            painted,
             s: Sandbox::new(),
             text: String::new(),
         }
@@ -40,19 +43,31 @@ impl Record {
             };
             words
         });
-        let out = Command::new(env!("CARGO_BIN_EXE_rdv"))
-            .args(args)
-            .current_dir(self.s.0.join(folder))
-            .output()
-            .unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rdv"));
+        command.args(args).current_dir(self.s.0.join(folder));
+        command.env_remove("NO_COLOR").env_remove("CLICOLOR_FORCE");
+        if self.painted {
+            command.env("CLICOLOR_FORCE", "1");
+        }
+        let out = command.output().unwrap();
+        // Data and JSON have no colours in them, whatever is asked for.
+        let options = line.split(" -- ").next().unwrap();
+        let raw = options.contains("--json") || options.contains("--output -");
+        let read = |bytes| {
+            let text = String::from_utf8(bytes).unwrap();
+            match self.painted && !raw && !options.contains("--color") {
+                true => bare(&text),
+                false => text,
+            }
+        };
         let place = if folder.is_empty() {
             String::new()
         } else {
             format!("{folder} ")
         };
         let mut text = format!("{place}$ rdv {line}\n");
-        text += &String::from_utf8(out.stdout).unwrap();
-        for line in String::from_utf8(out.stderr).unwrap().lines() {
+        text += &read(out.stdout);
+        for line in read(out.stderr).lines() {
             text += &format!("stderr: {line}\n")
         }
         match out.status.code() {
@@ -105,7 +120,7 @@ impl Record {
         }
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contract");
         let path = path.join(format!("{name}.txt"));
-        if std::env::var_os("RDV_BLESS").is_some() {
+        if std::env::var_os("RDV_BLESS").is_some() && !self.painted {
             return fs::write(path, text).unwrap();
         }
         let stored = fs::read_to_string(&path).unwrap_or_default();
@@ -120,6 +135,12 @@ impl Record {
         }
         assert_eq!(stored, text)
     }
+}
+/// Text without the codes of its colours.
+fn bare(text: &str) -> String {
+    let mut parts = text.split("\x1b[");
+    let first = parts.next().unwrap().to_string();
+    parts.fold(first, |out, part| out + part.split_once('m').unwrap().1)
 }
 /// The line with N for every number that says how many bytes were stored or removed.
 fn sizes(line: &str) -> String {
@@ -159,7 +180,13 @@ const NEW: &str = "loan,state,rate,start\n\
 
 #[test]
 fn every_command_answers_the_same() {
-    let mut r = Record::new();
+    commands(Record::new(false))
+}
+#[test]
+fn every_command_answers_the_same_in_colour() {
+    commands(Record::new(true))
+}
+fn commands(mut r: Record) {
     r.say("Before there is a repository");
     r.run("status");
     r.run("status --json");
@@ -247,7 +274,13 @@ fn every_command_answers_the_same() {
 }
 #[test]
 fn damage_is_told_the_same() {
-    let mut r = Record::new();
+    damage(Record::new(false))
+}
+#[test]
+fn damage_is_told_the_same_in_colour() {
+    damage(Record::new(true))
+}
+fn damage(mut r: Record) {
     r.run("init");
     r.write("a.csv", b"a,b\n1,2\n");
     r.write("b.csv", b"a,b\n3,4\n");
@@ -267,7 +300,13 @@ fn damage_is_told_the_same() {
 }
 #[test]
 fn every_view_of_changes_stays_the_same() {
-    let mut r = Record::new();
+    changes(Record::new(false))
+}
+#[test]
+fn every_view_of_changes_stays_the_same_in_colour() {
+    changes(Record::new(true))
+}
+fn changes(mut r: Record) {
     r.write("loans.csv", OLD.as_bytes());
     r.write("words.txt", b"one\ntwo\nthree\n");
     r.write("bytes.bin", &[0, 1, 2, 3]);
@@ -353,7 +392,13 @@ fn sample(edited: bool) -> Numbers {
 }
 #[test]
 fn every_kind_of_file_is_shown_the_same() {
-    let mut r = Record::new();
+    kinds(Record::new(false))
+}
+#[test]
+fn every_kind_of_file_is_shown_the_same_in_colour() {
+    kinds(Record::new(true))
+}
+fn kinds(mut r: Record) {
     let trades = [false, true].map(|edited| {
         let mut trades = Trades::new(8);
         if edited {
@@ -426,7 +471,13 @@ fn every_kind_of_file_is_shown_the_same() {
 }
 #[test]
 fn help_stays_the_same() {
-    let mut r = Record::new();
+    help(Record::new(false))
+}
+#[test]
+fn help_stays_the_same_in_colour() {
+    help(Record::new(true))
+}
+fn help(mut r: Record) {
     r.run("--help");
     for name in [
         "init", "add", "rm", "status", "commit", "log", "show", "diff", "checkout", "revert",

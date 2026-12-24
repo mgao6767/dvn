@@ -1,5 +1,5 @@
 //! What the commands about locks, tags and Git answer, as text and as JSON.
-use rdv_core::{Lock, LockState, LockedFile, Tag, json, json::Object};
+use rdv_core::{Lock, LockState, LockedFile, Paint, Tag, Tone, json, json::Object};
 use std::fmt::Write;
 
 /// Files in a list for a person, if nothing else is asked for.
@@ -24,10 +24,11 @@ pub fn files(count: u64) -> String {
     format!("{} file{s}", group(count))
 }
 /// What can be done, as errors say it.
-fn steps(out: &mut String, next: &[(&'static str, String)]) {
+fn steps(out: &mut String, next: &[(&'static str, String)], paint: Paint) {
     let width = next.iter().map(|(what, _)| what.len() + 1).max();
     let width = width.unwrap_or(0);
     for (what, command) in next {
+        let command = paint.command(what, command);
         let _ = writeln!(out, "  {:width$} {command}", format!("{what}:"));
     }
 }
@@ -67,11 +68,16 @@ impl LockStatus {
         let all = self.files.iter();
         all.filter(|f| f.state != LockState::Same).count() as u64
     }
-    pub fn text(&self, lock: &Lock, limit: Option<u64>) -> String {
+    pub fn text(&self, lock: &Lock, limit: Option<u64>, paint: Paint) -> String {
         let (all, count) = (self.files.len() as u64, self.different());
         let mut out = match count {
-            0 => format!("same: {}\n", files(all)),
-            _ => format!("different: {} of {}\n", group(count), files(all)),
+            0 => format!("{} {}\n", paint.head(Tone::Good, "same:"), files(all)),
+            _ => format!(
+                "{} {} of {}\n",
+                paint.head(Tone::Care, "different:"),
+                group(count),
+                files(all)
+            ),
         };
         let named = |f: &LockedFile| lock.files.contains_key(&f.path);
         let here = |f: &LockedFile| self.tracked.is_none() || f.held || !named(f);
@@ -87,18 +93,16 @@ impl LockStatus {
             };
             let _ = writeln!(
                 out,
-                "  {:width$}  {}{note}",
-                file.state.name(),
-                rdv_core::visible(&file.path)
+                "  {}  {}{}",
+                paint.tone(file.state.tone(), &format!("{:width$}", file.state.name())),
+                rdv_core::visible(&file.path),
+                paint.soft(note)
             );
         }
         if limit < count {
-            let _ = writeln!(
-                out,
-                "  {} of {} files listed. All of them: --json",
-                group(limit),
-                group(count)
-            );
+            let (limit, count) = (group(limit), group(count));
+            let line = format!("{limit} of {count} files listed. All of them: --json");
+            let _ = writeln!(out, "  {}", paint.soft(&line));
         }
         let same = self.files.iter().filter(|f| f.state == LockState::Same);
         let loose = same.filter(|f| !here(f)).count() as u64;
@@ -108,13 +112,13 @@ impl LockStatus {
             } else {
                 ("are", "them")
             };
-            let _ = writeln!(
-                out,
-                "  {} {is} as the lock says, but this repository does not hold {it}",
+            let line = format!(
+                "{} {is} as the lock says, but this repository does not hold {it}",
                 files(loose)
             );
+            let _ = writeln!(out, "  {}", paint.tone(Tone::Care, &line));
         }
-        steps(&mut out, &self.next(&named, loose != 0));
+        steps(&mut out, &self.next(&named, loose != 0), paint);
         out
     }
     /// What can be done. Each of these commands does its work as the files are now.
@@ -205,16 +209,25 @@ pub struct Shared {
     pub next: Vec<(&'static str, String)>,
 }
 impl Shared {
-    pub fn text(&self) -> String {
+    pub fn text(&self, paint: Paint) -> String {
         let mut out = String::new();
         if !self.skipped.is_empty() {
             let (count, names) = (files(self.skipped.len() as u64), some(&self.skipped));
-            let _ = writeln!(out, "  skipped: {count} that Git keeps: {names}");
+            let _ = writeln!(
+                out,
+                "  {} {count} that Git keeps: {names}",
+                paint.tone(Tone::Care, "skipped:")
+            );
         }
         if !self.both.is_empty() {
-            let _ = writeln!(out, "  Git tracks data files itself: {}", some(&self.both));
+            let _ = writeln!(
+                out,
+                "  {} {}",
+                paint.tone(Tone::Care, "Git tracks data files itself:"),
+                some(&self.both)
+            );
         }
-        steps(&mut out, &self.next);
+        steps(&mut out, &self.next, paint);
         out
     }
     /// Lines that come before those of the command.
@@ -236,10 +249,13 @@ impl Shared {
 }
 
 /// Files that Git ignores since this command, for the end of a text.
-pub fn ignored(files: &[String]) -> String {
+pub fn ignored(files: &[String], paint: Paint) -> String {
     match files {
         [] => String::new(),
-        _ => format!("  added to .gitignore: {}\n", some(files)),
+        _ => {
+            let line = format!("added to .gitignore: {}", some(files));
+            format!("  {}\n", paint.soft(&line))
+        }
     }
 }
 /// The same as lines that come before those of the command.
@@ -283,6 +299,14 @@ impl Mark {
             Self::Kept(_) => "kept",
         }
     }
+    fn tone(&self) -> Tone {
+        match self {
+            Self::Written => Tone::Good,
+            Self::Removed => Tone::Bad,
+            Self::Unchanged => Tone::Plain,
+            Self::Kept(_) => Tone::Care,
+        }
+    }
     fn changed(&self) -> bool {
         matches!(self, Self::Written | Self::Removed)
     }
@@ -324,41 +348,51 @@ impl Connected {
         let settings = self.settings.iter().any(|(_, mark)| mark.changed());
         settings || self.files.iter().any(|(_, mark)| mark.changed())
     }
-    pub fn text(&self) -> String {
-        let mut out = match (self.on, self.changed()) {
-            (true, true) => "on: Git commits say which data they belong to\n",
-            (true, false) => "on already: nothing changed\n",
-            (false, true) => "off: Git and rdv are apart again\n",
-            (false, false) => "off already: nothing changed\n",
-        }
-        .to_string();
+    pub fn text(&self, paint: Paint) -> String {
+        let (tone, head, rest) = match (self.on, self.changed()) {
+            (true, true) => (
+                Tone::Good,
+                "on:",
+                "Git commits say which data they belong to",
+            ),
+            (true, false) => (Tone::Strong, "on already:", "nothing changed"),
+            (false, true) => (Tone::Strong, "off:", "Git and rdv are apart again"),
+            (false, false) => (Tone::Strong, "off already:", "nothing changed"),
+        };
+        let mut out = format!("{} {rest}\n", paint.head(tone, head));
+        let state = |mark: &Mark| paint.tone(mark.tone(), mark.name());
         for (path, mark) in self.files.iter().filter(|(_, mark)| mark.changed()) {
-            let _ = writeln!(out, "  {}  {path}", mark.name());
+            let _ = writeln!(out, "  {}  {path}", state(mark));
         }
         for (name, mark) in self.settings.iter().filter(|(_, mark)| mark.changed()) {
             let place = "in the configuration of this clone";
-            let _ = writeln!(out, "  {}  {name} {place}", mark.name());
+            let _ = writeln!(out, "  {}  {name} {place}", state(mark));
         }
-        out += &ignored(&self.ignored);
+        out += &ignored(&self.ignored, paint);
         if self.on && self.first {
-            out += "  whoever sees the Git repository sees the names, sizes and IDs of the data files\n"
+            let line =
+                "whoever sees the Git repository sees the names, sizes and IDs of the data files";
+            let _ = writeln!(out, "  {}", paint.soft(line));
         }
         if !self.in_git.is_empty() {
             let _ = writeln!(
                 out,
-                "  Git tracks data files itself: {}",
+                "  {} {}",
+                paint.tone(Tone::Care, "Git tracks data files itself:"),
                 some(&self.in_git)
             );
         }
         if !self.in_history.is_empty() {
             let _ = writeln!(
                 out,
-                "  commits of Git hold data files: {}. Going to such a commit replaces them without asking, so run rdv commit before",
+                "  {} {}. Going to such a commit replaces them without asking, so run rdv commit before",
+                paint.tone(Tone::Care, "commits of Git hold data files:"),
                 some(&self.in_history)
             );
         }
         for (path, mark) in &self.files {
             if let Mark::Kept(line) = mark {
+                let line = paint.strong(line);
                 let _ = match (self.on, self.outside) {
                     (true, true) => writeln!(
                         out,
@@ -377,6 +411,7 @@ impl Connected {
         }
         for (name, mark) in &self.settings {
             if let Mark::Kept(value) = mark {
+                let value = paint.strong(value);
                 let _ = writeln!(
                     out,
                     "  {name} has another value, so rdv leaves it. Its own would be:\n    {value}"
@@ -384,13 +419,13 @@ impl Connected {
             }
         }
         if !self.on && self.first {
-            let _ = writeln!(
-                out,
-                "  {} and .gitignore stay. As long as {0} is there, rdv commit keeps it up to date",
+            let line = format!(
+                "{} and .gitignore stay. As long as {0} is there, rdv commit keeps it up to date",
                 Lock::NAME
             );
+            let _ = writeln!(out, "  {}", paint.soft(&line));
         }
-        steps(&mut out, &self.next);
+        steps(&mut out, &self.next, paint);
         out
     }
     pub fn json(&self) -> String {
@@ -432,19 +467,20 @@ fn tag_line(tag: &Tag) -> Object {
         .text("message", &tag.message);
     line
 }
-pub fn tags(all: &[Tag]) -> String {
+pub fn tags(all: &[Tag], paint: Paint) -> String {
     if all.is_empty() {
-        return "no tags yet. To name the latest commit: rdv tag NAME\n".into();
+        let command = paint.strong("rdv tag NAME");
+        return format!("no tags yet. To name the latest commit: {command}\n");
     }
     let width = all.iter().map(|tag| tag.name.len()).max().unwrap_or(0);
     let mut out = String::new();
     for tag in all {
         let first = rdv_core::visible(tag.message.lines().next().unwrap_or_default());
         let line = format!(
-            "{:width$}  {}  {}  {first}",
-            tag.name,
-            &tag.commit[..12],
-            tag.time
+            "{}  {}  {}  {first}",
+            paint.strong(&format!("{:width$}", tag.name)),
+            paint.id(&tag.commit),
+            paint.soft(&tag.time)
         );
         let _ = writeln!(out, "{}", line.trim_end());
     }
@@ -460,11 +496,11 @@ pub fn tags_json(all: &[Tag]) -> String {
     whole(out, &end)
 }
 /// What was done to one tag.
-pub fn tagged(tag: &Tag, there: bool) -> String {
-    let id = &tag.commit[..12];
+pub fn tagged(tag: &Tag, there: bool, paint: Paint) -> String {
+    let (id, name) = (paint.id(&tag.commit), paint.strong(&tag.name));
     match there {
-        true => format!("tagged {id} as {}\n", tag.name),
-        false => format!("deleted the tag {} of {id}\n", tag.name),
+        true => format!("{} {id} as {name}\n", paint.head(Tone::Good, "tagged")),
+        false => format!("{} the tag {name} of {id}\n", paint.strong("deleted")),
     }
 }
 pub fn tagged_json(tag: &Tag, there: bool) -> String {

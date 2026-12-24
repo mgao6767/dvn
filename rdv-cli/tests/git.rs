@@ -1747,6 +1747,63 @@ fn bad_revisions_of_git_are_refused() {
 
 // Git's own diff.
 
+/// Colours add nothing but their codes, and Git decides about them in its own output.
+#[test]
+fn colours_change_no_word() {
+    let bare = |text: &str| {
+        let mut parts = text.split("\x1b[");
+        let first = parts.next().unwrap().to_string();
+        parts.fold(first, |out, part| out + part.split_once('m').unwrap().1)
+    };
+    let w = World::new();
+    let p = two_branches(&w);
+    let painted = p.with("CLICOLOR_FORCE", "1");
+    let same = |args: &[&str]| {
+        let (plain, painted) = (p.run(args), painted.run(args));
+        assert!(!plain.all.contains('\x1b'), "{}", plain.all);
+        assert!(painted.all.contains('\x1b'), "{}", painted.all);
+        assert_eq!(bare(&painted.out), plain.out);
+        assert_eq!(bare(&painted.err), plain.err);
+        assert_eq!(painted.code, plain.code);
+    };
+    same(&["git", "on"]);
+    same(&["tag"]);
+    p.ok(&["tag", "sent"]);
+    same(&["tag"]);
+    same(&["tag", "sent", "HEAD~1"]);
+    same(&["status", "--lock"]);
+    p.write("data/a.csv", PRECIOUS);
+    p.remove("data/b.csv");
+    same(&["status", "--lock"]);
+    same(&["status", "--lock", "--limit", "1"]);
+    same(&["checkout", "--lock"]);
+    same(&["add", "data"]);
+    p.write("old.lock", &p.git(&["show", "main:rdv.lock"]).out);
+    p.write("new.lock", &p.git(&["show", "side:rdv.lock"]).out);
+    same(&["diff", "--lock", "old.lock", "new.lock"]);
+    same(&["diff", "--lock", "old.lock", "old.lock"]);
+    // A clone without a repository of rdv.
+    let clone = w.folder("clone");
+    for name in ["old.lock", "new.lock"] {
+        clone.write(name, &p.read(name))
+    }
+    let args = ["diff", "--lock", "old.lock", "new.lock"];
+    let plain = clone.ok(&args).out;
+    let coloured = clone.with("CLICOLOR_FORCE", "1").ok(&args).out;
+    assert!(coloured.contains("\x1b[32m") && plain.contains("not held here"));
+    assert_eq!(bare(&coloured), plain);
+    // Git says whether a diff is coloured.
+    let shown = ["diff", "main", "side", "--", "rdv.lock"];
+    assert!(!painted.git(&shown).out.contains('\x1b'));
+    let always = [&["-c", "color.diff=always"], &shown[..]].concat();
+    assert_eq!(bare(&p.git(&always).out), p.git(&shown).out);
+    assert!(p.git(&always).out.contains('\x1b'));
+    assert!(painted.ok(&["git", "off"]).out.starts_with("\x1b[1moff:"));
+    same(&["git", "off"]);
+    let on = painted.ok(&["git", "on"]).out;
+    assert!(on.starts_with("\x1b[1m\x1b[32mon:\x1b[0m "), "{on}");
+    assert!(on.contains("\x1b[32mwritten\x1b[0m  "), "{on}");
+}
 #[test]
 fn git_diff_shows_rows() {
     let w = World::new();

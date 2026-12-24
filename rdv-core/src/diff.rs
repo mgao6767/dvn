@@ -9,7 +9,9 @@ use crate::{
     lock::not_held,
     model::Manifest,
     pack::Store,
-    pages, paths,
+    pages,
+    paint::{Paint, Tone},
+    paths,
     recent::Recent,
     report::{Head, Names, PAGE, Report, Summary},
     rows::{self, Form, Job, Tally, Text, Walk, group},
@@ -68,7 +70,7 @@ pub struct DiffOptions {
     pub full: bool,
     /// Characters that a line of the table of rows may take.
     pub width: usize,
-    /// Whether that view is coloured, with the codes that terminals know.
+    /// Whether text is coloured, with the codes that terminals know.
     pub color: bool,
 }
 impl Default for DiffOptions {
@@ -162,7 +164,8 @@ impl Outcome {
                 .flag("complete", self.complete);
             writeln!(out, "{}", end.line())?
         } else if self.different == 0 {
-            writeln!(out, "identical: {same}")?
+            let head = Paint(opts.color).head(Tone::Good, "identical:");
+            writeln!(out, "{head} {same}")?
         }
         Ok(())
     }
@@ -1404,11 +1407,11 @@ impl Pair<'_> {
         let both = |(x, y): &Span| format!("{{\"old\":{},\"new\":{}}}", range(x), range(y));
         // Say how much of a list is missing.
         let more = |out: &mut dyn Write, shown: usize, what: &str| {
-            writeln!(
-                out,
-                "  first {} {what} shown. More: --limit N",
+            let line = format!(
+                "first {} {what} shown. More: --limit N",
                 group(shown as u64)
-            )
+            );
+            writeln!(out, "  {}", Paint(opts.color).soft(&line))
         };
         if opts.regions {
             let shown = &ranges[..ranges.len().min(limit)];

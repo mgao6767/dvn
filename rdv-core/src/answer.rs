@@ -2,6 +2,7 @@
 //! `diff` and `show` write theirs as they go.
 use crate::{
     json::{self, Object, quote},
+    paint::{Paint, Tone},
     report::files,
     rows::{self, group},
 };
@@ -33,22 +34,45 @@ impl FileState {
             Self::Missing => "missing",
         }
     }
+    fn tone(self) -> Tone {
+        match self {
+            Self::Unchanged => Tone::Plain,
+            Self::Added => Tone::Good,
+            Self::Modified => Tone::Care,
+            Self::Removed | Self::Missing => Tone::Bad,
+        }
+    }
+}
+/// How many files a commit added, modified and removed. What is zero stands back.
+fn counts(paint: Paint, added: u64, modified: u64, removed: u64) -> String {
+    let one = |n: u64, state: FileState| {
+        let tone = if n == 0 { Tone::Soft } else { state.tone() };
+        paint.tone(tone, &format!("{} {}", group(n), state.name()))
+    };
+    format!(
+        "{}, {}, {}",
+        one(added, FileState::Added),
+        one(modified, FileState::Modified),
+        one(removed, FileState::Removed)
+    )
 }
 fn label(path: &str) -> String {
     rows::show(path.as_bytes(), usize::MAX)
 }
 /// Lines with a state and a path, at most `limit` of them.
-fn list(out: &mut String, all: &[(&str, FileState)], limit: Option<u64>) {
+fn list(out: &mut String, all: &[(&str, FileState)], limit: Option<u64>, paint: Paint) {
     let limit = limit.map_or(LISTED, |n| usize::try_from(n).unwrap_or(usize::MAX));
     let shown = &all[..all.len().min(limit)];
     let width = shown.iter().map(|(_, state)| state.name().len()).max();
     let width = width.unwrap_or(0);
     for (path, state) in shown {
-        let _ = writeln!(out, "  {:width$}  {}", state.name(), label(path));
+        let state = paint.tone(state.tone(), &format!("{:width$}", state.name()));
+        let _ = writeln!(out, "  {state}  {}", label(path));
     }
     if shown.len() < all.len() {
         let (n, all) = (group(shown.len() as u64), group(all.len() as u64));
-        let _ = writeln!(out, "  {n} of {all} files listed. All of them: --json");
+        let line = format!("{n} of {all} files listed. All of them: --json");
+        let _ = writeln!(out, "  {}", paint.soft(&line));
     }
 }
 /// Lines of JSON for the same, without a limit.
@@ -77,19 +101,26 @@ impl Status {
         self.files.iter().find(|(p, _)| p == path).map(|(_, s)| *s)
     }
     pub fn text(&self, limit: Option<u64>) -> String {
+        self.painted(limit, Paint(false))
+    }
+    #[doc(hidden)]
+    pub fn painted(&self, limit: Option<u64>, paint: Paint) -> String {
+        let clean = paint.head(Tone::Good, "clean:");
         let (pending, all) = (self.pending(), self.files.len() as u64);
         if all == 0 {
-            return "clean: no files are tracked. To track some: rdv add PATH\n".into();
+            let command = paint.strong("rdv add PATH");
+            return format!("{clean} no files are tracked. To track some: {command}\n");
         }
         if pending.is_empty() {
-            return format!("clean: {}\n", files(all));
+            return format!("{clean} {}\n", files(all));
         }
         let mut out = format!(
-            "pending: {} of {}\n",
+            "{} {} of {}\n",
+            paint.head(Tone::Care, "pending:"),
             group(pending.len() as u64),
             files(all)
         );
-        list(&mut out, &pending, limit);
+        list(&mut out, &pending, limit, paint);
         out
     }
     pub fn json(&self) -> String {
@@ -118,25 +149,37 @@ pub struct Tracked {
 }
 impl Tracked {
     pub fn text(&self, add: bool) -> String {
+        self.painted(add, Paint(false))
+    }
+    #[doc(hidden)]
+    pub fn painted(&self, add: bool, paint: Paint) -> String {
         let count = self.changed.len() as u64;
+        let tracking = paint.head(Tone::Good, "tracking");
         let mut out = match (add, count) {
-            (true, 0) => "tracking no new files\n".to_string(),
-            (true, _) => format!("tracking {}\n", files(count)),
-            (false, _) => format!("not tracking {} any more\n", files(count)),
+            (true, 0) => format!("{} no new files\n", paint.strong("tracking")),
+            (true, _) => format!("{tracking} {}\n", files(count)),
+            (false, _) => format!(
+                "{} {} any more\n",
+                paint.strong("not tracking"),
+                files(count)
+            ),
         };
         for path in self.changed.iter().take(LISTED) {
             let _ = writeln!(out, "  {}", label(path));
         }
         if self.changed.len() > LISTED {
             let more = files((self.changed.len() - LISTED) as u64);
-            let _ = writeln!(out, "  and {more} more, which rdv status lists");
+            let line = format!("and {more} more, which rdv status lists");
+            let _ = writeln!(out, "  {}", paint.soft(&line));
         }
         if self.already != 0 {
-            let _ = writeln!(out, "  tracked before: {}", files(self.already));
+            let line = format!("tracked before: {}", files(self.already));
+            let _ = writeln!(out, "  {}", paint.soft(&line));
         }
         if self.skipped != 0 {
             let n = group(self.skipped);
-            let _ = writeln!(out, "  skipped: {n} links or folders with a repository");
+            let line = format!("skipped: {n} links or folders with a repository");
+            let _ = writeln!(out, "  {}", paint.tone(Tone::Care, &line));
         }
         out
     }
@@ -181,15 +224,19 @@ pub struct Committed {
 }
 impl Committed {
     pub fn text(&self) -> String {
-        let id = &self.id[..12];
+        self.painted(Paint(false))
+    }
+    #[doc(hidden)]
+    pub fn painted(&self, paint: Paint) -> String {
+        let id = paint.id(&self.id);
+        let unchanged = paint.strong("unchanged");
         match self.new {
-            false if self.lock_written => format!("unchanged {id}; rdv.lock is updated\n"),
-            false => format!("unchanged {id}\n"),
+            false if self.lock_written => format!("{unchanged} {id}; rdv.lock is updated\n"),
+            false => format!("{unchanged} {id}\n"),
             true => format!(
-                "committed {id}  {} added, {} modified, {} removed; {} bytes stored\n",
-                group(self.added),
-                group(self.modified),
-                group(self.removed),
+                "{} {id}  {}; {} bytes stored\n",
+                paint.head(Tone::Good, "committed"),
+                counts(paint, self.added, self.modified, self.removed),
                 group(self.stored_bytes)
             ),
         }
@@ -239,6 +286,10 @@ pub struct Log {
 }
 impl Log {
     pub fn text(&self) -> String {
+        self.painted(Paint(false))
+    }
+    #[doc(hidden)]
+    pub fn painted(&self, paint: Paint) -> String {
         if self.all == 0 {
             return "no commits yet\n".into();
         }
@@ -246,16 +297,14 @@ impl Log {
         for c in &self.commits {
             let tags = match c.tags.is_empty() {
                 true => String::new(),
-                false => format!("  tags: {}", c.tags.join(", ")),
+                false => format!("  tags: {}", paint.strong(&c.tags.join(", "))),
             };
             let _ = writeln!(
                 out,
-                "commit {}  {}  {} added, {} modified, {} removed{tags}",
-                &c.id[..12],
-                c.time,
-                group(c.added),
-                group(c.modified),
-                group(c.removed)
+                "commit {}  {}  {}{tags}",
+                paint.id(&c.id),
+                paint.soft(&c.time),
+                counts(paint, c.added, c.modified, c.removed)
             );
             for line in c.message.lines() {
                 let _ = writeln!(out, "    {}", label(line));
@@ -264,11 +313,11 @@ impl Log {
         let shown = self.commits.len() as u64;
         if shown < self.all {
             let (shown, all) = (group(shown), self.all);
-            let _ = writeln!(
-                out,
+            let line = format!(
                 "{shown} of {} commits listed. All of them: --limit {all}",
                 group(all)
             );
+            let _ = writeln!(out, "{}", paint.soft(&line));
         }
         out
     }
@@ -310,8 +359,13 @@ pub struct Verified {
 }
 impl Verified {
     pub fn text(&self) -> String {
+        self.painted(Paint(false))
+    }
+    #[doc(hidden)]
+    pub fn painted(&self, paint: Paint) -> String {
         format!(
-            "verified: {} commits, {} versions of files, {} chunks\n",
+            "{} {} commits, {} versions of files, {} chunks\n",
+            paint.head(Tone::Good, "verified:"),
             group(self.commits),
             group(self.files),
             group(self.chunks)
@@ -347,23 +401,28 @@ pub struct Damage {
 }
 impl Damage {
     pub fn text(&self) -> String {
+        self.painted(Paint(false))
+    }
+    #[doc(hidden)]
+    pub fn painted(&self, paint: Paint) -> String {
         let count = self.files.len() as u64;
-        let mut out = match count {
+        let what = match count {
             0 if self.commits.is_empty() && self.history.is_none() => {
-                "damaged: bytes that no version of a file needs\n".to_string()
+                " bytes that no version of a file needs".to_string()
             }
-            0 => "damaged:\n".to_string(),
-            1 => "damaged: 1 version of a file\n".to_string(),
-            _ => format!("damaged: {} versions of files\n", group(count)),
+            0 => String::new(),
+            1 => " 1 version of a file".to_string(),
+            _ => format!(" {} versions of files", group(count)),
         };
+        let mut out = format!("{}{what}\n", paint.head(Tone::Bad, "damaged:"));
         for file in &self.files {
-            let _ = writeln!(out, "  {}  {}", &file.commit[..12], label(&file.path));
+            let _ = writeln!(out, "  {}  {}", paint.id(&file.commit), label(&file.path));
         }
         for id in &self.commits {
-            let _ = writeln!(out, "  {}  the list of its files", &id[..12]);
+            let _ = writeln!(out, "  {}  the list of its files", paint.id(id));
         }
         if let Some(id) = &self.history {
-            let _ = writeln!(out, "  {}  this commit, and all older ones", &id[..12]);
+            let _ = writeln!(out, "  {}  this commit, and all older ones", paint.id(id));
         }
         out
     }
@@ -402,20 +461,31 @@ pub struct Restored {
 }
 impl Restored {
     pub fn text(&self) -> String {
+        self.painted(Paint(false))
+    }
+    #[doc(hidden)]
+    pub fn painted(&self, paint: Paint) -> String {
         let count = self.files.len() as u64;
         let commit = self.from.len() == 64 && self.from.bytes().all(|b| b.is_ascii_hexdigit());
-        let from = if commit { &self.from[..12] } else { &self.from };
+        let from = match commit {
+            true => paint.id(&self.from),
+            false => paint.tone(Tone::Care, &self.from),
+        };
         let mut out = match &self.commit {
-            Some(id) => format!("reverted to {from} with the new commit {}", &id[..12]),
+            Some(id) => format!(
+                "{} to {from} with the new commit {}",
+                paint.head(Tone::Good, "reverted"),
+                paint.id(id)
+            ),
             None if count == 0 => format!("the files are as in {from} already"),
-            None => format!("restored from {from}"),
+            None => format!("{} from {from}", paint.head(Tone::Good, "restored")),
         };
         if count != 0 {
             let _ = write!(out, ": {} changed", files(count));
         }
         out.push('\n');
         let all: Vec<_> = self.files.iter().map(|(p, s)| (&p[..], *s)).collect();
-        list(&mut out, &all, None);
+        list(&mut out, &all, None, paint);
         out
     }
     pub fn json(&self) -> String {
@@ -448,12 +518,16 @@ pub struct Reclaimed {
 }
 impl Reclaimed {
     pub fn text(&self) -> String {
+        self.painted(Paint(false))
+    }
+    #[doc(hidden)]
+    pub fn painted(&self, paint: Paint) -> String {
         if self.files == 0 && self.packed_bytes == 0 {
             return "nothing to remove\n".into();
         }
-        let action = if self.dry { "removable" } else { "removed" };
+        let action = paint.strong(if self.dry { "removable:" } else { "removed:" });
         let mut out = format!(
-            "{action}: {} bytes in {}",
+            "{action} {} bytes in {}",
             group(self.bytes),
             files(self.files)
         );
@@ -490,12 +564,17 @@ pub enum Recovery {
 }
 impl Recovery {
     pub fn text(self) -> String {
-        match self {
-            Self::Nothing => "nothing to recover\n",
-            Self::Undone => "recovered: the interrupted checkout was undone\n",
-            Self::Finished => "recovered: the interrupted checkout was finished\n",
-        }
-        .into()
+        self.painted(Paint(false))
+    }
+    #[doc(hidden)]
+    pub fn painted(self, paint: Paint) -> String {
+        let how = match self {
+            Self::Nothing => return "nothing to recover\n".into(),
+            Self::Undone => "undone",
+            Self::Finished => "finished",
+        };
+        let head = paint.head(Tone::Good, "recovered:");
+        format!("{head} the interrupted checkout was {how}\n")
     }
     pub fn json(self) -> String {
         let name = match self {

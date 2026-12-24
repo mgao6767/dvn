@@ -32,6 +32,12 @@ Options:
       --json
           One object of JSON to a line, for programs. The last one has the type "end"
 
+      --color <WHEN>
+          When to colour text. A pipe and NO_COLOR turn auto off
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -81,6 +87,12 @@ Options:
           
           [default: cdc]
 
+      --color <WHEN>
+          When to colour text. A pipe and NO_COLOR turn auto off
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
       --storage <STORAGE>
           How chunks are stored
 
@@ -114,8 +126,9 @@ Arguments:
   <PATH>...  Files and folders to track. Put -- before a name that starts with a dash
 
 Options:
-      --json  One object of JSON to a line, for programs. The last one has the type "end"
-  -h, --help  Print help
+      --json          One object of JSON to a line, for programs. The last one has the type "end"
+      --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+  -h, --help          Print help
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
@@ -131,9 +144,10 @@ Arguments:
   <PATH>...  Files to stop tracking
 
 Options:
-      --cached  Says that the working files stay. rdv never deletes them, so it is required
-      --json    One object of JSON to a line, for programs. The last one has the type "end"
-  -h, --help    Print help
+      --cached        Says that the working files stay. rdv never deletes them, so it is required
+      --json          One object of JSON to a line, for programs. The last one has the type "end"
+      --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+  -h, --help          Print help
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
@@ -146,12 +160,13 @@ Show what changed since the last commit
 Usage: rdv status [OPTIONS]
 
 Options:
-      --exact      Read every tracked file instead of trusting its size and time
-      --json       One object of JSON to a line, for programs. The last one has the type "end"
-      --limit <N>  How many files to list [default: 100]
-      --lock       Compare with rdv.lock file by file. This needs no repository
-      --exit-code  Exit with 1 if a file is not as the lock says
-  -h, --help       Print help
+      --exact         Read every tracked file instead of trusting its size and time
+      --json          One object of JSON to a line, for programs. The last one has the type "end"
+      --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+      --limit <N>     How many files to list [default: 100]
+      --lock          Compare with rdv.lock file by file. This needs no repository
+      --exit-code     Exit with 1 if a file is not as the lock says
+  -h, --help          Print help
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
@@ -173,6 +188,12 @@ Options:
 
   -m, --message <MESSAGE>
           What this version is, for the log
+
+      --color <WHEN>
+          When to colour text. A pipe and NO_COLOR turn auto off
+          
+          [default: auto]
+          [possible values: auto, always, never]
 
       --device <DEVICE>
           Where chunk IDs are computed
@@ -208,9 +229,10 @@ Arguments:
   [PATH]...  Only commits that changed one of these files
 
 Options:
-      --json       One object of JSON to a line, for programs. The last one has the type "end"
-      --limit <N>  How many commits to list [default: 20, and all with --json]
-  -h, --help       Print help
+      --json          One object of JSON to a line, for programs. The last one has the type "end"
+      --limit <N>     How many commits to list [default: 20, and all with --json]
+      --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+  -h, --help          Print help
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
@@ -233,6 +255,12 @@ Options:
       --rows <A:B>
           Rows to show by their numbers, such as 501:520, 501: or 7
 
+      --color <WHEN>
+          When to colour text. A pipe and NO_COLOR turn auto off
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
       --limit <N>
           How many rows to show. 0 gives only the columns [default: 20, and all of them with --json or a range that has an end]
 
@@ -244,12 +272,6 @@ Options:
 
       --width <N>
           Characters in a line of the table [default: as wide as the terminal, else 120]
-
-      --color <WHEN>
-          When to colour the table. A pipe and NO_COLOR turn auto off
-          
-          [default: auto]
-          [possible values: auto, always, never]
 
   -h, --help
           Print help (see a summary with '-h')
@@ -292,6 +314,12 @@ Options:
       --numbers
           Count the rows before each row shown, however much of the file that reads
 
+      --color <WHEN>
+          When to colour text. A pipe and NO_COLOR turn auto off
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
       --limit <N>
           Changes to show for each file. 0 gives only the counts [default: 100, and all of them with --json or a range that has an end]
 
@@ -314,12 +342,6 @@ Options:
 
       --width <N>
           Characters in a line of the table [default: as wide as the terminal, else 120]
-
-      --color <WHEN>
-          When to colour the table. A pipe and NO_COLOR turn auto off
-          
-          [default: auto]
-          [possible values: auto, always, never]
 
       --stat
           One line for each file, without reading content
@@ -396,6 +418,12 @@ Options:
       --json
           One object of JSON to a line, for programs. The last one has the type "end"
 
+      --color <WHEN>
+          When to colour text. A pipe and NO_COLOR turn auto off
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
       --output <DEST>
           Write the one PATH as it was in REV to this new file, or to stdout if it is -, and change nothing else
 
@@ -433,8 +461,9 @@ Arguments:
   <HEAD>  The commit to undo. Only HEAD can be undone
 
 Options:
-      --json  One object of JSON to a line, for programs. The last one has the type "end"
-  -h, --help  Print help
+      --json          One object of JSON to a line, for programs. The last one has the type "end"
+      --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+  -h, --help          Print help
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
@@ -447,8 +476,9 @@ Check every stored byte
 Usage: rdv verify [OPTIONS]
 
 Options:
-      --json  One object of JSON to a line, for programs. The last one has the type "end"
-  -h, --help  Print help
+      --json          One object of JSON to a line, for programs. The last one has the type "end"
+      --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+  -h, --help          Print help
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
@@ -461,8 +491,9 @@ Finish or undo a checkout that was interrupted
 Usage: rdv recover [OPTIONS]
 
 Options:
-      --json  One object of JSON to a line, for programs. The last one has the type "end"
-  -h, --help  Print help
+      --json          One object of JSON to a line, for programs. The last one has the type "end"
+      --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+  -h, --help          Print help
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
@@ -475,9 +506,10 @@ Remove what is no longer needed
 Usage: rdv gc [OPTIONS]
 
 Options:
-      --dry-run  Only say what would be removed
-      --json     One object of JSON to a line, for programs. The last one has the type "end"
-  -h, --help     Print help
+      --dry-run       Only say what would be removed
+      --json          One object of JSON to a line, for programs. The last one has the type "end"
+      --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+  -h, --help          Print help
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
@@ -496,6 +528,7 @@ Arguments:
 Options:
       --delete <NAME>  Delete this tag. The commit stays
       --json           One object of JSON to a line, for programs. The last one has the type "end"
+      --color <WHEN>   When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
   -h, --help           Print help
 
 Limits:
@@ -516,6 +549,12 @@ Commands:
 Options:
       --json
           One object of JSON to a line, for programs. The last one has the type "end"
+
+      --color <WHEN>
+          When to colour text. A pipe and NO_COLOR turn auto off
+          
+          [default: auto]
+          [possible values: auto, always, never]
 
   -h, --help
           Print help (see a summary with '-h')
@@ -551,8 +590,9 @@ Write rdv.lock and let this clone of the Git repository use it
 Usage: rdv git on [OPTIONS]
 
 Options:
-      --json  One object of JSON to a line, for programs. The last one has the type "end"
-  -h, --help  Print help
+      --json          One object of JSON to a line, for programs. The last one has the type "end"
+      --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+  -h, --help          Print help
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]
@@ -565,8 +605,9 @@ Take the hooks and the settings back. rdv.lock and .gitignore stay
 Usage: rdv git off [OPTIONS]
 
 Options:
-      --json  One object of JSON to a line, for programs. The last one has the type "end"
-  -h, --help  Print help
+      --json          One object of JSON to a line, for programs. The last one has the type "end"
+      --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+  -h, --help          Print help
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: RDV_THREADS]

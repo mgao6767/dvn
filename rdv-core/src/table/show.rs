@@ -13,22 +13,16 @@ use crate::{
     found::{Each, Held, give},
     json,
     list::Entry,
+    paint::{BOLD, DIM, GREEN, PLAIN, Paint, RED, YELLOW},
     rows,
 };
-use anstyle::{AnsiColor, Style};
+use anstyle::Style;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
     rc::Rc,
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-
-const PLAIN: Style = Style::new();
-pub(crate) const BOLD: Style = Style::new().bold();
-const DIM: Style = Style::new().dimmed();
-pub(crate) const GREEN: Style = AnsiColor::Green.on_default();
-pub(crate) const RED: Style = AnsiColor::Red.on_default();
-const YELLOW: Style = AnsiColor::Yellow.on_default();
 
 /// How wide the lines of a table may be, and whether they are coloured.
 #[derive(Clone, Copy)]
@@ -39,10 +33,7 @@ pub(crate) struct Look {
 impl Look {
     /// Text in a style, or as it is.
     pub fn paint(&self, style: Style, text: &str) -> String {
-        match self.color && style != PLAIN && !text.is_empty() {
-            true => format!("{style}{text}{style:#}"),
-            false => text.into(),
-        }
+        Paint(self.color).style(style, text)
     }
     /// A line above or below the table.
     pub fn note(&self, out: &mut (impl Write + ?Sized), text: &str) -> Result<()> {

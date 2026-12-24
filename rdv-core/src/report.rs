@@ -7,8 +7,9 @@ use crate::{
     found::{ColumnDiff, DiffItem, FileDiff, RowCounts, RowDiff, Sink, give},
     json::Object,
     list::Kept,
+    paint::Paint,
     rows::group,
-    table::show::{self, BOLD, Column, GREEN, Left, Look, RED, Table},
+    table::show::{self, Column, Left, Look, Table},
 };
 
 /// Two versions of a file, or two files.
@@ -153,13 +154,12 @@ impl Report<'_> {
     /// The line that names the file, for a person.
     pub fn title(&mut self, what: &str) -> Result<()> {
         let kind = self.head.kind;
-        let style = match kind {
-            "added" => GREEN.bold(),
-            "removed" => RED.bold(),
-            _ => BOLD,
-        };
         let line = format!("{kind}  {}  {what}", self.label());
-        Ok(writeln!(self.out, "{}", self.look.paint(style, &line))?)
+        Ok(writeln!(
+            self.out,
+            "{}",
+            Paint(self.look.color).title(kind, &line)
+        )?)
     }
     /// The same for a program that wants no rows, to which more can be added.
     pub fn object(&self) -> Object {

@@ -2,9 +2,9 @@
 
 rdv follows [semantic versioning](https://semver.org). Before 1.0, a minor version may add a repository format or change [the interface](docs/interface.md). New versions keep reading the older formats.
 
-## 0.2.0 (2026-12-24)
+## 0.2.1 (2026-12-24)
 
-An interface that people, scripts and AI agents can rely on. [What stays the same, and all fields of `--json`](https://github.com/mgao6767/rdv/blob/main/docs/interface.md). Repositories stay as they are: 0.1.0 and 0.2.0 read each other's.
+An interface that people, scripts and AI agents can rely on. [What stays the same, and all fields of `--json`](https://github.com/mgao6767/rdv/blob/main/docs/interface.md). Repositories stay as they are: 0.1.0 and 0.2.1 read each other's. 0.2.0 was not released.
 
 New:
 
@@ -13,6 +13,7 @@ New:
 - `rdv show FILE` shows the columns and rows of CSV, SAS, Stata and Parquet files and of other text, from the disk or as `REV:PATH` from a commit. `--rows`, `--limit`, `--columns` and `--full` choose what to show.
 - Any part of a comparison: every change has a number, and `diff` takes `--changes 101:200`, `--only added|removed|changed`, `--changed-in COLUMN`, `--columns` and `--full`. What is left out is counted, with the option that shows it.
 - `--json` works with every command. For `diff` it now gives every changed row with all its values.
+- **Colours in every answer.** In a terminal, green is new or in order, red is gone or wrong, yellow has changed or needs a look, and grey can wait. A suggested command that destroys something is red. `--color` works with every command, and pipes, files and `--json` get no colours. The words are the same with and without.
 - Errors have a name, such as `error[pending-changes]`, and suggest commands that can be run as they are.
 - `diff REV` compares the working files with a commit, `log -- PATH` lists the commits that changed a file, `log --limit N` the last ones, `add FOLDER` tracks what is in it, and `checkout --output -` writes to stdout.
 - `commit -- PATH` commits only some files.

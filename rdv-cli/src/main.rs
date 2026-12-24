@@ -3,8 +3,8 @@ mod git;
 use anstream::AutoStream;
 use clap::{Args, ColorChoice, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use rdv_core::{
-    Change, Device, DiffOptions, Drive, Error, Limits, Lock, Outcome, Profile, Repo, Result,
-    ShowOptions, check_lock, diff_files, json, show_file,
+    Change, Device, DiffOptions, Drive, Error, Limits, Lock, Outcome, Paint, Profile, Repo, Result,
+    ShowOptions, Tone, check_lock, diff_files, json, show_file,
 };
 use std::{
     env,
@@ -91,6 +91,15 @@ struct Cli {
     /// One object of JSON to a line, for programs. The last one has the type "end"
     #[arg(long, global = true)]
     json: bool,
+    /// When to colour text. A pipe and NO_COLOR turn auto off
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        default_value = "auto",
+        value_name = "WHEN"
+    )]
+    color: ColorChoice,
     #[command(flatten)]
     limits: LimitArgs,
     #[command(subcommand)]
@@ -314,9 +323,6 @@ struct DiffArgs {
     /// Characters in a line of the table [default: as wide as the terminal, else 120]
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(40..=10_000))]
     width: Option<u16>,
-    /// When to colour the table. A pipe and NO_COLOR turn auto off
-    #[arg(long, value_enum, default_value = "auto", value_name = "WHEN")]
-    color: ColorChoice,
     /// One line for each file, without reading content
     #[arg(long)]
     stat: bool,
@@ -370,9 +376,6 @@ struct ShowArgs {
     /// Characters in a line of the table [default: as wide as the terminal, else 120]
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(40..=10_000))]
     width: Option<u16>,
-    /// When to colour the table. A pipe and NO_COLOR turn auto off
-    #[arg(long, value_enum, default_value = "auto", value_name = "WHEN")]
-    color: ColorChoice,
 }
 /// A range of numbers from 1, of which the end may be left out, or one number.
 fn range(text: &str) -> std::result::Result<(u64, u64), String> {
@@ -384,17 +387,28 @@ fn range(text: &str) -> std::result::Result<(u64, u64), String> {
     };
     found.ok_or_else(|| "a range from 1 on, such as 101:200, 101: or 257".into())
 }
-/// Write an answer to stdout, coloured if that is wanted.
-fn answer<R>(
-    choice: ColorChoice,
-    paint: bool,
-    write: impl FnOnce(bool, &mut dyn Write) -> Result<R>,
-) -> Result<R> {
-    let choice = match choice {
+/// Whether text is coloured from here on, which `auto` leaves to where it goes.
+fn colour(choice: ColorChoice) {
+    match choice {
         ColorChoice::Auto => anstream::ColorChoice::Auto,
         ColorChoice::Always => anstream::ColorChoice::Always,
         ColorChoice::Never => anstream::ColorChoice::Never,
-    };
+    }
+    .write_global()
+}
+/// Write lines for a person to stderr.
+fn tell(text: impl FnOnce(Paint) -> String) {
+    match AutoStream::choice(&io::stderr()) {
+        anstream::ColorChoice::Never => eprint!("{}", text(Paint(false))),
+        _ => anstream::eprint!("{}", text(Paint(true))),
+    }
+}
+/// Write an answer to stdout. Without `paint` it is never coloured.
+fn answer<R>(
+    choice: anstream::ColorChoice,
+    paint: bool,
+    write: impl FnOnce(bool, &mut dyn Write) -> Result<R>,
+) -> Result<R> {
     let painted = AutoStream::new(io::stdout(), choice);
     let color = paint && painted.current_choice() != anstream::ColorChoice::Never;
     // Without colour nothing stands between rdv and the output.
@@ -436,8 +450,7 @@ impl DiffArgs {
         opts.columns = self.columns;
         opts.full = self.full;
         opts.width = self.width.map_or_else(terminal, usize::from);
-        let paint = opts.plain() && !json;
-        let found = answer(self.color, paint, |color, out| {
+        let found = answer(anstream::ColorChoice::Auto, !json, |color, out| {
             opts.color = color;
             compare(&opts, out)
         })?;
@@ -528,10 +541,11 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
     let limits = limits(&cli.limits)?;
     let command = cli.command;
     // What most commands answer: text for a person, or JSON.
-    let say = |text: &dyn Fn() -> String, lines: &dyn Fn() -> String| -> Result<i32> {
-        let mut out = io::stdout().lock();
-        out.write_all(if json { lines() } else { text() }.as_bytes())?;
-        out.flush()?;
+    let say = |text: &dyn Fn(Paint) -> String, lines: &dyn Fn() -> String| -> Result<i32> {
+        answer(anstream::ColorChoice::Auto, !json, |color, out| {
+            let text = if json { lines() } else { text(Paint(color)) };
+            Ok(out.write_all(text.as_bytes())?)
+        })?;
         Ok(0)
     };
     if let Command::Init { profile, storage } = command {
@@ -547,9 +561,10 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             git::warn(&e, json)
         }
         let path = cwd.display().to_string();
-        return say(&|| format!("initialised {path}\n"), &|| {
-            format!("{}\n", json::end().text("path", &path).line())
-        });
+        return say(
+            &|paint| format!("{} {path}\n", paint.head(Tone::Good, "initialised")),
+            &|| format!("{}\n", json::end().text("path", &path).line()),
+        );
     }
     // A list of paths that turned out empty must not stand for everything.
     if let Command::Checkout { paths, .. } | Command::Commit { paths, .. } = &command
@@ -575,7 +590,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             command: GitCommand::Off,
         } => {
             let done = git::off(cwd)?;
-            return say(&|| done.text(), &|| done.json());
+            return say(&|paint| done.text(paint), &|| done.json());
         }
         command => command,
     };
@@ -592,7 +607,9 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             files: check_lock(folder, &lock, limits)?,
             tracked: None,
         };
-        say(&|| status.text(&lock, *limit), &|| status.json())?;
+        say(&|paint| status.text(&lock, *limit, paint), &|| {
+            status.json()
+        })?;
         return Ok(i32::from(*exit_code && status.different() != 0));
     }
     if let Command::Checkout {
@@ -667,7 +684,9 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             done.skipped = skipped;
             let new = git::keep_ignored(&repo, json);
             say(
-                &|| done.text(true) + &shared.text() + &answer::ignored(&new),
+                &|paint| {
+                    done.painted(true, paint) + &shared.text(paint) + &answer::ignored(&new, paint)
+                },
                 &|| {
                     let mut all = done.clone();
                     all.skipped += shared.skipped.len() as u64;
@@ -679,7 +698,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             let files = paths(&repo, cwd, &raw)?;
             let done = repo.track(&files, false)?;
             git::include(&repo, &files).unwrap_or_else(|e| git::warn(&e, json));
-            say(&|| done.text(false), &|| done.json(false))
+            say(&|paint| done.painted(false, paint), &|| done.json(false))
         }
         Command::Status {
             exact,
@@ -693,12 +712,12 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 tracked: Some(repo.tracked()),
             };
             let lock = repo.lock().cloned().unwrap_or_default();
-            say(&|| status.text(&lock, limit), &|| status.json())?;
+            say(&|paint| status.text(&lock, limit, paint), &|| status.json())?;
             Ok(i32::from(exit_code && status.different() != 0))
         }
         Command::Status { exact, limit, .. } => {
             let status = repo.status(exact)?;
-            say(&|| status.text(limit), &|| status.json())
+            say(&|paint| status.painted(limit, paint), &|| status.json())
         }
         Command::Commit {
             message,
@@ -718,41 +737,45 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             let mut last = start;
             let done = repo.commit_files(&message, &files, |p| {
                 if interactive && last.elapsed().as_secs() >= 1 {
-                    let _ = writeln!(
-                        io::stderr().lock(),
+                    let line = format!(
                         "{} MiB scanned, {} MiB encoded: {}",
                         p.logical_bytes >> 20,
                         p.new_payload_bytes >> 20,
                         p.path
                     );
+                    tell(|paint| paint.soft(&line) + "\n");
                     last = Instant::now();
                 }
                 std::ops::ControlFlow::Continue(())
             })?;
             let new = git::keep_ignored(&repo, json);
-            say(&|| done.text() + &answer::ignored(&new), &|| {
-                answer::ignored_json(&new) + &done.json()
-            })?;
+            say(
+                &|paint| done.painted(paint) + &answer::ignored(&new, paint),
+                &|| answer::ignored_json(&new) + &done.json(),
+            )?;
             if interactive {
-                eprintln!("{:.3} s", start.elapsed().as_secs_f64())
+                let time = format!("{:.3} s", start.elapsed().as_secs_f64());
+                tell(|paint| paint.soft(&time) + "\n")
             }
             Ok(0)
         }
         Command::Log { limit, paths: raw } => {
             let limit = limit.or((!json).then_some(20));
             let log = repo.log(limit, &paths(&repo, cwd, &raw)?)?;
-            say(&|| log.text(), &|| log.json())
+            say(&|paint| log.painted(paint), &|| log.json())
         }
         Command::Tag { delete, name, rev } => {
             if let Some(name) = delete {
                 let tag = repo.untag(&name)?;
-                return say(&|| answer::tagged(&tag, false), &|| {
+                return say(&|paint| answer::tagged(&tag, false, paint), &|| {
                     answer::tagged_json(&tag, false)
                 });
             }
             let Some(name) = name else {
                 let all = repo.tags()?;
-                return say(&|| answer::tags(&all), &|| answer::tags_json(&all));
+                return say(&|paint| answer::tags(&all, paint), &|| {
+                    answer::tags_json(&all)
+                });
             };
             let rev = match rev {
                 Some(rev) => rev,
@@ -763,35 +786,35 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 return Err(Error::invalid(why));
             }
             let tag = repo.tag(&name, &rev)?;
-            say(&|| answer::tagged(&tag, true), &|| {
+            say(&|paint| answer::tagged(&tag, true, paint), &|| {
                 answer::tagged_json(&tag, true)
             })
         }
         Command::Git { .. } => {
             let done = git::on(&mut repo, cwd)?;
-            say(&|| done.text(), &|| done.json())
+            say(&|paint| done.text(paint), &|| done.json())
         }
         Command::Revert { rev } => {
             let done = repo.revert(&rev)?;
-            say(&|| done.text(), &|| done.json())
+            say(&|paint| done.painted(paint), &|| done.json())
         }
         Command::Verify => match repo.verify() {
-            Ok(done) => say(&|| done.text(), &|| done.json()),
+            Ok(done) => say(&|paint| done.painted(paint), &|| done.json()),
             Err(e) if e.code == 4 => {
                 // The answer is what is lost, and the error says why.
                 let damage = repo.damage()?;
-                say(&|| damage.text(), &|| damage.json())?;
+                say(&|paint| damage.painted(paint), &|| damage.json())?;
                 Err(e)
             }
             Err(e) => Err(e),
         },
         Command::Recover => {
             let done = repo.recovery();
-            say(&|| done.text(), &|| done.json())
+            say(&|paint| done.painted(paint), &|| done.json())
         }
         Command::Gc { dry_run } => {
             let done = repo.gc(dry_run)?;
-            say(&|| done.text(), &|| done.json())
+            say(&|paint| done.painted(paint), &|| done.json())
         }
         Command::Diff(args) => {
             let paths = paths(&repo, cwd, &args.paths)?;
@@ -832,27 +855,35 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 // Also if it is refused: the files may be here all the same.
                 git::keep_out(&repo).unwrap_or_else(|e| git::warn(&e, json));
                 let done = repo.checkout_lock(&selected, force)?;
-                return say(&|| done.text(), &|| done.json());
+                return say(&|paint| done.painted(paint), &|| done.json());
             }
             let rev = rev.unwrap_or_default();
             git::name(&mut repo, [&rev[..]])?;
             let Some(dest) = output else {
                 let done = repo.checkout(&rev, &selected, force)?;
-                return say(&|| done.text(), &|| done.json());
+                return say(&|paint| done.painted(paint), &|| done.json());
             };
             if dest.as_os_str() == "-" {
                 // The bytes of the file are the whole answer.
-                answer(ColorChoice::Never, false, |_, out| {
+                answer(anstream::ColorChoice::Never, false, |_, out| {
                     repo.write_revision_file(&rev, &selected[0], out)
                 })?;
                 return Ok(0);
             }
             let size = repo.export(&rev, &selected[0], &dest)?;
             let dest = dest.display().to_string();
-            say(&|| format!("wrote {size} bytes to {dest}\n"), &|| {
-                let mut end = json::end();
-                format!("{}\n", end.text("path", &dest).number("bytes", size).line())
-            })
+            say(
+                &|paint| {
+                    format!(
+                        "{} {size} bytes to {dest}\n",
+                        paint.head(Tone::Good, "wrote")
+                    )
+                },
+                &|| {
+                    let mut end = json::end();
+                    format!("{}\n", end.text("path", &dest).number("bytes", size).line())
+                },
+            )
         }
     }
 }
@@ -861,7 +892,7 @@ fn open(cwd: &Path, writer: bool, limits: Limits, json: bool) -> Result<Repo> {
     if let Some(warning) = repo.warning() {
         match json {
             true => eprintln!("{}", warning.warning_json()),
-            false => eprint!("{}", warning.warning_text()),
+            false => tell(|paint| warning.warning_painted(paint)),
         }
     }
     Ok(repo)
@@ -893,7 +924,7 @@ fn show(args: ShowArgs, json: bool, limits: Limits, cwd: &Path) -> Result<i32> {
         }
         None => None,
     };
-    answer(args.color, !json, |color, out| {
+    answer(anstream::ColorChoice::Auto, !json, |color, out| {
         opts.color = color;
         match (&repo, stored) {
             (Some((repo, path)), Some((rev, _))) => repo.show(rev, path, &opts, out),
@@ -905,7 +936,7 @@ fn show(args: ShowArgs, json: bool, limits: Limits, cwd: &Path) -> Result<i32> {
 fn report(e: &Error, json: bool) {
     match json {
         true => eprintln!("{}", e.json()),
-        false => eprint!("{}", e.text()),
+        false => tell(|paint| e.painted(paint)),
     }
 }
 /// Where the repository is, if not here. Paths in errors start there.
@@ -921,7 +952,12 @@ fn main() {
     }
     // The parser may fail before it knows, and then the error has to be JSON as well.
     let before = env::args_os().take_while(|arg| arg != "--");
-    let json = before.into_iter().any(|arg| arg == "--json");
+    let before: Vec<_> = before.collect();
+    let json = before.iter().any(|arg| arg == "--json");
+    let never = |two: &[std::ffi::OsString]| two[0] == "--color" && two[1] == "never";
+    if before.iter().any(|arg| arg == "--color=never") || before.windows(2).any(never) {
+        colour(ColorChoice::Never)
+    }
     let run = |cli: Cli| {
         let cwd = env::current_dir()?;
         // These name files from here and not from the root.
@@ -943,7 +979,10 @@ fn main() {
     };
     let code = match parse(json) {
         Err(code) => code,
-        Ok(cli) => match run(cli) {
+        Ok(cli) => match run({
+            colour(cli.color);
+            cli
+        }) {
             Ok(code) => code,
             // Whoever reads the answer has seen enough, as with `head`.
             Err(e) if e.name == "output-closed" => 0,

@@ -74,6 +74,7 @@ mod map;
 mod model;
 mod pack;
 mod pages;
+mod paint;
 mod parallel;
 mod paths;
 mod peek;
@@ -104,6 +105,8 @@ pub use found::{
 pub use limits::{Drive, Limits};
 pub use lock::{Lock, LockState, Locked, LockedFile, check_lock};
 pub use pages::Profile;
+#[doc(hidden)]
+pub use paint::{Paint, Tone};
 pub use peek::{ShowOptions, show_file, show_file_items};
 pub use repo::{CommitProgress, Device, OpenOptions, Repo, default_workers};
 #[doc(hidden)]
@@ -193,20 +196,29 @@ impl Error {
     }
     /// The error in the lines that a person reads.
     pub fn text(&self) -> String {
-        self.lines("error")
+        self.painted(Paint(false))
     }
     /// The same about what is wrong, but does not keep the command from its work.
     pub fn warning_text(&self) -> String {
-        self.lines("warning")
+        self.warning_painted(Paint(false))
     }
-    fn lines(&self, kind: &str) -> String {
+    #[doc(hidden)]
+    pub fn painted(&self, paint: Paint) -> String {
+        self.lines("error", Tone::Bad, paint)
+    }
+    #[doc(hidden)]
+    pub fn warning_painted(&self, paint: Paint) -> String {
+        self.lines("warning", Tone::Care, paint)
+    }
+    fn lines(&self, kind: &str, tone: Tone, paint: Paint) -> String {
         // Names of files and of revisions are in it, whoever chose them.
         let message: Vec<String> = self.message.split('\n').map(visible).collect();
-        let mut out = format!("{kind}[{}]: {}\n", self.name, message.join("\n"));
+        let head = paint.head(tone, &format!("{kind}[{}]:", self.name));
+        let mut out = format!("{head} {}\n", message.join("\n"));
         let width = self.next.iter().map(|(what, _)| what.len()).max();
         for (what, command) in &self.next {
             let width = width.unwrap_or(0) + 1;
-            let command = visible(command);
+            let command = paint.command(what, &visible(command));
             out.push_str(&format!("  {:width$} {command}\n", format!("{what}:")))
         }
         out

@@ -129,7 +129,23 @@ pub fn seeks_freely(dir: &Path) -> bool {
         .find_map(|name| std::fs::read_to_string(Path::new(&block).join(name)).ok())
         .is_some_and(|text| text.trim() == "0")
 }
-#[cfg(not(any(windows, target_os = "linux")))]
+/// macOS tells the kind of a drive only through its registry of devices. One case needs
+/// none of it: a Mac with a processor of Apple starts from an SSD that is built in, so a
+/// folder on the drive of the system is on that SSD. Any other drive counts as unknown.
+#[cfg(target_os = "macos")]
+pub fn seeks_freely(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let device = |path: &Path| std::fs::metadata(path).map(|m| m.dev()).ok();
+    let Some(here) = device(dir) else {
+        return false;
+    };
+    // The files of users are on a volume of their own, on the same drive as the system.
+    cfg!(target_arch = "aarch64")
+        && ["/", "/System/Volumes/Data"]
+            .iter()
+            .any(|system| device(Path::new(system)) == Some(here))
+}
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn seeks_freely(_: &Path) -> bool {
     false
 }

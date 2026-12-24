@@ -1124,6 +1124,9 @@ fn drive_query_answers_for_real_and_missing_paths() {
     assert!(!crate::space::seeks_freely(std::path::Path::new(
         "Q:/no/such/dir"
     )));
+    // A Mac with a processor of Apple keeps its temporary files on the SSD that is built in.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    assert!(crate::space::seeks_freely(&std::env::temp_dir()));
 }
 
 /// Single-core speed of each hot step. Run in release mode with `--ignored --nocapture`.

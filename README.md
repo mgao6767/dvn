@@ -34,6 +34,19 @@ rdv gives a folder of data files what Git gives source code: a history, and an I
 - **Works with Git.** A small text file ties each Git commit to its data. Switch the branch, and the data follows.
 - **Made for scripts too.** Every command takes `--json`, and errors name the next step.
 
+### Beside Git LFS and DVC
+
+Git LFS and DVC move large files between computers and servers. rdv does not: its history stays on one disk. It does what they leave out.
+
+| | Git LFS | DVC | rdv |
+|---|---|---|---|
+| A changed file is stored | whole again | whole again | as the parts that changed |
+| Shows which rows and columns changed | no | no | yes |
+| Needs a server or remote storage | yes | for sharing | no |
+| Copies data to co-authors | yes | yes | no |
+
+They also work together: let rdv keep the history of the data on your disk, and use the other tool, or a shared folder, to pass files on.
+
 ## Install
 
 **Windows**, in PowerShell:
@@ -49,6 +62,8 @@ curl -LsSf https://github.com/mgao6767/rdv/releases/latest/download/install.sh |
 ```
 
 Run the same line again to update. You can also take the program from the [latest release](https://github.com/mgao6767/rdv/releases/latest) and put it anywhere: it is a single file. Packages exist for Windows on x86-64, and for Linux (glibc 2.28 or later) and macOS on x86-64 and ARM.
+
+From the next release on, every file of a release is signed by the GitHub workflow that built it. With the [GitHub CLI](https://cli.github.com), `gh attestation verify FILE --repo mgao6767/rdv` checks a downloaded file against the source it was built from.
 
 To build it yourself, you need stable Rust 1.100 or later and a C compiler:
 

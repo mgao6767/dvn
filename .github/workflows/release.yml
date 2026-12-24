@@ -59,12 +59,19 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
+      # A signed statement that these files were built here from this commit.
+      # Anyone can check one: gh attestation verify FILE --repo mgao6767/rdv
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*
       - name: Publish with the section of this version in CHANGELOG.md
         env:
           GH_TOKEN: ${{ github.token }}

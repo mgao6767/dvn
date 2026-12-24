@@ -2,7 +2,9 @@
 
 rdv follows [semantic versioning](https://semver.org). Before 1.0, a minor version may add a repository format or change [the interface](docs/interface.md). New versions keep reading the older formats.
 
-## Unreleased
+## 0.3.0 (2026-12-25)
+
+More kinds of tables, rows compared by a key, and data that can be taken out of the history. Repositories stay as they are. One that `forget` was used on needs this version or a later one: an older one reports the forgotten versions as damaged.
 
 New:
 

@@ -685,7 +685,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rdv-bench"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "clap",
@@ -698,7 +698,7 @@ dependencies = [
 
 [[package]]
 name = "rdv-cli"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anstream",
  "clap",
@@ -712,7 +712,7 @@ dependencies = [
 
 [[package]]
 name = "rdv-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anstyle",
  "blake3",
@@ -736,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "rdv-cuda"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "libc",

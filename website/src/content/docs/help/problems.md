@@ -40,6 +40,10 @@ Another program wrote to the file while rdv read it. Wait until your script has 
 
 These come up in a project with Git, when a co-author changed the data and your computer doesn't have the new files. [rdv and Git](/developers/git/#getting-the-data-of-a-branch) says what to do.
 
+### `forgotten`
+
+You asked for a version that someone took out of the history on purpose with `rdv forget`, because the data had to be destroyed. The history still knows that it existed, but the content is gone and can't come back. Other files of the same commit are still there: name them, as in `rdv checkout REV -- data/other.csv`.
+
 ### `bad-lock`
 
 This comes up in a project with Git, after a merge in which you and a co-author both changed the same data file. Git could not decide whose version counts, and left both in `rdv.lock`. rdv prints the commands that take one side. Run one of them, then `rdv checkout --lock`. [Conflicts](/developers/git/#conflicts) has the details.

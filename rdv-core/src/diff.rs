@@ -1890,7 +1890,12 @@ impl Repo {
                 now.as_ref().is_some_and(|now| now.lacks(new_id)),
             );
             let not_held = match lacks {
-                (true, _) if !was.named => return Err(not_held(&p, &was.from)),
+                // What was forgotten is told like what never came: the rest still compares.
+                (true, _)
+                    if !was.named && !old_id.is_some_and(|id| self.forgotten.contains(&id)) =>
+                {
+                    return Err(not_held(&p, &was.from));
+                }
                 (true, true) => Some("both"),
                 (true, false) => Some("old"),
                 (false, true) => Some("new"),

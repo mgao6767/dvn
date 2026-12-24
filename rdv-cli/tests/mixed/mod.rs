@@ -3,7 +3,8 @@
 //! Whatever is done, and whichever of the two refuses it, these things hold afterwards:
 //!
 //! - Every byte that rdv stores is whole, and every file of every commit that rdv ever made
-//!   comes back as it was.
+//!   comes back as it was. The one exception is content that `rdv forget` took out on
+//!   purpose, which is refused by that name.
 //! - Git changes nothing in the history of rdv, and takes nothing of `.rdv` into a commit.
 //! - rdv ends with an answer or a refusal that has a name, never with damage or a crash.
 //! - After a command of rdv that did its work, `git clean -x` and `git stash --all` leave
@@ -61,6 +62,9 @@ struct Story<'a> {
     commits: Vec<String>,
     /// Files of these commits and what they held.
     held: Vec<(String, &'static str, String)>,
+    /// Contents that `rdv forget` may have taken out. Only these may fail to come back,
+    /// and only as forgotten.
+    forgotten: Vec<String>,
     branches: Vec<String>,
     count: usize,
 }
@@ -74,6 +78,7 @@ impl<'a> Story<'a> {
             done: Vec::new(),
             commits: Vec::new(),
             held: Vec::new(),
+            forgotten: Vec::new(),
             branches: Vec::new(),
             count: 0,
         }
@@ -125,6 +130,8 @@ impl<'a> Story<'a> {
                         self.sure(!whole || same, || {
                             format!("{path} in the new commit {id} is not the file")
                         });
+                        // A commit holds it again, whatever was forgotten before.
+                        self.forgotten.retain(|text| *text != got.out);
                         self.held.push((id.clone(), path, got.out))
                     }
                 }
@@ -198,7 +205,11 @@ impl<'a> Story<'a> {
         };
         for (id, path, text) in &self.held[some] {
             let got = self.p.run(&["checkout", id, "--output", "-", "--", path]);
-            self.sure(got.code == Some(0) && got.out == *text, || {
+            let back = got.code == Some(0) && got.out == *text;
+            let gone = got.code == Some(2)
+                && got.err.contains("error[forgotten]")
+                && self.forgotten.contains(text);
+            self.sure(back || gone, || {
                 format!("{path} of the commit {id} did not come back: {}", got.all)
             })
         }
@@ -276,7 +287,24 @@ impl<'a> Story<'a> {
                 self.rdv(&["tag", &format!("tag-{n}")]);
             }
             15 => {
-                self.rdv(&["gc"]);
+                if self.random.one_in(2) {
+                    self.rdv(&["gc"]);
+                    return;
+                }
+                // Old versions of one file go for good. Those of the last commit stay.
+                let path = FILES[self.random.next(3) as usize];
+                if self.rdv(&["forget", "--force", "--", path]).code == Some(0) {
+                    let last = self.commits.last().cloned().unwrap_or_default();
+                    let stays = |text: &String| {
+                        let held = self.held.iter();
+                        held.filter(|(id, _, _)| *id == last)
+                            .any(|(_, _, held)| held == text)
+                    };
+                    let old = self.held.iter().filter(|(_, held, _)| *held == path);
+                    let old: Vec<String> = old.map(|(_, _, text)| text.clone()).collect();
+                    let gone: Vec<String> = old.into_iter().filter(|text| !stays(text)).collect();
+                    self.forgotten.extend(gone)
+                }
             }
             16 | 17 => {
                 self.rdv(&["git", "on"]);

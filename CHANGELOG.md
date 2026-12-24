@@ -12,6 +12,7 @@ New:
 - **Rounding:** `diff --tolerance 0.001` takes numbers this close for equal, and gives the largest difference in each column.
 - Lists of columns take any name: one with a comma goes between double quotes, `--columns 'loan,"rate, adjusted"'`. An unknown name is answered with a similar one if there is one.
 - **`git clean -x` and `git stash --all` leave the history alone.** In a Git repository, rdv marks `.rdv` as a folder that Git keeps its hands off. Before, both commands deleted or moved every version of the data. [How it works](docs/git.md)
+- **Data that must be destroyed:** `rdv forget --force -- PATH` takes every version that the last commit does not hold out of the history, for a licence that ended or a person who asked to be removed. Commits keep their IDs and say what was there. Without `--force` it lists what would go.
 - On a Mac with a processor of Apple, the built-in drive counts as an SSD without `--drive ssd`, which makes first commits faster there.
 - The files of a release carry a signed statement of where they were built: `gh attestation verify FILE --repo mgao6767/rdv`.
 

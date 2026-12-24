@@ -14,8 +14,8 @@ impl Repo {
             self.mutation()?
         }
         let source = self.store()?;
-        let (_, marks) = self.verify_store(&source)?;
-        let plan = source.plan(&marks)?;
+        let (_, live) = self.verify_store(&source)?;
+        let plan = source.plan(&live.direct)?;
         let groups = plan.groups;
         let reduction = self.state.packs.len() - groups.len();
         let (mut garbage, mut empty_dirs, stale_bytes) = self.garbage()?;
@@ -26,7 +26,7 @@ impl Repo {
         if !dry {
             let tmp = self.db.join("tmp");
             let catalogue = if savings > 0 {
-                source.consolidate(&groups, &marks, &tmp)?
+                source.consolidate(&groups, &live, &tmp)?
             } else {
                 self.state.packs.clone()
             };
@@ -90,9 +90,10 @@ impl Repo {
             live.insert(self.db.join("commits").join(hex(&i)));
             live.insert(self.db.join("manifests").join(hex(&c.tree)));
             let dir = self.db.join("manifests");
+            // Of what was forgotten, the record with its size stays and its pages go.
             let files: Vec<_> = load_tree(&dir, c.tree)?
                 .into_values()
-                .filter(|f| live.insert(dir.join(hex(f))))
+                .filter(|f| live.insert(dir.join(hex(f))) && !self.forgotten.contains(f))
                 .collect();
             for group in files.chunks(crate::pages::AHEAD) {
                 let loaded = crate::pages::ahead(&dir, self.profile, group, self.limits.ahead());

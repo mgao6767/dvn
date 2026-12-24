@@ -36,7 +36,7 @@ pub struct Repo {
     /// Whether packs may hold dense chunks, which commits make.
     pub(crate) dense: bool,
     _lock: File,
-    writable: bool,
+    pub(crate) writable: bool,
     warning: Option<Error>,
     recovery: Recovery,
     delta_depth: u8,
@@ -46,6 +46,8 @@ pub struct Repo {
     pub(crate) current: Current,
     /// Versions that got a name for as long as this is open.
     pub(crate) versions: BTreeMap<String, Lock>,
+    /// Contents that were taken out of the history on purpose.
+    pub(crate) forgotten: BTreeSet<Id>,
 }
 // Walks the previous manifest beside a new scan to find the old chunk at the same offset.
 // One of another length helps where content was inserted or removed after its start.
@@ -629,6 +631,7 @@ impl Repo {
             limits,
             current: Current::default(),
             versions: BTreeMap::new(),
+            forgotten: BTreeSet::new(),
         };
         let plan = match repo.db.join("transactions/active").try_exists()? {
             true => Plan::load(&repo.db).ok(),
@@ -639,6 +642,8 @@ impl Repo {
             Err(e) if !writable && e.kind() == crate::ErrorKind::Conflict => repo.warning = Some(e),
             other => repo.recovery = other?,
         }
+        repo.forgotten = crate::forget::load(&repo.db)?;
+        repo.reconcile()?;
         // The journal alone says how to recover. Git may have changed the lock since.
         repo.current = Current::read(&repo.root)?;
         if let (Recovery::Finished, Some(plan)) = (&repo.recovery, plan) {
@@ -735,7 +740,7 @@ impl Repo {
         self.state = state;
         stop("after-head");
         self.prune_states(previous);
-        Ok(())
+        self.reconcile()
     }
     // HEAD is durable here. Keep one superseded generation and drop older ones. The
     // publication already succeeded, so leave any failure for gc to collect.
@@ -1699,6 +1704,9 @@ impl Repo {
                 continue;
             };
             for (path, file) in tree {
+                if self.forgotten.contains(&file) {
+                    continue;
+                }
                 let sound = match files.get(&file) {
                     Some(sound) => *sound,
                     None => {
@@ -1743,19 +1751,25 @@ impl Repo {
         )?;
         Ok(manifest.chunks.iter().all(|(id, _)| known[id]))
     }
-    pub(crate) fn verify_store(&self, store: &Store) -> Result<(Verified, crate::pack::Marks)> {
+    pub(crate) fn verify_store(&self, store: &Store) -> Result<(Verified, crate::pack::Live)> {
         store.verify_physical()?;
         let mut tip = self.state.tip;
         let mut commits = 0;
         let mut files = BTreeSet::new();
         let (recent, limits) = store.shared(self.shares().both());
         let marks = std::cell::RefCell::new(store.verification_map());
+        // The chunks that files are made of. The others that are read are what they build on.
+        let direct = std::cell::RefCell::new(store.verification_map());
+        let mut forgotten = BTreeSet::new();
         while let Some(i) = tip {
             let c = self.commit_obj(i)?;
             let manifests = self.db.join("manifests");
             let new: Vec<_> = load_tree(&manifests, c.tree)?
                 .into_values()
-                .filter(|f| files.insert(*f))
+                .filter(|f| match self.forgotten.contains(f) {
+                    true => forgotten.insert(*f) && false,
+                    false => files.insert(*f),
+                })
                 .collect();
             for group in new.chunks(pages::AHEAD) {
                 let loaded = pages::ahead(&manifests, self.profile, group, self.limits.ahead());
@@ -1772,7 +1786,7 @@ impl Repo {
                     },
                     |push| {
                         let mut check = |b, n| {
-                            if store.unverified(b, n, &marks.borrow())? {
+                            if store.unverified(b, n, &marks.borrow(), &mut direct.borrow_mut())? {
                                 push((b, n))?;
                             }
                             Ok(())
@@ -1788,7 +1802,7 @@ impl Repo {
             commits += 1;
             tip = c.parent;
         }
-        let marks = marks.into_inner();
+        let (marks, direct) = (marks.into_inner(), direct.into_inner());
         let chunks: u64 = marks
             .iter()
             .flatten()
@@ -1799,8 +1813,12 @@ impl Repo {
                 commits,
                 files: files.len() as u64,
                 chunks,
+                forgotten: forgotten.len() as u64,
             },
-            marks,
+            crate::pack::Live {
+                orphans: marks != direct,
+                direct,
+            },
         ))
     }
 }

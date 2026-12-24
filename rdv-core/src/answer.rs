@@ -356,6 +356,8 @@ pub struct Verified {
     pub commits: u64,
     pub files: u64,
     pub chunks: u64,
+    /// Versions of files that were forgotten on purpose. They are not among `files`.
+    pub forgotten: u64,
 }
 impl Verified {
     pub fn text(&self) -> String {
@@ -363,8 +365,12 @@ impl Verified {
     }
     #[doc(hidden)]
     pub fn painted(&self, paint: Paint) -> String {
+        let forgotten = match self.forgotten {
+            0 => String::new(),
+            n => format!("; {} forgotten on purpose", group(n)),
+        };
         format!(
-            "{} {} commits, {} versions of files, {} chunks\n",
+            "{} {} commits, {} versions of files, {} chunks{forgotten}\n",
             paint.head(Tone::Good, "verified:"),
             group(self.commits),
             group(self.files),
@@ -377,6 +383,7 @@ impl Verified {
             .number("commits", self.commits)
             .number("file_versions", self.files)
             .number("chunks", self.chunks)
+            .number("forgotten", self.forgotten)
             .number("damaged", 0);
         end.line() + "\n"
     }

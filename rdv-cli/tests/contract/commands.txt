@@ -267,7 +267,7 @@ $ rdv verify
 verified: 5 commits, 5 versions of files, 5 chunks
 
 $ rdv verify --json
-{"type":"end","schema":2,"sound":true,"commits":5,"file_versions":5,"chunks":5,"damaged":0}
+{"type":"end","schema":2,"sound":true,"commits":5,"file_versions":5,"chunks":5,"forgotten":0,"damaged":0}
 
 $ rdv gc --dry-run --json
 {"type":"end","schema":2,"dry_run":true,"files":1,"bytes":N,"packed_bytes":N,"fewer_packs":1}

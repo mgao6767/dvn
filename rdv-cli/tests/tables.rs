@@ -8,6 +8,7 @@ use std::{
 
 mod contract;
 mod damaged;
+mod forget;
 mod library;
 mod paired;
 struct Sandbox(PathBuf);

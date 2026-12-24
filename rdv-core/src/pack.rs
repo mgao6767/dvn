@@ -162,6 +162,13 @@ struct Entry {
     len: u32,
 }
 pub type Marks = Vec<Vec<u64>>;
+/// The chunks that the files of the history are made of.
+pub struct Live {
+    pub direct: Marks,
+    /// Whether one of them builds on a chunk that is none of them. A history has such
+    /// chunks only after content was forgotten.
+    pub orphans: bool,
+}
 pub struct Compaction {
     pub groups: Vec<Vec<usize>>,
     pub dead_bytes: u64,
@@ -463,14 +470,16 @@ impl Store {
             .map(|s| vec![0; s.count.div_ceil(64) as usize])
             .collect()
     }
-    /// Whether a chunk still needs checking. Its index entry is checked here.
-    pub fn unverified(&self, id: Id, len: u32, marks: &Marks) -> Result<bool> {
+    /// Whether a chunk still needs checking. Its index entry is checked here, and it is
+    /// noted as a chunk of a file.
+    pub fn unverified(&self, id: Id, len: u32, marks: &Marks, direct: &mut Marks) -> Result<bool> {
         let entry = self
             .find(&id)?
             .ok_or_else(|| bad(format!("missing chunk {}", hex(&id))))?;
         if len != entry.len {
             return Err(bad("manifest and index disagree on length"));
         }
+        direct[entry.segment][(entry.position / 64) as usize] |= 1u64 << (entry.position % 64);
         Ok(!marked(&marks[entry.segment], entry.position))
     }
     /// Check a chunk with its bases, and list the position of every record involved.
@@ -1070,14 +1079,34 @@ impl Store {
         }
         Ok(Compaction { groups, dead_bytes })
     }
-    pub fn consolidate(&self, groups: &[Vec<usize>], marks: &Marks, tmp: &Path) -> Result<Vec<Id>> {
+    /// Whether a record builds on a chunk that no file is made of. What it builds on is
+    /// then content that was forgotten, and it has to go.
+    fn builds_on_orphan(&self, start: &[u8], direct: &Marks) -> Result<bool> {
+        let bases = match codec::form(&start[..start.len().min(codec::START)])? {
+            Form::Alone => return Ok(false),
+            Form::Delta(base) => vec![base],
+            Form::Dense(bases) => bases,
+        };
+        for base in bases {
+            let e = self
+                .find(&base)?
+                .ok_or_else(|| bad(format!("missing chunk {}", hex(&base))))?;
+            if !marked(&direct[e.segment], e.position) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    pub fn consolidate(&self, groups: &[Vec<usize>], alive: &Live, tmp: &Path) -> Result<Vec<Id>> {
+        let marks = &alive.direct;
         let mut target =
             Store::load(&self.dir, &[], self.profile, self.compact)?.limited(self.limits);
         target.dense = self.dense;
         let shares = self.limits.writing(&self.dir);
         let mut catalogue = Vec::new();
         for group in groups {
-            if group.len() == 1
+            if !alive.orphans
+                && group.len() == 1
                 && marks[group[0]].iter().map(|w| w.count_ones()).sum::<u32>()
                     == self.segments[group[0]].count
             {
@@ -1117,6 +1146,15 @@ impl Store {
                             return Err(bad("pack/index mismatch during compaction"));
                         }
                         record.skip(36);
+                        if alive.orphans
+                            && stored != len
+                            && self.builds_on_orphan(&record, marks)?
+                        {
+                            // It stands alone from here on.
+                            let raw = self.read(key, len)?;
+                            let alone = codec::independent(&raw).unwrap_or(raw);
+                            return Ok((key, len, alone));
+                        }
                         Ok((key, len, record))
                     },
                     |(key, len, payload)| writer.append(key, len, payload),

@@ -1,7 +1,7 @@
 use crate::{
     Error, FileState, Lock, Profile, Recovery, Repo, Restored, Result, bad,
     format::*,
-    lock::{Version, not_held},
+    lock::Version,
     model::*,
     pack::Store,
     pages::{Cursor, Loaded, ahead},
@@ -289,7 +289,11 @@ impl Repo {
         }
         let tree_id = self.commit_obj(parent)?.tree;
         let tree = load_tree(&self.db.join("manifests"), tree_id)?;
-        let target = Version::committed(hex(&parent), tree);
+        let target = self.committed(hex(&parent), tree);
+        // The new commit would name a content that nothing holds.
+        if let Some((p, id)) = target.tree.iter().find(|(_, id)| target.lacks(Some(**id))) {
+            return Err(self.lacking(Some(*id), p, &target.from));
+        }
         let files = self.install(&target, &[], false, Goal::Revert(tree_id))?;
         if self.locked()?.is_some() {
             let seen = self.known()?.seen;
@@ -437,7 +441,7 @@ impl Repo {
             let hint = actual.as_ref().and_then(|(_, stamp)| stamp.hint());
             let actual = actual.map(|(id, _)| id);
             if actual != new && target.lacks(new) {
-                return Err(not_held(&p, &target.from));
+                return Err(self.lacking(new, &p, &target.from));
             }
             let taken = to_lock && actual == new;
             if !tracked && new.is_some() && actual.is_some() && !taken {

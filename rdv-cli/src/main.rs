@@ -280,6 +280,18 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Take old versions of files out of the history for good
+    #[command(
+        long_about = "Take out of the history every version of these files that the last commit does not hold.\n\nThis is for data that must be destroyed: a licence that ended, or a person who asked to be removed. Commit the file as it should stay, or take it out with `rdv rm --cached` and commit, and then forget the rest. The commits keep their IDs and the names and sizes of what was there. The content cannot come back.\n\nWithout --force this only lists what would be forgotten. The working files are never touched."
+    )]
+    Forget {
+        /// Do it. Without this, only say what would be forgotten
+        #[arg(long)]
+        force: bool,
+        /// Files and folders whose old versions go
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<String>,
+    },
 }
 #[derive(Subcommand)]
 enum GitCommand {
@@ -695,6 +707,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         // Export only reads the repository, so it works beside an unresolved checkout.
         Command::Checkout { output, .. } => output.is_none(),
         Command::Gc { dry_run, .. } => !dry_run,
+        Command::Forget { force, .. } => *force,
         Command::Tag { delete, name, .. } => delete.is_some() || name.is_some(),
         Command::Status { .. } | Command::Log { .. } | Command::Diff(_) | Command::Verify => false,
         _ => true,
@@ -855,6 +868,11 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         }
         Command::Gc { dry_run } => {
             let done = repo.gc(dry_run)?;
+            say(&|paint| done.painted(paint), &|| done.json())
+        }
+        Command::Forget { force, paths: raw } => {
+            let names = paths(&repo, cwd, &raw)?;
+            let done = repo.forget(&names, force)?;
             say(&|paint| done.painted(paint), &|| done.json())
         }
         Command::Diff(args) => {

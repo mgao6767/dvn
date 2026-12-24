@@ -36,6 +36,7 @@ The reader rejects trailing bytes, truncated records, unsupported headers and ID
 | S, state | u64 generation, optional tip C ID, u64 tracked count, tracked entries, u64 pack count, ordered I IDs |
 | I, pack index | u64 record count followed by 48-byte entries sorted by full chunk ID |
 | J, checkout journal | old S ID, intended S ID, transaction directory name string, u64 change count, ordered (path string, optional old F ID, optional new F ID) entries |
+| G, forgotten contents | u64 count, F IDs in ascending order |
 | E, seen files | u64 entry count, ordered (path string, four u64 fields of a hint, F ID) entries, 0 or 1, and after a 1 u64 count and ordered (path string, F ID) entries |
 
 A tracked entry consists of a path string and a 0/1 hint flag. When present, its four u64 fields give size, modification time in Unix nanoseconds, volume/device ID and file index/inode. These machine-local hints only affect status. Trees and tracked paths sort by UTF-8 bytes and use slash separators. Paths are limited to 4096 UTF-8 bytes and components to 255. Validation rejects parent components, reserved repository or device names, unsupported characters and conflicting spellings.
@@ -118,6 +119,8 @@ A journal in `transactions/active` references an exclusively created transaction
 ## Tags, seen files and the lock
 
 A repository may have three things that earlier versions of rdv pass over. None of them is needed to read the history.
+
+A fourth is different. `forgotten` is a G record with the F IDs whose content was taken out on purpose. Trees still name these IDs, and their F records stay, so the size is known. Their pages are gone, and so is every chunk that no other file is made of. A chunk that was stored as a difference from such a chunk stands alone since. An ID that the tree of the last commit names is not forgotten, whatever the list says: the commit holds it again. A reader that does not know the list finds these versions damaged, and reads all others.
 
 - `tags/NAME` contains exactly the hexadecimal C ID of a commit in the history. The name has 1 to 100 of the characters `A-Z a-z 0-9 . _ -`.
 - `seen` is an E record. It says what working files held when they were last read, if that is not what the last commit holds, and spares reading them again. Its second list has the files of the lock that the working files last followed, by which rdv notices that Git changed the lock since. If the record is damaged or missing, nothing is known about the files, and the last commit stands for the second list.

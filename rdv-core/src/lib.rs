@@ -60,6 +60,7 @@ mod compare;
 #[cfg_attr(not(feature = "cuda"), path = "no_device.rs")]
 mod device;
 mod diff;
+mod forget;
 mod format;
 mod found;
 mod gear;
@@ -99,6 +100,7 @@ pub use answer::{
     Tracked, Verified,
 };
 pub use diff::{Change, DiffOptions, Outcome, diff_files, diff_files_items};
+pub use forget::{Forgotten, ForgottenFile};
 pub use found::{
     ColumnDiff, DiffItem, FileDiff, FileInfo, Row, RowCounts, RowDiff, ShowItem, Value,
 };

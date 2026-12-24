@@ -39,6 +39,26 @@ $ rdv diff HEAD~3:prices.csv HEAD:prices_v2.csv  # two files in the history
 - The order of rows matters, because a dataset in another order is another file. Rows are paired in the order of the files. Added columns, filtered rows and dropped years do not disturb that: rows without an equal partner are paired by the columns that stayed the same. Two files that are sorted differently show most rows as removed and added, unless [`--key`](#rows-in-another-order-new-names-and-rounding) says which rows belong together.
 - Delimited text is compared with delimited text, Parquet with Parquet, R files with R files, and SAS and Stata files also with each other, by the names of their columns. For other pairs, such as CSV and Parquet, `diff` says that the formats differ. If two text files separate their columns with different characters, whole lines are compared.
 
+## Data that must be destroyed
+
+A history keeps every version, and `rdv rm --cached` only stops tracking a file. When a licence ends or a person asks to be removed, the old versions have to go as well:
+
+```sh
+rdv commit -m "without the withdrawn participants"   # the version that stays
+rdv forget -- data/survey.csv                         # lists what would go
+rdv forget --force -- data/survey.csv                 # does it
+```
+
+`forget` takes out every version of the file that the last commit does not hold. To leave none, take the file out first: `rdv rm --cached -- data/survey.csv`, then `rdv commit`, then `forget`. A folder stands for all files that were ever in it.
+
+- Commits keep their IDs, and they keep the name, the ID and the size of what was forgotten. `rdv log` is unchanged. Asking for the content gives the error `forgotten`, and `rdv verify` counts such versions apart.
+- What goes is the content that only these versions had. Rows that a later version still holds are part of that version and stay. Newer versions that were stored as differences from a forgotten one are stored again on their own.
+- If another file held exactly the same content in some commit, it is forgotten there too, and `forget` names that file. If a file of the last commit or `rdv.lock` still holds it, that version stays, and `forget` says so.
+- A commit of the same content brings it back for every commit that names it.
+- The working files are never touched. If `forget` is stopped, the versions count as forgotten from then on, and `rdv gc` or the same command removes what is left.
+- rdv deletes its own files. It cannot wipe the drive, and it does not reach backups, copies or `rdv.lock` files in Git, which keep the ID and the size but no content.
+- A version of rdv before this one takes a forgotten version for damage.
+
 ## Rows in another order, new names and rounding
 
 ```console

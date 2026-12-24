@@ -128,7 +128,7 @@ fn paged_tree_depth_sharing_and_corruption() {
 }
 
 #[test]
-fn gc_preserves_delta_only_bases_and_removes_unreachable_chunks() {
+fn gc_keeps_no_chunk_that_no_file_is_made_of() {
     use crate::{Profile, Repo};
     use std::fs;
     let dir = std::env::temp_dir().join(format!("rdv-gc-{}", unique()));
@@ -150,11 +150,14 @@ fn gc_preserves_delta_only_bases_and_removes_unreachable_chunks() {
     repo.track(&["a".into(), "b".into()], true).unwrap();
     repo.commit("initial").unwrap();
     repo.track(&["b".into()], false).unwrap();
+    let first = id(b'B', &a);
     a[1024] ^= 1;
     fs::write(dir.join("a"), &a).unwrap();
     repo.commit("delta").unwrap();
     // Build a valid, independent history root referencing the existing delta.
-    // The base is now reachable only through that delta; b is wholly unreachable.
+    // The base is now reachable only through that delta; b is wholly unreachable. This is
+    // a history from which the first version was forgotten: the chunk that was stored as
+    // a difference from it has to stand alone, or the forgotten bytes would stay.
     let mut tip = repo.commit_obj(repo.state.tip.unwrap()).unwrap();
     tip.parent = None;
     let mut state = repo.state.clone();
@@ -164,11 +167,13 @@ fn gc_preserves_delta_only_bases_and_removes_unreachable_chunks() {
     repo.gc(false).unwrap();
     assert_eq!(repo.state.packs.len(), 1);
     assert!(!repo.store().unwrap().contains(&id(b'B', &b)).unwrap());
+    assert!(!repo.store().unwrap().contains(&first).unwrap());
     let mut recovered = Vec::new();
     repo.write_revision_file("HEAD", "a", &mut recovered)
         .unwrap();
     assert_eq!(recovered, a);
-    assert_eq!(repo.verify().unwrap().chunks, 2);
+    assert_eq!(repo.verify().unwrap().chunks, 1);
+    assert_eq!(repo.gc(true).unwrap().packed_bytes, 0);
     drop(repo);
     fs::remove_dir_all(dir).unwrap()
 }

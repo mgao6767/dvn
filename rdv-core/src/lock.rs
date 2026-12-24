@@ -494,7 +494,17 @@ impl Repo {
             return Ok(version);
         }
         let id = self.resolve(rev)?;
-        Ok(Version::committed(hex(&id), self.tree(Some(id))?))
+        Ok(self.committed(hex(&id), self.tree(Some(id))?))
+    }
+    /// The files of a commit, of which some may have been forgotten since.
+    pub(crate) fn committed(&self, from: String, tree: Tree) -> Version {
+        let mut version = Version::committed(from, tree);
+        let gone = version
+            .tree
+            .values()
+            .filter(|id| self.forgotten.contains(*id));
+        version.missing = gone.copied().collect();
+        version
     }
     fn version_of(&self, lock: &Lock, from: &str) -> Result<Version> {
         let tree = lock.tree()?;
@@ -565,7 +575,7 @@ impl Repo {
             .get(path)
             .ok_or_else(|| self.no_file(rev, path))?;
         match version.lacks(Some(id)) {
-            true => Err(not_held(path, rev)),
+            true => Err(self.lacking(Some(id), path, rev)),
             false => Ok(id),
         }
     }
@@ -575,6 +585,7 @@ impl Repo {
         let manifests = self.db.join("manifests");
         let mut held = BTreeSet::new();
         let mut trees = BTreeSet::new();
+        wanted.retain(|file| !self.forgotten.contains(file));
         let mut tip = self.state.tip;
         while let Some(id) = tip
             && !wanted.is_empty()

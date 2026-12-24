@@ -27,7 +27,37 @@ In a project with Git, `git clean -x` deletes your data files, because Git ignor
 
 - Everything stays on your computer. rdv has no account and sends nothing.
 - The history is not encrypted. Keep the project on a disk that meets the rules for your data.
-- **Deleting a file doesn't delete its earlier versions.** They stay in the history. If an agreement says that you must destroy the data, delete the whole project folder with `.rdv` in it, and its backups.
+- **Deleting a file doesn't delete its earlier versions.** They stay in the history, and that is the point of one. When data must be destroyed, use `rdv forget`, described below.
+
+## When data must be destroyed
+
+A licence ends, or a participant asks you to remove their answers. The file on your disk is easy to change, but the earlier versions in the history still hold the data. `rdv forget` takes them out for good.
+
+First save the file as it should stay:
+
+```sh
+rdv commit -m "without participant 1042"
+```
+
+Then ask what would go. This changes nothing:
+
+```sh
+rdv forget -- data/survey.csv
+```
+
+```text
+would forget: 6 versions of data/survey.csv, 48,112,930 bytes
+nothing is forgotten yet. The version of the last commit stays, the others cannot come back.
+  forget them for good: rdv forget --force -- data/survey.csv
+```
+
+If that is what you want, run the command it gives you, with `--force`. The version you just saved stays, and all earlier ones are gone. `rdv log` still lists every commit, so you can show what you had and when, but nobody can get the old content back, including you.
+
+To keep no version at all, take the file out of rdv first with `rdv rm --cached -- data/survey.csv` and `rdv commit -m "..."`, and then forget it.
+
+:::caution
+rdv removes the data from its own history. It can't wipe the disk the way special tools do, and it doesn't reach your backups or copies on other computers. Check what your agreement asks for.
+:::
 
 ## If the computer stops in the middle
 

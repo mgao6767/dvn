@@ -251,6 +251,7 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 > rdv is young. Keep a separate backup of data that you cannot replace. A repository on the same disk does not protect against losing the disk.
 
 - The history is a single line and stays on one machine.
+- A history keeps everything. For data that must be destroyed, `rdv forget` takes old versions out for good. It cannot wipe the drive or your backups.
 - Close programs that write to your files before a commit or checkout.
 - Not for source code, backups, or files that change completely each time, such as compressed archives and video.
 - Planned: `diff` for columns of a fixed width and for lists inside Parquet columns.
@@ -278,6 +279,7 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 | `rdv verify` | Check every stored byte |
 | `rdv recover` | Finish or undo an interrupted checkout. The next command does this by itself |
 | `rdv gc` | Remove what is no longer needed |
+| `rdv forget [--force] PATH...` | Take all versions but the last out of the history, for data that must be destroyed |
 
 A revision is `HEAD`, `HEAD~N`, a tag, the first 8 or more digits of a commit ID, or `git:REV`. `--threads`, `--memory` and `--drive` limit what rdv uses. `rdv COMMAND --help` explains each command, and the [guide](docs/guide.md) covers options, limits and recovery.
 

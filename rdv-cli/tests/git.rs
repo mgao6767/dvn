@@ -485,8 +485,12 @@ fn a_git_commit_without_a_lock_leaves_the_data_alone() {
 fn on_writes_the_lock_and_all_that_git_needs() {
     let w = World::new();
     let p = w.folder("paper");
+    let alone = p.ok(&["init"]).out;
+    assert!(!alone.contains("Git"), "{alone}");
+    fs::remove_dir_all(p.dir.join(".rdv")).unwrap();
     p.git(&["init", "-q", "-b", "main"]);
-    p.ok(&["init"]);
+    let said = p.ok(&["init"]).out;
+    assert!(said.contains("rdv git on"), "{said}");
     // Not in the order of the paths.
     p.write("data/b.csv", B1);
     p.write("data/a.csv", A1);

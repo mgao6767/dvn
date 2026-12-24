@@ -627,8 +627,18 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             git::warn(&e, json)
         }
         let path = cwd.display().to_string();
+        // Beside code in Git, the next step is the one that ties the two together.
+        let next = match git::around(cwd) {
+            true => {
+                "  this folder is in a Git repository. To tie the data to its commits: rdv git on\n"
+            }
+            false => "",
+        };
         return say(
-            &|paint| format!("{} {path}\n", paint.head(Tone::Good, "initialised")),
+            &|paint| {
+                let head = paint.head(Tone::Good, "initialised");
+                format!("{head} {path}\n{}", paint.soft(next))
+            },
             &|| format!("{}\n", json::end().text("path", &path).line()),
         );
     }

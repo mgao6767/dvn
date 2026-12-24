@@ -748,6 +748,10 @@ pub fn shelter_or_warn(root: &Path, json: bool) {
         warn(&e.named("history-at-risk"), json)
     }
 }
+/// Whether this folder is in a working tree of Git, as far as its folders say.
+pub fn around(folder: &Path) -> bool {
+    folder.ancestors().any(|dir| dir.join(".git").exists())
+}
 /// Whether this folder is in a working tree that `git worktree add` made.
 pub fn linked(folder: &Path) -> bool {
     let mut all = folder.ancestors().map(|dir| dir.join(".git"));

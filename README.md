@@ -47,6 +47,20 @@ Git LFS and DVC move large files between computers and servers. dvn does not: it
 
 They also work together: let dvn keep the history of the data on your disk, and use the other tool, or a shared folder, to pass files on.
 
+### Beside Delta Lake, Iceberg and lakeFS
+
+Table formats of data lakes give versions to tables that are written through their engine, on object storage, by pipelines. dvn gives versions to the files that a researcher already has, in the folder of the project, beside the code.
+
+| | Delta Lake, Iceberg, Hudi, lakeFS | dvn |
+|---|---|---|
+| What has versions | Tables written through Spark, Trino or a catalogue | Files as they are: Stata, SAS, SPSS, R, Excel, CSV, Parquet |
+| What it needs | Object storage and a cluster or a service | One program, no server and no account |
+| Who writes the data | Pipelines | Stata, SAS, R, Python or Excel, by saving a file |
+| A version gives back | The rows of the table | The same file, byte for byte |
+| Tied to the code | In another system | By a lock in the Git repository |
+
+For petabytes, many writers at once or queries on an old state in SQL, a data lake is the right tool, and dvn does not try to be one.
+
 ## Install
 
 dvn was called rdv up to 0.3.0. The [change log](CHANGELOG.md) says how to move a project of rdv over, in four steps.

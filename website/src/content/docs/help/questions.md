@@ -29,6 +29,10 @@ No. dvn works on its own. If you do use Git for your code, [the two work togethe
 
 Git is made for source code. It keeps data as text or as a block without structure, GitHub refuses files above 100 MB, and a comparison shows long lines and not rows and columns.
 
+### Why not a data lake, such as Delta Lake or Iceberg?
+
+They answer another need. A data lake gives versions to tables that pipelines write through its engine, on object storage, with a cluster or a service that someone runs. dvn gives versions to the files you already have, such as `.dta`, `.sas7bdat`, `.xlsx` and CSV, in the folder of your project, with one program and no server. A version of dvn is the same file again, byte for byte, which a replication package needs, and a lock in Git ties it to the code. For petabytes, many writers at once or SQL on an old state, use a data lake.
+
 ### Is there a window with buttons?
 
 No. dvn is used by typing commands. AI assistants that can run commands can also do it for you: see [For AI agents](/ai/).

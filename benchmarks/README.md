@@ -48,6 +48,18 @@ Except for the peak memory, these were measured with builds that packed with LZ4
 | Multi-terabyte sizes | 1 TiB manifest traversal, a 100 GiB sparse file committed and verified, and 16 GiB of dense data restored | Partly |
 | Same IDs for every worker count, codec and device | Identical, including CUDA | Yes |
 
+### Checked again with 0.4.0
+
+The rows above come from earlier builds. Three of them were measured again with the build of 0.4.0, on 1 GiB of generated data on a second, slower drive of the same computer, which reads about 130 MB a second when cold. The drive sets the pace there, so these say that the targets still hold where the disk is slow, and they do not replace the rows above.
+
+| Target | Result with 0.4.0 | Met |
+|---|---|---|
+| Exact unchanged scan at 85% of a cold sequential read | Median of ten runs: 100% with one worker for both kinds of chunks. With 16 workers 93% for Gear and 88% for fixed blocks | Yes |
+| Unchanged commit stores nothing | 0 bytes, no commit, in 83–88 ms when the file is in the cache | Yes |
+| Restore at 70% of a verified streaming copy | Exports of 1 GiB took 7.5–8.5 s for the first version and 8.9–10.2 s for the edited one. The verified copy took 7.5–8.4 s, median 7.9 s of ten | Yes |
+
+The rows at 16 GiB, 100 GiB and 1 TiB, the startup time and the historical summary were not measured again.
+
 ## Reproduce a run
 
 ```sh

@@ -17,9 +17,18 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # GitHub has few Macs to lend, so the Mac of the project does this work if the variable
+    # MAC_RUNNER names it, as in ["self-hosted","macOS","ARM64"]. Without the variable it is
+    # a Mac of GitHub. A pull request never runs on our own: it may come from anyone.
+    runs-on: ${{ fromJSON(matrix.os == 'macos-latest' && github.event_name != 'pull_request' && vars.MAC_RUNNER || format('"{0}"', matrix.os)) }}
     steps:
       - uses: actions/checkout@v7
+      - name: Rust on a runner of our own
+        if: runner.environment == 'self-hosted'
+        run: |
+          [ -x "$HOME/.cargo/bin/rustup" ] || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+          "$HOME/.cargo/bin/rustup" toolchain install stable --component rustfmt --component clippy
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - run: rustup update stable
       - run: cargo +stable fmt --all -- --check
       - run: cargo +stable test --locked --workspace
@@ -29,10 +38,15 @@ jobs:
       # The data that takes the most memory, with more threads than processors.
       - run: cargo +stable run --locked --release -p rdv-bench -- run --size 256MiB --data uncut --profile cdc --threads 1,16 --memory 32MiB --warmups 0 --runs 1
       - run: cargo +stable run --locked --release -p rdv-bench -- run --size 256MiB --data csv --profile fixed --threads 16 --memory 64MiB --warmups 0 --runs 1
-      - uses: actions/setup-python@v7
+      # The Python of GitHub does not install on a runner of our own, which has its own.
+      - if: runner.environment == 'github-hosted'
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - run: python scripts/package.py
+      - shell: bash
+        run: |
+          python=$(command -v python || command -v python3)
+          "$python" scripts/package.py
       - uses: actions/upload-artifact@v7
         with:
           name: rdv-${{ runner.os }}-${{ runner.arch }}

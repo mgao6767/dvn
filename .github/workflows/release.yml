@@ -21,7 +21,10 @@ jobs:
             image: quay.io/pypa/manylinux_2_28_aarch64
           - os: ubuntu-latest
             image: quay.io/pypa/manylinux_2_28_x86_64
-    runs-on: ${{ matrix.os }}
+    # GitHub has few Macs to lend, so the Mac of the project does this work if the variable
+    # MAC_RUNNER names it, as in ["self-hosted","macOS","ARM64"]. Without the variable it is
+    # a Mac of GitHub.
+    runs-on: ${{ fromJSON(matrix.os == 'macos-latest' && vars.MAC_RUNNER || format('"{0}"', matrix.os)) }}
     env:
       MACOSX_DEPLOYMENT_TARGET: '11.0'
     steps:
@@ -30,15 +33,24 @@ jobs:
         if: github.ref_type == 'tag'
         shell: bash
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - name: Rust on a runner of our own
+        if: runner.environment == 'self-hosted'
+        run: |
+          [ -x "$HOME/.cargo/bin/rustup" ] || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+          "$HOME/.cargo/bin/rustup" toolchain install stable --component rustfmt --component clippy
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - run: rustup update stable
       - if: matrix.test
         run: cargo +stable test --locked --workspace
-      - if: ${{ !matrix.image }}
+      - if: ${{ !matrix.image && runner.environment == 'github-hosted' }}
         uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - if: ${{ !matrix.image }}
-        run: python scripts/package.py
+        shell: bash
+        run: |
+          python=$(command -v python || command -v python3)
+          "$python" scripts/package.py
       # An old system library, so that the program also runs on older servers.
       - if: matrix.image
         run: |
@@ -108,14 +120,16 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ fromJSON(matrix.os == 'macos-latest' && vars.MAC_RUNNER || format('"{0}"', matrix.os)) }}
     env:
       RDV_VERSION: ${{ github.ref_name }}
     steps:
       - if: runner.os != 'Windows'
         run: |
+          # Nothing is put into the home folder of a runner of our own.
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then export RDV_INSTALL_DIR="$RUNNER_TEMP/bin"; fi
           curl -LsSf "https://github.com/$GITHUB_REPOSITORY/releases/download/$RDV_VERSION/install.sh" | sh
-          ~/.local/bin/rdv --version
+          "${RDV_INSTALL_DIR:-$HOME/.local/bin}/rdv" --version
       - if: runner.os == 'Windows'
         shell: powershell
         run: |

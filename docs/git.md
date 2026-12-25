@@ -146,7 +146,35 @@ A repository from dvn 0.3.0 or before says nobody until the first commit that do
 
 It also works in a clone that has no dvn repository. The states are then `same`, `different` and `missing`: enough to find out whether the data you were given is the data of the paper. With `--exit-code` the command ends with 1 if anything is not `same`.
 
-**Content that is not held here.** After `git pull` the lock can name data that a colleague committed on another computer. `status --lock` says that it is not held, and commands that need it end with `not-held`. Copy the file to its place and commit it with dvn. Until then you can commit your own files by naming them.
+**Content that is not held here.** After `git pull` the lock can name data that a co-author committed on another computer. With a remote, the hook fetches it and puts it in place: see [data that a co-author committed](#data-that-a-co-author-committed). Without one, `status --lock` says that it is not held, and commands that need it end with `not-held` and name the next step, `dvn fetch` or `dvn import`. Until then you can commit your own files by naming them.
+
+## Data that a co-author committed
+
+Git carries the lock, which names the data by its content. dvn carries the content, through a folder or in a file. IDs of files depend on their content alone, so they are the same in every repository, and nothing else has to agree between two of them.
+
+**With a remote**, which is a folder that all of you reach:
+
+```sh
+dvn remote add shared D:\Dropbox\loans-data    # once in each clone
+dvn commit -m "Add 2024"                       # as before
+git commit -am "Add 2024"
+dvn push                                       # the data, into the folder
+git push                                       # the code and the lock
+```
+
+On the other side `git pull` is all. After a merge, a switch or a rebase the hook looks whether the lock names content that no commit here holds. If so, and the repository has a remote, it fetches from it, and then puts the files in place as it always does. If the content is in no remote yet, for example because `git push` came before `dvn push`, nothing changes, `dvn status --lock` says that the content is not held, and `dvn fetch` followed by `dvn checkout --lock` brings it later.
+
+**Without a remote**, in a bundle:
+
+```sh
+dvn bundle git:main --output data.dvnb         # the data of a commit of Git
+dvn bundle --since git:v1 --output new.dvnb    # every commit after v1, for whoever has v1
+dvn import data.dvnb                           # there, and then: dvn checkout --lock
+```
+
+What arrives becomes commits in the line of the repository that takes it. `dvn log` shows for each the author, and `from:` with the commit that it was first and the time of that one. A last commit, `Took 2 versions from shared`, has the files that the last commit had before, so `dvn status` says what it said before and no working file is touched. Your own commits that come back from a co-author are known and not added again.
+
+Both repositories must cut and store their files in the same way. That is so unless one of them was made with `dvn init --profile` or `--storage`. [Bundles and remotes](guide.md#bundles-and-remotes) has the rest: what a remote holds, why two people can push at once, and what happens to data that was forgotten.
 
 ## Git revisions
 

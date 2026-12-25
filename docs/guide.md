@@ -27,6 +27,7 @@ New repositories use content-defined chunking, deduplicate across paths and revi
 - `checkout REV --output DEST -- PATH` writes one file as it was to a new place, and `--output -` to stdout. `checkout REV --into FOLDER` writes every file of that version below a folder, each at its path, or only the PATHs that follow `--`. It replaces no file: if one of the places is taken, nothing is written. `checkout --force REV -- PATH` can recover a missing tracked file in place or discard pending bytes. Export refuses an existing destination. Checkout and export both protect untracked files.
 - `gc --dry-run` reports reclaimable apparent file lengths. `gc` verifies reachable history before collecting obsolete state, abandoned objects and recognised temporary files. GC also combines adjacent small packs, leaves packs of 256 MiB or more alone while everything in them is in use, verifies their complete history, and publishes the new catalogue before collecting superseded packs.
 - The history is the folder `.dvn`. A copy of it is a backup, also one from a program that leaves out empty folders: dvn makes those again. In a Git repository, [Git leaves `.dvn` alone](git.md#what-dvn-git-on-sets-up).
+- `bundle`, `import`, `remote`, `push` and `fetch` take versions to another repository. [Bundles and remotes](#bundles-and-remotes).
 - `dvn --help` lists commands and revision syntax. `--json` works with every command. [Its lines, the exit codes and the names of errors](interface.md)
 
 ## Comparing any two files
@@ -61,6 +62,42 @@ dvn forget --force -- data/survey.csv                 # does it
 - The working files are never touched. If `forget` is stopped, the versions count as forgotten from then on, and `dvn gc` or the same command removes what is left.
 - dvn deletes its own files. It cannot wipe the drive, and it does not reach backups, copies or `dvn.lock` files in Git, which keep the ID and the size but no content.
 - A version of dvn before this one takes a forgotten version for damage.
+
+## Bundles and remotes
+
+A repository has one line of commits, and that stays so. What travels is content: the versions of files, each named by an ID that depends on its bytes alone and is therefore the same everywhere. A version that arrives is added to the line as a commit of its own. Nothing merges two lines, and there is no server, no account and no locking.
+
+**A bundle** is one file. `dvn bundle --output FILE` puts every commit into it, and `dvn bundle REV... --output FILE` the versions that are named, also as `git:REV`. `dvn import FILE` reads every chunk, compares it with its ID, and only then adds the commits. The file is a tar archive of records that are named by their IDs, and it is the same for the same versions.
+
+`--since REV` leaves out what the receiver has: the content of that version and of the commits before it, and without a named version those commits as well. A chunk that is stored as its difference from an older one then goes as that difference. If the receiver does not have the older one, `import` takes nothing and ends with `incomplete-bundle`, which names what to ask for: a bundle of every commit.
+
+Why differences, and not whole chunks? Measured on a CSV file of 1.5 million rows with three versions: the first, one with 300 values corrected, 2,000 rows dropped and 5,000 added, and one with a new column. The repository takes 26.9 MB for all three, and 2.2 MB of that for the third.
+
+| Bundle of the third version for whoever has the second | Size |
+|---|---:|
+| With every chunk that a difference builds on | 26.8 MB |
+| With every chunk written whole | 28.8 MB |
+| With the differences as they are stored, which is what dvn does | 2.2 MB |
+
+**A remote** is a folder with a name: `dvn remote add NAME FOLDER`. `dvn push` sends every commit that the folder does not have, and `dvn fetch` takes every version that is not here. With one remote the name can be left out. The folder must lie outside the repository.
+
+The folder holds only files that are named by the ID of what they hold and that are never written again:
+
+| Folder | Holds |
+|---|---|
+| `pushes` | One record for each push. It names the versions and the packs that came with them |
+| `packs` | The chunks, as in a repository |
+| `manifests` | The lists of files and of their chunks |
+| `forgotten` | Records of content that was taken out for good |
+
+A push writes the packs, then the lists, and last its record. Until that is there, the folder is to every reader as it was, so a push that is cut off at any point leaves files that nobody reads. Two pushes at the same time write different files, or the same file with the same bytes: neither can damage the other, and a version that both sent is taken once. This is what makes a folder safe that Dropbox, OneDrive or a similar service copies. A record that has arrived before its packs counts as not there yet: `fetch` takes what is whole, says how many versions are `waiting`, and takes those the next time. Files with other names, such as the conflict copies of a service, are not read.
+
+So keep the repository itself, the folder `.dvn`, out of a folder that such a service copies, and put the remote into it.
+
+- **Privacy.** A bundle and a remote hold the data in full and are not encrypted. Whoever can read them can read the data.
+- **Forgotten data.** `import` and `fetch` do not bring back content that `dvn forget` took out here: the version comes, its file stays forgotten, and the answer says so. `dvn forget --force --remote NAME PATH...` also takes all that was forgotten here out of the remote, and the remote then refuses it from everybody. Packs that held it are written again without it, and a chunk that was stored as its difference from one that goes is first written whole. Nobody may push meanwhile. dvn cannot reach the copies of the folder on other computers before the service has copied the change, the older versions that such a service keeps of every file, or the repositories of those who fetched before: each of them has to forget as well.
+- **Growth.** A remote only grows, apart from forgetting. To make one small again, start a new folder and push to it from a repository that has everything.
+- **The same kind of repository.** Both sides must be made with the same `dvn init --profile` and `--storage`, which is so by default. Otherwise the command ends with `other-format`.
 
 ## Rows in another order, new names and rounding
 

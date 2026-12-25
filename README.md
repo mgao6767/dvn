@@ -42,7 +42,7 @@ Git LFS and DVC move large files between computers and servers. dvn does not: it
 |---|---|---|---|
 | A changed file is stored | whole again | whole again | as the parts that changed |
 | Shows which rows and columns changed | no | no | yes |
-| Needs a server or remote storage | yes | for sharing | no |
+| Needs a server or remote storage | yes | for sharing | no: a shared folder is enough |
 | Copies data to co-authors | yes | yes | no |
 
 They also work together: let dvn keep the history of the data on your disk, and use the other tool, or a shared folder, to pass files on.
@@ -258,6 +258,35 @@ This is experimental. A commit then reads each new table once more, which takes 
 
 **Without Git,** a tag names a version: `dvn tag submitted`, and later `dvn diff submitted`.
 
+## Sharing data with co-authors
+
+The lock in Git says which data belongs to a commit. The data itself travels in one of two ways. Both send content only once: a chunk that the other side has is not sent again, and a version that is stored as its difference from an older one travels as that difference.
+
+**In one file.** A bundle holds versions with all of their content. Pass it on as you pass on any file.
+
+```sh
+dvn bundle --output data.dvnb                  # every commit
+dvn bundle --since git:v1 --output new.dvnb    # what came after v1, for whoever has it
+dvn import data.dvnb                           # on the other computer
+```
+
+**Through a folder.** A remote is a folder that all of you reach: on a university drive, or one that Dropbox or OneDrive copies between your computers.
+
+```sh
+dvn remote add shared D:\Dropbox\loans-data    # once on each computer
+dvn push                                       # after dvn commit
+dvn fetch                                      # takes what the others pushed
+```
+
+With Git connected, `git pull` fetches by itself, so the data that a co-author pushed is in place when the pull ends.
+
+Nothing in a remote is ever written a second time. A push only adds files, and the one that names the new versions comes last. So two people can push at the same time, a push that was cut off leaves a remote that still reads, and a service that copies the folder file by file does no harm. Each repository keeps its own line of commits. What arrives is added to it as commits that say who made them, when, and from which commit they come. Two lines are never merged.
+
+> [!NOTE]
+> A bundle and a remote hold the data in full and are not encrypted: whoever can read them can read the data. Content that `dvn forget` took out does not come back through either, and `dvn forget --remote` takes it out of the remote as well.
+
+[How bundles and remotes work](docs/guide.md#bundles-and-remotes)
+
 ## Citing a dataset
 
 Every commit has a data ID. It follows from the names and the contents of the files and from nothing else, so the same data has the same ID on every computer, whoever committed it and when.
@@ -338,10 +367,10 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 > [!IMPORTANT]
 > dvn is young. Keep a separate backup of data that you cannot replace. A repository on the same disk does not protect against losing the disk.
 
-- The history is a single line and stays on one machine.
+- Each repository has a single line of commits. Versions travel to other repositories in a [bundle or through a shared folder](#sharing-data-with-co-authors), without a server. Two lines are never merged.
 - A history keeps everything. For data that must be destroyed, `dvn forget` takes old versions out for good. It cannot wipe the drive or your backups.
 - Close programs that write to your files before a commit or checkout.
-- Not tested in folders that Dropbox, OneDrive, iCloud Drive or a similar service copies to other computers, and `init` warns there. Such a service copies the history file by file. Use the project from one computer at a time, let the copying finish in between, and run `dvn verify` after it.
+- Not tested in folders that Dropbox, OneDrive, iCloud Drive or a similar service copies to other computers, and `init` warns there. Such a service copies the history file by file. Use the project from one computer at a time, let the copying finish in between, and run `dvn verify` after it. Better: keep the project on your own disk, and put a [remote](#sharing-data-with-co-authors) into the folder that the service copies.
 - Not for source code, backups, or files that change completely each time, such as compressed archives and video.
 - Planned: `diff` for columns of a fixed width and for lists inside Parquet columns.
 
@@ -366,10 +395,14 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 | `dvn git on`, `dvn git off` | Connect with the Git repository around the data, or stop that |
 | `dvn status --lock` | Compare the files with `dvn.lock` |
 | `dvn checkout --lock` | Bring the data that `dvn.lock` names |
+| `dvn bundle [REV...] --output FILE` | Write versions into one file. `--since REV` leaves out what that version and those before it have |
+| `dvn import FILE` | Add the versions of a bundle to the commits |
+| `dvn remote add NAME FOLDER` | Name a shared folder. `dvn remote` lists them |
+| `dvn push`, `dvn fetch` | Send the commits that the remote does not have, and take the versions that are not here |
 | `dvn verify` | Check every stored byte |
 | `dvn recover` | Finish or undo an interrupted checkout. The next command does this by itself |
 | `dvn gc` | Remove what is no longer needed |
-| `dvn forget [--force] PATH...` | Take all versions but the last out of the history, for data that must be destroyed |
+| `dvn forget [--force] PATH...` | Take all versions but the last out of the history, for data that must be destroyed. `--remote NAME` takes them out of a remote as well |
 
 A revision is `HEAD`, `HEAD~N`, a tag, the first 8 or more digits of a commit ID, `git:REV`, or `data:ID`. `--threads`, `--memory` and `--drive` limit what dvn uses. `dvn COMMAND --help` explains each command, and the [guide](docs/guide.md) covers options, limits and recovery.
 

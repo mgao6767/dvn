@@ -1,0 +1,84 @@
+---
+title: Send a co-author exactly the version a table was made from
+description: Note the data ID when you make a table, get that exact version of the data back later, and let a co-author check that they hold the same.
+---
+
+A table in your draft was made three weeks ago, and the data has changed since. Your co-author wants the data that gives exactly this table.
+
+Every saved version has a data ID. It follows from the names and the contents of the files and from nothing else. So the same data has the same ID on every computer.
+
+## When you make the table
+
+Save a version first with `rdv commit -m "..."`. `commit` is the word rdv uses for saving a version. Then look at the latest one:
+
+```sh
+rdv log --limit 1
+```
+
+```text title="rdv answers"
+commit 09d6e1a19424  2026-12-25T03:07:20Z  0 added, 1 modified, 0 removed
+  data: 925adef9f610
+    Correct the rate of loan 1004
+1 of 2 commits listed. All of them: --limit 2
+```
+
+Write the ID after `data:` into the notes of the table or the log of your analysis.
+
+## When your co-author asks
+
+1. The data has moved on, but the version is still in the history.
+
+   ```sh
+   rdv log
+   ```
+
+   ```text title="rdv answers"
+   commit 84c9531865d8  2026-12-25T03:07:20Z  0 added, 1 modified, 0 removed
+     data: 23e195d96a2d
+       Drop loan 1007, add loan 1013 and loan-to-value
+   commit 09d6e1a19424  2026-12-25T03:07:20Z  0 added, 1 modified, 0 removed
+     data: 925adef9f610
+       Correct the rate of loan 1004
+   commit 96f26a47f467  2026-12-25T03:07:20Z  1 added, 0 modified, 0 removed
+     data: 0d52bf03cd52
+       Data as received
+   ```
+
+2. Write the files of that version into a new folder. Use `data:` and the first 8 characters of the ID.
+
+   ```sh
+   rdv checkout data:925adef9 --into for-coauthor
+   ```
+
+   ```text title="rdv answers"
+   wrote 1 file, 328 bytes to for-coauthor
+   ```
+
+3. Send the folder in the way you usually share files. rdv does not send data.
+
+## How your co-author checks it
+
+Your co-author puts the files in the same folders as you have them, here `data/loans.csv`, and runs in the folder above:
+
+```sh
+rdv init
+rdv add data
+rdv commit -m "Data from my co-author"
+rdv log
+```
+
+```text title="rdv answers"
+commit 45c2c37f0352  2026-12-25T03:07:20Z  1 added, 0 modified, 0 removed
+  data: 925adef9f610
+    Data from my co-author
+```
+
+The ID after `data:` is the one you noted. They hold exactly the data of the table. The IDs match only if both sides have the same set of files under the same names, so your co-author adds nothing else.
+
+For two single files, a direct comparison is quicker. See [check whether two data files are identical](/recipes/check-two-files-are-identical/).
+
+## Related
+
+- [Check that a data file is the one the code was run with](/recipes/check-data-matches-the-code/), which does this check in one command for projects with Git
+- [Put the data of a paper into a folder for a replication package](/recipes/replication-package-folder/)
+- [Data behind a paper](/guide/papers/)

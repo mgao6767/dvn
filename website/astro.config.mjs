@@ -42,6 +42,19 @@ export default defineConfig({
 					label: 'Everyday tasks',
 					items: ['guide/see-changes', 'guide/go-back', 'guide/compare-two-files', 'guide/papers', 'guide/coauthors', 'guide/stata-sas-r-python', 'guide/keep-it-safe'],
 				},
+				{
+					label: 'Recipes',
+					items: [
+						'recipes',
+						{ label: 'Start keeping versions', collapsed: true, items: ['recipes/keep-versions-of-a-csv-file', 'recipes/stata-dta-version-history', 'recipes/replace-final-v2-copies', 'recipes/add-a-new-data-file', 'recipes/save-one-file-only', 'recipes/save-a-version-from-a-script', 'recipes/check-whether-data-changed'] },
+						{ label: 'See what changed', collapsed: true, items: ['recipes/see-what-changed-in-a-csv-file', 'recipes/check-a-new-data-delivery', 'recipes/find-rows-a-script-dropped', 'recipes/find-changes-in-one-column', 'recipes/compare-datasets-with-many-columns'] },
+						{ label: 'Compare two files', collapsed: true, items: ['recipes/compare-two-csv-files', 'recipes/compare-two-excel-files', 'recipes/compare-two-stata-dta-files', 'recipes/compare-two-spss-sav-files', 'recipes/compare-two-parquet-or-feather-files', 'recipes/compare-two-r-rds-files', 'recipes/check-two-files-are-identical', 'recipes/compare-files-sorted-differently', 'recipes/compare-after-renaming-a-column', 'recipes/ignore-rounding-differences', 'recipes/look-inside-a-data-file'] },
+						{ label: 'Go back', collapsed: true, items: ['recipes/undo-a-change-to-a-stata-dta-file', 'recipes/go-back-to-an-earlier-version', 'recipes/recover-a-deleted-data-file', 'recipes/undo-the-last-saved-version', 'recipes/list-versions-of-a-data-file'] },
+						{ label: 'Papers and co-authors', collapsed: true, items: ['recipes/name-a-version-before-submitting', 'recipes/see-changes-since-submission', 'recipes/replication-package-folder', 'recipes/record-which-data-a-table-used'] },
+						{ label: 'With Git', collapsed: true, items: ['recipes/track-data-alongside-a-git-repository', 'recipes/check-data-matches-the-code', 'recipes/compare-data-between-git-branches', 'recipes/data-of-a-git-tag', 'recipes/restore-data-after-git-clean'] },
+						{ label: 'Look after the history', collapsed: true, items: ['recipes/free-disk-space', 'recipes/remove-a-participant-from-all-versions', 'recipes/check-stored-data-is-not-damaged', 'recipes/stop-tracking-a-file', 'recipes/rename-a-data-file', 'recipes/move-a-project-to-another-disk'] },
+					],
+				},
 				{ label: 'Help', items: ['help/problems', 'help/questions', 'help/commands'] },
 				'ai',
 				{
@@ -69,10 +82,10 @@ export default defineConfig({
 						`- [All commands](${at('help/commands/index.md')}): one line for each`,
 					].join('\n'),
 					customSets: [
-						{ label: 'Guide', description: 'usage guide for people who analyse data', paths: ['start/**', 'guide/**', 'help/**'] },
+						{ label: 'Guide', description: 'usage guide for people who analyse data', paths: ['start/**', 'guide/**', 'recipes/**', 'help/**'] },
 						{ label: 'Interface', description: 'what programs can rely on', paths: ['ai', 'developers/interface', 'developers/git'] },
 					],
-					promote: ['start/what-is-rdv', 'ai', 'start/**', 'guide/**', 'help/**'],
+					promote: ['start/what-is-rdv', 'ai', 'start/**', 'guide/**', 'recipes/**', 'help/**'],
 					demote: ['developers/format', 'developers/measurements', 'developers/changes'],
 					exclude: ['developers/format', 'developers/measurements', 'developers/changes', 'developers/how-it-works', 'developers/reference', 'help/questions'],
 					customSelectors: { all: ['.sl-anchor-link'] },

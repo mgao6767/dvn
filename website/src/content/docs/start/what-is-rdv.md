@@ -1,6 +1,8 @@
 ---
-title: What rdv does
-description: The idea in two minutes, and the few words you need.
+title: "What rdv does: version control for data files"
+description: rdv keeps every version of your data files and shows which rows and columns changed. The idea in two minutes, without Git.
+sidebar:
+  label: What rdv does
 ---
 
 rdv remembers every version of your data files. You keep working with one file under one name, `loans.csv`, and rdv keeps its history behind it: what it looked like when you received it, after you cleaned it, and on the day you submitted the paper.

@@ -1,0 +1,85 @@
+---
+title: Free disk space by forgetting old versions
+description: See how much space the history of a large data file takes, and remove its old versions for good when you no longer need them.
+---
+
+The hidden folder `.rdv` in your project has grown, and you want space back. Old versions of a file that changed completely each time are the usual reason: each of them costs about as much as the file.
+
+rdv has two ways. The first is always safe. The second cannot be undone.
+
+## Tidy up, without losing a version
+
+```sh
+rdv gc --dry-run
+```
+
+```text title="rdv answers"
+removable: 223 bytes in 1 file; 352 bytes by rewriting packs, 2 fewer packs
+```
+
+This says what rdv no longer needs. `rdv gc` without `--dry-run` removes it. No version is lost, and it is usually little.
+
+## Forget the old versions of one file
+
+1. Ask what would go. This changes nothing.
+
+   ```sh
+   rdv forget -- data/payments.csv
+   ```
+
+   ```text title="rdv answers"
+   would forget: 2 versions of data/payments.csv, 10,629,502 bytes
+   nothing is forgotten yet. The version of the last commit stays, the others cannot come back.
+     forget them for good: rdv forget --force -- data/payments.csv
+   ```
+
+2. If you are sure, run the command that rdv printed.
+
+   ```sh
+   rdv forget --force -- data/payments.csv
+   ```
+
+   ```text title="rdv answers"
+   forgotten: 2 versions of data/payments.csv, 10,629,502 bytes
+   freed: 2,622,344 bytes on the disk
+   ```
+
+The version of the last save stays. All earlier versions of this file are gone, and the last line says how much space that gave back. Your working file is not touched.
+
+`rdv log` still lists every version with its note, so you can see what you had and when. `commit` is the word rdv uses for a saved version:
+
+```text title="rdv answers"
+commit 29f878c36252  2026-12-25T03:07:23Z  0 added, 1 modified, 0 removed
+  data: 14cae61c4fae
+    Payments, third delivery
+commit 287fedf6b8ce  2026-12-25T03:07:22Z  0 added, 1 modified, 0 removed
+  data: ffad504170f4
+    Payments, second delivery
+commit 519215f5d611  2026-12-25T03:07:22Z  1 added, 0 modified, 0 removed
+  data: 7416eb19ddb7
+    Payments, first delivery
+```
+
+Asking for the content of a forgotten version gives an error:
+
+```sh
+rdv checkout HEAD~1 --output old.csv -- data/payments.csv
+```
+
+```text title="rdv answers"
+error[forgotten]: data/payments.csv in HEAD~1 was forgotten with rdv forget, and its content is not in the history any more
+```
+
+:::caution
+`rdv forget --force` cannot be undone. Nobody can bring the old versions back, including you. It always takes all versions of the file but the last one. You cannot pick single versions.
+:::
+
+## Use less space from the start
+
+A new version of a CSV, Stata, uncompressed SAS or uncompressed R file usually takes only what changed. Compressed files, such as Parquet and Excel workbooks, take about a full copy each time. [Which format to keep](/guide/stata-sas-r-python/#which-format-to-keep) has the table.
+
+## Related
+
+- [Delete a participant's data from every saved version](/recipes/remove-a-participant-from-all-versions/)
+- [Stop tracking a data file](/recipes/stop-tracking-a-file/)
+- [Keep your data safe](/guide/keep-it-safe/)

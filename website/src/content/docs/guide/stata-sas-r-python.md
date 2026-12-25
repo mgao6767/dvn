@@ -1,6 +1,8 @@
 ---
-title: Stata, SAS, R, Python and Excel
-description: Which formats rdv understands, how to keep versions small, and how to call it from your scripts.
+title: Stata, SAS, SPSS, R, Python and Excel files
+description: Which file formats rdv understands, how to keep new versions small, and how to save a version from a Stata, R or Python script.
+sidebar:
+  label: Stata, SAS, R, Python and Excel
 ---
 
 rdv works on the files that your programs write. Close a dataset that is open for writing before you save a version.

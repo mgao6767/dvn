@@ -1,6 +1,8 @@
 ---
-title: Your first project
-description: Ten minutes with a sample file. Save a version, change the data, see the difference, get the old one back.
+title: "Your first project: versions of a CSV file in ten minutes"
+description: A tutorial with a sample CSV file. Save a version, change the data, see which rows changed, and get the old version back.
+sidebar:
+  label: Your first project
 ---
 
 import { Steps, FileTree } from '@astrojs/starlight/components';
@@ -113,10 +115,14 @@ rdv log
 
 ```text title="rdv answers"
 commit 34a2a3290e55  2026-12-24T09:19:47Z  0 added, 1 modified, 0 removed
+  data: a97d1ec53811
     Correct a rate, add loan-to-value
 commit 9a2494f43bb1  2026-12-24T09:19:47Z  1 added, 0 modified, 0 removed
+  data: b8c9c59e6009
     Data as received
 ```
+
+The line `data:` is an ID of the files of that version alone. Two people who have the same ID have the same data.
 
 Take the version before the latest, and write it to a new file beside the present one:
 

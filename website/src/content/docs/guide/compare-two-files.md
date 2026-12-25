@@ -1,6 +1,8 @@
 ---
-title: Compare any two files
-description: No project needed. Two files are enough.
+title: Compare any two data files
+description: "Compare two CSV, Stata, SAS, SPSS, R, Parquet or Excel files row by row. No project and no Git needed: two files are enough."
+sidebar:
+  label: Compare any two files
 ---
 
 You received `loans_v2.csv` and want to know how it differs from `loans_v1.csv`. This works in any folder, without `rdv init`:

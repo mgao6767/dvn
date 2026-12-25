@@ -1,6 +1,8 @@
 ---
-title: Data behind a paper
-description: Name the version you submitted, answer the referee a year later, and prove which data a result came from.
+title: Keep track of the data behind a paper
+description: Name the data version you submitted, answer the referee a year later, build a replication package, and show which data a result came from.
+sidebar:
+  label: Data behind a paper
 ---
 
 ## On the day you submit

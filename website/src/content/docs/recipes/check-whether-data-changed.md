@@ -1,0 +1,59 @@
+---
+title: Check whether a data file changed since you last saved it
+description: Find out in one command whether any data file differs from its last saved version, and which rows differ.
+---
+
+You come back to a project after some weeks, or a script has run, and you want to know whether the data is still what you last saved.
+
+1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and ask.
+
+   ```sh
+   rdv status
+   ```
+
+   ```text title="rdv answers"
+   clean: 2 files
+   ```
+
+   `clean` means that every file is the same as in the last saved version.
+
+2. If something changed, rdv names the file.
+
+   ```text title="rdv answers"
+   pending: 1 of 2 files
+     modified  data/survey.csv
+   ```
+
+3. See what changed in it.
+
+   ```sh
+   rdv diff
+   ```
+
+   ```text title="rdv answers"
+   modified  data/survey.csv  rows: 0 added, 0 removed, 1 changed (8,938 -> 8,938 bytes)
+     changed in: age (1)
+     #  line  @@     id  age     region  income  trust
+     1     4  ->   5003  53->35  South    52500      1
+   ```
+
+   Here the age of respondent 5003 went from 53 to 35.
+
+Then either save the change as a new version with `rdv commit -m "..."`, or [undo it](/recipes/undo-a-change-to-a-stata-dta-file/).
+
+## To be sure
+
+`rdv status` is fast because it trusts the size and the time of a file that has not been touched. To make it read every file from start to end, add `--exact`:
+
+```sh
+rdv status --exact
+```
+
+```text title="rdv answers"
+clean: 2 files
+```
+
+## Related
+
+- [See which rows and columns changed in a CSV file](/recipes/see-what-changed-in-a-csv-file/)
+- [Check that stored data is not damaged](/recipes/check-stored-data-is-not-damaged/)

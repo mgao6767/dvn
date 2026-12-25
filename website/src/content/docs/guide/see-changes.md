@@ -1,6 +1,8 @@
 ---
-title: See what changed
-description: Read a comparison, and find the part you care about among millions of rows.
+title: See what changed in a data file
+description: Read a comparison of two versions of a dataset, and find the rows and columns you care about among millions of rows.
+sidebar:
+  label: See what changed
 ---
 
 ```sh

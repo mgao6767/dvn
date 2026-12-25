@@ -1,6 +1,8 @@
 ---
-title: Go back to an earlier version
-description: Take an old version out beside the present one, put it back in place, or undo the last save.
+title: Go back to an earlier version of a data file
+description: Get an old version of a data file back, beside the present one or in its place, undo the last save, or recover a deleted file.
+sidebar:
+  label: Go back to an earlier version
 ---
 
 First find the version. `rdv log` lists all of them, and with a file name only those that changed that file:

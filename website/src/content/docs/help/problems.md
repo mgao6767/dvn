@@ -1,6 +1,8 @@
 ---
-title: When rdv says no
-description: The most common messages, what they mean and what to do.
+title: "When rdv says no: error messages and what to do"
+description: The most common rdv error messages, such as pending-changes and not-a-repository, with what they mean and what to do next.
+sidebar:
+  label: When rdv says no
 ---
 
 An error has a name in brackets, says what is wrong, and often lists commands that help. rdv stops before it changes anything that could be lost.

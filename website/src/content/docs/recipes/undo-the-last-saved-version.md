@@ -1,0 +1,74 @@
+---
+title: Undo the last saved version of your data
+description: Take back the last version you saved, so that all data files are as they were one version earlier. Nothing is lost from the history.
+---
+
+You saved a version and then found out that it was a mistake. You want every file as it was in the version before.
+
+1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and look at the history.
+
+   ```sh
+   rdv log
+   ```
+
+   ```text title="rdv answers"
+   commit a1b135d00f7e  2026-12-25T03:07:17Z  0 added, 1 modified, 0 removed
+     data: 23e195d96a2d
+       Drop loan 1007, add loan 1013 and loan-to-value
+   commit f0de046fed6b  2026-12-25T03:07:17Z  1 added, 0 modified, 0 removed
+     data: 0d52bf03cd52
+       Data as received
+   ```
+
+   Each `commit` is one saved version. The one at the top is the mistake.
+
+2. Undo it.
+
+   ```sh
+   rdv revert HEAD
+   ```
+
+   ```text title="rdv answers"
+   reverted to f0de046fed6b with the new commit 409a0547e207: 1 file changed
+     modified  data/loans.csv
+   ```
+
+   Your files are now as they were one version earlier.
+
+3. Look at the history again.
+
+   ```sh
+   rdv log
+   ```
+
+   ```text title="rdv answers"
+   commit 409a0547e207  2026-12-25T03:07:17Z  0 added, 1 modified, 0 removed
+     data: 0d52bf03cd52
+       Revert a1b135d00f7ee4638a3f8bf2cc9edc616b0c228cf2c1c3c3dd058f352370bbf3
+   commit a1b135d00f7e  2026-12-25T03:07:17Z  0 added, 1 modified, 0 removed
+     data: 23e195d96a2d
+       Drop loan 1007, add loan 1013 and loan-to-value
+   commit f0de046fed6b  2026-12-25T03:07:17Z  1 added, 0 modified, 0 removed
+     data: 0d52bf03cd52
+       Data as received
+   ```
+
+rdv did not delete the mistaken version. It made a new version on top that is the same as the one before the mistake. So you can undo the undoing as well: run `rdv revert HEAD` once more.
+
+Only the latest version can be undone in this way. To get an older state back, see [go back to last week's version](/recipes/go-back-to-an-earlier-version/).
+
+## If something goes wrong
+
+**rdv says `pending-changes`.**
+
+```text title="rdv answers"
+error[pending-changes]: data/loans.csv has changes that are not committed
+  keep them: rdv commit -m "..."
+```
+
+A file has changes that you never saved, and the undo would write over them. Save them first with `rdv commit -m "..."`. `commit` is the word rdv uses for saving a version. Then you can undo that version and the one before.
+
+## Related
+
+- [Undo a change to a Stata .dta file](/recipes/undo-a-change-to-a-stata-dta-file/), for changes that were never saved
+- [Go back to an earlier version](/guide/go-back/)

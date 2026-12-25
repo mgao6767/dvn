@@ -1,6 +1,6 @@
 ---
 title: Keep your data safe
-description: What rdv protects you from, and what it doesn't.
+description: What a version history protects your data from and what it does not, how to back it up, and how to destroy data that must go.
 ---
 
 rdv protects you from **changes**: a wrong merge, a script that overwrote the file, a correction you want to take back. It doesn't protect you from **losing the computer**, because the history is on the same disk as the files.

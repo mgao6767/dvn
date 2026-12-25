@@ -1,6 +1,8 @@
 ---
-title: Questions
-description: Space, speed, file sizes, other tools, and what happens to your files.
+title: Frequently asked questions
+description: Answers about disk space, speed, file size limits, Git, other tools, and what rdv does to your data files.
+sidebar:
+  label: Questions
 ---
 
 ### Does rdv change my files?
@@ -37,7 +39,7 @@ No. A version is saved when you run `rdv commit`. You can put that line [at the 
 
 ### Can I delete old versions?
 
-Not single ones. The history is kept as a whole. To begin again, delete the hidden folder `.rdv` and run `rdv init`. All earlier versions are then gone.
+Yes, for the files you name. `rdv forget FILE` lists every old version of the file that the last commit does not hold, and with `--force` it takes them out of the history. The working file and its last committed version stay. What was taken out cannot be brought back. [Free disk space](/recipes/free-disk-space/) shows the steps. To begin again with everything, delete the hidden folder `.rdv` and run `rdv init`.
 
 ### Can I move or rename the project folder?
 

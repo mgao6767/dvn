@@ -1,6 +1,8 @@
 ---
-title: All commands
-description: One line for each command.
+title: All rdv commands
+description: Every rdv command in one line each, the ways to name a version, and what the colours in the answers mean.
+sidebar:
+  label: All commands
 ---
 
 `rdv help diff` explains the command `diff` with all its options, and so on for each one.

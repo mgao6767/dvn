@@ -1,6 +1,8 @@
 ---
-title: Work with co-authors
-description: Find out whether everybody has the same data, and keep code and data together with Git.
+title: Work with co-authors on the same data
+description: Check that you and your co-authors have the same data files, and keep code and data together if you use Git.
+sidebar:
+  label: Work with co-authors
 ---
 
 rdv doesn't send data to other people. You share the files as you do now, for example on a university drive. What rdv adds is an answer to the question whether you all have the same ones.

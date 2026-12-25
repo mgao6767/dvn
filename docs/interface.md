@@ -219,7 +219,7 @@ A warning has the type `warning` and no `exit`, and the command does its work. `
 | 4 | Stored data is damaged | `damaged-data` |
 | 5 | Input, output, or not supported | `input-output`, `permission-denied`, `no-space`, `cancelled`, `unsupported`, `newer-repository`, `git-not-found`, `git-failed`, `ssh-not-found`, `remote-failed`, `read-only` |
 
-With a remote on another machine, an error that the dvn there met has the name and the exit code that it has there, and its message starts with `the other repository says:`. `read-only` means that the other machine lets this login fetch and not push. `remote-failed` means that the connection ended or that the other end is not `dvn serve`; what `ssh` itself printed is on the error output before it. [protocol.md](protocol.md) describes the exchange, which is a promise like this interface.
+With a remote on another machine, an error that the dvn there met has the name and the exit code that it has there, and its message starts with `the other repository says:`. `read-only` means that the other machine lets this login fetch and not push. `remote-failed` means that the connection ended or that the other end does not answer as dvn; what `ssh` itself printed is on the error output before it. [protocol.md](protocol.md) describes the exchange, which is a promise like this interface.
 
 Act on the name. It says more than the code, and for `file-not-found`, `not-a-file` and `unsupported-path` the code depends on where dvn noticed it. `repository-busy` and `cancelled` come only from the library. If a reader such as `head` closes the pipe early, dvn stops and exits with 0.
 

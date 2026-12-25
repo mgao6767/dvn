@@ -262,7 +262,7 @@ $ cd loans
 $ dvn push
 ```
 
-That machine needs dvn and your account, and nothing else: dvn starts `dvn serve` there through `ssh` for the length of one command, so no service runs and no port is opened. A push starts `dvn serve --write`, and without that word the program only reads, so the server can give a key that may fetch and not push. Everything else is the same as between two folders. If the program there is not on the path, `DVN_REMOTE_DVN` names it, and `DVN_SSH` names another program than `ssh`. [docs/protocol.md](docs/protocol.md) describes what the two sides say to each other. HTTPS is not built.
+That machine needs dvn and your account, and nothing else: for the length of one command, `ssh` starts a second dvn there and the two talk, so no service runs and no port is opened. As with Git, a fetch starts `dvn upload-pack` there, which only reads, and a push starts `dvn receive-pack`, so the server can give a key that may fetch and not push. Everything else is the same as between two folders. If the program there is not on the path, `DVN_REMOTE_DVN` names it, and `DVN_SSH` names another program than `ssh`. [docs/protocol.md](docs/protocol.md) describes what the two sides say to each other. HTTPS is not built.
 
 ## With Git
 

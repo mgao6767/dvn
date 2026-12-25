@@ -11,26 +11,26 @@ hold in the same bytes under the same IDs, as FORMAT.md describes them.
 ## The connection
 
 The side that runs `dvn fetch`, `dvn pull`, `dvn push` or `dvn clone` is the client. It
-starts the server on the other machine with
+has `ssh` start a dvn on the other machine, which is the server for that one command and
+ends with it:
 
 ```
-ssh [-p PORT] HOST dvn serve PATH             to fetch or clone
-ssh [-p PORT] HOST dvn serve --write PATH     to push
+ssh [-p PORT] HOST dvn upload-pack PATH       to fetch or clone
+ssh [-p PORT] HOST dvn receive-pack PATH      to push
 ```
 
-and the two talk over the input and the output of that program.
+The two talk over the input and the output of that program. Nothing runs on the other
+machine before or after. `ssh` does the encryption and decides who may come in: dvn
+opens no port and asks for no password. The environment variable `DVN_SSH` names another
+program than `ssh`, and `DVN_REMOTE_DVN` another program than `dvn` on the other machine.
 
-The command line says what the connection may do. Without `--write` the server only
-reads the repository, whatever the client asks for afterwards. So whoever runs the
-other machine decides who may push before a byte is exchanged, with what `ssh` already
-has: a key that `authorized_keys` binds to `command="dvn serve PATH"` can fetch and
-cannot push, and a program in that place can read the command that the client wanted
-from `SSH_ORIGINAL_COMMAND` and allow it or not. Git has two programs for the same
-purpose, `git-upload-pack` and `git-receive-pack`; dvn is one program, and has one
-word. `ssh` does the
-encryption and decides who may come in: dvn opens no port and asks for no password.
-The environment variable `DVN_SSH` names another program than `ssh`, and
-`DVN_REMOTE_DVN` another program than `dvn` on the other machine.
+The two commands have the names and the meaning of Git's `git-upload-pack` and
+`git-receive-pack`: the first sends what is asked of it and only reads the repository,
+whatever the client asks for afterwards, and the second also takes a push. So whoever
+runs the other machine decides who may push before a byte is exchanged, with what `ssh`
+already has: a key that `authorized_keys` binds to `command="dvn upload-pack PATH"` can
+fetch and cannot push, and a program in that place can read the command that the client
+wanted from `SSH_ORIGINAL_COMMAND` and allow it or not.
 
 `PATH` is written so that no shell changes it: letters, digits and `. _ / ~ -` stand
 for themselves, and every other byte is `%` and two hexadecimal digits. The server
@@ -63,7 +63,7 @@ The client opens:
 | `o` | 1 byte: 0 to read, 1 to push | open the repository at `PATH` |
 
 To push, the server takes the lock of the repository, and waits up to 30 seconds for
-it. A server that was started without `--write` answers 1 with `e`, named `read-only`. The server answers with `i`, or with `e` and ends.
+it. `dvn upload-pack` answers 1 with `e`, named `read-only`. The server answers with `i`, or with `e` and ends.
 
 | kind | body |
 |---|---|

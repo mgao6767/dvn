@@ -1,6 +1,7 @@
 //! Commits between repositories on two machines.
 //!
-//! One side starts `dvn serve PATH` on the other, through `ssh`, and the two programs
+//! One side starts `dvn upload-pack PATH` or `dvn receive-pack PATH` on the other, through
+//! `ssh`, for the length of one command, and the two programs
 //! talk over its input and output. Nothing new is stored: what travels is the records
 //! that both hold in the same bytes under the same IDs, asked for one kind at a time by
 //! the side that receives. That side runs the same code as between two folders, and
@@ -105,7 +106,7 @@ impl Pipe {
         let read = self.r.read_exact(&mut theirs);
         if read.is_err() || &theirs != MAGIC {
             return Err(Error::unsupported(
-                "the other side did not answer as dvn serve does. Is dvn installed there, in a version that has dvn serve?",
+                "the other side did not answer as dvn does. Is dvn installed there, in this version or a later one?",
             )
             .named("remote-failed"));
         }
@@ -545,7 +546,7 @@ fn answer(repo: &Repo, store: &Store, pipe: &mut Pipe, tag: u8, body: &[u8]) -> 
     pipe.send(END, &[])
 }
 
-/// A connection to `dvn serve` on another machine, from the side that began it.
+/// A connection to the dvn on another machine, from the side that began it.
 pub(crate) struct Session {
     child: Option<Child>,
     pub(crate) pipe: Pipe,
@@ -565,19 +566,22 @@ fn word(path: &str) -> String {
     out
 }
 impl Session {
-    /// Start `dvn serve` for the repository there, to read it or to push to it.
+    /// Have `ssh` start the dvn there for the repository, to read it or to push to it.
     pub(crate) fn open(to: &Ssh, writable: bool) -> Result<Self> {
         let path = word(&to.path);
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
         // A test build can talk to a program of this machine, without ssh.
         let direct = cfg!(feature = "fault-injection") && var("DVN_TEST_SSH").is_some();
-        // The command says what the connection may do, where whoever runs the other
-        // machine can see it and decide, before a byte is exchanged.
-        let write = writable.then_some("--write");
+        // The command says what the connection is for, with the two names of Git, where
+        // whoever runs the other machine can see it and decide, before a byte is exchanged.
+        let part = match writable {
+            true => "receive-pack",
+            false => "upload-pack",
+        };
         let mut command = match direct {
             true => {
                 let mut command = Command::new(std::env::current_exe()?);
-                command.arg("serve").args(write).arg(&path);
+                command.args([part, &path]);
                 command
             }
             false => {
@@ -591,8 +595,7 @@ impl Session {
                 if let Some(port) = to.port {
                     command.args(["-p", &port.to_string()]);
                 }
-                command.args([&to.host, &program, "serve"]);
-                command.args(write).arg(&path);
+                command.args([&to.host, &program, part, &path]);
                 command
             }
         };
@@ -715,11 +718,12 @@ fn there(path: &str) -> Result<String> {
         false => path,
     })
 }
-/// Be the other side of a connection: what `dvn serve PATH` runs. It reads requests from
+/// Be the other side of one connection: what `dvn upload-pack PATH` runs, and with
+/// `may_write` what `dvn receive-pack PATH` runs. It reads requests from
 /// `input` and answers on `output` until the side that began says that it is done.
 ///
 /// Without `may_write` the repository is only read, whatever the other side asks for.
-pub fn serve(
+pub fn answer_other(
     path: &str,
     may_write: bool,
     input: impl Read + Send + 'static,
@@ -735,10 +739,8 @@ pub fn serve(
     };
     if writable && !may_write {
         pipe.fail(
-            &Error::unsupported(
-                "the repository is open for reading only: dvn serve was started there without --write",
-            )
-            .named("read-only"),
+            &Error::unsupported("this login may fetch from the repository and not push to it")
+                .named("read-only"),
         );
         return Ok(());
     }

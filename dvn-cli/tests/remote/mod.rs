@@ -20,7 +20,7 @@ impl Desk {
             .args(args)
             .current_dir(&self.dir)
             .env("DVN_AUTHOR", self.who)
-            // An address of another machine starts dvn serve here, without ssh.
+            // An address of another machine starts the other dvn here, without ssh.
             .env("DVN_TEST_SSH", "1");
         command
     }
@@ -898,33 +898,33 @@ fn another_machine_is_named_and_reached() {
     let (code, text) = no_ssh("no-such-program-of-dvn-tests");
     assert_eq!(code, Some(5));
     assert!(text.contains("ssh-not-found"), "{text}");
-    // A program at the other end that is not dvn serve: here dvn itself, which reads
+    // A program at the other end that does not answer as dvn: here dvn itself, which reads
     // the arguments of ssh as a command that it does not have.
     let (code, text) = no_ssh(env!("CARGO_BIN_EXE_dvn"));
     assert_eq!(code, Some(5));
     assert!(text.contains("remote-failed"), "{text}");
     assert_eq!(ann.end(&["status"])["clean"], true);
-    // dvn serve answers a program, and says nothing to anything else.
+    // The command that ssh starts answers a program, and says nothing to anything else.
     use std::{io::Write, process::Stdio};
     let said = |args: &[&str], input: &[u8]| {
-        let mut serve = hub.command(args);
-        serve.stdin(Stdio::piped()).stdout(Stdio::piped());
-        let mut child = serve.spawn().unwrap();
+        let mut started = hub.command(args);
+        started.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = started.spawn().unwrap();
         child.stdin.take().unwrap().write_all(input).unwrap();
         child.wait_with_output().unwrap()
     };
-    let out = said(&["serve", "."], b"hello, is this a shell?\n");
+    let out = said(&["upload-pack", "."], b"hello, is this a shell?\n");
     assert!(!out.status.success());
     assert_eq!(out.stdout, b"DVNP1\n");
-    // Without --write it only reads, whatever is asked of it: a key that is bound to
-    // `dvn serve PATH` on the other machine can fetch and cannot push.
+    // upload-pack only reads, whatever is asked of it: a key that is bound to
+    // `dvn upload-pack PATH` on the other machine can fetch and cannot push.
     let push = b"DVNP1\no\x01\0\0\0\x01";
-    let out = said(&["serve", "."], push);
+    let out = said(&["upload-pack", "."], push);
     assert_eq!(out.stdout[..7], *b"DVNP1\ne");
     assert!(String::from_utf8_lossy(&out.stdout).contains("read-only"));
-    let out = said(&["serve", "--write", "."], push);
+    let out = said(&["receive-pack", "."], push);
     assert_eq!(out.stdout[..7], *b"DVNP1\ni");
-    let out = said(&["serve", "."], b"DVNP1\no\x01\0\0\0\0");
+    let out = said(&["upload-pack", "."], b"DVNP1\no\x01\0\0\0\0");
     assert_eq!(out.stdout[..7], *b"DVNP1\ni");
     hub.ok(&["fsck"]);
     ann.ok(&["fsck"]);

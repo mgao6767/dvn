@@ -436,12 +436,16 @@ enum Command {
         #[arg(value_name = "COMMIT")]
         rev: String,
     },
-    /// Answer a fetch or a push from another machine. ssh starts this, not people
+    /// Answer one fetch or clone from another machine, and end. ssh starts this, not people
     #[command(hide = true)]
-    Serve {
-        /// Let the other side push. Without it the repository is only read
-        #[arg(long)]
-        write: bool,
+    UploadPack {
+        /// The folder of the repository, with %XX for what a shell would change
+        #[arg(value_name = "PATH")]
+        path: String,
+    },
+    /// Answer one push from another machine, and end. ssh starts this, not people
+    #[command(hide = true)]
+    ReceivePack {
         /// The folder of the repository, with %XX for what a shell would change
         #[arg(value_name = "PATH")]
         path: String,
@@ -1015,10 +1019,15 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             },
         );
     }
-    if let Command::Serve { write, path } = &command {
+    let asked = match &command {
+        Command::UploadPack { path } => Some((path, false)),
+        Command::ReceivePack { path } => Some((path, true)),
+        _ => None,
+    };
+    if let Some((path, write)) = asked {
         // The answers are bytes for the program at the other end, and nothing else is
         // written to them.
-        dvn_core::serve(path, *write, io::stdin(), io::stdout(), limits)?;
+        dvn_core::answer_remote(path, write, io::stdin(), io::stdout(), limits)?;
         return Ok(0);
     }
     if let Command::Clone { bare, source, dir } = command {
@@ -1152,7 +1161,11 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
     };
     let mut repo = open(cwd, writer, limits, json).map_err(hint)?;
     match command {
-        Command::Init { .. } | Command::Clone { .. } | Command::Serve { .. } | Command::Show(_) => {
+        Command::Init { .. }
+        | Command::Clone { .. }
+        | Command::UploadPack { .. }
+        | Command::ReceivePack { .. }
+        | Command::Show(_) => {
             unreachable!("they were done before")
         }
         Command::Remote { verbose, command } => {

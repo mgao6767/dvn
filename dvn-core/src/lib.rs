@@ -136,7 +136,7 @@ pub use scan::{boundaries, gear_boundaries};
 pub use space::available as available_bytes;
 pub use tags::Tag;
 pub use watch::Watch;
-pub use wire::serve;
+pub use wire::answer_other as answer_remote;
 
 /// What went wrong, for a person and for a program.
 #[derive(Debug)]

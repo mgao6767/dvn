@@ -1,0 +1,55 @@
+# A wrong reading of a table would make `diff` wrong without a sign. So what dvn reads
+# is compared with what established libraries read, and the readers get a short fuzzing.
+name: Readers
+# Only a change to a reader, to the check or to the fuzzing needs this.
+on:
+  push:
+    branches: [main]
+    paths: &readers
+      - 'dvn-core/src/table/**'
+      - 'scripts/crosscheck.py'
+      - '.github/workflows/readers.yml'
+      - 'fuzz/**'
+  pull_request:
+    paths: *readers
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  # Files of every format are written with pandas, pyarrow, pyreadstat, pyreadr, openpyxl,
+  # XlsxWriter, xlwt and R, and each cell that dvn shows is compared with what the library reads.
+  crosscheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable
+      - run: cargo +stable build --release --locked -p dvn-cli
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: pip install pandas pyarrow pyreadstat pyreadr openpyxl xlsxwriter xlwt xlrd
+      # R writes the dates, times and missing values that pyreadr cannot write.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends r-base-core
+      # A format that was skipped for want of a library fails the run.
+      - run: python scripts/crosscheck.py target/release/dvn --require-all --self-test
+
+  # The fuzzing of the deep checks, for two minutes a target.
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo install cargo-fuzz --locked
+      - run: DVN_SEEDS=$PWD/fuzz/corpus cargo test --release --locked -p dvn-cli --test tables write_the_seeds -- --ignored
+      - run: cargo +nightly fuzz run show -- -max_total_time=120 -timeout=60 -rss_limit_mb=4096
+      - run: cargo +nightly fuzz run diff -- -max_total_time=120 -timeout=60 -rss_limit_mb=4096
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts

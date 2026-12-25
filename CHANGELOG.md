@@ -6,6 +6,8 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 
 ## Unreleased
 
+- **The readers are checked against other programs.** A script writes files of every format with pandas, pyarrow, pyreadstat, pyreadr, openpyxl, XlsxWriter, xlwt and R, and compares every cell that `dvn show` gives with what the library reads: 1.7 million cells in 136 files. It runs on GitHub with a short fuzzing whenever a reader changes.
+- A moment before 1970 with a fraction of a second, in a year that has no four digits, was shown two seconds off for Feather files. The check above found it.
 - **`diff --key-numbers`** reads the values of a key as numbers, so that `007`, `7` and `7.0` are one key. No digit is lost, however long the number is.
 - **`init` warns in a synced folder.** In a folder of Dropbox, OneDrive, iCloud Drive, Google Drive, Box, Nextcloud, ownCloud or Syncthing, a warning named `synced-folder` says what such a service can do to a history. dvn is not tested there.
 - **A lock with conflict marks always has a way out.** When such a lock was the only one that Git ever had, the error named no command. It now says to remove the lock with Git and to run `dvn git on`, which writes it again from the last commit of dvn.

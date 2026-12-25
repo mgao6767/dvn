@@ -17,7 +17,8 @@ use crate::{
     rows::Text,
 };
 use calamine::{
-    Data, DataRef, ExcelDateTime, Reader, SheetType, SheetVisible, Xls, XlsError, XlsOptions, Xlsx,
+    Data, DataRef, ExcelDateTime, Reader, SheetType, SheetVisible, Xls, XlsError, XlsOptions, Xlsb,
+    Xlsx,
 };
 use std::{
     collections::BTreeMap,
@@ -36,7 +37,6 @@ pub(crate) fn old(head: &[u8]) -> bool {
     head.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1])
 }
 const LOCKED: &str = "the workbook has a password";
-const BINARY: &str = "this is a binary workbook of Excel (.xlsb), which rdv does not read";
 const LARGE: &str = "the workbook is larger than rdv reads within its memory limit";
 const DAMAGED: &str = "the workbook cannot be read";
 const NO_SHEET: &str = "the workbook has no sheet of cells";
@@ -190,11 +190,10 @@ fn packed<T: Text>(
         let mut names = archive.file_names_raw();
         names.any(|other| other.eq_ignore_ascii_case(name))
     };
-    if !has(b"xl/workbook.xml") {
-        return Ok(match has(b"xl/workbook.bin") {
-            true => Opened::Refused(BINARY),
-            false => Opened::Not,
-        });
+    // A binary workbook (.xlsb) is the same archive with parts in another notation.
+    let binary = !has(b"xl/workbook.xml");
+    if binary && !has(b"xl/workbook.bin") {
+        return Ok(Opened::Not);
     }
     if archive.len() > PARTS {
         return Ok(Opened::Refused(LARGE));
@@ -215,28 +214,37 @@ fn packed<T: Text>(
     }
     let mut bytes = archive.into_inner();
     bytes.at = 0;
-    let Ok(mut book) = Xlsx::new(bytes) else {
-        return Ok(Opened::Refused(DAMAGED));
-    };
-    let sheets = sheets(book.sheets_metadata());
-    chosen(sheets, wanted, others, Format::Excel, |name| {
-        let Ok(mut reader) = book.worksheet_cells_reader(name) else {
-            return Ok(Err(DAMAGED));
-        };
-        let mut found = Found::new(room);
-        loop {
-            let cell = match reader.next_cell() {
-                Ok(Some(cell)) => cell,
-                Ok(None) => break,
-                Err(_) => return Ok(Err(DAMAGED)),
+    // The two readers are two types with the same functions.
+    macro_rules! cells {
+        ($book:expr, $format:expr) => {{
+            let Ok(mut book) = $book else {
+                return Ok(Opened::Refused(DAMAGED));
             };
-            if !found.take(cell.get_position(), cell.get_value())? {
-                return Ok(Err(LARGE));
-            }
-        }
-        drop(reader);
-        found.text()
-    })
+            let sheets = sheets(book.sheets_metadata());
+            chosen(sheets, wanted, others, $format, |name| {
+                let Ok(mut reader) = book.worksheet_cells_reader(name) else {
+                    return Ok(Err(DAMAGED));
+                };
+                let mut found = Found::new(room);
+                loop {
+                    let cell = match reader.next_cell() {
+                        Ok(Some(cell)) => cell,
+                        Ok(None) => break,
+                        Err(_) => return Ok(Err(DAMAGED)),
+                    };
+                    if !found.take(cell.get_position(), cell.get_value())? {
+                        return Ok(Err(LARGE));
+                    }
+                }
+                drop(reader);
+                found.text()
+            })
+        }};
+    }
+    match binary {
+        false => cells!(Xlsx::new(bytes), Format::Excel),
+        true => cells!(Xlsb::new(bytes), Format::Xlsb),
+    }
 }
 /// The same for a workbook of Excel before 2007.
 fn binary<T: Text>(

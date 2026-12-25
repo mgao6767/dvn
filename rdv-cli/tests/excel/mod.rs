@@ -349,6 +349,47 @@ fn files_that_only_start_like_a_workbook_are_none() {
 const OLD: &[u8] = include_bytes!("old.xls");
 const NEW: &[u8] = include_bytes!("new.xls");
 const LOCKED: &[u8] = include_bytes!("locked.xls");
+/// The same two workbooks as Excel saves them in its binary notation.
+#[test]
+fn a_binary_workbook_is_read_as_the_others_are() {
+    let s = Sandbox::new();
+    for (name, bytes) in [
+        ("old.xls", OLD),
+        ("new.xls", NEW),
+        ("old.xlsb", &include_bytes!("old.xlsb")[..]),
+        ("new.xlsb", &include_bytes!("new.xlsb")[..]),
+    ] {
+        fs::write(s.0.join(name), bytes).unwrap()
+    }
+    let shown = s.ok(&["show", "old.xlsb", "--width", "200"]);
+    let title = shown.lines().next().unwrap();
+    assert!(
+        title.contains("  xlsb  ") && title.contains("4 rows, 6 columns"),
+        "{shown}"
+    );
+    // Cell for cell what the workbook of before 2007 holds.
+    let rows = |text: &str| text.lines().skip(1).map(String::from).collect::<Vec<_>>();
+    assert_eq!(
+        rows(&shown),
+        rows(&s.ok(&["show", "old.xls", "--width", "200"]))
+    );
+    let diff = |kind: &str| {
+        let (old, new) = (format!("old.{kind}"), format!("new.{kind}"));
+        rows(&s.ok(&[
+            "diff", "--files", &old, &new, "--key", "firm", "--width", "200",
+        ]))
+    };
+    assert_eq!(diff("xlsb"), diff("xls"));
+    assert!(diff("xlsb").iter().any(|line| line.contains("0.5->0.75")));
+    // Kinds of workbooks are compared with each other.
+    let across = s.ok(&["diff", "--files", "old.xls", "new.xlsb", "--key", "firm"]);
+    assert!(
+        across.contains("rows: 1 added, 1 removed, 2 changed"),
+        "{across}"
+    );
+    let notes = s.ok(&["show", "new.xlsb", "--sheet", "Extra"]);
+    assert!(notes.contains("xlsb"), "{notes}");
+}
 #[test]
 fn a_workbook_of_before_2007_is_read() {
     let s = Sandbox::new();

@@ -19,7 +19,7 @@ The old file comes first. rdv only reads the two files and changes nothing. [See
 | Two Stata files, two SAS files, two R files (`.rds`), two Parquet files | Yes |
 | A Stata and a SAS file | Yes, by the names of the columns |
 | CSV and Stata, CSV and Parquet | No. Save both in the same format first |
-| Two Excel workbooks (`.xlsx` or `.xls`) | Yes, one sheet at a time. `--sheet NAME` picks another one than the first |
+| Two Excel workbooks (`.xlsx`, `.xlsb` or `.xls`) | Yes, one sheet at a time. `--sheet NAME` picks another one than the first |
 | Excel and CSV | No. Save the sheet as CSV first |
 
 ## Look into one file

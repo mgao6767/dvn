@@ -13,7 +13,7 @@ rdv works on the files that your programs write. Close a dataset that is open fo
 | Stata | `.dta` | Yes | Yes |
 | SAS | `.sas7bdat` | Yes | Yes, if it is not compressed |
 | R, Python | Parquet | Yes | No |
-| Excel | `.xlsx`, `.xlsm`, `.xls` | Yes, one sheet at a time | No |
+| Excel | `.xlsx`, `.xlsm`, `.xlsb`, `.xls` | Yes, one sheet at a time | No |
 | R | `.rds` with a data frame | Yes | Yes, if it is not compressed |
 | R | `.RData` | No | No |
 

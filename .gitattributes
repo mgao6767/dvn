@@ -4,3 +4,4 @@
 *.jsonl linguist-generated
 *.rds binary
 *.xls binary
+*.xlsb binary

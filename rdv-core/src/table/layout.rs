@@ -27,6 +27,7 @@ pub(crate) enum Format {
     Excel,
     /// The same of a workbook as Excel wrote it before 2007.
     Xls,
+    Xlsb,
 }
 impl Format {
     /// Whether rows go by the numbers of their lines.
@@ -43,6 +44,7 @@ impl Format {
             Self::Csv => "csv",
             Self::Excel => "xlsx",
             Self::Xls => "xls",
+            Self::Xlsb => "xlsb",
         }
     }
 }
@@ -301,7 +303,8 @@ impl Layout {
             | Format::Tsv
             | Format::Csv
             | Format::Excel
-            | Format::Xls => cell,
+            | Format::Xls
+            | Format::Xlsb => cell,
             Format::Stata => until_zero(cell),
             Format::Sas => {
                 let end = cell.iter().rposition(|b| *b != b' ');

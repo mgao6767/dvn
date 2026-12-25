@@ -63,11 +63,18 @@ end
 
 def winget(dist, version):
     target = "x86_64-pc-windows-msvc"
-    head = f"PackageIdentifier: {WINGET}\nPackageVersion: {version}\n"
-    tail = "ManifestVersion: 1.6.0\n"
+    # The schema the winget repository asks for, named at the top of each file as it wants.
+    schema = "1.28.0"
+    body = f"PackageIdentifier: {WINGET}\nPackageVersion: {version}\n"
+
+    def head(kind):
+        link = f"https://aka.ms/winget-manifest.{kind}.{schema}.schema.json"
+        return f"# yaml-language-server: $schema={link}\n\n{body}"
+
+    tail = f"ManifestVersion: {schema}\n"
     return {
-        f"{WINGET}.yaml": f"{head}DefaultLocale: en-US\nManifestType: version\n{tail}",
-        f"{WINGET}.installer.yaml": f"""{head}InstallerType: zip
+        f"{WINGET}.yaml": f"{head('version')}DefaultLocale: en-US\nManifestType: version\n{tail}",
+        f"{WINGET}.installer.yaml": f"""{head('installer')}InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
 - RelativeFilePath: dvn-{version}-{target}\\dvn.exe
@@ -78,7 +85,7 @@ Installers:
   InstallerSha256: {checksum(dist, target, "zip").upper()}
 ManifestType: installer
 {tail}""",
-        f"{WINGET}.locale.en-US.yaml": f"""{head}PackageLocale: en-US
+        f"{WINGET}.locale.en-US.yaml": f"""{head('defaultLocale')}PackageLocale: en-US
 Publisher: Adrian Gao
 PublisherUrl: https://github.com/mgao6767
 PackageName: dvn

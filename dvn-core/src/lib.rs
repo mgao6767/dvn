@@ -1,4 +1,4 @@
-//! Version control for large data files, for programs. The command `dvn` is
+//! Version control for large data files on one machine, for programs. The command `dvn` is
 //! built on it.
 //!
 //! ```
@@ -92,7 +92,6 @@ mod table;
 mod tags;
 #[cfg(test)]
 mod tests;
-mod travel;
 mod tree;
 mod watch;
 
@@ -119,7 +118,6 @@ pub use report::split_names;
 pub use scan::{boundaries, gear_boundaries};
 pub use space::available as available_bytes;
 pub use tags::Tag;
-pub use travel::{Cleared, Sent, Taken};
 pub use watch::Watch;
 
 /// What went wrong, for a person and for a program.
@@ -177,10 +175,6 @@ impl Error {
     }
     pub(crate) fn conflict(s: impl Into<String>) -> Self {
         Self::new(3, "conflict", s.into())
-    }
-    /// Something outside the repository and its files did not work, such as a network.
-    pub fn outside(s: impl Into<String>) -> Self {
-        Self::new(5, "input-output", s.into())
     }
     pub(crate) fn unsupported(s: impl Into<String>) -> Self {
         Self::new(5, "unsupported", s.into())

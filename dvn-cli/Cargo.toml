@@ -20,8 +20,6 @@ dvn-core = { path = "../dvn-core" }
 anstream = "1.0"
 clap = { version = "4.6", features = ["derive"] }
 terminal_size = "0.4"
-# HTTPS for bundles on the web, with the TLS library and provider that rustls recommends.
-ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 
 [features]
 cuda = ["dvn-core/cuda"]

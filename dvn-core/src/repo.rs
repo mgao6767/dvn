@@ -998,33 +998,15 @@ impl Repo {
         found.ok_or_else(|| wrong(format!("no commit has the data {data}")))
     }
     pub(crate) fn new_commit(&self, tree: Id, message: &str) -> Result<Id> {
-        self.commit_as(self.state.tip, tree, message, self.own_notes())
-    }
-    /// What a commit that is made now says beside its message.
-    pub(crate) fn own_notes(&self) -> BTreeMap<String, String> {
+        let mut notes = BTreeMap::new();
         let waited = self.noting.lock().ok().and_then(|mut noting| noting.take());
         let waited = waited.map(|find| find()).unwrap_or_default();
-        self.notes
-            .iter()
-            .chain(&waited)
-            .map(|(name, text)| (name.clone(), text.clone()))
-            .collect()
-    }
-    /// A commit after another, with these notes.
-    pub(crate) fn commit_as(
-        &self,
-        parent: Option<Id>,
-        tree: Id,
-        message: &str,
-        given: BTreeMap<String, String>,
-    ) -> Result<Id> {
-        let mut notes = BTreeMap::new();
-        for (name, text) in given {
+        for (name, text) in self.notes.iter().chain(&waited) {
             // One line of at most 200 characters each, whatever was given.
             let text: String = text.chars().filter(|c| !c.is_control()).collect();
             let text: String = text.trim().chars().take(200).collect();
             if !text.is_empty() {
-                notes.insert(name, text);
+                notes.insert(name.clone(), text);
             }
         }
         if !notes.is_empty() && !self.noted.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1037,7 +1019,7 @@ impl Repo {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         Commit {
-            parent,
+            parent: self.state.tip,
             tree,
             time: now()?,
             message: message.to_string(),

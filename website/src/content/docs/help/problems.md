@@ -40,7 +40,7 @@ Another program wrote to the file while dvn read it. Wait until your script has 
 
 ### `behind-lock` or `not-held`
 
-These come up in a project with Git, when a co-author changed the data and your computer doesn't have the new files. If you share a folder for the data, type `dvn fetch` and then `dvn checkout --lock`. Otherwise ask your co-author for a bundle and type `dvn import` with its name. [Work with co-authors](/guide/coauthors/) shows both ways, and [dvn and Git](/developers/git/#data-that-a-co-author-committed) has the details.
+These come up in a project with Git, when a co-author changed the data and your computer doesn't have the new files. [dvn and Git](/developers/git/#getting-the-data-of-a-branch) says what to do.
 
 ### `forgotten`
 

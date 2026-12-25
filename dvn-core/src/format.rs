@@ -323,40 +323,10 @@ pub fn put(dir: &Path, kind: u8, data: &[u8]) -> Result<Id> {
     let p = dir.join(hex(&key));
     if p.try_exists()? {
         unframe(&read_small(&p)?, kind, Some(key))?;
-    } else if let Err(e) = publish(&p, &frame(kind, data)?)
-        && !present(&p)
-    {
-        return Err(e);
+    } else {
+        publish(&p, &frame(kind, data)?)?;
     }
     Ok(key)
-}
-/// Whether the record that this path names is there and whole.
-///
-/// A record is named by the ID of what it holds, so two writers of one name write the same
-/// bytes. In a folder that several repositories send to, both may do so at one moment, and
-/// the system may then refuse the second one its name: on Windows a file cannot take the
-/// name of one that somebody has open. The record is there all the same. The other writer
-/// may hold it for a moment longer, so this waits a little before it says no.
-pub fn present(path: &Path) -> bool {
-    let name = path.file_name().and_then(|name| name.to_str());
-    let Some(key) = name.and_then(|name| parse(name).ok()) else {
-        return false;
-    };
-    for turn in 0..40 {
-        if turn != 0 {
-            std::thread::sleep(std::time::Duration::from_millis(25))
-        }
-        match read_small(path) {
-            Ok(raw) => {
-                return raw
-                    .get(5)
-                    .is_some_and(|kind| unframe(&raw, *kind, Some(key)).is_ok());
-            }
-            Err(_) if !path.exists() => return false,
-            Err(_) => {}
-        }
-    }
-    false
 }
 /// Records waiting to be written together.
 const BATCH: usize = 512;
@@ -445,13 +415,7 @@ impl Records {
             if result.is_ok() {
                 let publish = |item: &Unsynced| -> Result<()> {
                     item.file.sync_all()?;
-                    if let Err(e) = rename_record(&item.tmp, &item.path) {
-                        // Somebody else may have put the same record there just now.
-                        if !present(&item.path) {
-                            return Err(e.into());
-                        }
-                        let _ = fs::remove_file(&item.tmp);
-                    }
+                    rename_record(&item.tmp, &item.path)?;
                     stop("record-renamed");
                     Ok(())
                 };

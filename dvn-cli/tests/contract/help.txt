@@ -6,7 +6,7 @@ Examples:
   dvn diff --changes 101:200               part of a long list of changes
   dvn diff HEAD~1 HEAD --json              every change, for a program
 
-Version control for large data files
+Version control for large data files on one machine
 
 Usage: dvn [OPTIONS] <COMMAND>
 
@@ -26,11 +26,6 @@ Commands:
   verify    Check every stored byte
   recover   Finish or undo a checkout that was interrupted
   gc        Remove what is no longer needed
-  bundle    Write versions into one file, which `dvn import` takes in elsewhere
-  import    Add the versions of a bundle to the commits
-  remote    List the folders that versions are sent to and taken from, or name one
-  push      Send to a remote the commits that it does not have
-  fetch     Take from a remote the versions that are not here
   forget    Take old versions of files out of the history for good
   help      Print this message or the help of the given subcommand(s)
 
@@ -470,9 +465,6 @@ Options:
       --lock
           Take the files that dvn.lock names
 
-      --from <FILE|URL>
-          With --lock: first take the versions of this bundle, a file or a web address
-
   -h, --help
           Print help (see a summary with '-h')
 
@@ -493,10 +485,7 @@ commit the restored files to make them the newest version. A tracked file that i
 needs --force to come back in place.
 
 With --lock, the files are those that dvn.lock names, which Git keeps beside the code. A file
-is replaced without --force if a commit has what it holds now. If the data of the lock is not
-here yet, --from takes it from a bundle first, also from one at a web address:
-
-  dvn checkout --lock --from https://example.org/data.dvnb
+is replaced without --force if a commit has what it holds now.
 
 $ dvn revert --help
 Undo the latest commit with a new commit

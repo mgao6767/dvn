@@ -1,7 +1,6 @@
 mod answer;
 mod git;
 mod synced;
-mod web;
 use anstream::AutoStream;
 use clap::{Args, ColorChoice, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use dvn_core::{
@@ -72,10 +71,7 @@ commit the restored files to make them the newest version. A tracked file that i
 needs --force to come back in place.
 
 With --lock, the files are those that dvn.lock names, which Git keeps beside the code. A file
-is replaced without --force if a commit has what it holds now. If the data of the lock is not
-here yet, --from takes it from a bundle first, also from one at a web address:
-
-  dvn checkout --lock --from https://example.org/data.dvnb";
+is replaced without --force if a commit has what it holds now.";
 const GIT: &str = "\
 Git keeps the small file dvn.lock, which names the data by its content, and dvn keeps the
 data. Then every commit of Git says which data belongs to it:
@@ -98,29 +94,7 @@ Shows CSV and other text, SAS, Stata, R, Parquet and Excel files, from the disk 
 
 In files of text, rows are lines, and line 1 often holds the names of the columns.";
 
-const BUNDLE: &str = "\
-A bundle holds versions with all of their content, for a repository elsewhere:
-
-  dvn bundle --output data.dvnb                 every commit
-  dvn bundle git:main --output data.dvnb        the data of a commit of Git
-  dvn bundle --since git:v1 --output new.dvnb   what came after, for whoever has v1
-  dvn import data.dvnb                          there: add the versions to the commits
-  dvn import https://example.org/data.dvnb      the same for a bundle on the web
-
-The versions keep their author and their time. The file is not encrypted.";
-const REMOTE: &str = "\
-A remote is a folder that several repositories can reach: on a shared drive, or one that a
-service such as Dropbox or OneDrive copies between machines.
-
-  dvn remote add shared D:\\Dropbox\\project-data
-  dvn push                          send the commits that it does not have
-  dvn fetch                         take the versions that are not here
-
-Nothing in the folder is ever written again, so two people can push at the same time. It
-holds the data in full and not encrypted: whoever can read the folder can read the data.
-Keep the repository itself out of a folder that a service copies.";
-
-/// Version control for large data files
+/// Version control for large data files on one machine
 #[derive(Parser)]
 #[command(name = "dvn", bin_name = "dvn", version, max_term_width = 100)]
 #[command(before_long_help = EXAMPLES, after_long_help = NOTES)]
@@ -275,9 +249,6 @@ enum Command {
         /// Take the files that dvn.lock names
         #[arg(long, conflicts_with_all = ["rev", "output", "into"])]
         lock: bool,
-        /// With --lock: first take the versions of this bundle, a file or a web address
-        #[arg(long, value_name = "FILE|URL")]
-        from: Option<PathBuf>,
         /// The commit to take the files from
         #[arg(required_unless_present = "lock")]
         rev: Option<String>,
@@ -317,43 +288,6 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Write versions into one file, which `dvn import` takes in elsewhere
-    #[command(after_long_help = BUNDLE)]
-    Bundle {
-        /// The new file
-        #[arg(long, value_name = "FILE")]
-        output: PathBuf,
-        /// Leave out what this version has, and without REV the commits up to it
-        #[arg(long, value_name = "REV")]
-        since: Option<String>,
-        /// The versions [default: every commit]
-        #[arg(value_name = "REV")]
-        revs: Vec<String>,
-    },
-    /// Add the versions of a bundle to the commits
-    Import {
-        /// A file that `dvn bundle` wrote, or the web address of one
-        #[arg(value_name = "FILE|URL")]
-        file: PathBuf,
-    },
-    /// List the folders that versions are sent to and taken from, or name one
-    #[command(after_long_help = REMOTE)]
-    Remote {
-        #[command(subcommand)]
-        command: Option<RemoteCommand>,
-    },
-    /// Send to a remote the commits that it does not have
-    Push {
-        /// The remote [default: the only one]
-        #[arg(value_name = "NAME")]
-        remote: Option<String>,
-    },
-    /// Take from a remote the versions that are not here
-    Fetch {
-        /// The remote [default: the only one]
-        #[arg(value_name = "NAME")]
-        remote: Option<String>,
-    },
     /// Take old versions of files out of the history for good
     #[command(
         long_about = "Take out of the history every version of these files that the last commit does not hold.\n\nThis is for data that must be destroyed: a licence that ended, or a person who asked to be removed. Commit the file as it should stay, or take it out with `dvn rm --cached` and commit, and then forget the rest. The commits keep their IDs and the names and sizes of what was there. The content cannot come back.\n\nWithout --force this only lists what would be forgotten. The working files are never touched."
@@ -362,26 +296,10 @@ enum Command {
         /// Do it. Without this, only say what would be forgotten
         #[arg(long)]
         force: bool,
-        /// Take out of this remote as well all that was forgotten here. Nobody may push to
-        /// it meanwhile. Machines that its folder is copied to still have the content
-        #[arg(long, value_name = "NAME")]
-        remote: Option<String>,
         /// Files and folders whose old versions go
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<String>,
     },
-}
-#[derive(Subcommand)]
-enum RemoteCommand {
-    /// Give a folder a name. It is made if it is not there
-    Add {
-        /// Letters, digits, - and _
-        name: String,
-        /// A folder outside the repository that the others can reach as well
-        folder: PathBuf,
-    },
-    /// Take a name away. The folder stays as it is
-    Rm { name: String },
 }
 #[derive(Subcommand)]
 enum GitCommand {
@@ -809,16 +727,6 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             "--output takes one path after -- and no --force",
         ));
     }
-    // A flag has a value also when it is not given, so clap cannot require it.
-    if let Command::Checkout {
-        from: Some(_),
-        lock: false,
-        ..
-    } = &command
-    {
-        return Err(Error::invalid("--from goes with --lock")
-            .next("take the bundle alone", "dvn import FILE"));
-    }
     let command = match command {
         Command::Show(args) => return show(args, json, limits, cwd),
         Command::Diff(mut args) if args.files.is_some() => {
@@ -848,8 +756,6 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         // Export only reads the repository, so it works beside an unresolved checkout.
         Command::Checkout { output, into, .. } => output.is_none() && into.is_none(),
         Command::Gc { dry_run, .. } => !dry_run,
-        Command::Bundle { .. } | Command::Push { .. } => false,
-        Command::Remote { command } => command.is_some(),
         Command::Forget { force, .. } => *force,
         Command::Tag { delete, name, .. } => delete.is_some() || name.is_some(),
         Command::Status { .. } | Command::Log { .. } | Command::Diff(_) | Command::Verify => false,
@@ -1051,102 +957,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             let done = repo.gc(dry_run)?;
             say(&|paint| done.painted(paint), &|| done.json())
         }
-        Command::Bundle {
-            output,
-            since,
-            revs,
-        } => {
-            let names = revs.iter().chain(&since).map(String::as_str);
-            git::name(&mut repo, names)?;
-            let done = repo.bundle(&revs, since.as_deref(), &cwd.join(output))?;
-            say(&|paint| done.painted(paint), &|| done.json())
-        }
-        Command::Import { file } => {
-            git::notes_later(&mut repo);
-            let done = import(&mut repo, cwd, &file)?;
-            git::upgraded(&repo, json);
-            say(&|paint| done.painted(paint), &|| done.json())
-        }
-        Command::Remote { command: None } => {
-            let all = repo.remotes()?;
-            say(
-                &|_| {
-                    let line = |(name, folder): (&String, &PathBuf)| {
-                        format!("{name}  {}\n", dvn_core::visible(&folder.to_string_lossy()))
-                    };
-                    match all.is_empty() {
-                        true => "no remote. Name a folder: dvn remote add NAME FOLDER\n".into(),
-                        false => all.iter().map(line).collect(),
-                    }
-                },
-                &|| {
-                    let mut out = String::new();
-                    for (name, folder) in &all {
-                        let mut line = dvn_core::json::Object::new("remote");
-                        line.text("name", name)
-                            .text("folder", &folder.to_string_lossy());
-                        out += &(line.line() + "\n")
-                    }
-                    let mut end = dvn_core::json::end();
-                    end.number("remotes", all.len() as u64);
-                    out + &end.line() + "\n"
-                },
-            )
-        }
-        Command::Remote {
-            command: Some(RemoteCommand::Add { name, folder }),
-        } => {
-            let folder = std::path::absolute(cwd.join(folder))?;
-            repo.remote_add(&name, &folder)?;
-            let shown = dvn_core::visible(&folder.to_string_lossy());
-            say(
-                &|paint| {
-                    format!(
-                        "{} {name} at {shown}\nThe folder will hold the data in full and not encrypted: whoever can read it can read the data.\n",
-                        paint.strong("added:")
-                    )
-                },
-                &|| {
-                    let mut end = dvn_core::json::end();
-                    end.text("name", &name)
-                        .text("folder", &folder.to_string_lossy());
-                    end.line() + "\n"
-                },
-            )
-        }
-        Command::Remote {
-            command: Some(RemoteCommand::Rm { name }),
-        } => {
-            repo.remote_remove(&name)?;
-            say(
-                &|paint| {
-                    format!(
-                        "{} {name}. Its folder stays as it is.\n",
-                        paint.strong("removed:")
-                    )
-                },
-                &|| {
-                    let mut end = dvn_core::json::end();
-                    end.text("name", &name);
-                    end.line() + "\n"
-                },
-            )
-        }
-        Command::Push { remote } => {
-            let done = repo.push(remote.as_deref())?;
-            say(&|paint| done.painted(paint), &|| done.json())
-        }
-        Command::Fetch { remote } => {
-            git::notes_later(&mut repo);
-            let done = repo.fetch(remote.as_deref())?;
-            git::upgraded(&repo, json);
-            say(&|paint| done.painted(paint), &|| done.json())
-        }
-        Command::Forget {
-            force,
-            remote,
-            paths: raw,
-        } => {
+        Command::Forget { force, paths: raw } => {
             let names = paths(&repo, cwd, &raw)?;
             let tips = git::tips(repo.root()).unwrap_or_else(|mut e| {
                 e.message = format!(
@@ -1157,18 +968,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 Vec::new()
             });
             let done = repo.forget_beside(&names, force, &tips)?;
-            // Without --force nothing goes anywhere.
-            let there = match remote.filter(|_| force) {
-                Some(name) => Some(repo.forget_remote(Some(&name))?),
-                None => None,
-            };
-            say(
-                &|paint| {
-                    done.painted(paint)
-                        + &there.as_ref().map_or(String::new(), |t| t.painted(paint))
-                },
-                &|| there.as_ref().map_or(String::new(), |t| t.json()) + &done.json(),
-            )
+            say(&|paint| done.painted(paint), &|| done.json())
         }
         Command::Diff(args) => {
             let paths = paths(&repo, cwd, &args.paths)?;
@@ -1202,22 +1002,10 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             output,
             into,
             lock,
-            from,
             rev,
             paths: raw,
         } => {
             let selected = paths(&repo, cwd, &raw)?;
-            if let Some(from) = from {
-                git::notes_later(&mut repo);
-                let mut taken = import(&mut repo, cwd, &from)?;
-                git::upgraded(&repo, json);
-                // The checkout that follows is what it would advise.
-                taken.behind = 0;
-                // A program gets one answer, that of the checkout.
-                if !json {
-                    say(&|paint| taken.painted(paint), &String::new)?;
-                }
-            }
             if lock {
                 // Also if it is refused: the files may be here all the same.
                 git::keep_out(&repo).unwrap_or_else(|e| git::warn(&e, json));
@@ -1465,12 +1253,4 @@ fn main() {
         },
     };
     std::process::exit(code)
-}
-
-/// Take the versions of a bundle, which is a file or lies at a web address.
-fn import(repo: &mut Repo, cwd: &Path, source: &Path) -> Result<dvn_core::Taken> {
-    match source.to_str().filter(|text| web::is_address(text)) {
-        Some(address) => repo.import_from(&web::name(address), web::open(address)?),
-        None => repo.import(&cwd.join(source)),
-    }
 }

@@ -64,12 +64,9 @@ None of these needs a project. Two files are enough.
 
 | Recipe | What you get |
 |---|---|
-| [Send a dataset and its history to a co-author in one file](/recipes/send-data-to-a-co-author/) | Every version on their computer, from one file you send |
-| [Share data versions through a Dropbox, OneDrive or network folder](/recipes/share-data-through-dropbox-or-onedrive/) | Versions that pass between your computers with two commands |
 | [Name the data version before you submit a paper](/recipes/name-a-version-before-submitting/) | A name that always means the submitted data |
 | [See how the data changed since you submitted the paper](/recipes/see-changes-since-submission/) | An answer for the referee |
 | [Put the data of a paper into a folder for a replication package](/recipes/replication-package-folder/) | All files of one version in a new folder |
-| [Publish the data of a paper so that readers get it with one command](/recipes/publish-data-for-a-paper/) | One file in an archive, and one command that fetches and checks it |
 | [Send a co-author exactly the version a table was made from](/recipes/record-which-data-a-table-used/) | A data ID that proves you hold the same data |
 
 ## With Git

@@ -334,11 +334,6 @@ impl Log {
                 said.push(format!("code: {short}"))
             }
             said.push(format!("data: {}", &c.data[..12]));
-            if let Some(from) = note("from") {
-                let short: String = from.chars().take(12).collect();
-                let made = note("made").map_or(String::new(), |made| format!(" of {made}"));
-                said.push(format!("from: {short}{made}"))
-            }
             let _ = writeln!(out, "  {}", paint.soft(&said.join("  ")));
             for line in c.message.lines() {
                 let _ = writeln!(out, "    {}", label(line));
@@ -376,7 +371,7 @@ impl Log {
                 line.raw("git", &json::list(c.git.iter().map(|name| quote(name))));
             }
             line.text("data", &c.data);
-            for field in ["author", "email", "code", "from", "made"] {
+            for field in ["author", "email", "code"] {
                 if let Some(text) = c.notes.get(field) {
                     line.text(field, text);
                 }

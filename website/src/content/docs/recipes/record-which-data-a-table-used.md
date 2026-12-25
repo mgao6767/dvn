@@ -54,7 +54,7 @@ Write the ID after `data:` into the notes of the table or the log of your analys
    wrote 1 file, 328 bytes to for-coauthor
    ```
 
-3. Send the folder in the way you usually share files.
+3. Send the folder in the way you usually share files. dvn does not send data.
 
 ## How your co-author checks it
 

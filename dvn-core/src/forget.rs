@@ -222,17 +222,7 @@ impl Repo {
     /// The error for a content that is not here: it was forgotten, or it never came.
     pub(crate) fn lacking(&self, id: Option<Id>, path: &str, from: &str) -> Error {
         if !id.is_some_and(|id| self.forgotten.contains(&id)) {
-            // How it comes here is said first.
-            let mut e = not_held(path, from);
-            e = match self.remotes().is_ok_and(|all| !all.is_empty()) {
-                true => e.next("take it from a remote", "dvn fetch"),
-                false => e.next(
-                    "take it from a bundle, which whoever has it writes with dvn bundle",
-                    "dvn import FILE",
-                ),
-            };
-            e.next.rotate_right(1);
-            return e;
+            return not_held(path, from);
         }
         let from = match from.len() == 64 && from.bytes().all(|b| b.is_ascii_hexdigit()) {
             true => &from[..12],

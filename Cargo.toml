@@ -1,7 +1,7 @@
 [workspace]
 members = ["rdv-core", "rdv-cli", "rdv-bench"]
 # Experimental, and only built with the feature `cuda`. Its own tests: cargo test in its folder.
-exclude = ["rdv-cuda"]
+exclude = ["rdv-cuda", "fuzz"]
 resolver = "3"
 
 [workspace.package]

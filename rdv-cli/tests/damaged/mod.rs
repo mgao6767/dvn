@@ -131,6 +131,22 @@ fn answer(what: &str, f: impl FnOnce(&mut Vec<u8>) -> bool) -> (bool, Vec<u8>) {
     assert!(took < Duration::from_secs(60), "{what}: took {took:?}");
     (done, out)
 }
+/// Write a file of every format for the fuzzer to start from: into `show` as it is, and
+/// into `diff` beside itself, as the target there takes two files.
+#[test]
+#[ignore = "writes the files that fuzzing starts from into RDV_SEEDS"]
+fn write_the_seeds() {
+    let to = std::path::PathBuf::from(std::env::var_os("RDV_SEEDS").expect("RDV_SEEDS"));
+    for target in ["show", "diff"] {
+        fs::create_dir_all(to.join(target)).unwrap()
+    }
+    for (name, bytes) in formats() {
+        fs::write(to.join("show").join(name), &bytes).unwrap();
+        let len = u32::try_from(bytes.len()).unwrap().to_le_bytes();
+        let pair = [&len[..], &bytes, &bytes].concat();
+        fs::write(to.join("diff").join(name), pair).unwrap()
+    }
+}
 /// Read the damaged files of these numbers, alone and beside the whole file.
 fn read(name: &str, whole: &[u8], cases: Range<u64>) {
     let s = Sandbox::new();

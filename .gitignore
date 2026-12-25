@@ -2,4 +2,8 @@
 /dist
 __pycache__/
 /rdv-cuda/target
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts
+/fuzz/Cargo.lock
 /rdv-cuda/Cargo.lock

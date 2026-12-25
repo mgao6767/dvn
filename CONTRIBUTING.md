@@ -45,7 +45,7 @@ Continuous integration runs the same commands on Windows, Linux and macOS.
 
 For a larger change, please open an issue first. Keep a pull request to one topic, and add an entry to [CHANGELOG.md](CHANGELOG.md) if users will notice it.
 
-The workflow `Deep checks` runs both with new cases every week, on Linux and Windows, and the comparison of rows under Miri. It can also be started by hand on GitHub.
+The workflow `Deep checks` runs both with new cases every week, on Linux and Windows, and the comparison of rows under Miri. It can also be started by hand on GitHub. The same workflow [fuzzes the readers](fuzz/README.md) of `show` and `diff` for half an hour.
 
 ## Releases
 

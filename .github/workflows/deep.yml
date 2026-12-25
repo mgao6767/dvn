@@ -30,6 +30,23 @@ jobs:
           from=$((GITHUB_RUN_NUMBER * 300))
           RDV_MIXED="$from-$((from + 300))" cargo +stable test --release --locked -p rdv-cli --test git more_mixed -- --ignored
 
+  # A fuzzer grows new files from one of every format and watches what the readers do.
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo install cargo-fuzz --locked
+      - run: RDV_SEEDS=$PWD/fuzz/corpus cargo test --release --locked -p rdv-cli --test tables write_the_seeds -- --ignored
+      - run: cargo +nightly fuzz run show -- -max_total_time=900 -timeout=60 -rss_limit_mb=4096
+      - run: cargo +nightly fuzz run diff -- -max_total_time=900 -timeout=60 -rss_limit_mb=4096
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts
+
   # Miri runs no code in C and no call of the system. That leaves the comparison of rows
   # with the instructions of the processor, which is the other unsafe code of rdv.
   miri:

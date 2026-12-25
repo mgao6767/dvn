@@ -1,0 +1,31 @@
+[package]
+name = "rdv-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Fuzz targets for the readers of rdv. Run with cargo-fuzz."
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rdv-core = { path = "../rdv-core" }
+tempfile = "3"
+
+[[bin]]
+name = "show"
+path = "fuzz_targets/show.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "diff"
+path = "fuzz_targets/diff.rs"
+test = false
+doc = false
+bench = false
+
+# Not a part of the workspace of rdv: it needs a nightly compiler.
+[workspace]

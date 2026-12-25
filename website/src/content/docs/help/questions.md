@@ -49,6 +49,17 @@ Yes. The history is in the folder and moves with it.
 
 Nothing. dvn is open source under the MIT licence.
 
+### dvn shows several IDs. Which is which?
+
+| ID | What it names | It changes when | Where you see it |
+|---|---|---|---|
+| Commit ID | One saved version, with its message, time and author | Anything about the commit differs | `dvn log` |
+| Data ID | The files of a version alone: their names and exact bytes | A file is added, removed, renamed or changed in any byte | `dvn log`, `dvn status --lock` |
+| File ID | One file's exact bytes | Any byte changes, also when a program only saved the file again | The file `dvn.lock` |
+| Table ID | The column names and values of one table | A name or a value changes. Not when rows are sorted or the format changes | `dvn show --table-id` |
+
+dvn works with the first three, and you rarely need to look at them. To cite data in a paper, use the data ID: it proves the exact files. The table ID is an extra for one question: a file was sorted or saved again and is no longer the same file, so does it still hold the same data? See [check that two files hold the same table](/recipes/check-two-files-hold-the-same-table/). It replaces none of the others.
+
 ### How do I cite it?
 
 Name the program, its version from `dvn --version`, and the address `https://github.com/mgao6767/dvn`.

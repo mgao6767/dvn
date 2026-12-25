@@ -257,6 +257,17 @@ commit 4be0a9d27c11  2026-03-02T10:15:00Z  0 added, 1 modified, 0 removed
 
 `dvn log --json` and `dvn status --lock` give it in full. Put it in the paper, and ship `dvn.lock` with the replication package. The lock is written in a project that uses Git, by `dvn git on`. A reader then runs `dvn status --lock` in the folder with the data, which needs no repository and no Git: `same` and that ID mean they hold exactly the cited data. For you, `data:7c1d0e94` is a revision like any other: `dvn checkout data:7c1d0e94 --into package`.
 
+**Which ID is which.** dvn works with the first three. The table ID is an extra, and it replaces none of them.
+
+| ID | What it names | It changes when | Where you see it |
+|---|---|---|---|
+| Commit ID | One saved version, with its message, time and author | Anything about the commit differs | `dvn log` |
+| Data ID | The files of a version alone: their names and exact bytes | A file is added, removed, renamed or changed in any byte | `dvn log`, `dvn status --lock` |
+| File ID | One file's exact bytes | Any byte changes, also when a program only saved the file again | `dvn.lock`, `dvn diff --json` |
+| Table ID | The column names and values of one table | A name or a value changes. Not when rows are sorted or the format changes | `dvn show --table-id` |
+
+Cite the data ID: it proves the exact files. The table ID answers another question, whether a file that is no longer the same file still holds the same table. It is experimental and off in the lock unless you ask for it.
+
 ## Scripts and AI agents
 
 With `--json`, every command writes one object to a line and ends with one of the type `end`:

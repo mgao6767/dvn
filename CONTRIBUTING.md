@@ -51,6 +51,7 @@ The workflow `Deep checks` runs both with new cases every week, on Linux and Win
 
 1. Set the version in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and date its section in [CHANGELOG.md](CHANGELOG.md), which becomes the release notes.
 2. Run the Release workflow by hand if packaging changed. It builds every package and publishes nothing.
-3. Push a tag such as `v0.1.0`. The workflow builds the packages, publishes them and installs them on Windows, Linux and macOS.
+3. Push a tag such as `v0.1.0`. The workflow builds the packages, publishes them and installs them on Windows, Linux and macOS. It also sends the wheels to PyPI if the repository variable `PYPI` is `true`. Wheels of a release that never reached PyPI go there by starting the workflow by hand with the tag in its field `pypi`.
+4. Copy `dvn.rb` of the release over `Formula/dvn.rb` in [mgao6767/homebrew-dvn](https://github.com/mgao6767/homebrew-dvn), and open a pull request in [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) that adds the three `mgao6767.dvn*.yaml` files of the release as `manifests/m/mgao6767/dvn/VERSION/`.
 
 By contributing you agree that your work is licensed under the [MIT License](LICENSE).

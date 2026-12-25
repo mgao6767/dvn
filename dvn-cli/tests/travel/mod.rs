@@ -527,6 +527,77 @@ fn what_was_forgotten_does_not_come_back() {
 }
 
 #[test]
+fn a_remote_that_lost_a_file_is_made_whole_by_a_push() {
+    let w = World::new();
+    let a = with_versions(&w, "a", &[1, 2]);
+    a.ok(&["remote", "add", "shared", "../remote"]);
+    assert_eq!(end(&a, &["push"])["versions"], 2);
+    let remote = w.0.join("remote");
+    let both = sorted(vec![version(1).0, version(2).0]);
+    // A pack, an index, and each of the lists in turn.
+    let mut all = Vec::new();
+    for part in ["packs", "manifests"] {
+        let part = remote.join(part);
+        all.extend(files_below(&part).into_iter().map(|file| part.join(file)))
+    }
+    assert!(all.len() > 4, "the test would show little");
+    for (n, lost) in all.iter().enumerate() {
+        fs::remove_file(lost).unwrap();
+        let b = empty(&w, &format!("b{n}"));
+        b.ok(&["remote", "add", "shared", "../remote"]);
+        assert_ne!(end(&b, &["fetch"])["versions"], 2, "{}", lost.display());
+        // Whoever has the versions sends them again, and only then.
+        assert_eq!(end(&a, &["push"])["versions"], 2, "{}", lost.display());
+        assert!(lost.is_file(), "{}", lost.display());
+        b.ok(&["fetch"]);
+        b.ok(&["verify"]);
+        assert_eq!(versions_here(&b), both, "{}", lost.display());
+        assert_eq!(end(&a, &["push"])["versions"], 0);
+    }
+}
+
+#[test]
+fn a_damaged_bundle_does_not_stand_in_the_way_of_a_whole_one() {
+    let w = World::new();
+    let a = with_versions(&w, "a", &[1, 2]);
+    a.ok(&["bundle", "--output", "../all.dvnb"]);
+    let whole = fs::read(w.0.join("all.dvnb")).unwrap();
+    let both = sorted(vec![version(1).0, version(2).0]);
+    for (n, at) in [whole.len() / 3, whole.len() / 2, whole.len() * 2 / 3]
+        .into_iter()
+        .enumerate()
+    {
+        let mut wrong = whole.clone();
+        wrong[at] ^= 1;
+        fs::write(w.0.join("wrong.dvnb"), &wrong).unwrap();
+        let b = empty(&w, &format!("b{n}"));
+        b.run(&["import", "../wrong.dvnb"]).failed();
+        // Nothing is cleared away in between.
+        assert_eq!(end(&b, &["import", "../all.dvnb"])["versions"], 2, "{at}");
+        b.ok(&["verify"]);
+        assert_eq!(versions_here(&b), both);
+    }
+}
+
+#[test]
+fn nothing_is_sent_while_a_list_of_what_is_gone_cannot_be_read() {
+    let w = World::new();
+    let a = with_versions(&w, "a", &[1]);
+    a.ok(&["remote", "add", "shared", "../remote"]);
+    a.ok(&["push"]);
+    // As a service leaves it that has brought only part of the file so far.
+    let lists = w.0.join("remote").join("forgotten");
+    fs::create_dir_all(&lists).unwrap();
+    let list = lists.join("ab".repeat(32));
+    fs::write(&list, b"half").unwrap();
+    put(&a, "data/a.bin", &version(2).0);
+    a.ok(&["commit", "-m", "version 2"]);
+    a.refused(&["push"], "incomplete-remote");
+    fs::remove_file(list).unwrap();
+    assert_eq!(end(&a, &["push"])["versions"], 1);
+}
+
+#[test]
 fn a_remote_has_a_name_and_a_folder_outside() {
     let w = World::new();
     let a = with_versions(&w, "a", &[1]);

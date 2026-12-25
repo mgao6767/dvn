@@ -28,7 +28,7 @@ use crate::{
     format::*,
     json,
     model::{Commit, Tree, load_tree, save_tree, tree_id},
-    pack::Store,
+    pack::{FAR, NEAR, Store},
     pages,
     repo::utc,
     report::files,
@@ -223,6 +223,8 @@ struct Folder {
     gone: BTreeSet<Id>,
     /// Records that cannot be read, or not yet.
     broken: u64,
+    /// Those of them that say what was taken out for good.
+    hidden: u64,
 }
 impl Folder {
     fn open(dir: &Path) -> Result<Self> {
@@ -232,7 +234,8 @@ impl Folder {
             units.push((id, Unit::decode(&raw)?))
         }
         let mut tombs = Vec::new();
-        for (id, raw) in records(&dir.join(GONE), TOMB, &mut broken)? {
+        let mut hidden = 0;
+        for (id, raw) in records(&dir.join(GONE), TOMB, &mut hidden)? {
             tombs.push((id, Tomb::decode(&raw)?))
         }
         let gone = tombs
@@ -242,7 +245,8 @@ impl Folder {
             gone: gone.collect(),
             units,
             tombs,
-            broken,
+            broken: broken + hidden,
+            hidden,
         })
     }
     /// The records whose contents may have lost chunks: they were written beside a
@@ -294,7 +298,7 @@ impl<'a> Finder<'a> {
         }
     }
     fn has(&mut self, id: Id) -> bool {
-        self.reach(id, crate::codec::MAX_DEPTH + 1)
+        self.reach(id, FAR)
     }
     fn reach(&mut self, id: Id, deeper: u8) -> bool {
         if let Some(known) = self.known.get(&id) {
@@ -321,11 +325,41 @@ impl<'a> Finder<'a> {
             }
         }
         // What is deeper than a reader goes may still be found from higher up.
-        if found || deeper == crate::codec::MAX_DEPTH + 1 {
+        if found || deeper == FAR {
             self.known.insert(id, found);
         }
         found
     }
+}
+/// How many chunks lie between this one and one that stands alone in these packs, if
+/// they are at most `most`. None if it cannot be read from them so.
+fn depth(sources: &[Option<Store>], id: Id, most: u8, known: &mut HashMap<Id, u8>) -> Option<u8> {
+    if let Some(depth) = known.get(&id) {
+        return (*depth <= most).then_some(*depth);
+    }
+    let mut best: Option<u8> = None;
+    for source in sources.iter().flatten() {
+        let Some(bases) = source.bases(&id).ok().flatten() else {
+            continue;
+        };
+        let mut found = Some(0);
+        for base in bases {
+            let below = match most {
+                0 => None,
+                _ => depth(sources, base, most - 1, known),
+            };
+            found = found.zip(below).map(|(found, below)| found.max(below + 1))
+        }
+        best = match (best, found) {
+            (Some(best), Some(found)) => Some(best.min(found)),
+            (best, found) => best.or(found),
+        }
+    }
+    // Every way of at most `most` steps was tried, so one that was found is the shortest.
+    if let Some(depth) = best {
+        known.insert(id, depth);
+    }
+    best
 }
 /// Put a record that was read and checked elsewhere into this folder.
 fn carry(from: &Path, to: &crate::format::Records, id: Id, kinds: &[u8]) -> Result<()> {
@@ -546,6 +580,9 @@ struct Load {
     /// Contents whose lists go again, and chunks that go whatever the other side has.
     refill: BTreeSet<Id>,
     also: Vec<Id>,
+    /// The packs that the folder has already. Without them the other side is a reader
+    /// that has what is assumed in its own repository.
+    folder: Option<Vec<Option<Store>>>,
 }
 
 impl Repo {
@@ -699,10 +736,17 @@ impl Repo {
             },
         )?;
         chunks.extend(load.also.iter().filter(|id| taken.insert(**id)));
-        // A chunk that builds on others goes as it is if they go too, or are there.
+        // A chunk that builds on others goes as it is if they go too, or are there. In a
+        // folder they must be found, and not deep: what is sent on top of them makes the
+        // way longer for every reader.
+        let depths = std::sync::Mutex::new(HashMap::new());
+        let near = |id: &Id| match &load.folder {
+            Some(sources) => depth(sources, *id, NEAR, &mut depths.lock().unwrap()).is_some(),
+            None => true,
+        };
         let packs = self.store()?.export(
             &chunks,
-            &|id| taken.contains(id) || there.contains(id),
+            &|id| taken.contains(id) || there.contains(id) && near(id),
             &[],
             &dir.join(PACKS),
             &dir.join(TMP),
@@ -808,14 +852,23 @@ impl Repo {
         let parent = fs::canonicalize(parent)?;
         let dir = parent.join(format!("{name}.{}.tmp", unique()));
         fs::create_dir(&dir)?;
+        // Written beside its place and moved there when it is whole. A file that came to
+        // the place meanwhile is another's, and stays.
+        let part = parent.join(format!("{name}.{}.part", unique()));
         let done = self.send(&dir, load).and_then(|sent| {
-            pack_up(&dir, output)?;
+            pack_up(&dir, &part)?;
+            rename_entry(&part, &parent.join(name), false).map_err(|e| match e.kind() {
+                std::io::ErrorKind::AlreadyExists => Error::conflict(format!(
+                    "{name} exists already, and dvn does not replace it"
+                ))
+                .named("destination-exists")
+                .about(name),
+                _ => e.into(),
+            })?;
             Ok(sent)
         });
         let _ = fs::remove_dir_all(&dir);
-        if done.is_err() {
-            let _ = fs::remove_file(output);
-        }
+        let _ = fs::remove_file(&part);
         let mut sent = done?;
         (sent.to, sent.bundle, sent.left) = (name.to_string(), true, left);
         sent.bytes = fs::metadata(output)?.len();
@@ -1221,9 +1274,32 @@ impl Repo {
             ))
             .named("other-format"));
         }
+        if folder.hidden != 0 {
+            return Err(Error::invalid(format!(
+                "{name} has a list of contents that were taken out of it for good, and the list cannot be read. Nothing is sent until it can be, so that none of them goes back. If the folder is still being brought up to date, push again later"
+            ))
+            .named("incomplete-remote"));
+        }
+        // A record counts if what it names is there: its packs, the lists of its versions
+        // and those of their files. The versions of another one are sent again, which
+        // makes it whole if they are here.
+        let sources = stores(&dir, &folder, self);
+        let there = dir.join(MANIFESTS);
+        let whole = |(unit, store): (&Unit, &Option<Store>)| {
+            let lists = |one: &One| load_tree(&there, one.tree).is_ok();
+            let list = |file: &Id| {
+                let read =
+                    || pages::visit(&there, self.profile, *file, None, |_| (), |_, _| Ok(()));
+                folder.gone.contains(file) || read().is_ok()
+            };
+            store.is_some() && unit.versions.iter().all(lists) && unit.files.iter().all(list)
+        };
         let mut keys = BTreeSet::new();
         let mut load = Load::default();
-        for (_, unit) in &folder.units {
+        for ((_, unit), store) in folder.units.iter().zip(&sources) {
+            if !whole((unit, store)) {
+                continue;
+            }
             keys.extend(unit.versions.iter().map(One::key));
             load.assumed.extend(
                 unit.files
@@ -1258,9 +1334,7 @@ impl Repo {
         // Make whole again what a forgetting may have cut into, as far as it is here.
         let doubtful = folder.doubtful();
         if !doubtful.is_empty() {
-            let sources = stores(&dir, &folder, self);
             let mut finder = Finder::new(&sources, None);
-            let there = dir.join(MANIFESTS);
             for (id, unit) in folder.units.iter().filter(|(id, _)| doubtful.contains(id)) {
                 let mut named = BTreeSet::new();
                 let mut read = true;
@@ -1304,6 +1378,7 @@ impl Repo {
                 kept: kept.len() as u64,
             });
         }
+        load.folder = Some(sources);
         let mut sent = self.send(&dir, load)?;
         (sent.to, sent.known, sent.left, sent.kept) = (name, known, left, kept.len() as u64);
         Ok(sent)
@@ -1394,7 +1469,7 @@ impl Repo {
             },
         )
         .map_err(|_| partial())?;
-        let knew: Vec<Id> = folder.tombs.iter().map(|(id, _)| *id).collect();
+        let doubtful = folder.doubtful();
         let packs = dir.join(PACKS);
         let sources = stores(&dir, &folder, self);
         let sources: Vec<&Store> = sources.iter().flatten().collect();
@@ -1416,9 +1491,34 @@ impl Repo {
             // What built on a chunk that goes is read once more, from all the packs, and
             // written standing alone. Nothing is removed before all of this is written.
             let mut next = unit.clone();
-            next.packs = store.export(&stay, &|id| !dead(id), &sources, &packs, &dir.join(TMP))?;
+            let wrote = store.export(&stay, &|id| !dead(id), &sources, &packs, &dir.join(TMP));
+            next.packs = match wrote {
+                Err(_) if doubtful.contains(id) => {
+                    return Err(Error::invalid(format!(
+                        "a version in {name} lacks chunks that were taken out while it was sent, so its record cannot be written again. Whoever has that version makes it whole with dvn push {name}. Then forget there again"
+                    ))
+                    .named("incomplete-remote"));
+                }
+                wrote => wrote?,
+            };
             next.files.retain(|file| !folder.gone.contains(file));
-            next.knew = knew.clone();
+            // The new record is as sure of each forgetting as the old one was: what may
+            // have lost chunks to one stays in doubt until a push makes it whole.
+            let sure = |(tomb, t): &&(Id, Tomb)| {
+                unit.knew.contains(tomb)
+                    || t.seen.contains(id)
+                    || t.files.is_empty()
+                    || folder
+                        .units
+                        .iter()
+                        .any(|(_, other)| other.repairs.contains(id) && other.knew.contains(tomb))
+            };
+            next.knew = folder
+                .tombs
+                .iter()
+                .filter(sure)
+                .map(|(tomb, _)| *tomb)
+                .collect();
             let gone = unit.files.iter().filter(|file| folder.gone.contains(*file));
             had.extend(gone.copied());
             put(&dir.join(PUSHES), SENT, &next.encode()?)?;

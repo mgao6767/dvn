@@ -192,6 +192,13 @@ pub struct Store {
     limits: Limits,
     benches: Arc<Benches>,
 }
+/// How many chunks may lie between a chunk and one that stands alone where chunks travel.
+/// A repository stores none deeper than the codec allows, but a record that was sent as
+/// it is builds on what the other side has, however that is stored there.
+pub(crate) const FAR: u8 = 16;
+/// How deep a chunk in a folder may be for a record to be sent that builds on it. So the
+/// folder never gets deeper than this and what one sender adds, which is within `FAR`.
+pub(crate) const NEAR: u8 = 8;
 const INDEX_PAGE: usize = 256;
 const OPEN_PACKS: usize = 8;
 /// An open pack and the lane that reads from it.
@@ -1218,15 +1225,14 @@ impl Store {
         }
         Ok(false)
     }
-    /// A chunk and its depth, read from several stores: its record from one that has it,
-    /// and what that builds on from wherever it is. A record that cannot be read in one
-    /// store does not end the search: another may hold the chunk in another form.
-    pub fn across(
-        stores: &[&Store],
-        i: Id,
-        len: Option<u32>,
-        remaining: u8,
-    ) -> Result<(Buffer, u8)> {
+    /// A chunk read from several stores: its record from one that has it, and what that
+    /// builds on from wherever it is, at most `steps` records deep. A record that cannot
+    /// be read in one store does not end the search: another may hold the chunk in
+    /// another form.
+    ///
+    /// The stores of two repositories need not keep to one depth together, so the rule of
+    /// the codec is not asked here. Every chunk on the way is compared with its ID.
+    pub fn across(stores: &[&Store], i: Id, len: Option<u32>, steps: u8) -> Result<Buffer> {
         let mut failed = None;
         for store in stores {
             let Some(e) = store.find(&i)? else {
@@ -1235,27 +1241,29 @@ impl Store {
             if len.is_some_and(|len| len != e.len) {
                 continue;
             }
-            let read = || -> Result<(Buffer, u8)> {
+            let read = || -> Result<Buffer> {
                 let mut record = Buffer::new(36 + e.stored as usize);
                 read_at(&*store.pack_file(e.pack)?, &mut record, e.offset)?;
                 if record[..32] != i || record[32..36] != e.len.to_le_bytes() {
                     return Err(bad("invalid chunk header"));
                 }
-                let (data, depth) = if e.stored == e.len {
+                let data = if e.stored == e.len {
                     record.skip(36);
-                    (record, 0)
+                    record
                 } else {
+                    if steps == 0 {
+                        return Err(bad("chunks build on each other too deeply"));
+                    }
                     if matches!(record.get(36), Some(&(codec::DENSE | codec::TABLE)))
                         && !store.dense
                     {
                         return Err(bad("unsupported chunk codec"));
                     }
                     let mut room = store.max_chunk() * codec::BASE_CHUNKS;
-                    codec::decode(&record[36..], e.len, remaining, |key, len, shape| {
-                        let (bytes, depth) = match len {
-                            Some(_) => Self::across(stores, key, len, remaining - 1)?,
-                            None => Self::across(stores, key, None, 0)?,
-                        };
+                    // A base was compared with its ID where it was read, so the decoder
+                    // is told that it stands alone.
+                    let decoded = codec::decode(&record[36..], e.len, 1, |key, len, shape| {
+                        let bytes = Self::across(stores, key, len, steps - 1)?;
                         room = room
                             .checked_sub(bytes.len())
                             .ok_or_else(|| bad("bases of a chunk are too long"))?;
@@ -1263,13 +1271,14 @@ impl Store {
                             Some(shape) => shape.split(&bytes).bytes,
                             None => bytes,
                         };
-                        Ok((Arc::new(bytes), depth))
-                    })?
+                        Ok((Arc::new(bytes), 0))
+                    })?;
+                    decoded.0
                 };
                 if id(b'B', &data) != i {
                     return Err(bad("chunk checksum mismatch"));
                 }
-                Ok((data, depth))
+                Ok(data)
             };
             match read() {
                 Ok(done) => return Ok(done),
@@ -1330,7 +1339,7 @@ impl Store {
                     },
                 };
                 // Nothing leaves that does not match its ID.
-                let (raw, _) = Self::across(&all, key, Some(len), codec::MAX_DEPTH)?;
+                let raw = Self::across(&all, key, Some(len), FAR)?;
                 let payload = match (bases.iter().all(stay), self.compact) {
                     (true, _) => record,
                     (false, true) => codec::independent(&raw).unwrap_or(raw),
@@ -1446,7 +1455,7 @@ impl Store {
                         None => {
                             let mut all: Vec<&Store> = from.iter().collect();
                             all.push(&*writer.store);
-                            let (raw, _) = Self::across(&all, key, Some(len), codec::MAX_DEPTH)?;
+                            let raw = Self::across(&all, key, Some(len), FAR)?;
                             let alone = match compact {
                                 true => codec::independent(&raw).unwrap_or(raw),
                                 false => raw,
@@ -1721,6 +1730,8 @@ impl<'a> Writer<'a> {
             })
         };
         let finished = finished.into_iter().collect::<Result<Vec<_>>>()?;
+        // Known before they are checked: whoever removes packs after an error finds them.
+        self.packs.extend(finished.iter().map(|(key, _)| *key));
         let mut written = Vec::new();
         for (key, entries) in &finished {
             self.store.include(dir, *key)?;
@@ -1743,7 +1754,6 @@ impl<'a> Writer<'a> {
                 |push| written.into_iter().try_for_each(push),
             )?;
         }
-        self.packs.extend(finished.iter().map(|(key, _)| *key));
         Ok(())
     }
 }
@@ -1763,6 +1773,24 @@ impl Pending {
             let _ = fs::remove_file(&path);
         }
         Ok((published?, entries))
+    }
+}
+/// Whether two files hold the same bytes.
+fn same_bytes(a: &Path, b: &Path) -> Result<bool> {
+    let (mut a, mut b) = (File::open(a)?, File::open(b)?);
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut left, mut right) = (vec![0; 1 << 20], vec![0; 1 << 20]);
+    loop {
+        let n = a.read(&mut left)?;
+        if n == 0 {
+            return Ok(true);
+        }
+        b.read_exact(&mut right[..n])?;
+        if left[..n] != right[..n] {
+            return Ok(false);
+        }
     }
 }
 fn publish_pack(
@@ -1793,13 +1821,22 @@ fn publish_pack(
     // A pack is named by what it holds. In a folder that several repositories send to,
     // another one may put the same pack there at this moment, and then it is there.
     let path = dir.join(format!("{}.pack", hex(&key)));
+    // One of this name with other bytes is damaged, or was left by a run that failed: the
+    // new one takes its place.
+    let settle = || -> Result<()> {
+        match same_bytes(temporary, &path)? {
+            true => fs::remove_file(temporary)?,
+            false => rename_entry(temporary, &path, true)?,
+        }
+        Ok(())
+    };
     if path.try_exists()? {
-        fs::remove_file(temporary)?
+        settle()?
     } else if let Err(e) = rename_entry(temporary, &path, false) {
         if !path.try_exists()? {
             return Err(e.into());
         }
-        fs::remove_file(temporary)?
+        settle()?
     }
     let list = dir.join(format!("{}.idx", hex(&key)));
     let framed = frame(kind, &index)?;

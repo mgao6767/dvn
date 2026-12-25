@@ -4,6 +4,10 @@ dvn follows [semantic versioning](https://semver.org). Before 1.0, a minor versi
 
 Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: where it says `dvn` for 0.3.0 or before, the command of that release was `rdv`, its folder `.rdv`, its lock `rdv.lock` and its variables `RDV_...`.
 
+## Unreleased
+
+- **Rows that SAS marks as deleted are left out.** SAS leaves such a row in the file and sets a bit for it. `show`, `diff` and the table ID now read those bits and take the rows that are left, as SAS and other readers do: the rows have the numbers that SAS gives them, and the file has a table ID. 0.5.0 showed the deleted rows as well and said so. That still happens where the bits cannot be read: in a compressed file, or if they are not as many as the header counts.
+
 ## 0.5.0 (2026-12-25)
 
 SAS transport files and older Stata files are read, a table has an ID of its own, and the readers were checked against files that Stata, SAS and SPSS wrote themselves. Repositories of 0.4.0 are read as they are. A lock with table IDs is not read by 0.4.0.

@@ -137,7 +137,7 @@ A range is `[first, end]`, counted from 0, without the byte at `end`.
 
 | Command | Lines | Fields of `end` |
 |---|---|---|
-| `show` | One `file` with `path`, `format`, `bytes`, `lines` or `rows`, `columns` and `notes`. The `notes` of a SAS file with rows that are marked as deleted say so: such rows are shown like the others. A `row` for each row with `line` or `row`, and `values`. With `--table-id` no `row` but one `table_id` with `id`, and `complete` is `true` | `shown`, `complete` |
+| `show` | One `file` with `path`, `format`, `bytes`, `lines` or `rows`, `columns` and `notes`. Rows that SAS marks as deleted are left out. Where dvn cannot tell which they are, as in a compressed SAS file, they are shown like the others, and the `notes` say so. A `row` for each row with `line` or `row`, and `values`. With `--table-id` no `row` but one `table_id` with `id`, and `complete` is `true` | `shown`, `complete` |
 | `status` | A `file` with `path` and `state` for every tracked file: `unchanged`, `added`, `modified`, `removed` or `missing` | `files`, `pending`, `clean` |
 | `add`, `rm` | A `file` with `path` and `tracked`, which is `true` or `false` now, for every file that it concerns | `files`, `already_tracked`, `skipped` |
 | `commit` | One `commit` with `id`, `new`, `added`, `modified`, `removed`, `tracked_bytes`, `stored_bytes`, `reused_bytes` and `repeated_bytes`. `new` is `false` if nothing had changed. After `commit -- PATH`, `tracked_bytes` and `reused_bytes` are about these files only | |

@@ -386,7 +386,74 @@ pub(super) fn layout(file: &mut Head<'_>) -> Answer<Layout> {
         per_page: per_page as u32,
         early,
         deleted: table.deleted,
+        gone: [].into(),
     })
+}
+/// The rows that the pages mark as deleted, by their numbers among all rows, in ascending
+/// order. A page with such rows has a bit in its type, and behind its rows one bit for each
+/// of them, the highest of a byte first. How far behind is a number in the head of the
+/// page. None if the marks are not where this finds them, or if they are not as many as
+/// the header counts: then nobody knows which rows are deleted.
+pub(super) fn gone(
+    layout: &Layout,
+    read: &mut dyn FnMut(&mut [u8], u64) -> crate::Result<()>,
+) -> Answer<Option<Vec<u64>>> {
+    let (page, lead, row) = (
+        u64::from(layout.page),
+        layout.lead as usize,
+        u64::from(layout.row),
+    );
+    // Where that number is depends on the width of the numbers of the file.
+    let pointer = match lead {
+        24 => 12,
+        40 => 24,
+        _ => return Ok(None),
+    };
+    if page == 0 || layout.early.len() > 1 || layout.deleted > layout.rows {
+        return Ok(None);
+    }
+    let mut gone = Vec::new();
+    let mut head = [0; 40];
+    // One page: where it starts, where its rows start, and which rows they are.
+    let mut see = |at: u64, rows_at: u64, first: u64, count: u64| -> Answer<bool> {
+        if at.checked_add(page).is_none_or(|end| end > layout.size) {
+            return Ok(false);
+        }
+        read(&mut head[..lead], at).map_err(|_| "file cannot be read")?;
+        let number = |from, len| uint(layout.big_endian, &head, from, len).unwrap_or(0);
+        if number(lead - 8, 2) & 0x80 == 0 {
+            return Ok(true);
+        }
+        let marks = rows_at + count * row + number(pointer, 4);
+        let len = count.div_ceil(8);
+        if marks + len > at + page {
+            return Ok(false);
+        }
+        let mut bits = vec![0; len as usize];
+        read(&mut bits, marks).map_err(|_| "file cannot be read")?;
+        let marked = |n: &u64| bits[(n / 8) as usize] & 0x80 >> (n % 8) != 0;
+        gone.extend((0..count).filter(marked).map(|n| first + n));
+        Ok(true)
+    };
+    // The rows before the regular pages are on the page before those.
+    if let Some(b) = layout.early.first() {
+        let Some(at) = layout.start.checked_sub(page) else {
+            return Ok(None);
+        };
+        if !see(at, b.offset, b.first_row, b.rows)? {
+            return Ok(None);
+        }
+    }
+    let (mut first, mut at) = (layout.start_row, layout.start);
+    while first < layout.rows {
+        let count = u64::from(layout.per_page).min(layout.rows - first);
+        if !see(at, at + lead as u64, first, count)? {
+            return Ok(None);
+        }
+        first += count;
+        at += page
+    }
+    Ok(Some(gone).filter(|gone| gone.len() as u64 == layout.deleted))
 }
 /// The columns of a compressed file, and what is needed to find its rows.
 pub(super) fn packed(file: &mut Head<'_>) -> Answer<Packed> {
@@ -478,6 +545,7 @@ pub(super) fn packed(file: &mut Head<'_>) -> Answer<Packed> {
             per_page: 0,
             early: Vec::new(),
             deleted: table.deleted,
+            gone: [].into(),
             runs: [].into(),
         },
         scheme: found.scheme.ok_or("compressed in an unknown way")?,

@@ -824,6 +824,85 @@ fn an_r_file_that_is_not_packed_stores_only_what_changed() {
 fn filters_and_new_variables_are_counted_exactly_in_sas() {
     filters_and_new_variables("sas7bdat")
 }
+/// Mark rows of a SAS file as deleted, as SAS does: a bit in the type of their page, one
+/// bit for each behind the rows of the page, and their number in the header.
+fn delete(file: &mut [u8], all: usize, rows: &[usize]) {
+    let per = (PAGE - 40) * 8 / (40 * 8 + 1);
+    for &row in rows {
+        let (page, on_it) = (row / per, row % per);
+        let start = 1024 + PAGE * (1 + page);
+        file[start + 32] |= 0x80;
+        // How far the bits are behind the rows: on every second page not right there.
+        let far = page % 2 * 3;
+        file[start + 24] = far as u8;
+        let bits = start + 40 + per.min(all - page * per) * 40 + far;
+        file[bits + on_it / 8] |= 0x80 >> (on_it % 8);
+    }
+    let mark = (0xf7f7_f7f7u64 << 32).to_le_bytes();
+    let at = file.windows(8).position(|w| w == mark).unwrap();
+    file[at + 56] = rows.len() as u8;
+}
+/// Rows that SAS marks as deleted are no rows of the table: they are not shown, not
+/// compared and not in its ID, as in SAS itself.
+#[test]
+fn deleted_rows_of_a_sas_file_are_left_out() {
+    let table = numbers(5000);
+    let gone = [0, 7, 1631, 1632, 3000, 3001, 4999];
+    let mut kept = table.clone();
+    for (_, cells) in &mut kept {
+        for row in gone.iter().rev() {
+            cells.remove(*row);
+        }
+    }
+    let mut marked = sas(&table);
+    delete(&mut marked, 5000, &gone);
+    let s = Sandbox::new();
+    fs::write(s.0.join("marked.sas7bdat"), &marked).unwrap();
+    fs::write(s.0.join("kept.sas7bdat"), sas(&kept)).unwrap();
+    fs::write(s.0.join("whole.sas7bdat"), sas(&table)).unwrap();
+    let shown = s.ok(&["show", "marked.sas7bdat", "--json"]);
+    let first = shown.lines().next().unwrap();
+    assert!(
+        first.contains("\"rows\":4993,") && first.contains("\"notes\":[]"),
+        "{first}"
+    );
+    let rows = |name: &str| {
+        let json = s.ok(&["show", name, "--json"]);
+        let rows: Vec<_> = json
+            .lines()
+            .filter(|l| l.contains("\"type\":\"row\""))
+            .collect();
+        rows.join("\n")
+    };
+    assert_eq!(rows("marked.sas7bdat"), rows("kept.sas7bdat"));
+    let id = |name: &str| {
+        let said = s.ok(&["show", name, "--table-id"]);
+        said[said.find("t1:").unwrap()..].trim().to_string()
+    };
+    assert_eq!(id("marked.sas7bdat"), id("kept.sas7bdat"));
+    assert_ne!(id("marked.sas7bdat"), id("whole.sas7bdat"));
+    let same = s.ok(&["diff", "--files", "marked.sas7bdat", "kept.sas7bdat"]);
+    assert!(
+        same.contains("  rows: 0 added, 0 removed, 0 changed; "),
+        "{same}"
+    );
+    assert!(!same.contains("deleted"), "{same}");
+    // Against the file before the rows were deleted, they are the rows that were removed.
+    for threads in ["1", "4"] {
+        let less = s.ok(&[
+            "--threads",
+            threads,
+            "diff",
+            "--files",
+            "whole.sas7bdat",
+            "marked.sas7bdat",
+        ]);
+        assert!(
+            less.contains("  rows: 0 added, 7 removed, 0 changed; "),
+            "{less}"
+        );
+    }
+}
 /// A number as an IBM mainframe holds it, which is how a SAS transport file has it.
 fn ibm(v: f64) -> [u8; 8] {
     if v == 0.0 {

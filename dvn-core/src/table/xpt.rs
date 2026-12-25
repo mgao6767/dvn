@@ -115,6 +115,7 @@ pub(super) fn layout(file: &mut Head<'_>) -> Answer<Layout> {
         per_page: 0,
         early: Vec::new(),
         deleted: 0,
+        gone: [].into(),
     })
 }
 /// The rows between `start` and the end of the file. Blanks fill up the last record, so up

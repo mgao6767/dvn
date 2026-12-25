@@ -199,7 +199,10 @@ pub(crate) fn describe<T: Text>(
     if !old.sound() || !new.sound() {
         return Ok(Err(ASTRAY));
     }
-    let parts = match report.opts.key.is_empty() && still(&old, &new, report.opts) {
+    // With deleted rows left out, a row is not where its number puts it in the other
+    // version, so equal bytes at a place are not equal rows of a number.
+    let apart = !old.layout.gone.is_empty() || !new.layout.gone.is_empty();
+    let parts = match !apart && report.opts.key.is_empty() && still(&old, &new, report.opts) {
         true => {
             for (x, y) in ranges {
                 old.edges(x)?;
@@ -303,6 +306,10 @@ impl<'a, T: Text> Version<'a, T> {
             return Ok(());
         };
         if self.marked || t.format != Format::Sas || t.page == 0 || kind + 2 > t.size {
+            return Ok(());
+        }
+        // Deleted rows that are known are left out, and nothing has to be said of them.
+        if !t.gone.is_empty() {
             return Ok(());
         }
         let mut bytes = Vec::with_capacity(2);
@@ -2243,6 +2250,7 @@ mod tests {
             per_page: per,
             early: Vec::new(),
             deleted: 0,
+            gone: [].into(),
             runs: [].into(),
         };
         (layout, Mem(bytes, 0))

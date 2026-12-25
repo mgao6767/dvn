@@ -54,6 +54,15 @@ impl Laid {
     ) -> std::result::Result<Self, &'static str> {
         match Layout::open(size, &mut read) {
             Err(COMPRESSED) => sas::packed(&mut Head::new(size, &mut read)).map(Self::Packed),
+            // The rows that SAS marks as deleted are left out, if their marks are found.
+            Ok(mut layout) if layout.deleted != 0 => {
+                if let Some(gone) = sas::gone(&layout, &mut read)? {
+                    layout.rows -= gone.len() as u64;
+                    layout.deleted = 0;
+                    layout.gone = gone.into();
+                }
+                Ok(Self::Plain(layout))
+            }
             // No header of a transport file says that it holds one table.
             Ok(layout) if layout.format == Format::Xpt => {
                 super::xpt::alone(&layout, &mut read)?;

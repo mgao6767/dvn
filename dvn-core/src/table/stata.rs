@@ -91,6 +91,7 @@ pub(super) fn layout(file: &mut Head<'_>) -> Answer<Layout> {
         per_page: 0,
         early: Vec::new(),
         deleted: 0,
+        gone: [].into(),
     })
 }
 fn counted(count: u64) -> Answer<usize> {

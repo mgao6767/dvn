@@ -113,6 +113,10 @@ pub(crate) struct Layout {
     /// How many of `rows` the header of a SAS file counts as deleted. They keep their
     /// places, and a bit behind the rows of their page marks each.
     pub deleted: u64,
+    /// The deleted rows once those bits are read, by their numbers among all rows that
+    /// have a place, in ascending order. `rows` then counts the others alone, and so does
+    /// every number of a row: `deleted` is 0.
+    pub gone: Arc<[u64]>,
     /// The columns in the order of their bytes, with a run for every gap between them.
     pub runs: Arc<[Run]>,
 }
@@ -195,17 +199,24 @@ impl Layout {
         };
         ((self.start, at.unwrap_or(old.start)), ratio)
     }
-    /// The row that holds this offset or, between rows, the next one. Not beyond `rows`.
+    /// The row that holds this offset or, between rows and in a deleted one, the next one.
+    /// Not beyond `rows`.
     pub fn row_at(&self, offset: u64) -> u64 {
+        let place = self.place_at(offset);
+        place - self.gone.partition_point(|gone| *gone < place) as u64
+    }
+    /// The same among all rows that have a place, deleted or not.
+    fn place_at(&self, offset: u64) -> u64 {
+        let all = self.rows + self.gone.len() as u64;
         let row = u64::from(self.row.max(1));
         let Some(past) = offset.checked_sub(self.start) else {
             for b in &self.early {
                 let past = offset.saturating_sub(b.offset) / row;
                 if past < b.rows {
-                    return (b.first_row + past).min(self.rows);
+                    return (b.first_row + past).min(all);
                 }
             }
-            return self.start_row.min(self.rows);
+            return self.start_row.min(all);
         };
         let past = if self.page == 0 {
             past / row
@@ -216,7 +227,7 @@ impl Layout {
             page.saturating_mul(per_page)
                 .saturating_add(before.min(per_page))
         };
-        self.start_row.saturating_add(past).min(self.rows)
+        self.start_row.saturating_add(past).min(all)
     }
     /// Where a row starts. None if there is no such row.
     #[cfg(test)]
@@ -228,13 +239,26 @@ impl Layout {
     pub fn block(&self, row: u64, most: u64) -> Option<Block> {
         let left = self.rows.checked_sub(row)?;
         let width = u64::from(self.row);
-        let (offset, together) = match row.checked_sub(self.start_row) {
+        // Deleted rows before this one move its place, and the next one ends the stretch.
+        // As many rows as its number stand before a deleted row that is not deleted.
+        let before = |n: usize| self.gone[n] - n as u64 <= row;
+        let (mut ahead, mut end) = (0, self.gone.len());
+        while ahead < end {
+            let middle = ahead + (end - ahead) / 2;
+            match before(middle) {
+                true => ahead = middle + 1,
+                false => end = middle,
+            }
+        }
+        let place = row.checked_add(ahead as u64)?;
+        let free = self.gone.get(ahead).map_or(u64::MAX, |gone| gone - place);
+        let (offset, together) = match place.checked_sub(self.start_row) {
             None => {
                 let b = self
                     .early
                     .iter()
-                    .find(|b| row >= b.first_row && row - b.first_row < b.rows)?;
-                let past = row - b.first_row;
+                    .find(|b| place >= b.first_row && place - b.first_row < b.rows)?;
+                let past = place - b.first_row;
                 (
                     b.offset.checked_add(past.checked_mul(width)?)?,
                     b.rows - past,
@@ -255,7 +279,7 @@ impl Layout {
             }
         };
         let fit = self.size.checked_sub(offset)?.checked_div(width)?;
-        let rows = most.min(left).min(together).min(fit);
+        let rows = most.min(left).min(together).min(fit).min(free);
         (rows > 0).then_some(Block {
             first_row: row,
             offset,
@@ -782,6 +806,7 @@ pub(super) mod tests {
                 rows: 3,
             }],
             deleted: 0,
+            gone: [].into(),
             runs: [Run {
                 width: 10,
                 count: 1,
@@ -957,6 +982,40 @@ pub(super) mod tests {
             assert_eq!(show(Kind::Date, 0x7fff_ffe5, 4), ".");
             assert_eq!(show(Kind::Date, 0x7f00_0000, 4), ".");
         }
+    }
+    #[test]
+    fn deleted_rows_have_no_number() {
+        let plain = table(Format::Sas, false);
+        let mut l = plain.clone();
+        let gone = [1, 3, 4, 9, 23, 24];
+        (l.gone, l.rows) = (gone.into(), plain.rows - gone.len() as u64);
+        let kept: Vec<u64> = (0..plain.rows).filter(|n| !gone.contains(n)).collect();
+        for (row, &place) in kept.iter().enumerate() {
+            let (found, there) = (
+                l.block(row as u64, 1).unwrap(),
+                plain.block(place, 1).unwrap(),
+            );
+            assert_eq!(
+                (found.first_row, found.offset, found.rows),
+                (row as u64, there.offset, 1)
+            );
+            // A stretch ends before the next deleted row, and where it ends without one.
+            let free = gone
+                .iter()
+                .find(|n| **n > place)
+                .map_or(u64::MAX, |n| n - place);
+            let most = plain.block(place, 100).unwrap().rows.min(free);
+            assert_eq!(l.block(row as u64, 100).unwrap().rows, most);
+        }
+        assert!(l.block(l.rows, 1).is_none());
+        // A place in the file is the row there, or the next one that is not deleted.
+        for place in 0..plain.rows {
+            let at = plain.block(place, 1).unwrap().offset;
+            let before = kept.iter().filter(|n| **n < place).count() as u64;
+            assert_eq!(l.row_at(at), before, "{place}");
+            assert_eq!(l.row_at(at + 5), before, "{place}");
+        }
+        assert_eq!(l.row_at(u64::MAX), l.rows);
     }
     #[test]
     fn shows_any_bytes() {

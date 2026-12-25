@@ -1,8 +1,9 @@
-"""Measure commits and diffs of a made-up table as CSV and Stata, and print Markdown.
+"""Measure commits and diffs of a made-up table as CSV, Stata and Parquet, and print Markdown.
 
-Usage: python scripts/table-bench.py target/release/dvn [ROWS]
+Usage: python scripts/table-bench.py target/release/dvn [ROWS] [KINDS]
 
-Needs numpy and pandas. Every version is committed on top of the first one in a new
+KINDS is a list such as csv,dta,parquet, which is also what it is without one. Needs numpy
+and pandas, and pyarrow for Parquet. Every version is committed on top of the first one in a new
 repository, exported again and compared with its source.
 """
 
@@ -54,6 +55,8 @@ def versions(first):
 def write(data, path):
     if path.suffix == ".csv":
         data.to_csv(path, index=False, lineterminator="\n")
+    elif path.suffix == ".parquet":
+        data.to_parquet(path, index=False)
     else:
         data.to_stata(path, write_index=False, version=118)
 
@@ -73,6 +76,8 @@ def measure(kind, first, scratch):
     write(first, source)
     name = f"loans.{kind}"
     print(f"\n{kind}: {len(first):,} rows, {source.stat().st_size / 1e6:.0f} MB\n")
+    took, said = min(run("show", source, "--table-id", cwd=scratch) for _ in range(3))
+    print(f"Table ID: {took:.2f} s, {said.split('table ID: ')[1].strip()[:15]}...\n")
     print("| Version | Added, MB | Commit, s | `diff`, s | Rows added, removed, changed |")
     print("|---|---:|---:|---:|---|")
     shown = False
@@ -103,5 +108,5 @@ if __name__ == "__main__":
     DVN = str(Path(sys.argv[1]).resolve())
     first = table(int(sys.argv[2]) if len(sys.argv) > 2 else 2_000_000)
     with tempfile.TemporaryDirectory() as scratch:
-        for kind in ("csv", "dta"):
+        for kind in (sys.argv[3] if len(sys.argv) > 3 else "csv,dta,parquet").split(","):
             measure(kind, first, Path(scratch))

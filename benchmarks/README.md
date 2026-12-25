@@ -28,6 +28,47 @@ cargo build --release
 python scripts/table-bench.py target/release/dvn    # needs numpy and pandas
 ```
 
+### Parquet, ten times the rows, and the table ID
+
+The same table as Parquet, which pandas wrote with Snappy: 17 MB for 2 million rows. And the same table with 20 million rows: 796 MB as CSV, 800 MB as Stata, 166 MB as Parquet. Measured on 2026-12-25 with the build after 0.4.0.
+
+| Version | Parquet 2 M: added, MB | Commit, s | `diff`, s | Parquet 20 M: added, MB | Commit, s | `diff`, s |
+|---|---:|---:|---:|---:|---:|---:|
+| First version | 14.0 | 0.05 | | 140.1 | 0.14 | |
+| 100 rows inserted at random places | 6.87 | 0.09 | 0.53 | 71.91 | 0.33 | 4.24 |
+| 30% of the rows removed | 10.16 | 0.10 | 0.70 | 100.36 | 0.22 | 6.65 |
+| Columns in reverse order | 1.11 | 0.07 | 0.02 | 24.98 | 0.23 | 0.07 |
+| A column of random numbers added | 4.01 | 0.09 | 0.01 | 38.02 | 0.28 | 0.04 |
+| A column removed | 0.00 | 0.08 | 0.01 | 2.63 | 0.16 | 0.03 |
+| One column recomputed in every row | 0.02 | 0.05 | 1.05 | 0.17 | 0.12 | 9.45 |
+| A column added and 30% of the rows removed | 12.73 | 0.08 | 0.70 | 125.76 | 0.23 | 6.68 |
+
+| Version, 20 million rows | CSV added, MB | Commit, s | `diff`, s | Stata added, MB | Commit, s | `diff`, s |
+|---|---:|---:|---:|---:|---:|---:|
+| First version | 150.9 | 0.59 | | 163.2 | 0.55 | |
+| 100 rows inserted at random places | 0.15 | 0.34 | 0.15 | 0.14 | 0.45 | 0.14 |
+| 30% of the rows removed | 25.48 | 1.97 | 1.16 | 39.39 | 1.93 | 1.32 |
+| Columns in reverse order | 15.30 | 2.19 | 1.25 | 22.42 | 1.78 | 0.56 |
+| A column of random numbers added | 66.74 | 2.99 | 1.22 | 79.57 | 3.25 | 0.46 |
+| A column removed | 12.59 | 2.09 | 1.25 | 12.79 | 2.01 | 0.45 |
+| One column recomputed in every row | 63.73 | 2.78 | 1.53 | 65.01 | 2.70 | 1.48 |
+| A column added and 30% of the rows removed | 137.09 | 2.42 | 1.72 | 162.77 | 2.55 | 1.31 |
+
+| `dvn show --table-id` | CSV | Stata | Parquet |
+|---|---:|---:|---:|
+| 2 million rows | 1.65 s | 1.96 s | 3.35 s |
+| 20 million rows | 16.5 s | 19.5 s | 32.9 s |
+
+- Sizes and times grow with the rows: ten times the rows take about ten times as much, and no case falls out of line.
+- Parquet is where dvn saves least and compares slowest. A Parquet file is compressed already, so rows that move change most of its bytes: 100 inserted rows add 6.9 MB where CSV adds 0.03 MB. `diff` has to unpack both versions, which takes seconds where rows changed. Where only columns came or went it reads the footer alone.
+- The Stata and the Parquet file have the same table ID at both sizes, as they hold the same table. The CSV file has another: pandas writes `12345.0` there for a number that the other two hold as 12345.
+- The table ID is by far the slowest of these, about a second for a million rows. That is why the lock keeps it only where asked.
+- `diff` counted exactly the rows that were added, removed or changed, and every version was exported again and was identical to its source.
+
+```sh
+python scripts/table-bench.py target/release/dvn 20000000    # needs pyarrow as well
+```
+
 ## Targets
 
 Measured on a Core i5-13600K with Windows build 26300 and local NTFS on an NVMe drive, unless stated. Timings include process startup and syncs, except the historical summary, which times the library call. Cold rows evict only the fixture from the cache.

@@ -6,4 +6,5 @@
 *.xls binary
 *.xlsb binary
 *.sav binary
+*.feather binary
 *.zsav binary

@@ -19,6 +19,7 @@ New:
 - In a Git repository, `rdv init` names the next step, `rdv git on`.
 - **A data ID for citing.** Each commit has an ID of its files alone, which follows from their names and contents and from nothing else: not from when, by whom or in which history they were committed. `rdv log` and `rdv status --lock` show it, the second also without a repository, so a reader of a paper can check that their files are the cited data. `data:ID` works wherever a revision goes, as in `rdv checkout data:4f2a9c1e --into package`.
 - **Binary workbooks of Excel** (`.xlsb`) are read by `diff` and `show` as the other workbooks are.
+- **Feather files.** `diff` and `show` read Feather files of version 2 (Arrow files), packed or not, with categories, dates, times, decimals and integers of 64 bits in full.
 - **SPSS files.** `diff` and `show` read `.sav` and `.zsav` files, in each way that SPSS packs their rows, with long names, texts of any length, dates and missing values.
 - **Packages.** A release has a wheel for each platform, which `pip install` puts into a Python environment as the command `rdv`, and a Homebrew formula and a winget manifest for it.
 

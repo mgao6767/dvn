@@ -16,6 +16,7 @@ rdv works on the files that your programs write. Close a dataset that is open fo
 | Excel | `.xlsx`, `.xlsm`, `.xlsb`, `.xls` | Yes, one sheet at a time | No |
 | R | `.rds` with a data frame | Yes | Yes, if it is not compressed |
 | SPSS | `.sav`, `.zsav` | Yes | No |
+| R, Python | Feather (`.feather`, `.arrow`) | Yes | No |
 | R | `.RData` | No | No |
 
 Every file can be kept and comes back exactly. The table says what else you get.

@@ -30,6 +30,8 @@ pub(crate) enum Format {
     Xlsb,
     /// An SPSS system file, whose rows are given as its reader lays them out.
     Spss,
+    /// A Feather file, whose reader shows its values.
+    Feather,
 }
 impl Format {
     /// Whether rows go by the numbers of their lines.
@@ -48,6 +50,7 @@ impl Format {
             Self::Xls => "xls",
             Self::Xlsb => "xlsb",
             Self::Spss => "spss",
+            Self::Feather => "feather",
         }
     }
 }
@@ -314,7 +317,8 @@ impl Layout {
             | Format::Csv
             | Format::Excel
             | Format::Xls
-            | Format::Xlsb => cell,
+            | Format::Xlsb
+            | Format::Feather => cell,
             Format::Stata => until_zero(cell),
             Format::Sas | Format::Spss => {
                 let end = cell.iter().rposition(|b| *b != b' ');

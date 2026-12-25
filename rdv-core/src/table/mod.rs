@@ -9,6 +9,7 @@
 pub(crate) mod csv;
 pub(crate) mod diff;
 pub(crate) mod excel;
+pub(crate) mod feather;
 pub(crate) mod fixed;
 pub(crate) mod layout;
 pub(crate) mod packed;

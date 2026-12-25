@@ -9,6 +9,7 @@ use std::{
 mod contract;
 mod damaged;
 mod excel;
+mod feather;
 mod forget;
 mod library;
 mod paired;

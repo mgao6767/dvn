@@ -43,6 +43,16 @@ different: 2 of 2 files
 
 Ask the author for the right file. dvn cannot fetch it, because it copies no data between computers.
 
+A file that differs only in how it was saved can say so, if the author let the lock keep table IDs with `dvn git on --table-ids`:
+
+```text title="dvn answers"
+different: 1 of 2 files
+  data of the lock: 410ab66c1a99317904a1a22cd2c0611141c3e40b795933ed7542c1c78581d152
+  different  data/loans.dta  (the same table: other bytes, the same columns and values)
+```
+
+The file is not the author's file byte for byte, but it holds the same columns with the same values. This happens when a program saved the file again or sorted it. See [check that two files hold the same table](/recipes/check-two-files-hold-the-same-table/).
+
 ## If you go on working in the project
 
 Run this once:

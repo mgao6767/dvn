@@ -224,6 +224,17 @@ dvn status --lock                              # is this the data that the code 
 
 The last command also works in a clone without an dvn repository, so a colleague or a replicator can check their own copy of the data. dvn does not copy data between computers.
 
+**A file that was only saved again.** Stata writes the time into every file, and a sort changes every byte, so a file can differ from the lock and still hold the same data. `dvn git on --table-ids` lets the lock keep the [table ID](#comparing-data) of each file, for everybody who has the lock:
+
+```console
+$ dvn status --lock
+different: 1 of 2 files
+  data of the lock: 410ab66c1a99317904a1a22cd2c0611141c3e40b795933ed7542c1c78581d152
+  changed  data/loans.dta  (the same table: other bytes, the same columns and values)
+```
+
+This is experimental. A commit then reads each new table once more, which takes about a second for a million rows, and dvn 0.4.0 does not read such a lock. `dvn git on --no-table-ids` takes the IDs out again.
+
 - A file is replaced only if a commit of dvn holds its content. If one file has other changes, nothing is touched, and dvn names the file.
 - `git clean -x` deletes the data files, because Git ignores them. The history in `.dvn` stays, so `dvn checkout` brings back every committed version. Only `git clean -ff`, with the force given twice, deletes the history too.
 

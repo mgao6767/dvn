@@ -53,6 +53,25 @@ bytes = 81340211
 
 A repository with `--profile fixed` cannot have a lock.
 
+## Table IDs in the lock
+
+A file can change in every byte and hold the same data: Stata writes the time of saving into a file, and a sort moves every row. The lock names a file by its bytes, so `dvn status --lock` calls such a file `changed`, or `different` for a reader without a repository.
+
+```sh
+dvn git on --table-ids
+```
+
+From then on `dvn.lock` also keeps the [table ID](interface.md#the-table-id) of each file: an ID of its column names and values alone. `dvn status --lock` adds `(the same table: other bytes, the same columns and values)` to a file that differs only in how it is written, and `"same_table":true` with `--json`. This also works for a reader who has only the lock and the files.
+
+- The lock itself says that it keeps table IDs, with `version = 2` and `tables = "t1"`. So it stays on for every clone, and a commit by a colleague keeps the IDs up to date. dvn 0.4.0 and before do not read such a lock and say so: everybody needs a later version.
+- A commit reads each new or changed table once more to work out its ID, about a second for a million rows. A file that did not change is not read again.
+- A file that holds no table that dvn reads has no table ID, and nothing more is said about it.
+- Merging a branch that has table IDs with one that has none gives no conflict. The merged lock keeps them, and the next commit fills in those that the merge could not know.
+- `dvn git on --no-table-ids` writes the lock as it was before, with `version = 1`.
+- The same table ID means the same table. A table ID that differs does not always mean other data: see [what the ID stands for](interface.md#the-table-id).
+
+This is experimental until a release says otherwise.
+
 ## Starting in a project that uses Git
 
 One command sets up all of it, in a project of your own and in a clone:

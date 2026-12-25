@@ -1309,6 +1309,7 @@ pub fn hooked(args: &[String], limits: Limits) {
         _ => Ok(None),
     };
     let mut tone = Tone::Strong;
+    let failed = line.is_err();
     let line = line.unwrap_or_else(|e| {
         tone = Tone::Care;
         let what = match e.name {
@@ -1322,9 +1323,39 @@ pub fn hooked(args: &[String], limits: Limits) {
             advice(folder, what)
         ))
     });
+    if name != "pre-commit" && told(name, folder, line.as_deref().filter(|_| failed)) {
+        return;
+    }
     if let Some(line) = line {
         let line = rdv_core::visible(&line);
         crate::tell(|paint| format!("{} {line}\n", paint.head(tone, "rdv:")))
+    }
+}
+/// Whether Git has heard this already. Where it changes working files, it first runs the
+/// hook for its index and then the one for what it did, and both find the same: data that
+/// cannot follow. The first notes what it said and for which lock, in the folder beside
+/// Git's own, and the second says nothing if that is what it would say.
+fn told(name: &str, folder: &str, failure: Option<&str>) -> bool {
+    let Ok(Some(root)) = home(folder) else {
+        return false;
+    };
+    let Some(note) = shelter_of(&root.join(".rdv")).map(|dir| dir.join("told")) else {
+        return false;
+    };
+    let said = failure.map(|line| {
+        let lock = fs::read(root.join(Lock::NAME)).unwrap_or_default();
+        [line.as_bytes(), b"\n", &lock].concat()
+    });
+    match (name, said) {
+        (INDEX, Some(said)) => {
+            let _ = fs::write(&note, said);
+            false
+        }
+        (_, said) => {
+            let same = said.is_some() && fs::read(&note).ok() == said;
+            let _ = fs::remove_file(&note);
+            same
+        }
     }
 }
 fn advice(folder: &str, command: &str) -> String {

@@ -275,6 +275,7 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 | `rdv diff --files OLD NEW` | Compare any two files |
 | `rdv checkout REV [-- PATH...]` | Put earlier versions back in place. `HEAD` stays at the last commit |
 | `rdv checkout REV --output DEST -- PATH` | Export an earlier version to a new file |
+| `rdv checkout REV --into FOLDER` | Export all files of a version into a folder, or the PATHs after `--` |
 | `rdv revert HEAD` | Undo the last commit with a new one |
 | `rdv tag NAME [REV]` | Name a commit |
 | `rdv git on`, `rdv git off` | Connect with the Git repository around the data, or stop that |

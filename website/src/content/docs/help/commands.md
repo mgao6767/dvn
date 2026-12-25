@@ -39,6 +39,7 @@ description: One line for each command.
 | Command | What it does |
 |---|---|
 | `rdv checkout VERSION --output NEW -- FILE` | Write an earlier version to a new file |
+| `rdv checkout VERSION --into FOLDER` | Write all files of a version into a folder |
 | `rdv checkout VERSION -- FILE` | Put an earlier version back in place |
 | `rdv revert HEAD` | Undo the last commit with a new one |
 | `rdv tag NAME` | Give the latest version a name |

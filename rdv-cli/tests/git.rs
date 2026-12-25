@@ -1571,8 +1571,8 @@ fn nothing_is_lost(threats: &[Threat], hook: bool, go: fn(&Folder) -> Answer) {
         assert_eq!(p.read("rdv.lock"), wanted, "{what}: {}", went.all);
         assert_eq!(p.data(), before, "{what}: {}", went.all);
         assert!(
-            !hook || went.err.contains("rdv"),
-            "{what}, and nothing is said: {}",
+            !hook || went.err.matches("rdv:").count() == 1,
+            "{what}, and it is not said once: {}",
             went.all
         );
         let answer = p.run(&["--json", "checkout", "--lock"]).failed();

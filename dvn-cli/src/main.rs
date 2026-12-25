@@ -304,7 +304,16 @@ enum Command {
 #[derive(Subcommand)]
 enum GitCommand {
     /// Write dvn.lock and let this clone of the Git repository use it
-    On,
+    On {
+        /// Keep the ID of each table in dvn.lock, so that `status --lock` knows a file that
+        /// was saved again with the same columns and values. It stays on for everybody
+        /// who has the lock
+        #[arg(long)]
+        table_ids: bool,
+        /// Keep them no longer
+        #[arg(long, conflicts_with = "table_ids")]
+        no_table_ids: bool,
+    },
     /// Take the hooks and the settings back. dvn.lock and .gitignore stay
     Off,
     /// What Git runs for its hooks
@@ -771,7 +780,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
     // For somebody who has Git already, this one command sets up all of it.
     let started = match &command {
         Command::Git {
-            command: GitCommand::On,
+            command: GitCommand::On { .. },
         } => git::start(cwd, json)?,
         _ => None,
     };
@@ -906,8 +915,17 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 answer::tagged_json(&tag, true)
             })
         }
-        Command::Git { .. } => {
-            let mut done = git::on(&mut repo, cwd, json)?;
+        Command::Git { command } => {
+            let tables = match command {
+                GitCommand::On {
+                    table_ids: true, ..
+                } => Some(true),
+                GitCommand::On {
+                    no_table_ids: true, ..
+                } => Some(false),
+                _ => None,
+            };
+            let mut done = git::on(&mut repo, cwd, tables, json)?;
             done.started = started.map(|path| path.display().to_string());
             say(&|paint| done.text(paint), &|| done.json())
         }

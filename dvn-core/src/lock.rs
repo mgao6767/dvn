@@ -27,11 +27,17 @@ pub struct Locked {
     /// Equal contents have equal IDs, on every computer.
     pub id: String,
     pub bytes: u64,
+    /// The ID of its table, if the lock keeps those and the file holds one that dvn reads.
+    /// A file with other bytes and this ID holds the same columns and values.
+    pub table: Option<String>,
 }
 /// The files of a lock by their paths. As text it has one form for the same files.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lock {
     pub files: BTreeMap<String, Locked>,
+    /// Whether the lock keeps the IDs of tables. It says so itself, so that everybody who
+    /// has the lock keeps them, and a dvn that does not know them refuses the lock.
+    pub tables: bool,
 }
 impl Lock {
     /// The ID of these files alone, as `dvn log` shows it for a commit: it follows from
@@ -42,6 +48,17 @@ impl Lock {
 }
 /// The only name of a file that would be taken for something else.
 const VERSION: &str = "version";
+/// The same in a lock that keeps the IDs of tables: there it says by which definition.
+const TABLES: &str = "tables";
+const SCHEME: &str = crate::table::diff::ident::SCHEME;
+/// Whether this is written as the ID of a table of that definition.
+fn table_id_like(id: &str) -> bool {
+    let digits = id
+        .strip_prefix(SCHEME)
+        .and_then(|rest| rest.strip_prefix(':'));
+    digits
+        .is_some_and(|d| d.len() == 64 && d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
 
 fn wrong(why: impl Display) -> Error {
     let name = Lock::NAME;
@@ -71,6 +88,7 @@ impl Lock {
             wrong(format!("cannot be read. Line {line}: {what}"))
         })?;
         let mut version = None;
+        let mut tables = None;
         let mut files = BTreeMap::new();
         for (name, value) in table.get_ref() {
             let name = &**name.get_ref();
@@ -78,34 +96,60 @@ impl Lock {
                 DeValue::Table(file) => {
                     let path = match name.strip_prefix("./") {
                         Some(VERSION) => VERSION,
+                        Some(TABLES) => TABLES,
                         _ => name,
                     };
                     files.insert(path.to_string(), Self::file(path, file)?);
                 }
                 value if name == VERSION => version = Some(number(value)),
+                value if name == TABLES => tables = Some(value.as_str() == Some(SCHEME)),
                 _ => return Err(wrong(format!("has the unknown entry {name:?}"))),
             }
         }
-        match version {
-            Some(Some(1)) => {}
-            None => return Err(wrong("does not say its version")),
-            _ => {
+        // The second version is the first with the IDs of tables, and it says which.
+        let tables = match (version, tables) {
+            (Some(Some(1)), None) => false,
+            (Some(Some(2)), Some(true)) => true,
+            (None, _) => return Err(wrong("does not say its version")),
+            (Some(Some(1)), Some(_)) => {
+                return Err(wrong(format!("has the unknown entry {TABLES:?}")));
+            }
+            (Some(Some(2)), _) => {
                 return Err(wrong(
-                    "has another version than 1, which this dvn does not know",
+                    "has IDs of tables of a kind that this dvn does not know",
                 ));
             }
+            _ => {
+                return Err(wrong(
+                    "has another version than 1 or 2, which this dvn does not know",
+                ));
+            }
+        };
+        for (path, file) in &mut files {
+            let file: &mut Locked = file;
+            match &file.table {
+                // The first version has no such IDs, and whatever a file says more there
+                // is passed over.
+                Some(_) if !tables => file.table = None,
+                Some(table) if !table_id_like(table) => {
+                    return Err(wrong(format!("has no valid ID of a table for {path:?}")));
+                }
+                _ => {}
+            }
         }
-        let lock = Self { files };
+        let lock = Self { files, tables };
         lock.check()
             .map_err(|e| wrong(format!("names a path that cannot be used: {e}")))?;
         Ok(lock)
     }
     fn file(path: &str, table: &DeTable<'_>) -> Result<Locked> {
-        let (mut id, mut bytes) = (None, None);
+        let (mut id, mut bytes, mut table_id) = (None, None, None);
         for (name, value) in table {
             match &**name.get_ref() {
                 "id" => id = value.get_ref().as_str().and_then(|id| parse(id).ok()),
                 "bytes" => bytes = number(value.get_ref()),
+                // Whether it is one is known with the version of the lock.
+                "table" => table_id = Some(value.get_ref().as_str().unwrap_or("").to_string()),
                 // A later version may say more.
                 _ => {}
             }
@@ -114,6 +158,7 @@ impl Lock {
             (Some(id), Some(bytes)) => Ok(Locked {
                 id: hex(&id),
                 bytes,
+                table: table_id,
             }),
             (None, _) => Err(wrong(format!("has no valid ID for {path:?}"))),
             (_, None) => Err(wrong(format!("has no size for {path:?}"))),
@@ -153,11 +198,20 @@ impl Lock {
 }
 impl Display for Lock {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        writeln!(f, "{VERSION} = 1")?;
-        for (path, Locked { id, bytes }) in &self.files {
+        match self.tables {
+            true => writeln!(f, "{VERSION} = 2\n{TABLES} = \"{SCHEME}\"")?,
+            false => writeln!(f, "{VERSION} = 1")?,
+        }
+        for (path, Locked { id, bytes, table }) in &self.files {
             // Paths have no characters that would have to be escaped.
-            let dot = if path == VERSION { "./" } else { "" };
-            write!(f, "\n[\"{dot}{path}\"]\nid = \"{id}\"\nbytes = {bytes}\n")?
+            let dot = match path == VERSION || self.tables && path == TABLES {
+                true => "./",
+                false => "",
+            };
+            write!(f, "\n[\"{dot}{path}\"]\nid = \"{id}\"\nbytes = {bytes}\n")?;
+            if let Some(table) = table.as_ref().filter(|_| self.tables) {
+                writeln!(f, "table = \"{table}\"")?
+            }
         }
         Ok(())
     }
@@ -219,6 +273,18 @@ pub struct LockedFile {
     /// Whether a commit in this repository holds the content that the lock names. If it
     /// does not name the file: whether one holds what the file is now.
     pub held: bool,
+    /// For a file with other content than the lock names: whether it holds the same table,
+    /// with the same columns and values. None if the lock has no ID of its table, or if
+    /// the file is the same or missing.
+    pub same_table: Option<bool>,
+}
+/// Whether a working file that is not what the lock names holds the same table.
+fn same_table(folder: &Path, path: &str, lock: &Lock, limits: Limits) -> Result<Option<bool>> {
+    let Some(wanted) = lock.files.get(path).and_then(|file| file.table.as_ref()) else {
+        return Ok(None);
+    };
+    let found = crate::peek::table_of_file(&folder.join(path), limits)?;
+    Ok(Some(found.as_ref() == Some(wanted)))
 }
 /// Compare the files in a folder with a lock. No repository is needed.
 pub fn check_lock(folder: &Path, lock: &Lock, limits: Limits) -> Result<Vec<LockedFile>> {
@@ -252,10 +318,15 @@ pub fn check_lock(folder: &Path, lock: &Lock, limits: Limits) -> Result<Vec<Lock
             Some(state) => state,
             None => state(path, *id, shares.both())?,
         };
+        let same_table = match state {
+            LockState::Different => same_table(folder, path, lock, limits)?,
+            _ => None,
+        };
         all.push(LockedFile {
             path: path.clone(),
             state,
             held: false,
+            same_table,
         })
     }
     Ok(all)
@@ -418,7 +489,45 @@ impl Repo {
     /// Make the lock name these files. An equal one stays as it is written. Content that is
     /// not held here has the size that the lock gives already.
     pub(crate) fn write_lock(&mut self, tree: &Tree) -> Result<bool> {
-        let mut lock = Lock::default();
+        let tables = self.current.lock.as_ref().is_some_and(|lock| lock.tables);
+        self.write_lock_with(tree, tables)
+    }
+    /// Let the lock keep the IDs of tables from now on, or no longer. True if that changed
+    /// the lock. The files that it names stay.
+    pub fn lock_tables(&mut self, tables: bool) -> Result<bool> {
+        self.mutation()?;
+        let tree = self.needed()?.tree()?;
+        self.write_lock_with(&tree, tables)
+    }
+    fn write_lock_with(&mut self, tree: &Tree, tables: bool) -> Result<bool> {
+        let mut lock = Lock {
+            tables,
+            ..Lock::default()
+        };
+        // The table of a content is worked out once: the lock itself remembers it.
+        let known: BTreeMap<&String, &String> = match &self.current.lock {
+            Some(now) if tables => {
+                let all = now.files.values();
+                all.filter_map(|file| Some((&file.id, file.table.as_ref()?)))
+                    .collect()
+            }
+            _ => BTreeMap::new(),
+        };
+        let unknown: BTreeSet<Id> = match tables {
+            true => {
+                let all = tree.values().filter(|id| !known.contains_key(&hex(id)));
+                self.held(all.copied().collect())?
+            }
+            false => BTreeSet::new(),
+        };
+        let mut found = BTreeMap::new();
+        for id in unknown {
+            found.insert(hex(&id), self.table_of(id)?);
+        }
+        let table = |id: &String| match known.get(id) {
+            Some(table) => Some((*table).clone()),
+            None => found.get(id).cloned().flatten(),
+        };
         let files: Vec<_> = tree.iter().collect();
         let size = |(path, id): &(&String, &Id)| {
             let known = self.current.lock.as_ref().and_then(|l| l.files.get(*path));
@@ -429,7 +538,8 @@ impl Repo {
         let sizes = crate::parallel::map(self.limits.threads.min(8), &files, size);
         for ((path, id), bytes) in files.into_iter().zip(sizes) {
             let (id, bytes) = (hex(id), bytes?);
-            lock.files.insert(path.clone(), Locked { id, bytes });
+            let table = table(&id);
+            lock.files.insert(path.clone(), Locked { id, bytes, table });
         }
         lock.check()?;
         self.lock_stands()?;
@@ -652,6 +762,7 @@ impl Repo {
         }
         let all = wanted.values().chain(found.iter().flatten());
         let held = self.held(all.copied().collect())?;
+        let lock = self.needed()?;
         let files = paths.into_iter().zip(found).map(|(path, now)| {
             let named = wanted.get(path).copied();
             let state = match now {
@@ -660,13 +771,20 @@ impl Repo {
                 Some(now) if held.contains(&now) => LockState::Other,
                 _ => LockState::Changed,
             };
-            LockedFile {
+            let same_table = match state {
+                LockState::Other | LockState::Changed => {
+                    same_table(&self.root, path, lock, self.limits)?
+                }
+                _ => None,
+            };
+            Ok(LockedFile {
                 path: path.clone(),
                 state,
                 held: named.or(now).is_some_and(|id| held.contains(&id)),
-            }
+                same_table,
+            })
         });
-        Ok(files.collect())
+        files.collect()
     }
 }
 /// The error for content that a lock names and no commit holds.

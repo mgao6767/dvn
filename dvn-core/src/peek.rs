@@ -222,7 +222,49 @@ fn show_disk(
     }
     shown
 }
+/// The ID of the table that a page gives, and nothing if it says that there is none.
+fn table_of(print: impl FnOnce(&mut dyn Sink<ShowItem>) -> Result<()>) -> Result<Option<String>> {
+    let mut found = None;
+    let printed = print(&mut Items(|item| {
+        if let ShowItem::TableId(id) = item {
+            found = Some(id)
+        }
+        ControlFlow::Continue(())
+    }));
+    match printed {
+        Ok(()) => Ok(found),
+        Err(e) if e.name == "no-table-id" => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+fn for_table() -> ShowOptions {
+    ShowOptions {
+        table_id: true,
+        ..ShowOptions::default()
+    }
+    .items()
+}
+/// The ID of the table in a file on the disk. None if it holds none that dvn reads.
+pub(crate) fn table_of_file(path: &Path, limits: Limits) -> Result<Option<String>> {
+    table_of(|out| show_disk(path, limits, &for_table(), out))
+}
 impl Repo {
+    /// The ID of the table in a content that a commit holds.
+    pub(crate) fn table_of(&self, id: crate::format::Id) -> Result<Option<String>> {
+        let manifest = self.manifest(id)?;
+        let store: Store = self.store()?;
+        let (recent, limits) = store.shared(self.shares().both());
+        let source = Source::new(&manifest, &store, None, Arc::new(recent));
+        let name = crate::format::hex(&id);
+        let opts = for_table();
+        let page = Page {
+            name: &name,
+            size: manifest.size,
+            opts: &opts,
+            workers: limits.0,
+        };
+        table_of(|out| page.print(&|_| Ok(source.side()?.pair()), limits, out))
+    }
     /// Show a file as it was in a commit.
     pub fn show(&self, rev: &str, path: &str, opts: &ShowOptions, out: impl Write) -> Result<()> {
         self.page(rev, path, opts, &mut Written(out))

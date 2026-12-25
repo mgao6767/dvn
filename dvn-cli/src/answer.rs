@@ -95,6 +95,9 @@ impl LockStatus {
         for file in shown() {
             let note = match (named(file), here(file)) {
                 (false, _) => "  (not in the lock)",
+                _ if file.same_table == Some(true) => {
+                    "  (the same table: other bytes, the same columns and values)"
+                }
                 (_, false) => "  (not held here)",
                 _ => "",
             };
@@ -192,7 +195,15 @@ impl LockStatus {
             let mut line = Object::new("file");
             line.text("path", &file.path)
                 .text("state", file.state.name())
-                .flag("held", file.held);
+                .flag("held", file.held)
+                .raw(
+                    "same_table",
+                    match file.same_table {
+                        Some(true) => "true",
+                        Some(false) => "false",
+                        None => "null",
+                    },
+                );
             let _ = writeln!(out, "{}", line.line());
         }
         let different = self.different();

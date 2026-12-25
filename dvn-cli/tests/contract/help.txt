@@ -626,7 +626,9 @@ Usage: dvn git on [OPTIONS]
 
 Options:
       --json          One object of JSON to a line, for programs. The last one has the type "end"
+      --table-ids     Keep the ID of each table in dvn.lock, so that `status --lock` knows a file that was saved again with the same columns and values. It stays on for everybody who has the lock
       --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+      --no-table-ids  Keep them no longer
   -h, --help          Print help
 
 Limits:

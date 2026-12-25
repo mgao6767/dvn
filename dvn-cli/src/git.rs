@@ -1277,13 +1277,19 @@ fn adopt(repo: &mut Repo, json: bool) -> Result<(Vec<String>, u64)> {
 }
 
 /// Connect the repository with the Git repository around it.
-pub fn on(repo: &mut Repo, cwd: &Path, json: bool) -> Result<Connected> {
+///
+/// `tables` says whether the lock keeps the IDs of tables from now on, if that is to change.
+pub fn on(repo: &mut Repo, cwd: &Path, tables: Option<bool>, json: bool) -> Result<Connected> {
     let root = repo.root().to_path_buf();
     let place = Place::find(&root)?;
     // What cannot be changed is found out before anything is.
     read(&root.join(".gitignore"))?;
     read(&root.join(".gitattributes"))?;
     let first = repo.start_lock()?;
+    let first = match tables {
+        Some(tables) => repo.lock_tables(tables)? || first,
+        None => first,
+    };
     let mark = |written| match written {
         true => Mark::Written,
         false => Mark::Unchanged,
@@ -1661,11 +1667,18 @@ pub fn merge(files: &[PathBuf]) -> Result<bool> {
         .into_iter()
         .flat_map(|l| l.files.keys())
         .collect();
-    let mut merged = Lock::default();
+    // Tables are kept if either side keeps them.
+    let mut merged = Lock {
+        tables: a.tables || b.tables,
+        ..Lock::default()
+    };
     let mut open = String::new();
     // The text of one file, as it is in a lock.
     let part = |lock: &Lock, path: &String| {
-        let mut one = Lock::default();
+        let mut one = Lock {
+            tables: lock.tables,
+            ..Lock::default()
+        };
         one.files.extend(
             lock.files
                 .get(path)
@@ -1677,19 +1690,27 @@ pub fn merge(files: &[PathBuf]) -> Result<bool> {
             .unwrap_or_default()
     };
     for path in names {
-        let [x, before, y] = [&a, &o, &b].map(|lock| lock.files.get(path));
+        let sides = [&a, &o, &b].map(|lock| lock.files.get(path));
+        // The content decides. The ID of its table follows from it, so a side that keeps
+        // those IDs did not change a file by that.
+        let [x, before, y] = sides.map(|file| file.map(|file| (&file.id, file.bytes)));
+        let (ours, theirs) = (sides[0], sides[2]);
         let chosen = match () {
-            () if x == y || !unknown && y == before => x,
-            () if !unknown && x == before => y,
+            () if x == y || !unknown && y == before => ours,
+            () if !unknown && x == before => theirs,
             () => {
                 let (x, y) = (part(&a, path), part(&b, path));
                 open += &format!("\n<<<<<<< ours\n{x}=======\n{y}>>>>>>> theirs\n");
                 continue;
             }
         };
-        merged
-            .files
-            .extend(chosen.map(|file| (path.clone(), file.clone())))
+        let Some(chosen) = chosen else { continue };
+        let mut file = chosen.clone();
+        let same = sides.iter().flatten().filter(|side| side.id == file.id);
+        file.table = file
+            .table
+            .or(same.filter_map(|side| side.table.clone()).next());
+        merged.files.insert(path.clone(), file);
     }
     fs::write(ours, merged.to_string() + &open)?;
     Ok(!open.is_empty())

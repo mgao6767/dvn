@@ -69,7 +69,14 @@ fn lock_of(files: &[(&str, &str)]) -> String {
         let found = scan::file_id(&s.0, path, Profile::Gear, (1, 0), None);
         let id = hex(&found.unwrap().unwrap().0);
         let bytes = text.len() as u64;
-        lock.files.insert(path.to_string(), Locked { id, bytes });
+        lock.files.insert(
+            path.to_string(),
+            Locked {
+                id,
+                bytes,
+                table: None,
+            },
+        );
     }
     lock.to_string()
 }
@@ -114,6 +121,7 @@ fn a_lock_has_one_text_and_reads_it_again() {
     let file = |bytes| Locked {
         id: id.clone(),
         bytes,
+        table: None,
     };
     let mut lock = Lock::default();
     assert_eq!(lock.to_string(), "version = 1\n");
@@ -133,6 +141,54 @@ fn a_lock_has_one_text_and_reads_it_again() {
         text.replace("bytes = 3", "bytes = 3\nrows = 9"),
     ] {
         assert_eq!(Lock::parse(&text).unwrap(), lock);
+    }
+}
+#[test]
+fn a_lock_keeps_the_ids_of_tables_if_it_says_so() {
+    let id = "ab".repeat(32);
+    let table = format!("t1:{}", "cd".repeat(32));
+    let file = |table: Option<&String>| Locked {
+        id: id.clone(),
+        bytes: 5,
+        table: table.cloned(),
+    };
+    let mut lock = Lock {
+        tables: true,
+        ..Lock::default()
+    };
+    lock.files.insert("a.dta".into(), file(Some(&table)));
+    lock.files.insert("notes.bin".into(), file(None));
+    lock.files.insert("tables".into(), file(None));
+    let text = lock.to_string();
+    assert_eq!(
+        text,
+        format!(
+            "version = 2\ntables = \"t1\"\n\n[\"a.dta\"]\nid = \"{id}\"\nbytes = 5\ntable = \"{table}\"\n\n[\"notes.bin\"]\nid = \"{id}\"\nbytes = 5\n\n[\"./tables\"]\nid = \"{id}\"\nbytes = 5\n"
+        )
+    );
+    assert_eq!(Lock::parse(&text).unwrap(), lock);
+    // A lock that does not keep them is written as it always was, also with a file of
+    // that name, and what a file says more there is passed over as before.
+    lock.tables = false;
+    let plain = lock.to_string();
+    assert!(plain.starts_with("version = 1\n\n[\"a.dta\"]"), "{plain}");
+    assert!(
+        plain.contains("\n[\"tables\"]\n") && !plain.contains("table ="),
+        "{plain}"
+    );
+    let read = Lock::parse(&plain.replace("bytes = 5", "bytes = 5\ntable = 7")).unwrap();
+    assert!(!read.tables && read.files.values().all(|file| file.table.is_none()));
+    // What is no such ID, another definition, and either half without the other.
+    for bad in [
+        text.replace(&table, "t1:abc"),
+        text.replace(&table, &table.replace("t1:", "t2:")),
+        text.replace("tables = \"t1\"", "tables = \"t2\""),
+        text.replace("tables = \"t1\"\n", ""),
+        text.replace("version = 2", "version = 1"),
+        text.replace("version = 2", "version = 3"),
+    ] {
+        let e = Lock::parse(&bad).unwrap_err();
+        assert_eq!(e.name, "bad-lock", "{bad}")
     }
 }
 #[test]

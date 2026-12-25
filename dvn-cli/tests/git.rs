@@ -3179,3 +3179,106 @@ fn the_history_is_kept_from_git_in_any_folder_of_it() {
     t.git(&["clean", "-fdxq"]);
     history_is_whole(&t);
 }
+
+/// What `status --lock` says of one file.
+fn state_of(p: &Folder, path: &str) -> (String, Value) {
+    let lines = p.json(&["status", "--lock", "--exact"]);
+    let line = lines.iter().find(|line| line["path"] == path).unwrap();
+    (
+        line["state"].as_str().unwrap().to_string(),
+        line["same_table"].clone(),
+    )
+}
+
+#[test]
+fn a_lock_with_table_ids_knows_a_file_that_was_saved_again() {
+    let w = World::new();
+    let p = project(&w);
+    let plain = p.read("dvn.lock");
+    assert_eq!(state_of(&p, "data/a.csv").1, Value::Null);
+    p.ok(&["git", "on", "--table-ids"]);
+    let lock = p.read("dvn.lock");
+    assert!(lock.starts_with("version = 2\ntables = \"t1\"\n"), "{lock}");
+    assert_eq!(lock.matches("\ntable = \"t1:").count(), 2, "{lock}");
+    // It stays on, and saying it again changes nothing.
+    for again in [&["git", "on"][..], &["git", "on", "--table-ids"]] {
+        p.ok(again);
+        assert_eq!(p.read("dvn.lock"), lock)
+    }
+    p.record("with table IDs");
+    assert_eq!(state_of(&p, "data/a.csv"), ("same".into(), Value::Null));
+    // The same rows in another order and with other ends of lines: another file, and
+    // the same table.
+    p.write("data/a.csv", "loan,rate\r\n3,2.0\r\n1,3.5\r\n2,4.0\r\n");
+    assert_eq!(
+        state_of(&p, "data/a.csv"),
+        ("changed".into(), Value::Bool(true))
+    );
+    let said = p.ok(&["status", "--lock"]).out;
+    assert!(said.contains("the same table"), "{said}");
+    // Somebody with the lock and the files alone learns the same.
+    let reader = w.folder("reader");
+    reader.write("dvn.lock", &lock);
+    reader.write("data/a.csv", "rate,loan\n3.5,1\n4.0,2\n2.0,3\n");
+    reader.write("data/b.csv", B2);
+    assert_eq!(
+        state_of(&reader, "data/a.csv"),
+        ("different".into(), Value::Bool(true))
+    );
+    assert_eq!(
+        state_of(&reader, "data/b.csv"),
+        ("different".into(), Value::Bool(false))
+    );
+    // Another value is another table, and a commit gives the lock the ID of the new one.
+    p.write("data/a.csv", A2);
+    assert_eq!(
+        state_of(&p, "data/a.csv"),
+        ("changed".into(), Value::Bool(false))
+    );
+    p.save("second");
+    let second = p.read("dvn.lock");
+    let table = |lock: &str, path: &str| {
+        let part = lock.split_once(&format!("[\"{path}\"]")).unwrap().1;
+        let line = part.lines().find(|line| line.starts_with("table = "));
+        line.unwrap().to_string()
+    };
+    assert_ne!(table(&second, "data/a.csv"), table(&lock, "data/a.csv"));
+    assert_eq!(table(&second, "data/b.csv"), table(&lock, "data/b.csv"));
+    assert_eq!(state_of(&p, "data/a.csv"), ("same".into(), Value::Null));
+    // Off again, the lock is what it would have been.
+    p.ok(&["git", "on", "--no-table-ids"]);
+    let off = p.read("dvn.lock");
+    assert!(
+        off.starts_with("version = 1\n") && !off.contains("table"),
+        "{off}"
+    );
+    assert_eq!(ids(&off), ids(&second));
+    assert_ne!(off, plain)
+}
+
+#[test]
+fn table_ids_on_one_branch_do_not_stand_in_the_way_of_a_merge() {
+    let w = World::new();
+    let p = project(&w);
+    p.git(&["checkout", "-q", "-b", "side"]);
+    p.ok(&["git", "on", "--table-ids"]);
+    p.record("table IDs");
+    p.git(&["checkout", "-q", "main"]);
+    p.write("data/b.csv", B2);
+    p.save("more funds");
+    p.git(&["merge", "-q", "side", "-m", "merged"]);
+    let lock = p.read("dvn.lock");
+    assert!(lock.starts_with("version = 2\ntables = \"t1\"\n"), "{lock}");
+    assert!(!lock.contains("<<<<<<<"), "{lock}");
+    assert_eq!(p.read("data/b.csv"), B2);
+    assert!(
+        p.states().values().all(|state| state == "same"),
+        "{:?}",
+        p.states()
+    );
+    // The next commit fills in the table that the merge could not know.
+    p.write("data/a.csv", A2);
+    p.save("after the merge");
+    let lock = p.read("dvn.lock");
+    assert_eq!(lock.matches("\ntable = \"t1:").count(), 2, "{lock}")
+}

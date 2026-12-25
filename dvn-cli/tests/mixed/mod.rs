@@ -306,6 +306,10 @@ impl<'a> Story<'a> {
                     self.forgotten.extend(gone)
                 }
             }
+            // In every third story the lock keeps the IDs of tables from here on.
+            16 if self.seed.is_multiple_of(3) => {
+                self.dvn(&["git", "on", "--table-ids"]);
+            }
             16 | 17 => {
                 self.dvn(&["git", "on"]);
             }

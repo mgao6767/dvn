@@ -29,6 +29,11 @@ def build():
     flags = os.environ.get("CARGO_ENCODED_RUSTFLAGS", "").split("\x1f")
     flags += [f"--remap-path-prefix={path}={name}" for path, name in folders.items()]
     env = os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(filter(None, flags))}
+    if os.name == "nt":
+        # C code names its files in messages. The compilers of other systems are told by the
+        # crates themselves to leave the folders out, and the one of Microsoft is told here.
+        trims = [f"/d1trimfile:{path}\\" for path in folders]
+        env["CFLAGS"] = " ".join(filter(None, [os.environ.get("CFLAGS", ""), *trims]))
     target = ROOT / "target" / "package"
     run("cargo", "build", "--locked", "--release", "-p", "dvn-cli", "--target-dir", str(target), env=env)
     binary = target / "release" / ("dvn.exe" if os.name == "nt" else "dvn")

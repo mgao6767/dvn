@@ -1,0 +1,18 @@
+[package]
+name = "dvn-cuda"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+authors = ["Adrian Gao"]
+license = "MIT"
+repository = "https://github.com/mgao6767/dvn"
+publish = false
+description = "Experimental CUDA batch hashing for dvn chunk IDs"
+
+[dependencies]
+
+[dev-dependencies]
+blake3 = "1.8.9"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

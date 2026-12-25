@@ -2,7 +2,7 @@
 //! without end.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use rdv_core::{Limits, ShowOptions, show_file};
+use dvn_core::{Limits, ShowOptions, show_file};
 use std::{fs, io, sync::OnceLock};
 
 static FOLDER: OnceLock<tempfile::TempDir> = OnceLock::new();

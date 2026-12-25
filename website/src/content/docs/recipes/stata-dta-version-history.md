@@ -5,30 +5,30 @@ description: Save each version of a Stata dataset and see which observations and
 
 You have a Stata dataset, `data/patients.dta`, and your do-files replace it with `save, replace`. You want to keep each state of it, and to see what a do-file changed.
 
-1. Open a terminal [in your project folder](/start/install/#go-to-your-folder). Tell rdv to look after the folder, and name the file.
+1. Open a terminal [in your project folder](/start/install/#go-to-your-folder). Tell dvn to look after the folder, and name the file.
 
    ```sh
-   rdv init
-   rdv add data/patients.dta
+   dvn init
+   dvn add data/patients.dta
    ```
 
-2. Save the first version. `commit` is the word rdv uses for saving a version, and the text after `-m` is your note.
+2. Save the first version. `commit` is the word dvn uses for saving a version, and the text after `-m` is your note.
 
    ```sh
-   rdv commit -m "Patients as exported from the clinic system"
+   dvn commit -m "Patients as exported from the clinic system"
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    committed 3e0200c3a404  1 added, 0 modified, 0 removed; 544 bytes stored
    ```
 
 3. Run your do-file in Stata as always. Close the dataset, then ask how much changed.
 
    ```sh
-   rdv diff --limit 0
+   dvn diff --limit 0
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  data/patients.dta  rows: 1 added, 1 removed, 1 changed; 8 rows, 7 columns; columns: bmi added (4,627 -> 5,331 bytes)
      changed in: sbp (1)
      the file also differs outside its rows (labels, dates), which is not compared
@@ -40,10 +40,10 @@ You have a Stata dataset, `data/patients.dta`, and your do-files replace it with
 4. Look at the changes themselves.
 
    ```sh
-   rdv diff
+   dvn diff
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  data/patients.dta  rows: 1 added, 1 removed, 1 changed; 8 rows, 7 columns; columns: bmi added (4,627 -> 5,331 bytes)
      changed in: sbp (1)
      the file also differs outside its rows (labels, dates), which is not compared
@@ -59,14 +59,14 @@ You have a Stata dataset, `data/patients.dta`, and your do-files replace it with
 5. If this is what you wanted, save it as the next version.
 
    ```sh
-   rdv commit -m "Correct a blood pressure, add BMI"
+   dvn commit -m "Correct a blood pressure, add BMI"
    ```
 
-Dates are written out, as in `2024-03-05`. A Stata file also holds things outside its rows, such as labels and the time when it was written. rdv says when these differ and does not compare them.
+Dates are written out, as in `2024-03-05`. A Stata file also holds things outside its rows, such as labels and the time when it was written. dvn says when these differ and does not compare them.
 
 ## If something goes wrong
 
-**rdv says `file-changed-during-read`.** Stata was still writing the file. Wait until the do-file has finished and run the command again.
+**dvn says `file-changed-during-read`.** Stata was still writing the file. Wait until the do-file has finished and run the command again.
 
 ## Related
 

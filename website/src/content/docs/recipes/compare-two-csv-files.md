@@ -5,17 +5,17 @@ description: Compare two CSV files row by row and column by column from the comm
 
 You have two files, `loans_january.csv` and `loans_march.csv`, and want to know how they differ. Opening both in a spreadsheet and looking for differences by eye does not work with thousands of rows.
 
-This needs no project and no `rdv init`. rdv only reads the two files.
+This needs no project and no `dvn init`. dvn only reads the two files.
 
 1. Open a terminal [in the folder with the files](/start/install/#go-to-your-folder).
 
 2. Compare them. The older file comes first.
 
    ```sh
-   rdv diff --files loans_january.csv loans_march.csv
+   dvn diff --files loans_january.csv loans_march.csv
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  loans_january.csv -> loans_march.csv  rows: 1 added, 1 removed, 1 changed; columns: ltv added (329 -> 392 bytes)
      changed in: rate (1)
      line 1 was taken as the column names; values in columns that came or went are not compared
@@ -31,10 +31,10 @@ This needs no project and no `rdv init`. rdv only reads the two files.
 3. For large files, ask for the counts only.
 
    ```sh
-   rdv diff --files loans_january.csv loans_march.csv --limit 0
+   dvn diff --files loans_january.csv loans_march.csv --limit 0
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  loans_january.csv -> loans_march.csv  rows: 1 added, 1 removed, 1 changed; columns: ltv added (329 -> 392 bytes)
      changed in: rate (1)
      line 1 was taken as the column names; values in columns that came or went are not compared
@@ -45,7 +45,7 @@ Files with tabs, semicolons or bars between the values work in the same way, wha
 
 ## If something goes wrong
 
-**rdv says `rows are not compared`.** The two files are of different kinds, such as a CSV file and an Excel workbook. Save both in the same format first.
+**dvn says `rows are not compared`.** The two files are of different kinds, such as a CSV file and an Excel workbook. Save both in the same format first.
 
 **Nearly every row is listed.** The files are sorted differently, or the numbers are written in another way. See [files that are sorted differently](/recipes/compare-files-sorted-differently/) and [rounding differences](/recipes/ignore-rounding-differences/).
 

@@ -8,10 +8,10 @@ You ran the same code again, or on another computer, and every row of the new fi
 1. This is the comparison without help.
 
    ```sh
-   rdv diff --files loans_old.csv loans_new.csv --limit 0
+   dvn diff --files loans_old.csv loans_new.csv --limit 0
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  loans_old.csv -> loans_new.csv  rows: 0 added, 0 removed, 12 changed (328 -> 352 bytes)
      column rate changed in all 12 rows
      0 of 12 changes shown. Next: --changes 1:12
@@ -20,10 +20,10 @@ You ran the same code again, or on another computer, and every row of the new fi
 2. Say how close two numbers must be to count as equal.
 
    ```sh
-   rdv diff --files loans_old.csv loans_new.csv --tolerance 0.001
+   dvn diff --files loans_old.csv loans_new.csv --tolerance 0.001
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  loans_old.csv -> loans_new.csv  rows: 0 added, 0 removed, 1 changed; 12 rows, 5 columns (328 -> 352 bytes)
      changed in: rate (1)
      equal within the tolerance of 0.001: rate (11)
@@ -37,13 +37,13 @@ You ran the same code again, or on another computer, and every row of the new fi
 
 ## Only the way of writing differs
 
-A CSV file is text, and `4.5` and `4.50` are different text. With a tolerance of 0, rdv compares them as numbers:
+A CSV file is text, and `4.5` and `4.50` are different text. With a tolerance of 0, dvn compares them as numbers:
 
 ```sh
-rdv diff --files loans_old.csv loans_padded.csv --tolerance 0
+dvn diff --files loans_old.csv loans_padded.csv --tolerance 0
 ```
 
-```text title="rdv answers"
+```text title="dvn answers"
 modified  loans_old.csv -> loans_padded.csv  rows: 0 added, 0 removed, 0 changed; 12 rows, 5 columns (328 -> 340 bytes)
   equal within the tolerance of 0: rate (12)
   12 rows have no other difference and are not counted as changed
@@ -51,7 +51,7 @@ modified  loans_old.csv -> loans_padded.csv  rows: 0 added, 0 removed, 0 changed
 
 No row is counted as changed.
 
-Text, dates and missing values are always compared exactly. So are codes with leading zeros in text files, such as `007`. The same option works inside a project, as in `rdv diff --tolerance 0.001`.
+Text, dates and missing values are always compared exactly. So are codes with leading zeros in text files, such as `007`. The same option works inside a project, as in `dvn diff --tolerance 0.001`.
 
 ## Related
 

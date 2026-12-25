@@ -7,7 +7,7 @@ sidebar:
 
 import { Steps, FileTree } from '@astrojs/starlight/components';
 
-You need [rdv installed](/start/install/) and two small files with invented loans:
+You need [dvn installed](/start/install/) and two small files with invented loans:
 
 - <a href="/samples/loans.csv" download>loans.csv</a>, the data as you received it
 - <a href="/samples/loans-corrected.csv" download>loans-corrected.csv</a>, the same data a week later
@@ -28,19 +28,19 @@ Then open a terminal [in the folder `my-paper`](/start/install/#go-to-your-folde
 
 <Steps>
 
-1. Tell rdv to look after this folder. You do this once for each project.
+1. Tell dvn to look after this folder. You do this once for each project.
 
    ```sh
-   rdv init
+   dvn init
    ```
 
 2. Say which files belong to it. A folder stands for all files in it.
 
    ```sh
-   rdv add data
+   dvn add data
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    tracking 1 file
      data/loans.csv
    ```
@@ -48,10 +48,10 @@ Then open a terminal [in the folder `my-paper`](/start/install/#go-to-your-folde
 3. Save a version, with a note for your later self.
 
    ```sh
-   rdv commit -m "Data as received"
+   dvn commit -m "Data as received"
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    committed 9a2494f43bb1  1 added, 0 modified, 0 removed; 157 bytes stored
    ```
 
@@ -63,13 +63,13 @@ The code after `committed` is the ID of this version. Yours is a different one, 
 
 Now pretend that a week has passed. Take `loans-corrected.csv`, rename it to `loans.csv`, and put it in `data` in place of the old file. This is what a new delivery or your own script would do.
 
-Ask rdv whether something changed:
+Ask dvn whether something changed:
 
 ```sh
-rdv status
+dvn status
 ```
 
-```text title="rdv answers"
+```text title="dvn answers"
 pending: 1 of 1 file
   modified  data/loans.csv
 ```
@@ -79,10 +79,10 @@ The colours mean the same in every answer: green is new or in order, yellow has 
 And what:
 
 ```sh
-rdv diff
+dvn diff
 ```
 
-```text title="rdv answers"
+```text title="dvn answers"
 modified  data/loans.csv  rows: 1 added, 1 removed, 1 changed; columns: ltv added (228 -> 272 bytes)
   changed in: rate (1)
   line 1 was taken as the column names; values in columns that came or went are not compared
@@ -102,7 +102,7 @@ The first line is the summary. Below it, each change has a line:
 You agree with all of it, so save it as the next version:
 
 ```sh
-rdv commit -m "Correct a rate, add loan-to-value"
+dvn commit -m "Correct a rate, add loan-to-value"
 ```
 
 ## Get the old version back
@@ -110,10 +110,10 @@ rdv commit -m "Correct a rate, add loan-to-value"
 List what you have. The latest is at the top:
 
 ```sh
-rdv log
+dvn log
 ```
 
-```text title="rdv answers"
+```text title="dvn answers"
 commit 34a2a3290e55  2026-12-24T09:19:47Z  0 added, 1 modified, 0 removed
   data: a97d1ec53811
     Correct a rate, add loan-to-value
@@ -127,10 +127,10 @@ The line `data:` is an ID of the files of that version alone. Two people who hav
 Take the version before the latest, and write it to a new file beside the present one:
 
 ```sh
-rdv checkout HEAD~1 --output data/loans-original.csv -- data/loans.csv
+dvn checkout HEAD~1 --output data/loans-original.csv -- data/loans.csv
 ```
 
-```text title="rdv answers"
+```text title="dvn answers"
 wrote 228 bytes to data/loans-original.csv
 ```
 
@@ -142,9 +142,9 @@ Four commands cover most days:
 
 | When | Command |
 |---|---|
-| You wonder whether something changed | `rdv status` |
-| You want to see what | `rdv diff` |
-| The data is worth keeping | `rdv commit -m "What you did"` |
-| You look for an earlier version | `rdv log` |
+| You wonder whether something changed | `dvn status` |
+| You want to see what | `dvn diff` |
+| The data is worth keeping | `dvn commit -m "What you did"` |
+| You look for an earlier version | `dvn log` |
 
 **Next:** try it on a copy of your own data, and read how to [see what changed](/guide/see-changes/) in a large file.

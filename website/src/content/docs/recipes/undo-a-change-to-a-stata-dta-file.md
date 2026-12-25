@@ -3,17 +3,17 @@ title: Undo a change to a Stata .dta file
 description: A do-file overwrote your Stata dataset with save, replace. Get back the last version you saved, exactly as it was.
 ---
 
-A do-file ran `save, replace` at the wrong moment, and `data/patients.dta` now holds only a part of the observations. You saved a version with rdv before, and you want that one back.
+A do-file ran `save, replace` at the wrong moment, and `data/patients.dta` now holds only a part of the observations. You saved a version with dvn before, and you want that one back.
 
 This works in the same way for a CSV, SAS, SPSS, R, Parquet or Excel file.
 
 1. Close the dataset in Stata. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and look at the damage.
 
    ```sh
-   rdv diff --limit 0
+   dvn diff --limit 0
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  data/patients.dta  rows: 0 added, 6 removed, 0 changed; 8 -> 2 rows, 6 columns (4,627 -> 4,453 bytes)
      the file also differs outside its rows (labels, dates), which is not compared
      0 of 6 changes shown. Next: --changes 1:6
@@ -24,24 +24,24 @@ This works in the same way for a CSV, SAS, SPSS, R, Parquet or Excel file.
 2. Ask for the last saved version. `HEAD` is the name of the latest one.
 
    ```sh
-   rdv checkout HEAD -- data/patients.dta
+   dvn checkout HEAD -- data/patients.dta
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    error[pending-changes]: data/patients.dta has changes that are not committed
-     keep them:    rdv commit -m "..."
-     destroy them: rdv checkout --force HEAD -- data/patients.dta
+     keep them:    dvn commit -m "..."
+     destroy them: dvn checkout --force HEAD -- data/patients.dta
    ```
 
-   rdv stops, because the file on the disk has changes that were never saved, and going back would destroy them. It offers two ways on. `commit` would save the present file as a version of its own.
+   dvn stops, because the file on the disk has changes that were never saved, and going back would destroy them. It offers two ways on. `commit` would save the present file as a version of its own.
 
 3. You are sure that the present file is the broken one, so take the second way.
 
    ```sh
-   rdv checkout --force HEAD -- data/patients.dta
+   dvn checkout --force HEAD -- data/patients.dta
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    restored from f98fefc67332: 1 file changed
      modified  data/patients.dta
    ```
@@ -49,10 +49,10 @@ This works in the same way for a CSV, SAS, SPSS, R, Parquet or Excel file.
 4. Check.
 
    ```sh
-   rdv status
+   dvn status
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    clean: 1 file
    ```
 
@@ -67,10 +67,10 @@ This works in the same way for a CSV, SAS, SPSS, R, Parquet or Excel file.
 Leave the present file alone and write the saved version to a new file beside it:
 
 ```sh
-rdv checkout HEAD --output data/patients-saved.dta -- data/patients.dta
+dvn checkout HEAD --output data/patients-saved.dta -- data/patients.dta
 ```
 
-```text title="rdv answers"
+```text title="dvn answers"
 wrote 4,627 bytes to data/patients-saved.dta
 ```
 

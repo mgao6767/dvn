@@ -6,13 +6,13 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const out = fileURLToPath(new URL('../src/content/docs/developers/', import.meta.url));
 const images = fileURLToPath(new URL('../public/images/', import.meta.url));
-const github = 'https://github.com/mgao6767/rdv/blob/main/';
+const github = 'https://github.com/mgao6767/dvn/blob/main/';
 
 const pages = [
 	['docs/interface.md', 'interface', 'The interface', 'What scripts, programs and AI agents can rely on: options, JSON, errors and exit codes.'],
-	['docs/git.md', 'git', 'rdv and Git', 'How rdv.lock ties each Git commit to its data, what the hooks do, and how conflicts are solved.'],
+	['docs/git.md', 'git', 'dvn and Git', 'How dvn.lock ties each Git commit to its data, what the hooks do, and how conflicts are solved.'],
 	['docs/guide.md', 'reference', 'Reference', 'How each command behaves, all options, file formats, limits and recovery.'],
-	['FORMAT.md', 'format', 'Repository format', 'What rdv writes to the disk, byte by byte.'],
+	['FORMAT.md', 'format', 'Repository format', 'What dvn writes to the disk, byte by byte.'],
 	['benchmarks/README.md', 'measurements', 'Measurements', 'Speed and storage on generated tables, with the commands that repeat them.'],
 	['CHANGELOG.md', 'changes', 'Changes', 'What is new in each version.'],
 ];
@@ -51,9 +51,9 @@ for (const [file, slug, title, description] of pages) {
 	write(slug, title, description, file, text.replace(/^# .*\n/, ''));
 }
 
-// The README explains how rdv works. Its diagram is drawn by GitHub only.
+// The README explains how dvn works. Its diagram is drawn by GitHub only.
 const how = /<summary><b>The details<\/b><\/summary>\s*<br>\n([\s\S]*?)<\/details>/.exec(read('README.md'));
 if (!how) throw new Error('README.md has no section with the details any more');
 write('how-it-works', 'How it works', 'Cutting, naming, storing, publishing, reading back and comparing.', 'README.md',
-	'rdv cuts each file into pieces, stores every different piece once, and remembers which pieces make up which version.\n'
+	'dvn cuts each file into pieces, stores every different piece once, and remembers which pieces make up which version.\n'
 	+ how[1].replace(/^\*\*(.+?)\.\*\* /gm, '## $1\n\n'));

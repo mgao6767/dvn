@@ -1,6 +1,6 @@
 # The interface
 
-This page is for scripts, programs and AI agents that run rdv. It says what they can rely on, and how to get a part or all of a long answer. The [guide](guide.md) explains what the commands do.
+This page is for scripts, programs and AI agents that run dvn. It says what they can rely on, and how to get a part or all of a long answer. The [guide](guide.md) explains what the commands do.
 
 ## Rules
 
@@ -8,7 +8,7 @@ This page is for scripts, programs and AI agents that run rdv. It says what they
 2. **Counts are exact, and what is left out is said,** with the option that shows it.
 3. **The same question gives the same answer,** byte for byte, for any number of threads and any memory limit. In a pipe, the text does not depend on a terminal and has no colours.
 4. **stdout is the answer.** Errors and warnings go to stderr, and the exit code says how it went.
-5. **Nothing waits for an answer.** There are no prompts and no pager. A command waits only while another program uses the same repository. No configuration file changes what a command does. A lock, `rdv.lock`, changes [what the working files are compared with](git.md#the-lock).
+5. **Nothing waits for an answer.** There are no prompts and no pager. A command waits only while another program uses the same repository. No configuration file changes what a command does. A lock, `dvn.lock`, changes [what the working files are compared with](git.md#the-lock).
 6. **What an error suggests can be run as it is written.** If it destroys something, it says so.
 
 ## What stays stable
@@ -17,17 +17,17 @@ This page is for scripts, programs and AI agents that run rdv. It says what they
 |---|---|
 | Commands, options, exit codes, names of errors | Removed or changed only in a major version |
 | `--json` | A new version may add fields, types of lines and values such as a new format. Any other change raises `schema`. Ignore what you do not know |
-| Stored repositories | A repository that a release of rdv wrote is read by every later release, with every version in it. What a later release adds to the format is named in the file `FORMAT` of the repository, so an older rdv refuses the repository and never misreads it. The [format](../FORMAT.md) says what is added when |
+| Stored repositories | A repository that a release of dvn wrote is read by every later release, with every version in it. What a later release adds to the format is named in the file `FORMAT` of the repository, so an older dvn refuses the repository and never misreads it. The [format](../FORMAT.md) says what is added when |
 | Text | May get clearer in a minor version, and the [change log](../CHANGELOG.md) says so. It is for reading, not for parsing |
 
-Before 1.0, a minor version may break a promise, but only with an entry in the change log. The [output of every command](../rdv-cli/tests/contract) is kept with the source and compared byte for byte on Windows, Linux and macOS, so nothing changes by accident.
+Before 1.0, a minor version may break a promise, but only with an entry in the change log. The [output of every command](../dvn-cli/tests/contract) is kept with the source and compared byte for byte on Windows, Linux and macOS, so nothing changes by accident.
 
 ## A part, or all of it
 
 A comparison can have millions of changes. The text shows the first ones and says how to go on:
 
 ```console
-$ rdv diff --limit 1
+$ dvn diff --limit 1
 modified  loans.csv  rows: 1 added, 1 removed, 1 changed; columns: start added; grade removed (72 -> 106 bytes)
   changed in: rate (1)
   line 1 was taken as the column names; values in columns that came or went are not compared
@@ -61,14 +61,14 @@ Every change has a number, in the column `#`. It stays the same whatever else is
 - **Each call compares again.** To go through a long list, write it to a file once with `--json` and search that file.
 - **Files on the disk can change between two calls.** The parts belong together only if `old_id` and `new_id` are the same in both. Between two commits nothing can change.
 
-`rdv show` has the same options for the rows of one file: `--rows 501:520`, `--limit`, `--columns`, `--sheet` and `--full`. It takes a file on the disk, for which it needs no repository, or a file in a commit: `rdv show HEAD~3:loans.dta`.
+`dvn show` has the same options for the rows of one file: `--rows 501:520`, `--limit`, `--columns`, `--sheet` and `--full`. It takes a file on the disk, for which it needs no repository, or a file in a commit: `dvn show HEAD~3:loans.dta`.
 
 ## JSON
 
 `--json` works with every command. It writes one object to a line, in UTF-8. There is no limit unless you give one, so a program never gets a part without asking for it.
 
 ```console
-$ rdv diff --json
+$ dvn diff --json
 {"type":"file","path":"loans.csv","change":"modified", ... ,"added":1,"removed":1,"changed":1,"matching":3,"shown":3,"columns":[{"name":"loan","old":0,"new":0,"changed":0},{"name":"state","old":1,"new":1,"changed":0},{"name":"grade","old":2},{"name":"rate","old":3,"new":2,"changed":1},{"name":"start","new":3}],"notes":[ ... ]}
 {"type":"row","n":1,"change":"changed","old_line":3,"new_line":3,"differs":[3],"old":["42","NY","B","4.16"],"new":["42","NY","9.99","2021-03-01"]}
 {"type":"row","n":2,"change":"removed","old_line":4,"old":["100","TX","C","3.95"]}
@@ -86,7 +86,7 @@ $ rdv diff --json
 | A missing value | `null`. Special missing values of SAS and Stata keep their names, such as `".a"` |
 | A value of delimited text | The characters between the delimiters as they are, with their quotes. An empty one is `""` |
 | Bytes that are not UTF-8 | `{"base64":"..."}` |
-| A value that rdv does not read, such as a list in Parquet | `{"not_read":"nested"}` |
+| A value that dvn does not read, such as a list in Parquet | `{"not_read":"nested"}` |
 
 ### Lines of `diff`
 
@@ -98,9 +98,9 @@ A `file` line comes before the rows of that file. Files that did not change have
 | `change` | `added`, `removed` or `modified` |
 | `old_id`, `new_id` | What the contents are. Use them only to see whether contents are equal |
 | `old_bytes`, `new_bytes` | Sizes |
-| `format` | `csv`, `tsv`, `text`, `sas`, `stata`, `rds`, `spss`, `feather`, `parquet`, `xlsx`, `xlsb`, `xls`, or `null` if rdv does not know it |
+| `format` | `csv`, `tsv`, `text`, `sas`, `stata`, `rds`, `spss`, `feather`, `parquet`, `xlsx`, `xlsb`, `xls`, or `null` if dvn does not know it |
 | `compared` | `rows`, `columns` or `bytes` if rows could not be compared, or `none` if there is only one version. A note gives the reason |
-| `old_rows`, `new_rows` | Rows in the table, or `null` where rdv did not count them, as in text |
+| `old_rows`, `new_rows` | Rows in the table, or `null` where dvn did not count them, as in text |
 | `added`, `removed`, `changed` | All changed rows, whatever the options, or `null` if rows were not compared |
 | `matching`, `shown` | Changes that the filters let through, and how many of them follow |
 | `columns` | The columns of the rows below. `name` is `null` if the column has none, and `type` is there if the format has types. `old` and `new` are places in the lists of values, counted from 0, and are missing if that version has no such column. `moved` is `true` if it stands among other columns than before. `changed` counts the rows that changed in it. `old_name` is there if `--rename` paired it with a column of another name. With `--tolerance`, `within` counts the values that are equal only because of it, and `largest` is the largest difference between two numbers, also of those that count as changed |
@@ -146,34 +146,34 @@ A range is `[first, end]`, counted from 0, without the byte at `end`.
 | `checkout --into` | | `path`, which is the folder, `files`, `bytes` |
 | `verify` | A `damaged` line with `path` and `commit` for every version of a file that cannot be read | `sound`, `damaged`. If all is well also `commits`, `file_versions`, `chunks` and `forgotten`, the versions that `forget` took out, otherwise `unreadable_commits` and `unreadable_from` |
 | `gc` | | `dry_run`, `files`, `bytes`, `packed_bytes`, `fewer_packs` |
-| `forget` | A `file` with `path`, `versions` and `bytes` for every file that loses versions. A `stays` line with `path` and `content_of` for a file with an older version that stays, because a file of the last commit or `rdv.lock` holds the same content. A `named` line with `path` and `by` for a file with a version that goes although the lock at a branch or a tag of Git names it, and `by` lists those | `forgotten`, which is `false` without `--force`, `versions`, `bytes`, `also` with other files that held the same content, and `freed` |
+| `forget` | A `file` with `path`, `versions` and `bytes` for every file that loses versions. A `stays` line with `path` and `content_of` for a file with an older version that stays, because a file of the last commit or `dvn.lock` holds the same content. A `named` line with `path` and `by` for a file with a version that goes although the lock at a branch or a tag of Git names it, and `by` lists those | `forgotten`, which is `false` without `--force`, `versions`, `bytes`, `also` with other files that held the same content, and `freed` |
 | `recover` | | `checkout`: `nothing`, `undone` or `finished` |
 | `status --lock` | A `file` with `path`, `state` and `held` for every file of the lock and every tracked file. The state is `same`, `other`, `changed` or `missing`, and without a repository `same`, `different` or `missing`. `held` says whether a commit here has the content that the lock names | `files`, `different`, `same`, and `data`, the data ID of the files that the lock names |
-| `checkout --lock` | As for `checkout` | The same. `from` is `rdv.lock` |
+| `checkout --lock` | As for `checkout` | The same. `from` is `dvn.lock` |
 | `tag` | A `tag` with `name`, `commit`, `time` and `message` for every tag, or for the one that was set or deleted | `tags`, or `deleted` |
-| `git on`, `git off` | A `file` with `path` and `state` for the lock, `.gitignore`, `.gitattributes` and each hook, and a `setting` with `name` and `state` for each setting of the clone. The state is `written`, `removed`, `unchanged` or `kept`. What is kept belongs to somebody else, and `add` or `remove` is the line to change in it | `on`, `changed`. For `on` also `ignored`, `tracked_by_git`, `in_git_history`, `next`, `taken` with the files that were what the lock names and are in the history since, and `initialised` with the folder if a repository of rdv was started |
+| `git on`, `git off` | A `file` with `path` and `state` for the lock, `.gitignore`, `.gitattributes` and each hook, and a `setting` with `name` and `state` for each setting of the clone. The state is `written`, `removed`, `unchanged` or `kept`. What is kept belongs to somebody else, and `add` or `remove` is the line to change in it | `on`, `changed`. For `on` also `ignored`, `tracked_by_git`, `in_git_history`, `next`, `taken` with the files that were what the lock names and are in the history since, and `initialised` with the folder if a repository of dvn was started |
 
 With a lock, some answers have more:
 
 - `commit` has `lock_written` if the lock changed, and `log` has `tags` in a commit that has some. In a Git repository, `log` has `git` in the newest commit with exactly the files that the lock of a branch or a tag of Git names, and it lists those branches and tags.
 - `add` and `commit` begin with an `ignored` line with `path` for each file that is new in `.gitignore`.
-- `commit` and `revert` have a `staged` line with `path` for each file that they added to the index of Git: `rdv.lock`, and `.gitignore` if only lines of rdv were new in it. It comes before `end`.
+- `commit` and `revert` have a `staged` line with `path` for each file that they added to the index of Git: `dvn.lock`, and `.gitignore` if only lines of dvn were new in it. It comes before `end`.
 - `add` begins with a `skipped` line with `path` and `reason` for each file in a folder that belongs to Git, and with a `tracked_by_git` line for each file you named that Git tracks as well.
 - In `diff`, a `file` whose content is not here has `not_held`, which is `old`, `new` or `both`, and no rows. That is also how a version shows that `forget` took out.
 
 ## Errors
 
 ```console
-$ rdv checkout HEAD~1
+$ dvn checkout HEAD~1
 error[pending-changes]: loans.csv has changes that are not committed
-  keep them:    rdv commit -m "..."
-  destroy them: rdv checkout --force HEAD~1 -- loans.csv
+  keep them:    dvn commit -m "..."
+  destroy them: dvn checkout --force HEAD~1 -- loans.csv
 ```
 
 With `--json`, the same is one line on stderr:
 
 ```json
-{"type":"error","error":"pending-changes","message":"loans.csv has changes that are not committed","path":"loans.csv","next":[{"purpose":"keep them","command":"rdv commit -m \"...\""},{"purpose":"destroy them","command":"rdv checkout --force HEAD~1 -- loans.csv"}],"exit":3}
+{"type":"error","error":"pending-changes","message":"loans.csv has changes that are not committed","path":"loans.csv","next":[{"purpose":"keep them","command":"dvn commit -m \"...\""},{"purpose":"destroy them","command":"dvn checkout --force HEAD~1 -- loans.csv"}],"exit":3}
 ```
 
 A warning has the type `warning` and no `exit`, and the command does its work. `history-at-risk` comes from `init` in a linked working tree of Git, which `git worktree remove` deletes with its history. `not-staged` comes from `commit` and `revert` if Git did not take the lock into its index. Names in suggested commands are quoted so that PowerShell and `sh` both read them as they are.
@@ -187,16 +187,16 @@ A warning has the type `warning` and no `exit`, and the command does its work. `
 | 4 | Stored data is damaged | `damaged-data` |
 | 5 | Input, output, or not supported | `input-output`, `permission-denied`, `no-space`, `cancelled`, `unsupported`, `git-not-found`, `git-failed` |
 
-Act on the name. It says more than the code, and for `file-not-found`, `not-a-file` and `unsupported-path` the code depends on where rdv noticed it. `repository-busy` and `cancelled` come only from the library. If a reader such as `head` closes the pipe early, rdv stops and exits with 0.
+Act on the name. It says more than the code, and for `file-not-found`, `not-a-file` and `unsupported-path` the code depends on where dvn noticed it. `repository-busy` and `cancelled` come only from the library. If a reader such as `head` closes the pipe early, dvn stops and exits with 0.
 
 ## From a program in Rust
 
-`rdv-core` is the library under the command. It gives the same answers as data: counts, columns and rows come one after another through a function of yours, and the lines of `--json` are written from the same types. A program can follow slow work and stop it, limit how long it waits for a busy repository, and keep the history outside the working folder.
+`dvn-core` is the library under the command. It gives the same answers as data: counts, columns and rows come one after another through a function of yours, and the lines of `--json` are written from the same types. A program can follow slow work and stop it, limit how long it waits for a busy repository, and keep the history outside the working folder.
 
-It is not on crates.io. Take it from this repository with a tag, and read its documentation with `cargo doc --open -p rdv-core`:
+It is not on crates.io. Take it from this repository with a tag, and read its documentation with `cargo doc --open -p dvn-core`:
 
 ```toml
-rdv-core = { git = "https://github.com/mgao6767/rdv", tag = "v0.4.0" }
+dvn-core = { git = "https://github.com/mgao6767/dvn", tag = "v0.4.0" }
 ```
 
 Before 1.0, a minor version may change the library, and the change log says so.

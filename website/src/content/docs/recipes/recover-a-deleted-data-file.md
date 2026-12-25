@@ -1,17 +1,17 @@
 ---
 title: Recover a data file you deleted by accident
-description: Bring back a data file that was deleted or moved away, as it was in the last version you saved with rdv.
+description: Bring back a data file that was deleted or moved away, as it was in the last version you saved with dvn.
 ---
 
-`data/loans.csv` is gone. You deleted it, or a script did. If you saved a version of it with rdv before, it comes back with one command.
+`data/loans.csv` is gone. You deleted it, or a script did. If you saved a version of it with dvn before, it comes back with one command.
 
-1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and ask what rdv sees.
+1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and ask what dvn sees.
 
    ```sh
-   rdv status
+   dvn status
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    pending: 1 of 1 file
      missing  data/loans.csv
    ```
@@ -21,10 +21,10 @@ description: Bring back a data file that was deleted or moved away, as it was in
 2. Bring it back. `HEAD` is the name of the last saved version.
 
    ```sh
-   rdv checkout --force HEAD -- data/loans.csv
+   dvn checkout --force HEAD -- data/loans.csv
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    restored from cccdaae81075: 1 file changed
      added  data/loans.csv
    ```
@@ -32,19 +32,19 @@ description: Bring back a data file that was deleted or moved away, as it was in
 3. Check.
 
    ```sh
-   rdv status
+   dvn status
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    clean: 1 file
    ```
 
-`--force` is right here, because there is no file left that could be lost. Without it, rdv stops and offers both ways on:
+`--force` is right here, because there is no file left that could be lost. Without it, dvn stops and offers both ways on:
 
-```text title="rdv answers"
+```text title="dvn answers"
 error[pending-changes]: data/loans.csv is tracked, and it is missing
-  put it back:  rdv checkout --force HEAD -- data/loans.csv
-  leave it out: rdv rm --cached -- data/loans.csv
+  put it back:  dvn checkout --force HEAD -- data/loans.csv
+  leave it out: dvn rm --cached -- data/loans.csv
 ```
 
 The second line is for a file that you deleted on purpose. [Stop tracking a data file](/recipes/stop-tracking-a-file/) explains it.

@@ -5,10 +5,10 @@ sidebar:
   label: Go back to an earlier version
 ---
 
-First find the version. `rdv log` lists all of them, and with a file name only those that changed that file:
+First find the version. `dvn log` lists all of them, and with a file name only those that changed that file:
 
 ```sh
-rdv log -- data/loans.csv
+dvn log -- data/loans.csv
 ```
 
 You can name a version by its place (`HEAD~1` is the one before the latest), by the first 8 characters of its ID, or by a [tag](/guide/papers/).
@@ -18,31 +18,31 @@ You can name a version by its place (`HEAD~1` is the one before the latest), by 
 This is the safe way, and usually what you want. Nothing you have is touched:
 
 ```sh
-rdv checkout HEAD~1 --output data/loans-old.csv -- data/loans.csv
+dvn checkout HEAD~1 --output data/loans-old.csv -- data/loans.csv
 ```
 
-rdv doesn't write over a file that is already there. Choose another name if it says so.
+dvn doesn't write over a file that is already there. Choose another name if it says so.
 
 You can also look at an old version without taking it out:
 
 ```sh
-rdv show HEAD~1:data/loans.csv
+dvn show HEAD~1:data/loans.csv
 ```
 
 ## Put it back in place
 
 ```sh
-rdv checkout HEAD~1 -- data/loans.csv
+dvn checkout HEAD~1 -- data/loans.csv
 ```
 
-Now `data/loans.csv` is the earlier version. The later one is still in the history. If you want to go on from here, save it as a new version with `rdv commit -m "Back to the version before the merge"`.
+Now `data/loans.csv` is the earlier version. The later one is still in the history. If you want to go on from here, save it as a new version with `dvn commit -m "Back to the version before the merge"`.
 
-If the present file has changes that you never saved, rdv stops:
+If the present file has changes that you never saved, dvn stops:
 
-```text title="rdv answers"
+```text title="dvn answers"
 error[pending-changes]: data/loans.csv has changes that are not committed
-  keep them:    rdv commit -m "..."
-  destroy them: rdv checkout --force HEAD~1 -- data/loans.csv
+  keep them:    dvn commit -m "..."
+  destroy them: dvn checkout --force HEAD~1 -- data/loans.csv
 ```
 
 :::caution
@@ -52,17 +52,17 @@ error[pending-changes]: data/loans.csv has changes that are not committed
 ## Undo the last save
 
 ```sh
-rdv revert HEAD
+dvn revert HEAD
 ```
 
 This makes a new version that is the same as the one before the last. The undone version stays in the history, so you can undo this as well.
 
 ## You deleted a file by accident
 
-If you saved it before, `rdv status` says `missing`. Get it back with:
+If you saved it before, `dvn status` says `missing`. Get it back with:
 
 ```sh
-rdv checkout --force HEAD -- data/loans.csv
+dvn checkout --force HEAD -- data/loans.csv
 ```
 
 Here `--force` is right, because there is nothing left to lose.

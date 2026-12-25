@@ -5,45 +5,45 @@ description: Give the data behind a submission a name such as submitted, so that
 
 You are about to submit. In a year, a referee will ask about a number, and by then the data will have moved on. Give today's version a name now.
 
-1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and save the data as it is. `commit` is the word rdv uses for saving a version.
+1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and save the data as it is. `commit` is the word dvn uses for saving a version.
 
    ```sh
-   rdv commit -m "Data for the first submission"
+   dvn commit -m "Data for the first submission"
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    committed 650736f39593  0 added, 1 modified, 0 removed; 194 bytes stored
    ```
 
-   If rdv answers `unchanged`, the data was saved already, and that is fine.
+   If dvn answers `unchanged`, the data was saved already, and that is fine.
 
-2. Give this version a name. rdv calls such a name a tag.
+2. Give this version a name. dvn calls such a name a tag.
 
    ```sh
-   rdv tag submitted
+   dvn tag submitted
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    tagged 650736f39593 as submitted
    ```
 
 3. List your names at any time.
 
    ```sh
-   rdv tag
+   dvn tag
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    submitted  650736f39593  2026-12-25T03:07:18Z  Data for the first submission
    ```
 
-A tag never moves. Whatever you do to the data later, `submitted` stays this version. You can use the name wherever rdv asks for a version, for example to see what changed since:
+A tag never moves. Whatever you do to the data later, `submitted` stays this version. You can use the name wherever dvn asks for a version, for example to see what changed since:
 
 ```sh
-rdv diff submitted --limit 0
+dvn diff submitted --limit 0
 ```
 
-```text title="rdv answers"
+```text title="dvn answers"
 modified  data/loans.csv  rows: 1 added, 1 removed, 0 changed; columns: ltv added (328 -> 392 bytes)
   line 1 was taken as the column names; values in columns that came or went are not compared
   0 of 2 changes shown. Next: --changes 1:2
@@ -51,21 +51,21 @@ modified  data/loans.csv  rows: 1 added, 1 removed, 0 changed; columns: ltv adde
 
 ## Name an earlier version
 
-Give the version after the name. `HEAD~2` is the version two before the latest. The first 8 characters of an ID from `rdv log` work too.
+Give the version after the name. `HEAD~2` is the version two before the latest. The first 8 characters of an ID from `dvn log` work too.
 
 ```sh
-rdv tag first-delivery HEAD~2
+dvn tag first-delivery HEAD~2
 ```
 
-```text title="rdv answers"
+```text title="dvn answers"
 tagged 6a280fd43750 as first-delivery
 ```
 
 ## If something goes wrong
 
-**rdv says `tag-exists`.** The name is taken, and a tag is never moved. Choose another name, such as `resubmitted`. To use the old name for another version, delete it first with `rdv tag --delete submitted`.
+**dvn says `tag-exists`.** The name is taken, and a tag is never moved. Choose another name, such as `resubmitted`. To use the old name for another version, delete it first with `dvn tag --delete submitted`.
 
-**rdv says that the name cannot be a tag.** A name has letters, digits, dots, underscores and hyphens, and no spaces. Write `first-submission`, not `first submission`.
+**dvn says that the name cannot be a tag.** A name has letters, digits, dots, underscores and hyphens, and no spaces. Write `first-submission`, not `first submission`.
 
 ## Related
 

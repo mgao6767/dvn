@@ -1,0 +1,23 @@
+$ dvn init
+initialised ROOT
+
+$ dvn add a.csv b.csv
+tracking 2 files
+  a.csv
+  b.csv
+
+$ dvn commit -m first
+committed COMMIT-1  2 added, 0 modified, 0 removed; N bytes stored
+
+$ dvn verify
+damaged: 1 version of a file
+  COMMIT-1  a.csv
+stderr: error[damaged-data]: a pack of stored data does not match its checksum
+exit: 4
+
+$ dvn verify --json
+{"type":"damaged","path":"a.csv","commit":"COMMIT-1"}
+{"type":"end","schema":2,"sound":false,"damaged":1,"unreadable_commits":[],"unreadable_from":null}
+stderr: {"type":"error","error":"damaged-data","message":"a pack of stored data does not match its checksum","next":[],"exit":4}
+exit: 4
+

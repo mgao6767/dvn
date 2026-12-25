@@ -1,4 +1,4 @@
-// Colours what rdv answers as a terminal does.
+// Colours what dvn answers as a terminal does.
 import { ExpressiveCodeAnnotation } from '@astrojs/starlight/expressive-code';
 import { addClassName, h } from '@astrojs/starlight/expressive-code/hast';
 
@@ -25,7 +25,7 @@ function told(line, before) {
 		}
 	}
 	mark(/(?<=^tagged [0-9a-f]{12} as )\S+|(?<=^deleted the tag )\S+/.exec(line), 'strong');
-	mark(/^ *[\d,]+ of [\d,]+ (files|commits) listed\. .*|(?<=^  )(added to \.gitignore: |whoever sees the Git |rdv\.lock and \.gitignore stay).*/.exec(line), 'soft');
+	mark(/^ *[\d,]+ of [\d,]+ (files|commits) listed\. .*|(?<=^  )(added to \.gitignore: |whoever sees the Git |dvn\.lock and \.gitignore stay).*/.exec(line), 'soft');
 	mark(/(?<=^  \w+ +\S.*  )\(not (in the lock|held here)\)$/.exec(line), 'soft');
 	const commit = /^commit ([0-9a-f]{12})  (\S+Z)/.exec(line);
 	if (commit) {
@@ -38,7 +38,7 @@ function told(line, before) {
 	}
 	const state = /^  (\w+) {2,}\S/.exec(line);
 	if (state && states[state[1]] && /^(pending|different|restored|reverted|on|off)/.test(before)) out.push([2, 2 + state[1].length, states[state[1]]]);
-	const next = /^  ([a-z][\w ]*): +(?=(rdv|git|cd) )/i.exec(line);
+	const next = /^  ([a-z][\w ]*): +(?=(dvn|git|cd) )/i.exec(line);
 	if (next && /^(error|warning|different|on)/.test(before)) out.push([next[0].length, line.trimEnd().length, next[1].startsWith('destroy') ? 'del' : 'strong']);
 	return out;
 }
@@ -115,13 +115,13 @@ class Colour extends ExpressiveCodeAnnotation {
 	render({ nodesToTransform }) {
 		return nodesToTransform.map((node) => {
 			const span = h('span', node);
-			for (const name of this.name.split(' ')) addClassName(span, `rdv-${name}`);
+			for (const name of this.name.split(' ')) addClassName(span, `dvn-${name}`);
 			return span;
 		});
 	}
 }
-export const rdvColours = () => ({
-	name: 'rdv colours',
+export const dvnColours = () => ({
+	name: 'dvn colours',
 	hooks: {
 		// Without this, words such as "for" in an answer look like code.
 		preprocessLanguage: ({ codeBlock }) => { if (codeBlock.language === 'console') codeBlock.language = 'text'; },

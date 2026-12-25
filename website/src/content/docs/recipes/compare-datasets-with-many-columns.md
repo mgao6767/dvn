@@ -5,15 +5,15 @@ description: Compare two versions of a wide dataset and see only the variables t
 
 Your panel has 42 variables, and two versions of it differ in a few cells. A table with all columns does not fit on the screen.
 
-The example compares two files. The same options work with `rdv diff` inside a project.
+The example compares two files. The same options work with `dvn diff` inside a project.
 
-1. Compare. rdv shows the first columns and every column with a change, and leaves out the rest.
+1. Compare. dvn shows the first columns and every column with a change, and leaves out the rest.
 
    ```sh
-   rdv diff --files panel_old.csv panel_new.csv
+   dvn diff --files panel_old.csv panel_new.csv
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  panel_old.csv -> panel_new.csv  rows: 0 added, 0 removed, 3 changed (7,388 -> 7,381 bytes)
      changed in: x08 (1), x20 (1), x29 (1), x39 (1)
      #  line  @@   firm  year    x01    x02  ...  x08         ...  x20          ...  x29         ...  x39         ...
@@ -28,10 +28,10 @@ The example compares two files. The same options work with `rdv diff` inside a p
 2. Pick the columns yourself.
 
    ```sh
-   rdv diff --files panel_old.csv panel_new.csv --columns firm,year,x08,x29
+   dvn diff --files panel_old.csv panel_new.csv --columns firm,year,x08,x29
    ```
 
-   ```text title="Part of what rdv answers"
+   ```text title="Part of what dvn answers"
      #  line  @@   firm  year  x08         x29
      1     6  ->    104  2020  79.76->1.5  78.04->2.5
      2    19  ->    117  2021  7.77        89.61
@@ -41,16 +41,16 @@ The example compares two files. The same options work with `rdv diff` inside a p
 3. Show only the rows that changed in one variable.
 
    ```sh
-   rdv diff --files panel_old.csv panel_new.csv --changed-in x39
+   dvn diff --files panel_old.csv panel_new.csv --changed-in x39
    ```
 
 4. See one change with each column on a line of its own. Nothing is left out or shortened.
 
    ```sh
-   rdv diff --files panel_old.csv panel_new.csv --changes 2 --full
+   dvn diff --files panel_old.csv panel_new.csv --changes 2 --full
    ```
 
-   ```text title="Part of what rdv answers"
+   ```text title="Part of what dvn answers"
      change 2: line 19 changed
        firm: 117
        year: 2021

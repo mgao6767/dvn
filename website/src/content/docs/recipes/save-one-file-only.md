@@ -8,10 +8,10 @@ Two files in your project have changed. The loans are ready, but you are still w
 1. See what has changed.
 
    ```sh
-   rdv status
+   dvn status
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    pending: 2 of 2 files
      modified  data/loans.csv
      modified  data/survey.csv
@@ -20,25 +20,25 @@ Two files in your project have changed. The loans are ready, but you are still w
 2. Save a version of one file. `commit` saves a version, and the file names after `--` say which files it takes.
 
    ```sh
-   rdv commit -m "Correct the rate of loan 1004" -- data/loans.csv
+   dvn commit -m "Correct the rate of loan 1004" -- data/loans.csv
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    committed ab26d6bc29cb  0 added, 1 modified, 0 removed; 194 bytes stored
    ```
 
 3. Check that the other file is still waiting.
 
    ```sh
-   rdv status
+   dvn status
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    pending: 1 of 2 files
      modified  data/survey.csv
    ```
 
-The survey keeps its changes. They go into a later version, when you run `rdv commit` without a file name or name the survey.
+The survey keeps its changes. They go into a later version, when you run `dvn commit` without a file name or name the survey.
 
 Write the options first, then `--`, then the file names.
 

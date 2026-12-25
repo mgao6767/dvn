@@ -5,15 +5,15 @@ description: Compare two data files whose rows are in another order by matching 
 
 You compare two files and nearly every row is listed as removed and added. The data is the same, but one file is sorted by loan and the other by state.
 
-rdv pairs rows in the order of the file, because a file in another order is another file. You can tell it which column identifies a row.
+dvn pairs rows in the order of the file, because a file in another order is another file. You can tell it which column identifies a row.
 
 1. This is what it looks like without help.
 
    ```sh
-   rdv diff --files loans.csv loans_by_state.csv --limit 0
+   dvn diff --files loans.csv loans_by_state.csv --limit 0
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  loans.csv -> loans_by_state.csv  rows: 8 added, 8 removed, 0 changed (328 -> 328 bytes)
      0 of 16 changes shown. Next: --changes 1:16
    ```
@@ -21,10 +21,10 @@ rdv pairs rows in the order of the file, because a file in another order is anot
 2. Name the column that identifies a row.
 
    ```sh
-   rdv diff --files loans.csv loans_by_state.csv --key loan
+   dvn diff --files loans.csv loans_by_state.csv --key loan
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  loans.csv -> loans_by_state.csv  rows: 0 added, 0 removed, 1 changed; 12 rows, 5 columns (328 -> 328 bytes)
      changed in: amount (1)
      rows that both versions have are in another order
@@ -32,21 +32,21 @@ rdv pairs rows in the order of the file, because a file in another order is anot
      1     9  ->   1009  NY     2022  337000->342000  3.71
    ```
 
-   Now rdv finds each loan wherever it stands. One amount differs, and a line says that the rows are in another order.
+   Now dvn finds each loan wherever it stands. One amount differs, and a line says that the rows are in another order.
 
 If one column is not enough to identify a row, name several: `--key firm,year`.
 
-The same option works inside a project, as in `rdv diff --key loan`, and for Stata, SAS, SPSS, R, Parquet, Feather and Excel files.
+The same option works inside a project, as in `dvn diff --key loan`, and for Stata, SAS, SPSS, R, Parquet, Feather and Excel files.
 
 ## If something goes wrong
 
-**rdv says that the key does not tell the rows apart.**
+**dvn says that the key does not tell the rows apart.**
 
 ```sh
-rdv diff --files loans.csv loans_by_state.csv --key state
+dvn diff --files loans.csv loans_by_state.csv --key state
 ```
 
-```text title="rdv answers"
+```text title="dvn answers"
 modified  loans.csv -> loans_by_state.csv  bytes: 328 replaced by 328 (328 -> 328 bytes)
   rows are not compared: the key state does not tell the rows apart: lines 2 and 10 of the old version have the same one, and 3 more repeat one. Add a column to --key
   to list the edits: --bytes

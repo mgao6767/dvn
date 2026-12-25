@@ -1,6 +1,6 @@
 """Measure commits and diffs of a made-up table as CSV and Stata, and print Markdown.
 
-Usage: python scripts/table-bench.py target/release/rdv [ROWS]
+Usage: python scripts/table-bench.py target/release/dvn [ROWS]
 
 Needs numpy and pandas. Every version is committed on top of the first one in a new
 repository, exported again and compared with its source.
@@ -60,12 +60,12 @@ def write(data, path):
 
 def run(*args, cwd):
     start = time.perf_counter()
-    out = subprocess.run([RDV, *map(str, args)], cwd=cwd, capture_output=True, check=True)
+    out = subprocess.run([DVN, *map(str, args)], cwd=cwd, capture_output=True, check=True)
     return time.perf_counter() - start, out.stdout.decode()
 
 
 def packed(repo):
-    return sum(f.stat().st_size for f in (repo / ".rdv").rglob("*") if f.is_file()) / 1e6
+    return sum(f.stat().st_size for f in (repo / ".dvn").rglob("*") if f.is_file()) / 1e6
 
 
 def measure(kind, first, scratch):
@@ -100,7 +100,7 @@ def measure(kind, first, scratch):
 
 
 if __name__ == "__main__":
-    RDV = str(Path(sys.argv[1]).resolve())
+    DVN = str(Path(sys.argv[1]).resolve())
     first = table(int(sys.argv[2]) if len(sys.argv) > 2 else 2_000_000)
     with tempfile.TemporaryDirectory() as scratch:
         for kind in ("csv", "dta"):

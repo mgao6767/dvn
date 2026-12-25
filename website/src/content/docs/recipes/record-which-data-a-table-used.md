@@ -9,13 +9,13 @@ Every saved version has a data ID. It follows from the names and the contents of
 
 ## When you make the table
 
-Save a version first with `rdv commit -m "..."`. `commit` is the word rdv uses for saving a version. Then look at the latest one:
+Save a version first with `dvn commit -m "..."`. `commit` is the word dvn uses for saving a version. Then look at the latest one:
 
 ```sh
-rdv log --limit 1
+dvn log --limit 1
 ```
 
-```text title="rdv answers"
+```text title="dvn answers"
 commit 09d6e1a19424  2026-12-25T03:07:20Z  0 added, 1 modified, 0 removed
   data: 925adef9f610
     Correct the rate of loan 1004
@@ -29,10 +29,10 @@ Write the ID after `data:` into the notes of the table or the log of your analys
 1. The data has moved on, but the version is still in the history.
 
    ```sh
-   rdv log
+   dvn log
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    commit 84c9531865d8  2026-12-25T03:07:20Z  0 added, 1 modified, 0 removed
      data: 23e195d96a2d
        Drop loan 1007, add loan 1013 and loan-to-value
@@ -47,27 +47,27 @@ Write the ID after `data:` into the notes of the table or the log of your analys
 2. Write the files of that version into a new folder. Use `data:` and the first 8 characters of the ID.
 
    ```sh
-   rdv checkout data:925adef9 --into for-coauthor
+   dvn checkout data:925adef9 --into for-coauthor
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    wrote 1 file, 328 bytes to for-coauthor
    ```
 
-3. Send the folder in the way you usually share files. rdv does not send data.
+3. Send the folder in the way you usually share files. dvn does not send data.
 
 ## How your co-author checks it
 
 Your co-author puts the files in the same folders as you have them, here `data/loans.csv`, and runs in the folder above:
 
 ```sh
-rdv init
-rdv add data
-rdv commit -m "Data from my co-author"
-rdv log
+dvn init
+dvn add data
+dvn commit -m "Data from my co-author"
+dvn log
 ```
 
-```text title="rdv answers"
+```text title="dvn answers"
 commit 45c2c37f0352  2026-12-25T03:07:20Z  1 added, 0 modified, 0 removed
   data: 925adef9f610
     Data from my co-author

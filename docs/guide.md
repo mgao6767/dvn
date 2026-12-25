@@ -1,6 +1,6 @@
 # Guide
 
-The [README](../README.md) shows the everyday commands. This page explains how they behave and what the options do. Scripts and AI agents find what they can rely on in [the interface](interface.md). To keep data and code together, see [rdv and Git](git.md).
+The [README](../README.md) shows the everyday commands. This page explains how they behave and what the options do. Scripts and AI agents find what they can rely on in [the interface](interface.md). To keep data and code together, see [dvn and Git](git.md).
 
 New repositories use content-defined chunking, deduplicate across paths and revisions, compress suitable chunks with Zstandard, and store sparse edits against an earlier block when that saves space. Each delta chain has at most two links, and a long run of small edits keeps reusing the same nearby base. Fixed 256 KiB blocks are also available for aligned workloads. The repository records that choice at initialisation.
 
@@ -26,48 +26,48 @@ New repositories use content-defined chunking, deduplicate across paths and revi
 - `diff --stat` prints one line per file from repository metadata and reads no content. `--regions` describes chunk alignment. `--bytes` narrows each unmatched region to a list of byte edits. Copying the unchanged bytes and substituting the listed ranges turns the old file into the new one. It also counts `positional_bytes_changed`, which compares equal offsets and so counts nearly everything after an insertion. Neither list is a minimal edit script. `--limit N` caps each list per file, and the counts stay exact.
 - `checkout REV --output DEST -- PATH` writes one file as it was to a new place, and `--output -` to stdout. `checkout REV --into FOLDER` writes every file of that version below a folder, each at its path, or only the PATHs that follow `--`. It replaces no file: if one of the places is taken, nothing is written. `checkout --force REV -- PATH` can recover a missing tracked file in place or discard pending bytes. Export refuses an existing destination. Checkout and export both protect untracked files.
 - `gc --dry-run` reports reclaimable apparent file lengths. `gc` verifies reachable history before collecting obsolete state, abandoned objects and recognised temporary files. GC also combines adjacent small packs, leaves packs of 256 MiB or more alone while everything in them is in use, verifies their complete history, and publishes the new catalogue before collecting superseded packs.
-- The history is the folder `.rdv`. A copy of it is a backup, also one from a program that leaves out empty folders: rdv makes those again. In a Git repository, [Git leaves `.rdv` alone](git.md#what-rdv-git-on-sets-up).
-- `rdv --help` lists commands and revision syntax. `--json` works with every command. [Its lines, the exit codes and the names of errors](interface.md)
+- The history is the folder `.dvn`. A copy of it is a backup, also one from a program that leaves out empty folders: dvn makes those again. In a Git repository, [Git leaves `.dvn` alone](git.md#what-dvn-git-on-sets-up).
+- `dvn --help` lists commands and revision syntax. `--json` works with every command. [Its lines, the exit codes and the names of errors](interface.md)
 
 ## Comparing any two files
 
 ```console
-$ rdv diff --files old.csv new.csv               # two files on the disk, no repository needed
-$ rdv diff HEAD~3:prices.csv HEAD:prices_v2.csv  # two files in the history
+$ dvn diff --files old.csv new.csv               # two files on the disk, no repository needed
+$ dvn diff HEAD~3:prices.csv HEAD:prices_v2.csv  # two files in the history
 ```
 
 - The output is the same as for two versions of one file, with both names in the first line, and all options work as usual.
 - `--files` reads both files whole, also with `--stat`, because nothing is recorded about them. It writes nothing, and it stops with an error if a file changes while it is read.
-- In `REV:PATH` the path is relative to the current folder, as everywhere in rdv.
+- In `REV:PATH` the path is relative to the current folder, as everywhere in dvn.
 - The order of rows matters, because a dataset in another order is another file. Rows are paired in the order of the files. Added columns, filtered rows and dropped years do not disturb that: rows without an equal partner are paired by the columns that stayed the same. Two files that are sorted differently show most rows as removed and added, unless [`--key`](#rows-in-another-order-new-names-and-rounding) says which rows belong together.
 - Delimited text is compared with delimited text, Parquet with Parquet, R files with R files, workbooks with workbooks, and SAS and Stata files also with each other, by the names of their columns. For other pairs, such as CSV and Parquet, `diff` says that the formats differ. If two text files separate their columns with different characters, whole lines are compared.
 
 ## Data that must be destroyed
 
-A history keeps every version, and `rdv rm --cached` only stops tracking a file. When a licence ends or a person asks to be removed, the old versions have to go as well:
+A history keeps every version, and `dvn rm --cached` only stops tracking a file. When a licence ends or a person asks to be removed, the old versions have to go as well:
 
 ```sh
-rdv commit -m "without the withdrawn participants"   # the version that stays
-rdv forget -- data/survey.csv                         # lists what would go
-rdv forget --force -- data/survey.csv                 # does it
+dvn commit -m "without the withdrawn participants"   # the version that stays
+dvn forget -- data/survey.csv                         # lists what would go
+dvn forget --force -- data/survey.csv                 # does it
 ```
 
-`forget` takes out every version of the file that the last commit does not hold. To leave none, take the file out first: `rdv rm --cached -- data/survey.csv`, then `rdv commit`, then `forget`. A folder stands for all files that were ever in it.
+`forget` takes out every version of the file that the last commit does not hold. To leave none, take the file out first: `dvn rm --cached -- data/survey.csv`, then `dvn commit`, then `forget`. A folder stands for all files that were ever in it.
 
-- Commits keep their IDs, and they keep the name, the ID and the size of what was forgotten. `rdv log` is unchanged. Asking for the content gives the error `forgotten`, and `rdv verify` counts such versions apart.
+- Commits keep their IDs, and they keep the name, the ID and the size of what was forgotten. `dvn log` is unchanged. Asking for the content gives the error `forgotten`, and `dvn verify` counts such versions apart.
 - What goes is the content that only these versions had. Rows that a later version still holds are part of that version and stay. Newer versions that were stored as differences from a forgotten one are stored again on their own.
-- If another file held exactly the same content in some commit, it is forgotten there too, and `forget` names that file. If a file of the last commit or `rdv.lock` still holds it, that version stays, and `forget` says so. A version that a branch or a tag of Git names in its lock goes like any other, and `forget` lists those branches and tags first.
+- If another file held exactly the same content in some commit, it is forgotten there too, and `forget` names that file. If a file of the last commit or `dvn.lock` still holds it, that version stays, and `forget` says so. A version that a branch or a tag of Git names in its lock goes like any other, and `forget` lists those branches and tags first.
 - A commit of the same content brings it back for every commit that names it.
-- The working files are never touched. If `forget` is stopped, the versions count as forgotten from then on, and `rdv gc` or the same command removes what is left.
-- rdv deletes its own files. It cannot wipe the drive, and it does not reach backups, copies or `rdv.lock` files in Git, which keep the ID and the size but no content.
-- A version of rdv before this one takes a forgotten version for damage.
+- The working files are never touched. If `forget` is stopped, the versions count as forgotten from then on, and `dvn gc` or the same command removes what is left.
+- dvn deletes its own files. It cannot wipe the drive, and it does not reach backups, copies or `dvn.lock` files in Git, which keep the ID and the size but no content.
+- A version of dvn before this one takes a forgotten version for damage.
 
 ## Rows in another order, new names and rounding
 
 ```console
-$ rdv diff --key loan,year                pair rows by their values in these columns
-$ rdv diff --rename rate int_rate         a column that has another name now
-$ rdv diff --tolerance 0.001              numbers this close to each other are equal
+$ dvn diff --key loan,year                pair rows by their values in these columns
+$ dvn diff --rename rate int_rate         a column that has another name now
+$ dvn diff --tolerance 0.001              numbers this close to each other are equal
 ```
 
 These options of `diff` work together, with every table that it can compare, and with `--files`.
@@ -82,10 +82,10 @@ With `--key` or `--tolerance`, or if a column is renamed in it, a delimited text
 
 ## Storage and CPU options
 
-- `rdv init` selects compact storage and the pinned Gear scanner with a 64 KiB minimum and 1 MiB maximum. In the 64 MiB insertion test, this used 8,453 additional repository bytes. Fixed blocks used 44,536. Select `rdv init --profile fixed` for faster first commits of aligned data. `--storage raw` selects the independent-block control. Both choices apply for the life of the repository.
-- `rdv help COMMAND` or `rdv COMMAND --help` lists the options of a command. Options come before `--` and file names after it, so a file may have a name that looks like an option. A value follows its option after a space or `=`. Whatever rdv does not understand changes nothing and ends with exit code 2.
-- `--threads`, `--memory` and `--drive` work with every command that opens a repository and with `diff --files`, before or after its name. `RDV_THREADS`, `RDV_MEMORY` and `RDV_DRIVE` set the same things, and options win over them. `RDV_AUTHOR` says who commits, as `Name <email>`. Without it rdv takes who Git would take: `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL`, then `user.name` and `user.email` of Git's configuration. With `RDV_AUTHOR` empty, or without any of these, commits name nobody. By default, rdv uses one worker per logical CPU, up to 64. Its default memory follows from the threads and from the memory of the computer: what the threads can use, at least 128 MiB, but no more than an eighth of the computer's memory or of the container's limit, and not below 64 MiB. With 20 threads that is 288 MiB. More than 20 workers have not been measured on a machine with that many processors.
-- `--memory 64MiB` limits buffers, queues, read-ahead and caches together. The least is 32 MiB. rdv counts the bytes on their way through the workers, so long chunks slow it down instead of exceeding the limit. Lists that grow with the number of files and chunks come on top: file lists, the chunks of the old version in a commit, diff alignment and the marks for verification.
+- `dvn init` selects compact storage and the pinned Gear scanner with a 64 KiB minimum and 1 MiB maximum. In the 64 MiB insertion test, this used 8,453 additional repository bytes. Fixed blocks used 44,536. Select `dvn init --profile fixed` for faster first commits of aligned data. `--storage raw` selects the independent-block control. Both choices apply for the life of the repository.
+- `dvn help COMMAND` or `dvn COMMAND --help` lists the options of a command. Options come before `--` and file names after it, so a file may have a name that looks like an option. A value follows its option after a space or `=`. Whatever dvn does not understand changes nothing and ends with exit code 2.
+- `--threads`, `--memory` and `--drive` work with every command that opens a repository and with `diff --files`, before or after its name. `DVN_THREADS`, `DVN_MEMORY` and `DVN_DRIVE` set the same things, and options win over them. `DVN_AUTHOR` says who commits, as `Name <email>`. Without it dvn takes who Git would take: `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL`, then `user.name` and `user.email` of Git's configuration. With `DVN_AUTHOR` empty, or without any of these, commits name nobody. By default, dvn uses one worker per logical CPU, up to 64. Its default memory follows from the threads and from the memory of the computer: what the threads can use, at least 128 MiB, but no more than an eighth of the computer's memory or of the container's limit, and not below 64 MiB. With 20 threads that is 288 MiB. More than 20 workers have not been measured on a machine with that many processors.
+- `--memory 64MiB` limits buffers, queues, read-ahead and caches together. The least is 32 MiB. dvn counts the bytes on their way through the workers, so long chunks slow it down instead of exceeding the limit. Lists that grow with the number of files and chunks come on top: file lists, the chunks of the old version in a commit, diff alignment and the marks for verification.
 - `--drive auto|ssd|hdd` says what holds the repository. An SSD gets two packs side by side for commits over 32 MiB if memory allows. A hard disk gets one, written in long pieces. Windows and Linux report the kind of drive. On a Mac with a processor of Apple, the built-in drive is known to be an SSD. Other drives of a Mac and some virtual machines do not report it, and such a drive is treated like a hard disk, so use `--drive ssd` there if it is one. On an SSD, the hard disk setting made first commits 10 to 46% slower.
 - Workers read, hash, compress and search for Gear boundaries. Other threads write, checksum and sync the packs. Boundaries from the previous commit are checked in parallel and reused, which `status --exact` and working-tree diffs also do. Small files are shared out whole. IDs and restored files do not depend on any of these settings. What a large file builds on does not depend on them either, so packs differ at most by a few bytes, where one is full earlier. `--device auto` and `cpu` both select the CPU.
 - Rows are compared only where chunks differ, through windows of at most 4 MiB on each side, so memory does not grow with the file. A changed stretch of 16 MiB or more is cut into parts where both versions hold the same lines, rows with the same first fields, or rows that agree in every column but the ones that changed, and workers compare the parts side by side. The cuts are looked for where the old lines should be in the new version. If they are not there, because a long block came or went, both versions are read once more and a sample of their rows, the same for every run, shows where they belong together. A cut in the wrong place can make the list longer, never wrong, and the output does not depend on the number of workers or on the memory limit. Where hardly any rows pair, as in a table whose rows came in another order, there are few places to cut, so few workers do the comparing. A zero byte where the versions first differ ends the comparison, so a changed binary file costs what `--stat` costs.
@@ -95,7 +95,7 @@ With `--key` or `--tolerance`, or if a column is renamed in it, a delimited text
 ## Reading a diff
 
 ```console
-$ rdv diff
+$ dvn diff
 modified  loans.csv  rows: 1 added, 1 removed, 1 changed; columns: start added; grade removed (72 -> 106 bytes)
   changed in: rate (1)
   line 1 was taken as the column names; values in columns that came or went are not compared
@@ -119,14 +119,14 @@ The marks are those of the [Tabular Diff Format](https://specs.frictionlessdata.
 | `...` | Columns that are left out |
 
 - **Width.** The table is as wide as the terminal, or 120 characters in a pipe. `--width N` sets it. Where not all columns fit, the first one and those with changes come first, long values are shortened to the part that differs, and a line says how many columns with changes are missing.
-- **Colour.** Every command uses the same colours: green for what is new or in order, red for what is gone or wrong, yellow for what changed or needs a look, bold for what to read first and grey for what can wait. A suggested command that destroys something is red. `--color always` or `never` overrides the choice that rdv makes by itself, which is no colour in a pipe or with `NO_COLOR` set. The words are the same with and without colours.
+- **Colour.** Every command uses the same colours: green for what is new or in order, red for what is gone or wrong, yellow for what changed or needs a look, bold for what to read first and grey for what can wait. A suggested command that destroys something is red. `--color always` or `never` overrides the choice that dvn makes by itself, which is no colour in a pipe or with `NO_COLOR` set. The words are the same with and without colours.
 - **A column that changed in every row** is shown by its first five rows and one line that says so.
 - **Nothing shortened.** `--full` gives every column of a change its own line, and `--changes 2 --full` does so for one change.
 - The table is for reading. For programs, `--json` gives every changed row with all its values.
 
 ## What a new version takes
 
-rdv reuses whole chunks and small edits at the same place. Where rows were inserted or removed, or columns were added, removed, moved or recomputed, a commit compresses a chunk against the chunks that held the same rows before, so only what is new takes space. In a generated table of 79 MB that takes 15 MB to store, 100 inserted rows added 0.03 MB and all columns in another order 1.4 MB. [Measurements](../benchmarks/README.md#tables)
+dvn reuses whole chunks and small edits at the same place. Where rows were inserted or removed, or columns were added, removed, moved or recomputed, a commit compresses a chunk against the chunks that held the same rows before, so only what is new takes space. In a generated table of 79 MB that takes 15 MB to store, 100 inserted rows added 0.03 MB and all columns in another order 1.4 MB. [Measurements](../benchmarks/README.md#tables)
 
 - **Where a commit looks.** In the last version of the same file. The first chunk that is new makes it look for a few short stretches of the new version in the old one: first where they should be, then further away, then in a few chunks from all over the file. In files of many GiB that last step can miss a block that changed places. The places it finds tell where the rest was, also where rows were screened out unevenly or whole blocks came, went or changed places. If hardly anything is found, it stops looking. Rows in another order are mostly stored again, since each chunk then has rows from everywhere. So is content from another file, unless whole chunks of it still match. Random or already compressed bytes are stored as they are.
 - **A chunk builds only on chunks that are stored whole,** at most four of them. That keeps reading fast, and it has a price: what a chunk holds beyond the chunks it builds on is stored again when a later version changes that chunk once more. When more than half of a chunk, or two thirds in a table, would be stored that way, the chunk is stored whole instead and later versions build on it. So a file that grows by a little with every commit pays for the rows of its last chunk more than once: in a test of twelve such commits, less than three times the new rows. What a commit pays beyond the new rows is never more than that one chunk.
@@ -134,7 +134,7 @@ rdv reuses whole chunks and small edits at the same place. Where rows were inser
 
 ## Tables
 
-Nothing needs to be set. rdv looks at the header of a file, or at its lines, and packs the columns of a table together. A file that it does not recognise, or recognises wrongly, is stored and restored exactly as well and only takes more space.
+Nothing needs to be set. dvn looks at the header of a file, or at its lines, and packs the columns of a table together. A file that it does not recognise, or recognises wrongly, is stored and restored exactly as well and only takes more space.
 
 | Format | Recognised | Stored by its bytes only |
 |---|---|---|
@@ -144,20 +144,20 @@ Nothing needs to be set. rdv looks at the header of a file, or at its lines, and
 | R `rds` | Files of `saveRDS(..., compress = FALSE)`. Their columns lie one after another, so those that did not change are found as they are | Files that R packs, which it does by default |
 | Parquet, Excel workbooks, `csv.gz`, zip and other packed files | | All of them: their bytes are already packed |
 
-**Packed files hide what stayed the same.** After one more row, most programs write nearly every byte of a packed file differently, and then every version costs as much as the first. If you can choose, keep the file that rdv tracks unpacked: rdv packs it anyway. Where you want packed files, these settings keep the change small:
+**Packed files hide what stayed the same.** After one more row, most programs write nearly every byte of a packed file differently, and then every version costs as much as the first. If you can choose, keep the file that dvn tracks unpacked: dvn packs it anyway. Where you want packed files, these settings keep the change small:
 
 - **Parquet from Python:** `pq.write_table(table, path, compression="snappy", use_dictionary=[...text columns...], use_content_defined_chunking=True)` with pyarrow 21 or later. A few inserted rows then change a few pages and not all of them. The file gets a little longer. Keep the size of the row groups the same from one version to the next.
 - **Gzip:** `gzip --rsyncable`. An edit of a packed CSV file then cost 0.01 MB instead of 4.9 MB.
-- **SAS:** `options compress=no;` for the datasets that rdv tracks.
+- **SAS:** `options compress=no;` for the datasets that dvn tracks.
 - **R:** `saveRDS(table, path, compress = FALSE)`. After one value changed and one of 3 million rows was removed, the new version cost 1.4 KB instead of 58 MB. The file itself is larger on the disk.
 
 ## Publication and recovery
 
 Commit publishes an immutable state through a final atomic HEAD replacement. Readers take a shared OS lock and writers take an exclusive lock. A checkout or revert reconstructs and validates changed files before moving any working file. Its journal records the expected old and new contents, backup locations and intended state. Checkout preflights free space on each affected filesystem. On a separate Unix mount it stages replacements and backups beside the destination, so each rename stays on its filesystem. Recovery also works when the old and new tracked sets differ.
 
-The next repository open recovers an interrupted checkout under the writer lock. `rdv recover` runs this explicitly. Files edited after the interruption keep their new contents.
+The next repository open recovers an interrupted checkout under the writer lock. `dvn recover` runs this explicitly. Files edited after the interruption keep their new contents.
 
-One case needs your help: the checkout moved a file aside, stopped before publishing, and another program then wrote a different file in its place. Recovery changes nothing and names the file. Move that file to a new name and run `rdv recover` to put the original back. Until then `log`, `diff`, `verify` and `checkout ... --output` still work with a warning, and commands that change the repository exit with code 3.
+One case needs your help: the checkout moved a file aside, stopped before publishing, and another program then wrote a different file in its place. Recovery changes nothing and names the file. Move that file to a new name and run `dvn recover` to put the original back. Until then `log`, `diff`, `verify` and `checkout ... --output` still work with a warning, and commands that change the repository exit with code 3.
 
 Keep external writers closed during operations. The scanner checks file identity, length and timestamps before and after reading and once more before commit publication. Several independent files still require a quiescent dataset for a coherent snapshot. The portable path checks assume other processes cooperate during the final rename window.
 
@@ -175,7 +175,7 @@ Every repository has format 1. Its header records the chunk profile and whether 
 
 ## Experimental and missing parts
 
-- **CUDA backend.** `cargo build --release -p rdv-cli --features cuda` adds `commit --device cuda`. It loads the installed NVIDIA driver at run time and gives the same IDs as the CPU. It did not make commits meaningfully faster, so `auto` uses the CPU and the packaged release leaves it out. After changing `rdv-cuda/src/kernel.cu`, run `python scripts/build-ptx.py PATH_TO_NVRTC_LIBRARY`.
-- **Clone-backed storage** is not built. `rdv-bench clone` compares it with copies and rdv on a volume that supports block cloning. None was available.
+- **CUDA backend.** `cargo build --release -p dvn-cli --features cuda` adds `commit --device cuda`. It loads the installed NVIDIA driver at run time and gives the same IDs as the CPU. It did not make commits meaningfully faster, so `auto` uses the CPU and the packaged release leaves it out. After changing `dvn-cuda/src/kernel.cu`, run `python scripts/build-ptx.py PATH_TO_NVRTC_LIBRARY`.
+- **Clone-backed storage** is not built. `dvn-bench clone` compares it with copies and dvn on a volume that supports block cloning. None was available.
 - **Packed patch descriptors and content-defined manifest pages** are not built. Storage growth meets its target without them.
 - **Whole-tree checkout across a file-to-directory change**, such as `data` becoming `data/part.csv`, is refused. Export the files you need with `--output`.

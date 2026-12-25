@@ -5,17 +5,17 @@ description: You cloned a Git project and received the data separately. One comm
 
 You cloned a co-author's Git project, or you replicate a paper. The data came on another way, such as a shared drive. Before you run anything, you want to know whether these are the files that the code was run with.
 
-The project must hold a file `rdv.lock`, which the author made with [rdv and Git](/recipes/track-data-alongside-a-git-repository/). You need no `rdv init`.
+The project must hold a file `dvn.lock`, which the author made with [dvn and Git](/recipes/track-data-alongside-a-git-repository/). You need no `dvn init`.
 
 1. Put the data files where the project expects them, here in `data`.
 
 2. Open a terminal in the folder of the project and ask.
 
    ```sh
-   rdv status --lock
+   dvn status --lock
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    same: 2 files
      data of the lock: a03314ce03731185f141d38d180ae4ee072c2c4be665d8b030403538c20c2f02
    ```
@@ -26,7 +26,7 @@ The project must hold a file `rdv.lock`, which the author made with [rdv and Git
 
 A file that is another version shows as `different`:
 
-```text title="rdv answers"
+```text title="dvn answers"
 different: 1 of 2 files
   data of the lock: a03314ce03731185f141d38d180ae4ee072c2c4be665d8b030403538c20c2f02
   different  data/loans.csv
@@ -34,29 +34,29 @@ different: 1 of 2 files
 
 A file that is not there shows as `missing`:
 
-```text title="rdv answers"
+```text title="dvn answers"
 different: 2 of 2 files
   data of the lock: a03314ce03731185f141d38d180ae4ee072c2c4be665d8b030403538c20c2f02
   missing  data/loans.csv
   missing  data/survey.csv
 ```
 
-Ask the author for the right file. rdv cannot fetch it, because it copies no data between computers.
+Ask the author for the right file. dvn cannot fetch it, because it copies no data between computers.
 
 ## If you go on working in the project
 
 Run this once:
 
 ```sh
-rdv git on
+dvn git on
 ```
 
-```text title="Part of what rdv answers"
-taking over 2 files that rdv.lock names
+```text title="Part of what dvn answers"
+taking over 2 files that dvn.lock names
 on: Git commits say which data they belong to
 ```
 
-A commit is a saved version, of the code in Git and of the data in rdv. rdv starts a history on your computer and takes in every file that is exactly what `rdv.lock` names. From then on your data follows the code when you switch branches in Git, as far as your computer has seen the versions.
+A commit is a saved version, of the code in Git and of the data in dvn. dvn starts a history on your computer and takes in every file that is exactly what `dvn.lock` names. From then on your data follows the code when you switch branches in Git, as far as your computer has seen the versions.
 
 ## Related
 

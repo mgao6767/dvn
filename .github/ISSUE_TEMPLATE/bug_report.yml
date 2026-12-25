@@ -4,7 +4,7 @@ labels: [bug]
 body:
   - type: markdown
     attributes:
-      value: If committed data is damaged or missing, copy the whole `.rdv` directory before you try anything else.
+      value: If committed data is damaged or missing, copy the whole `.dvn` directory before you try anything else.
   - type: textarea
     attributes:
       label: What happened, and what did you expect?
@@ -18,7 +18,7 @@ body:
   - type: input
     attributes:
       label: Version
-      description: Output of `rdv --version`
+      description: Output of `dvn --version`
     validations:
       required: true
   - type: input

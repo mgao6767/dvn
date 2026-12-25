@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="892" height="299" viewBox="0 0 892 299" role="img" aria-label="rdv show prints the columns and the first rows of a Stata file">
+<svg xmlns="http://www.w3.org/2000/svg" width="892" height="299" viewBox="0 0 892 299" role="img" aria-label="dvn show prints the columns and the first rows of a Stata file">
   <rect x=".5" y=".5" width="891" height="298" rx="10" fill="#0d1117" stroke="#30363d"/>
   <circle cx="24" cy="20" r="6" fill="#ff5f57"/><circle cx="44" cy="20" r="6" fill="#febc2e"/><circle cx="64" cy="20" r="6" fill="#28c840"/>
   <g font-family="ui-monospace,SFMono-Regular,Consolas,Menlo,monospace" font-size="12.5" fill="#c9d1d9">
-  <text y="66"><tspan x="24.0" textLength="7.4" fill="#56d364">$</tspan><tspan x="38.8" textLength="207.2">rdv show loans.dta --limit 6</tspan></text>
+  <text y="66"><tspan x="24.0" textLength="7.4" fill="#56d364">$</tspan><tspan x="38.8" textLength="207.2">dvn show loans.dta --limit 6</tspan></text>
   <text y="87"><tspan x="24.0" textLength="66.6" fill="#fff" font-weight="700">loans.dta</tspan><tspan x="105.4" textLength="37.0" fill="#fff" font-weight="700">stata</tspan><tspan x="157.2" textLength="288.6" fill="#fff" font-weight="700">60,000 rows, 6 columns, 1,804,395 bytes</tspan></text>
   <text y="108"><tspan x="38.8" textLength="717.8" fill="#8b949e">columns: loan (number), state (text), year (number), amount (number), rate (number), ltv (number)</tspan></text>
   <text y="129"><tspan x="38.8" textLength="22.2" fill="#fff" font-weight="700">row</tspan><tspan x="90.6" textLength="29.6" fill="#fff" font-weight="700">loan</tspan><tspan x="135.0" textLength="37.0" fill="#fff" font-weight="700">state</tspan><tspan x="186.8" textLength="29.6" fill="#fff" font-weight="700">year</tspan><tspan x="231.2" textLength="44.4" fill="#fff" font-weight="700">amount</tspan><tspan x="290.4" textLength="29.6" fill="#fff" font-weight="700">rate</tspan><tspan x="342.2" textLength="22.2" fill="#fff" font-weight="700">ltv</tspan></text>

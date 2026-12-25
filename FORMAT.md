@@ -1,14 +1,16 @@
-# rdv repository format
+# dvn repository format
 
 FORMAT pins the storage capabilities and the chunk profile of a repository. Readers fail closed on any header they do not know. A repository keeps its profile and its storage for life. The capability `notes-v1` is added once, as described below.
 
-Every release of rdv reads the repositories that the releases before it wrote. A release that stores something an older one cannot read names it in the `required` line, and the older one then refuses the repository.
+Up to 0.3.0, dvn was called rdv and kept a repository in the folder `.rdv`. The format did not change with the name, which is why its constants still carry the old one: `RDV 1` in the header, `RDV` at the start of a record, `RDVP` and `RDVEND` in a pack, and the seed `rdv-gear-v1` of the Gear table.
+
+Every release of dvn reads the repositories that the releases before it wrote. A release that stores something an older one cannot read names it in the `required` line, and the older one then refuses the repository.
 
 ## Header
 
 The following header selects the default Gear profile and compact encoding. Fixed uses `fixed-262144-v1`. Raw storage uses `required=raw,pages`. FORMAT contains exactly these ASCII bytes with LF line endings and a final LF, and the reader checks the complete value. Format 1 pins the framing, accepted codecs, identity rules and canonical chunk profiles documented here. A future incompatible change requires a distinct header.
 
-With `notes-v1` at the end of the `required` line, as in `required=raw,pages,compact-v1,notes-v1`, commits may have notes. rdv after 0.3.0 starts every repository with it. In a repository without it, the writer replaces FORMAT by the header with `notes-v1`, durably, before it writes the first commit that has notes. A reader from before the notes then fails closed on the header, and never meets a commit that it would take for damage.
+With `notes-v1` at the end of the `required` line, as in `required=raw,pages,compact-v1,notes-v1`, commits may have notes. dvn after 0.3.0 starts every repository with it. In a repository without it, the writer replaces FORMAT by the header with `notes-v1`, durably, before it writes the first commit that has notes. A reader from before the notes then fails closed on the header, and never meets a commit that it would take for damage.
 
 ```text
 RDV 1
@@ -16,7 +18,7 @@ required=raw,pages,compact-v1
 profile=gear-262144-v1
 ```
 
-All offsets below are zero-based. All integers are little-endian. An ID occupies 32 bytes. Its external representation is 64 lowercase hexadecimal digits. The object ID is BLAKE3 over ASCII `RDV`, a zero byte, byte 1, the one-byte ASCII kind, the payload length as u64, and the canonical payload. Chunk kind B uses the raw bytes. Absolute offsets and codecs do not enter a chunk or file identity.
+All offsets below are zero-based. All integers are little-endian. An ID occupies 32 bytes. Its external representation is 64 lowercase hexadecimal digits. The object ID is BLAKE3 over ASCII `DVN`, a zero byte, byte 1, the one-byte ASCII kind, the payload length as u64, and the canonical payload. Chunk kind B uses the raw bytes. Absolute offsets and codecs do not enter a chunk or file identity.
 
 ## Framed metadata
 
@@ -43,11 +45,11 @@ The reader rejects trailing bytes, truncated records, unsupported headers and ID
 | G, forgotten contents | u64 count, F IDs in ascending order |
 | E, seen files | u64 entry count, ordered (path string, four u64 fields of a hint, F ID) entries, 0 or 1, and after a 1 u64 count and ordered (path string, F ID) entries |
 
-The notes of a commit are part of its ID. rdv writes `author` and `email` for who made the commit, and `code` for the hexadecimal ID of the Git commit that was checked out around the data. Each text is one line of at most 200 characters without control characters. A reader shows the names it knows and keeps the others.
+The notes of a commit are part of its ID. dvn writes `author` and `email` for who made the commit, and `code` for the hexadecimal ID of the Git commit that was checked out around the data. Each text is one line of at most 200 characters without control characters. A reader shows the names it knows and keeps the others.
 
 A tracked entry consists of a path string and a 0/1 hint flag. When present, its four u64 fields give size, modification time in Unix nanoseconds, volume/device ID and file index/inode. These machine-local hints only affect status. Trees and tracked paths sort by UTF-8 bytes and use slash separators. Paths are limited to 4096 UTF-8 bytes and components to 255. Validation rejects parent components, reserved repository or device names, unsupported characters and conflicting spellings.
 
-The checked-in hex record is a tree without entries. Its T ID is the last 32 bytes. [Record fixture](rdv-core/tests/fixtures/record.hex)
+The checked-in hex record is a tree without entries. Its T ID is the last 32 bytes. [Record fixture](dvn-core/tests/fixtures/record.hex)
 
 ## Files and pages
 
@@ -58,7 +60,7 @@ The F payload is 52 bytes. At offset 0 a u32 profile identifies fixed (1) or Gea
 - Under the fixed profile a file begins its first chunk at offset zero, and each chunk has 262144 bytes except for a final partial one.
 - The CDC table entry for byte b uses the first eight bytes, little-endian, of BLAKE3 over ASCII `rdv-gear-v1` followed by b. After consuming 65536 bytes, start h at zero. For each subsequent byte, update h to twice h plus the table entry, modulo 2^64. Cut after the byte when the low 19 bits are zero for lengths below 262144, or the low 17 bits are zero at larger lengths. Force a cut at 1048576 bytes and emit the final tail at EOF.
 
-The compact compatibility fixture stores two versions of `sample` after garbage collection. Both exports are compared byte for byte on Windows and Linux. [Repository fixture](rdv-cli/tests/fixtures/format-1.hex)
+The compact compatibility fixture stores two versions of `sample` after garbage collection. Both exports are compared byte for byte on Windows and Linux. [Repository fixture](dvn-cli/tests/fixtures/format-1.hex)
 
 ## Packs
 
@@ -85,7 +87,7 @@ LEB128 fields of codec 2 use the shortest representation of a u32. Bases of code
 
 ### Zstandard frames
 
-Every frame is a standard Zstandard frame ([RFC 8878](https://www.rfc-editor.org/rfc/rfc8878)) without a dictionary ID or a checksum: the B ID already covers the content. A reader decodes a frame into exactly the logical length and rejects any other outcome. rdv writes at level 3. Another writer may use any level.
+Every frame is a standard Zstandard frame ([RFC 8878](https://www.rfc-editor.org/rfc/rfc8878)) without a dictionary ID or a checksum: the B ID already covers the content. A reader decodes a frame into exactly the logical length and rejects any other outcome. dvn writes at level 3. Another writer may use any level.
 
 ### Dense chunks
 
@@ -120,14 +122,14 @@ The writer takes the shape from the header of SAS (`sas7bdat`) and Stata (`dta`)
 
 HEAD contains exactly the hexadecimal S ID with no newline. States and commits use their IDs as filenames. Trees and files share the manifests directory. Commit writes page and file records under `tmp-*` names, syncs them, and only then renames them, so a record with its final name is complete. Objects can exist on disk before HEAD references them. Once HEAD is durable, a writer deletes all state records except the current one and its predecessor. The active state's pack list controls lookup.
 
-A journal in `transactions/active` references an exclusively created transaction directory. For zero-based change N, `new-N` holds the fully decoded target and `old-N` holds the renamed original. Their presence and expected content identify progress between renames. For changes on a separate Unix mount, the W journal uses the J layout with a trailing u8 location flag in each change entry. A value of one places that entry's stage directory in the target's parent, named `.rdv-<transaction directory name>-N`. Zero selects the central transaction directory. The durable journal precedes reconstruction and all worktree renames. Old HEAD rolls back the change list in reverse order. New HEAD completes cleanup, whatever the working files hold by then. During a rollback, a backup whose original path now holds unknown content is a conflict: recovery keeps both and surfaces a diagnostic. An entry without a backup was never moved, or has already been restored, so its working file is left alone. Published commit, file and chunk IDs remain addressable through the tip's parent chain.
+A journal in `transactions/active` references an exclusively created transaction directory. For zero-based change N, `new-N` holds the fully decoded target and `old-N` holds the renamed original. Their presence and expected content identify progress between renames. For changes on a separate Unix mount, the W journal uses the J layout with a trailing u8 location flag in each change entry. A value of one places that entry's stage directory in the target's parent, named `.dvn-<transaction directory name>-N`. Zero selects the central transaction directory. The durable journal precedes reconstruction and all worktree renames. Old HEAD rolls back the change list in reverse order. New HEAD completes cleanup, whatever the working files hold by then. During a rollback, a backup whose original path now holds unknown content is a conflict: recovery keeps both and surfaces a diagnostic. An entry without a backup was never moved, or has already been restored, so its working file is left alone. Published commit, file and chunk IDs remain addressable through the tip's parent chain.
 
 ## Tags, seen files and the lock
 
-A repository may have three things that earlier versions of rdv pass over. None of them is needed to read the history.
+A repository may have three things that earlier versions of dvn pass over. None of them is needed to read the history.
 
 A fourth is different. `forgotten` is a G record with the F IDs whose content was taken out on purpose. Trees still name these IDs, and their F records stay, so the size is known. Their pages are gone, and so is every chunk that no other file is made of. A chunk that was stored as a difference from such a chunk stands alone since. An ID that the tree of the last commit names is not forgotten, whatever the list says: the commit holds it again. A reader that does not know the list finds these versions damaged, and reads all others.
 
 - `tags/NAME` contains exactly the hexadecimal C ID of a commit in the history. The name has 1 to 100 of the characters `A-Z a-z 0-9 . _ -`.
-- `seen` is an E record. It says what working files held when they were last read, if that is not what the last commit holds, and spares reading them again. Its second list has the files of the lock that the working files last followed, by which rdv notices that Git changed the lock since. If the record is damaged or missing, nothing is known about the files, and the last commit stands for the second list.
-- `rdv.lock` lies in the working folder. It is TOML with `version = 1` and one table for each path, in the order of the paths, with the F ID as `id` and the length as `bytes`. A path `version` is written `./version`. F IDs of the Gear profile are therefore part of what must never change.
+- `seen` is an E record. It says what working files held when they were last read, if that is not what the last commit holds, and spares reading them again. Its second list has the files of the lock that the working files last followed, by which dvn notices that Git changed the lock since. If the record is damaged or missing, nothing is known about the files, and the last commit stands for the second list.
+- `dvn.lock` lies in the working folder. It is TOML with `version = 1` and one table for each path, in the order of the paths, with the F ID as `id` and the length as `bytes`. A path `version` is written `./version`. F IDs of the Gear profile are therefore part of what must never change.

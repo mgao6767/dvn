@@ -10,10 +10,10 @@ This needs no project. Close the workbooks in Excel first.
 1. Open a terminal [in the folder with the files](/start/install/#go-to-your-folder) and compare. The older file comes first.
 
    ```sh
-   rdv diff --files budget_march.xlsx budget_june.xlsx
+   dvn diff --files budget_march.xlsx budget_june.xlsx
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  budget_march.xlsx -> budget_june.xlsx  rows: 1 added, 0 removed, 2 changed; 6 -> 7 rows, 4 columns (5,596 -> 5,637 bytes)
      changed in: planned (1), spent (1)
      sheet: Budget
@@ -25,15 +25,15 @@ This needs no project. Close the workbooks in Excel first.
      3    7  +++  Data      Q2       2500        0
    ```
 
-   rdv compared the first sheet, `Budget`. Two rows changed and one is new. A changed cell reads `old->new`. The answer also says that the sheet `Hours` differs.
+   dvn compared the first sheet, `Budget`. Two rows changed and one is new. A changed cell reads `old->new`. The answer also says that the sheet `Hours` differs.
 
 2. Compare another sheet by its name.
 
    ```sh
-   rdv diff --files budget_march.xlsx budget_june.xlsx --sheet Hours
+   dvn diff --files budget_march.xlsx budget_june.xlsx --sheet Hours
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  budget_march.xlsx -> budget_june.xlsx  rows: 1 added, 0 removed, 1 changed; 3 -> 4 rows, 3 columns (5,596 -> 5,637 bytes)
      changed in: hours (1)
      sheet: Hours
@@ -47,10 +47,10 @@ This needs no project. Close the workbooks in Excel first.
 3. To see what is in a workbook, and which sheets it has:
 
    ```sh
-   rdv show budget_june.xlsx
+   dvn show budget_june.xlsx
    ```
 
-   ```text title="Part of what rdv answers"
+   ```text title="Part of what dvn answers"
    budget_june.xlsx  xlsx  7 rows, 4 columns, 5,637 bytes
      columns: item, quarter, planned, spent
      sheets: Budget (shown), Hours; for another: --sheet NAME
@@ -58,13 +58,13 @@ This needs no project. Close the workbooks in Excel first.
        1  Travel      Q1          4000   3650
    ```
 
-rdv compares the values of the cells. Of a formula it takes the last result that Excel stored. Formats, formulas and charts are not compared.
+dvn compares the values of the cells. Of a formula it takes the last result that Excel stored. Formats, formulas and charts are not compared.
 
 ## If something goes wrong
 
 **A sheet name has a space in it.** Put quotes around it: `--sheet "Q2 budget"`.
 
-**You want to compare a sheet with a CSV file.** rdv compares a workbook only with a workbook. Save the sheet as CSV, and [compare the two CSV files](/recipes/compare-two-csv-files/).
+**You want to compare a sheet with a CSV file.** dvn compares a workbook only with a workbook. Save the sheet as CSV, and [compare the two CSV files](/recipes/compare-two-csv-files/).
 
 ## Related
 

@@ -8,10 +8,10 @@ You want to know what happened to `data/loans.csv` over time: which versions exi
 1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and list the versions that changed this file. The latest is at the top.
 
    ```sh
-   rdv log -- data/loans.csv
+   dvn log -- data/loans.csv
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    commit 9d677bb9aa13  2026-12-25T03:07:18Z  0 added, 1 modified, 0 removed
      data: a8f8db9ddcf8
        Drop loan 1007, add loan 1013 and loan-to-value
@@ -25,13 +25,13 @@ You want to know what happened to `data/loans.csv` over time: which versions exi
 
    Each `commit` is one saved version. The line shows its ID, the time in universal time (UTC), and how many files it added, changed or removed. Below it is your note.
 
-2. Leave out the file name to list the versions of all files. rdv shows the latest 20. `--limit` sets another number.
+2. Leave out the file name to list the versions of all files. dvn shows the latest 20. `--limit` sets another number.
 
    ```sh
-   rdv log --limit 1
+   dvn log --limit 1
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    commit 9d677bb9aa13  2026-12-25T03:07:18Z  0 added, 1 modified, 0 removed
      data: a8f8db9ddcf8
        Drop loan 1007, add loan 1013 and loan-to-value
@@ -41,10 +41,10 @@ You want to know what happened to `data/loans.csv` over time: which versions exi
 3. See what the latest version changed. `HEAD` is the latest version and `HEAD~1` the one before it.
 
    ```sh
-   rdv diff HEAD~1 HEAD -- data/loans.csv
+   dvn diff HEAD~1 HEAD -- data/loans.csv
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  data/loans.csv  rows: 1 added, 1 removed, 0 changed; columns: ltv added (328 -> 392 bytes)
      line 1 was taken as the column names; values in columns that came or went are not compared
               !                                      +++
@@ -56,10 +56,10 @@ You want to know what happened to `data/loans.csv` over time: which versions exi
 4. Look into an earlier version. Name it by the first 8 characters of its ID, then a colon and the file.
 
    ```sh
-   rdv show 1211d2b9:data/loans.csv --limit 4
+   dvn show 1211d2b9:data/loans.csv --limit 4
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    1211d2b9:data/loans.csv  csv  13 lines, 5 columns, 328 bytes
      columns: loan, state, year, amount, rate
      line  loan  state  year  amount  rate

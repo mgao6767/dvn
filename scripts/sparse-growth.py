@@ -1,6 +1,6 @@
 """Measure growth from one random eight-byte edit per 256 KiB block of a sparse NTFS file.
 
-Usage: python scripts/sparse-growth.py RDV_EXE SCRATCH_DIR [GIB]
+Usage: python scripts/sparse-growth.py DVN_EXE SCRATCH_DIR [GIB]
 
 Prints JSON rows: one after the measurements and a complete one after verification. The
 default is 100 GiB, which stores about 50 GB and took under two hours on a hard disk.
@@ -58,7 +58,7 @@ def check():
         raise SystemExit(f"stopped by the disk guard: {stopped}")
 
 
-def rdv(*args):
+def dvn(*args):
     global child
     check()
     clock = time.perf_counter()
@@ -79,7 +79,7 @@ def allocated(path):
 
 
 def usage():
-    return sum(p.stat().st_size for p in (work / ".rdv").rglob("*") if p.is_file())
+    return sum(p.stat().st_size for p in (work / ".dvn").rglob("*") if p.is_file())
 
 
 def log(text):
@@ -111,9 +111,9 @@ try:
     row = {"fixture_allocated_bytes": used, "schema_version": 1, "case": "sparse-large", "os": "windows", "size": blocks * BLOCK,
            "profile": "fixed", "blocks": blocks, "fixture": "sparse file, 4 KiB random page per block"}
     log("fixture written")
-    rdv("init", "--profile", "fixed")
-    rdv("add", "--", "data")
-    row["initial_commit_s"], _ = rdv("commit", "-m", "initial")
+    dvn("init", "--profile", "fixed")
+    dvn("add", "--", "data")
+    row["initial_commit_s"], _ = dvn("commit", "-m", "initial")
     before = usage()
     log("first commit done")
     undo = []
@@ -130,15 +130,15 @@ try:
         os.fsync(f.fileno())
     row["edited_allocated_bytes"] = allocated(data)
     log("edits written")
-    row["changed_commit_s"], summary = rdv("commit", "-m", "edited")
+    row["changed_commit_s"], summary = dvn("commit", "-m", "edited")
     after = usage()
     row.update(summary=summary.strip(), initial_repository_bytes=before, growth_bytes=after - before)
     log(f"growth {after - before}")
-    times = [rdv("diff", "HEAD~1", "HEAD") for _ in range(12)]
+    times = [dvn("diff", "HEAD~1", "HEAD") for _ in range(12)]
     row["historical_summary_ms"] = statistics.median(t for t, _ in times) * 1000
     row["historical_summary"] = times[0][1].strip()
     print(json.dumps(row), flush=True)
-    row["verify_s"], row["verify"] = rdv("verify")
+    row["verify_s"], row["verify"] = dvn("verify")
     log("history verified")
     # Undoing the edits must give the first version's ID again. With verify, that shows the
     # stored first version is the original file.
@@ -148,8 +148,8 @@ try:
             f.write(old)
         f.flush()
         os.fsync(f.fileno())
-    rdv("commit", "-m", "undone")
-    row["original_ids_match"] = rdv("diff", "HEAD~2", "HEAD")[1].strip() == ""
+    dvn("commit", "-m", "undone")
+    row["original_ids_match"] = dvn("diff", "HEAD~2", "HEAD")[1].strip() == ""
     row["peak_extra_bytes"] = peak
     print(json.dumps(row), flush=True)
 finally:

@@ -5,15 +5,15 @@ description: List the rows and columns that differ between two Parquet files or 
 
 Your Python or R code writes `funds_feb.parquet`, and you still have `funds_jan.parquet` from last month. You want to see which rows and values differ without loading both into memory and writing the comparison yourself.
 
-This needs no project and no Python. rdv only reads the two files.
+This needs no project and no Python. dvn only reads the two files.
 
 1. Open a terminal [in the folder with the files](/start/install/#go-to-your-folder) and compare. The older file comes first.
 
    ```sh
-   rdv diff --files funds_jan.parquet funds_feb.parquet
+   dvn diff --files funds_jan.parquet funds_feb.parquet
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  funds_jan.parquet -> funds_feb.parquet  rows: 0 added, 0 removed, 2 changed; 8 rows, 4 columns (2,763 -> 2,765 bytes)
      changed in: ret (2), fund (1), assets (1)
      #  row  @@   fund      month    ret              assets
@@ -21,15 +21,15 @@ This needs no project and no Python. rdv only reads the two files.
      2    8  ->   F04->F05  2024-02  0.011->0.019     315->55
    ```
 
-   Without a key, rdv pairs the rows that are equal and reads what lies between them in place. Row 8 holds another fund now, so it shows as a changed row.
+   Without a key, dvn pairs the rows that are equal and reads what lies between them in place. Row 8 holds another fund now, so it shows as a changed row.
 
-2. Name the columns that identify a row, and rdv pairs the rows by them.
+2. Name the columns that identify a row, and dvn pairs the rows by them.
 
    ```sh
-   rdv diff --files funds_jan.parquet funds_feb.parquet --key fund,month
+   dvn diff --files funds_jan.parquet funds_feb.parquet --key fund,month
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  funds_jan.parquet -> funds_feb.parquet  rows: 1 added, 1 removed, 1 changed; 8 rows, 4 columns (2,763 -> 2,765 bytes)
      changed in: ret (1)
      #  row  @@   fund  month    ret              assets
@@ -43,16 +43,16 @@ This needs no project and no Python. rdv only reads the two files.
 3. Feather files work in the same way.
 
    ```sh
-   rdv diff --files funds_jan.feather funds_feb.feather
+   dvn diff --files funds_jan.feather funds_feb.feather
    ```
 
 4. To look into a file:
 
    ```sh
-   rdv show funds_feb.parquet
+   dvn show funds_feb.parquet
    ```
 
-   ```text title="Part of what rdv answers"
+   ```text title="Part of what dvn answers"
    funds_feb.parquet  parquet  8 rows, 4 columns, 2,765 bytes
      columns: fund (text), month (text), ret (number), assets (number)
      row  fund  month        ret  assets
@@ -60,11 +60,11 @@ This needs no project and no Python. rdv only reads the two files.
        2  F01   2024-02   -0.004     121
    ```
 
-Values are compared, not types. A column of whole numbers that became a column of decimal numbers is named, and its rows count as equal. Columns that hold lists or structures are not compared, and rdv says so.
+Values are compared, not types. A column of whole numbers that became a column of decimal numbers is named, and its rows count as equal. Columns that hold lists or structures are not compared, and dvn says so.
 
 ## If something goes wrong
 
-**rdv says `rows are not compared: the versions are in different formats`.** One file is Parquet and the other is Feather. Write both in the same format first.
+**dvn says `rows are not compared: the versions are in different formats`.** One file is Parquet and the other is Feather. Write both in the same format first.
 
 ## Related
 

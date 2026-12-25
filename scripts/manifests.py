@@ -3,19 +3,19 @@ archives of the release by their checksums.
 
     python scripts/manifests.py dist 0.4.0
 
-The formula `rdv.rb` belongs in a tap, a repository named homebrew-rdv. The three files of
+The formula `dvn.rb` belongs in a tap, a repository named homebrew-dvn. The three files of
 the manifest belong in a pull request to microsoft/winget-pkgs, below
-manifests/m/mgao6767/rdv/VERSION."""
+manifests/m/mgao6767/dvn/VERSION."""
 from pathlib import Path
 import sys
 
-REPOSITORY = "https://github.com/mgao6767/rdv"
+REPOSITORY = "https://github.com/mgao6767/dvn"
 SUMMARY = "Version control for large data files"
-WINGET = "mgao6767.rdv"
+WINGET = "mgao6767.dvn"
 
 
 def checksum(dist, target, kind):
-    name = f"rdv-{target}.{kind}"
+    name = f"dvn-{target}.{kind}"
     text = (dist / f"{name}.sha256").read_text(encoding="ascii").split()
     if len(text) != 2 or text[1] != name or len(text[0]) != 64:
         raise SystemExit(f"{name}.sha256 does not name {name}")
@@ -24,11 +24,11 @@ def checksum(dist, target, kind):
 
 def formula(dist, version):
     def one(target):
-        url = f"{REPOSITORY}/releases/download/v{version}/rdv-{target}.tar.gz"
+        url = f"{REPOSITORY}/releases/download/v{version}/dvn-{target}.tar.gz"
         return f'url "{url}"\n      sha256 "{checksum(dist, target, "tar.gz")}"'
-    return f'''class Rdv < Formula
+    return f'''class Dvn < Formula
   desc "{SUMMARY}"
-  homepage "https://mgao6767.github.io/rdv/"
+  homepage "https://mgao6767.github.io/dvn/"
   version "{version}"
   license "MIT"
 
@@ -51,11 +51,11 @@ def formula(dist, version):
   end
 
   def install
-    bin.install "rdv"
+    bin.install "dvn"
   end
 
   test do
-    assert_match version.to_s, shell_output("#{{bin}}/rdv --version")
+    assert_match version.to_s, shell_output("#{{bin}}/dvn --version")
   end
 end
 '''
@@ -70,23 +70,23 @@ def winget(dist, version):
         f"{WINGET}.installer.yaml": f"""{head}InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
-- RelativeFilePath: rdv-{version}-{target}\\rdv.exe
-  PortableCommandAlias: rdv
+- RelativeFilePath: dvn-{version}-{target}\\dvn.exe
+  PortableCommandAlias: dvn
 Installers:
 - Architecture: x64
-  InstallerUrl: {REPOSITORY}/releases/download/v{version}/rdv-{target}.zip
+  InstallerUrl: {REPOSITORY}/releases/download/v{version}/dvn-{target}.zip
   InstallerSha256: {checksum(dist, target, "zip").upper()}
 ManifestType: installer
 {tail}""",
         f"{WINGET}.locale.en-US.yaml": f"""{head}PackageLocale: en-US
 Publisher: Adrian Gao
 PublisherUrl: https://github.com/mgao6767
-PackageName: rdv
-PackageUrl: https://mgao6767.github.io/rdv/
+PackageName: dvn
+PackageUrl: https://mgao6767.github.io/dvn/
 License: MIT
 LicenseUrl: {REPOSITORY}/blob/v{version}/LICENSE
 ShortDescription: {SUMMARY}
-Moniker: rdv
+Moniker: dvn
 Tags:
 - data
 - version-control
@@ -99,7 +99,7 @@ ManifestType: defaultLocale
 
 def main():
     dist, version = Path(sys.argv[1]), sys.argv[2]
-    files = {"rdv.rb": formula(dist, version)} | winget(dist, version)
+    files = {"dvn.rb": formula(dist, version)} | winget(dist, version)
     for name, text in files.items():
         (dist / name).write_bytes(text.encode("utf-8"))
         print(dist / name)

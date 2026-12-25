@@ -1,13 +1,13 @@
 ---
 title: Frequently asked questions
-description: Answers about disk space, speed, file size limits, Git, other tools, and what rdv does to your data files.
+description: Answers about disk space, speed, file size limits, Git, other tools, and what dvn does to your data files.
 sidebar:
   label: Questions
 ---
 
-### Does rdv change my files?
+### Does dvn change my files?
 
-No. It reads them, and writes only when you ask for an earlier version with `rdv checkout` or `rdv revert`.
+No. It reads them, and writes only when you ask for an earlier version with `dvn checkout` or `dvn revert`.
 
 ### How much space does it take?
 
@@ -23,7 +23,7 @@ Not one you are likely to meet. Files don't have to fit into memory.
 
 ### Do I need to know Git?
 
-No. rdv works on its own. If you do use Git for your code, [the two work together](/guide/coauthors/).
+No. dvn works on its own. If you do use Git for your code, [the two work together](/guide/coauthors/).
 
 ### Why not just put the data into Git?
 
@@ -31,15 +31,15 @@ Git is made for source code. It keeps data as text or as a block without structu
 
 ### Is there a window with buttons?
 
-No. rdv is used by typing commands. AI assistants that can run commands can also do it for you: see [For AI agents](/ai/).
+No. dvn is used by typing commands. AI assistants that can run commands can also do it for you: see [For AI agents](/ai/).
 
 ### Does it save by itself?
 
-No. A version is saved when you run `rdv commit`. You can put that line [at the end of a script](/guide/stata-sas-r-python/#save-a-version-at-the-end-of-a-script).
+No. A version is saved when you run `dvn commit`. You can put that line [at the end of a script](/guide/stata-sas-r-python/#save-a-version-at-the-end-of-a-script).
 
 ### Can I delete old versions?
 
-Yes, for the files you name. `rdv forget FILE` lists every old version of the file that the last commit does not hold, and with `--force` it takes them out of the history. The working file and its last committed version stay. What was taken out cannot be brought back. [Free disk space](/recipes/free-disk-space/) shows the steps. To begin again with everything, delete the hidden folder `.rdv` and run `rdv init`.
+Yes, for the files you name. `dvn forget FILE` lists every old version of the file that the last commit does not hold, and with `--force` it takes them out of the history. The working file and its last committed version stay. What was taken out cannot be brought back. [Free disk space](/recipes/free-disk-space/) shows the steps. To begin again with everything, delete the hidden folder `.dvn` and run `dvn init`.
 
 ### Can I move or rename the project folder?
 
@@ -47,8 +47,8 @@ Yes. The history is in the folder and moves with it.
 
 ### What does it cost?
 
-Nothing. rdv is open source under the MIT licence.
+Nothing. dvn is open source under the MIT licence.
 
 ### How do I cite it?
 
-Name the program, its version from `rdv --version`, and the address `https://github.com/mgao6767/rdv`.
+Name the program, its version from `dvn --version`, and the address `https://github.com/mgao6767/dvn`.

@@ -14,9 +14,9 @@
 }
 /* What a terminal shows as -> or --- must look the same here. */
 code, pre, kbd, table, .versions { font-variant-ligatures: none; font-feature-settings: 'calt' 0, 'liga' 0; }
-/* The colours of a terminal, for what rdv answers. */
-.expressive-code .rdv-strong, .expressive-code .rdv-strong span { color: var(--ink) !important; font-weight: 700; }
-.expressive-code .rdv-soft, .expressive-code .rdv-soft span { color: var(--muted) !important; }
-.expressive-code .rdv-add, .expressive-code .rdv-add span { color: var(--add) !important; }
-.expressive-code .rdv-del, .expressive-code .rdv-del span { color: var(--del) !important; }
-.expressive-code .rdv-mark, .expressive-code .rdv-mark span { color: var(--chg) !important; }
+/* The colours of a terminal, for what dvn answers. */
+.expressive-code .dvn-strong, .expressive-code .dvn-strong span { color: var(--ink) !important; font-weight: 700; }
+.expressive-code .dvn-soft, .expressive-code .dvn-soft span { color: var(--muted) !important; }
+.expressive-code .dvn-add, .expressive-code .dvn-add span { color: var(--add) !important; }
+.expressive-code .dvn-del, .expressive-code .dvn-del span { color: var(--del) !important; }
+.expressive-code .dvn-mark, .expressive-code .dvn-mark span { color: var(--chg) !important; }

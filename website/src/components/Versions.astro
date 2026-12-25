@@ -1,5 +1,5 @@
 ---
-// Three versions of one small table, as rdv compares them. The logo's line of commits is the control.
+// Three versions of one small table, as dvn compares them. The logo's line of commits is the control.
 type Cell = string | [string, string];
 type Row = { mark: '' | '+' | '-' | '>'; cells: Cell[] };
 const rows = (text: string, mark: Row['mark'] = ''): Row[] => text.split('\n').map((line) => ({ mark, cells: line.split(',') }));
@@ -13,11 +13,11 @@ const first = `1001,NY,2021,240000,3.10
 1008,GA,2023,225000,6.75`;
 const versions = [
 	{
-		name: 'Data as received', command: 'rdv show data/loans.csv', says: 'Eight loans, five columns. This is the version to come back to.',
+		name: 'Data as received', command: 'dvn show data/loans.csv', says: 'Eight loans, five columns. This is the version to come back to.',
 		head: ['loan', 'state', 'year', 'amount', 'rate'], fresh: -1, rows: rows(first),
 	},
 	{
-		name: 'Correct a rate, add loan-to-value', command: 'rdv diff HEAD~1 HEAD', says: 'One rate corrected, one loan removed, one added, and a new column.',
+		name: 'Correct a rate, add loan-to-value', command: 'dvn diff HEAD~1 HEAD', says: 'One rate corrected, one loan removed, one added, and a new column.',
 		head: ['loan', 'state', 'year', 'amount', 'rate', 'ltv'], fresh: 5,
 		rows: [
 			...rows('1001,NY,2021,240000,3.10,0.80\n1002,CA,2021,515000,2.95,0.75\n1003,TX,2021,180000,3.25,0.90'),
@@ -27,7 +27,7 @@ const versions = [
 		],
 	},
 	{
-		name: 'Keep 2022 and later', command: 'rdv diff HEAD~1 HEAD', says: 'Three loans removed. Nothing else changed.',
+		name: 'Keep 2022 and later', command: 'dvn diff HEAD~1 HEAD', says: 'Three loans removed. Nothing else changed.',
 		head: ['loan', 'state', 'year', 'amount', 'rate', 'ltv'], fresh: -1,
 		rows: [
 			...rows('1001,NY,2021,240000,3.10,0.80\n1002,CA,2021,515000,2.95,0.75\n1003,TX,2021,180000,3.25,0.90', '-'),

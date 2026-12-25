@@ -80,7 +80,7 @@ jobs:
           path: dist
           merge-multiple: true
       # A signed statement that these files were built here from this commit.
-      # Anyone can check one: gh attestation verify FILE --repo mgao6767/rdv
+      # Anyone can check one: gh attestation verify FILE --repo mgao6767/dvn
       - uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/*
@@ -95,11 +95,11 @@ jobs:
           cp scripts/install.sh scripts/install.ps1 dist/
           # The formula for Homebrew and the manifest for winget, with the checksums.
           python3 scripts/manifests.py dist "$version"
-          ruby -c dist/rdv.rb
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "rdv $version" --notes-file notes.md
+          ruby -c dist/dvn.rb
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "dvn $version" --notes-file notes.md
 
-  # pip install rdv-cli. Only once the repository has the variable PYPI set to "true", and
-  # PyPI knows this workflow as a trusted publisher of the project rdv-cli.
+  # pip install dvn. Only once the repository has the variable PYPI set to "true", and
+  # PyPI knows this workflow as a trusted publisher of the project dvn.
   pypi:
     if: github.ref_type == 'tag' && vars.PYPI == 'true'
     needs: publish
@@ -123,17 +123,17 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ fromJSON(matrix.os == 'macos-latest' && vars.MAC_RUNNER || format('"{0}"', matrix.os)) }}
     env:
-      RDV_VERSION: ${{ github.ref_name }}
+      DVN_VERSION: ${{ github.ref_name }}
     steps:
       - if: runner.os != 'Windows'
         run: |
           # Nothing is put into the home folder of a runner of our own.
-          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then export RDV_INSTALL_DIR="$RUNNER_TEMP/bin"; fi
-          curl -LsSf "https://github.com/$GITHUB_REPOSITORY/releases/download/$RDV_VERSION/install.sh" | sh
-          "${RDV_INSTALL_DIR:-$HOME/.local/bin}/rdv" --version
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then export DVN_INSTALL_DIR="$RUNNER_TEMP/bin"; fi
+          curl -LsSf "https://github.com/$GITHUB_REPOSITORY/releases/download/$DVN_VERSION/install.sh" | sh
+          "${DVN_INSTALL_DIR:-$HOME/.local/bin}/dvn" --version
       - if: runner.os == 'Windows'
         shell: powershell
         run: |
-          irm "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:RDV_VERSION/install.ps1" | iex
-          rdv --version
+          irm "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:DVN_VERSION/install.ps1" | iex
+          dvn --version
           if ($LASTEXITCODE) { exit 1 }

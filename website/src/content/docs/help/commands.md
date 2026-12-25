@@ -1,68 +1,68 @@
 ---
-title: All rdv commands
-description: Every rdv command in one line each, the ways to name a version, and what the colours in the answers mean.
+title: All dvn commands
+description: Every dvn command in one line each, the ways to name a version, and what the colours in the answers mean.
 sidebar:
   label: All commands
 ---
 
-`rdv help diff` explains the command `diff` with all its options, and so on for each one.
+`dvn help diff` explains the command `diff` with all its options, and so on for each one.
 
 ## Every day
 
 | Command | What it does |
 |---|---|
-| `rdv status` | Say which files changed since the last version |
-| `rdv diff` | Show the rows and columns that changed |
-| `rdv commit -m "Note"` | Save a version of all tracked files |
-| `rdv commit -m "Note" -- FILE` | Save a new version of this file only |
-| `rdv log` | List the versions, the latest first |
-| `rdv log -- FILE` | List the versions that changed this file |
+| `dvn status` | Say which files changed since the last version |
+| `dvn diff` | Show the rows and columns that changed |
+| `dvn commit -m "Note"` | Save a version of all tracked files |
+| `dvn commit -m "Note" -- FILE` | Save a new version of this file only |
+| `dvn log` | List the versions, the latest first |
+| `dvn log -- FILE` | List the versions that changed this file |
 
 ## Start
 
 | Command | What it does |
 |---|---|
-| `rdv init` | Look after this folder from now on |
-| `rdv add FOLDER` | Track all files that are in a folder now |
-| `rdv add FILE` | Track one file |
-| `rdv rm --cached FILE` | Stop tracking a file. The file and its earlier versions stay |
+| `dvn init` | Look after this folder from now on |
+| `dvn add FOLDER` | Track all files that are in a folder now |
+| `dvn add FILE` | Track one file |
+| `dvn rm --cached FILE` | Stop tracking a file. The file and its earlier versions stay |
 
 ## Look
 
 | Command | What it does |
 |---|---|
-| `rdv show FILE` | Show the columns and the first rows |
-| `rdv show HEAD~1:FILE` | The same for an earlier version |
-| `rdv diff HEAD~1 HEAD` | Compare two versions |
-| `rdv diff --files OLD NEW` | Compare any two files |
+| `dvn show FILE` | Show the columns and the first rows |
+| `dvn show HEAD~1:FILE` | The same for an earlier version |
+| `dvn diff HEAD~1 HEAD` | Compare two versions |
+| `dvn diff --files OLD NEW` | Compare any two files |
 
 ## Go back
 
 | Command | What it does |
 |---|---|
-| `rdv checkout VERSION --output NEW -- FILE` | Write an earlier version to a new file |
-| `rdv checkout VERSION --into FOLDER` | Write all files of a version into a folder |
-| `rdv checkout VERSION -- FILE` | Put an earlier version back in place |
-| `rdv revert HEAD` | Undo the last commit with a new one |
-| `rdv tag NAME` | Give the latest version a name |
-| `rdv tag` | List the names |
+| `dvn checkout VERSION --output NEW -- FILE` | Write an earlier version to a new file |
+| `dvn checkout VERSION --into FOLDER` | Write all files of a version into a folder |
+| `dvn checkout VERSION -- FILE` | Put an earlier version back in place |
+| `dvn revert HEAD` | Undo the last commit with a new one |
+| `dvn tag NAME` | Give the latest version a name |
+| `dvn tag` | List the names |
 
 ## With Git
 
 | Command | What it does |
 |---|---|
-| `rdv git on` | Tie Git commits to their data. Once on each computer, with no `rdv init` before |
-| `rdv git off` | Stop that |
-| `rdv status --lock` | Say whether the data is that of the code |
-| `rdv checkout --lock` | Bring the data that belongs to the code |
+| `dvn git on` | Tie Git commits to their data. Once on each computer, with no `dvn init` before |
+| `dvn git off` | Stop that |
+| `dvn status --lock` | Say whether the data is that of the code |
+| `dvn checkout --lock` | Bring the data that belongs to the code |
 
 ## Look after the history
 
 | Command | What it does |
 |---|---|
-| `rdv verify` | Check every stored version |
-| `rdv gc` | Remove what is no longer needed. No version is lost |
-| `rdv recover` | Put things in order after an interruption. The next command does this by itself |
+| `dvn verify` | Check every stored version |
+| `dvn gc` | Remove what is no longer needed. No version is lost |
+| `dvn recover` | Put things in order after an interruption. The next command does this by itself |
 
 ## How to name a version
 

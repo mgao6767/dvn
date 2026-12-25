@@ -3,15 +3,15 @@ title: See how the data changed since you submitted the paper
 description: Compare today's data with the version you submitted, and get the submitted file back to run the old code on the old data.
 ---
 
-The referee report is here, and a number in your tables does not come out the same any more. You named the submitted version with `rdv tag submitted`, as in [name the data version before you submit](/recipes/name-a-version-before-submitting/).
+The referee report is here, and a number in your tables does not come out the same any more. You named the submitted version with `dvn tag submitted`, as in [name the data version before you submit](/recipes/name-a-version-before-submitting/).
 
 1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and ask how today's data differs from the submitted version.
 
    ```sh
-   rdv diff submitted --limit 0
+   dvn diff submitted --limit 0
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  data/loans.csv  rows: 1 added, 1 removed, 0 changed; columns: ltv added (328 -> 392 bytes)
      line 1 was taken as the column names; values in columns that came or went are not compared
      0 of 2 changes shown. Next: --changes 1:2
@@ -20,10 +20,10 @@ The referee report is here, and a number in your tables does not come out the sa
 2. Look at the rows.
 
    ```sh
-   rdv diff submitted
+   dvn diff submitted
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  data/loans.csv  rows: 1 added, 1 removed, 0 changed; columns: ltv added (328 -> 392 bytes)
      line 1 was taken as the column names; values in columns that came or went are not compared
               !                                      +++
@@ -37,34 +37,34 @@ The referee report is here, and a number in your tables does not come out the sa
 3. Write the submitted file to a new place, to run the old code on it. Your present file is not touched.
 
    ```sh
-   rdv checkout submitted --output data/loans-submitted.csv -- data/loans.csv
+   dvn checkout submitted --output data/loans-submitted.csv -- data/loans.csv
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    wrote 328 bytes to data/loans-submitted.csv
    ```
 
 ## When you resubmit
 
-Save the data with `rdv commit -m "..."`, which is how rdv saves a version, and name the new version too:
+Save the data with `dvn commit -m "..."`, which is how dvn saves a version, and name the new version too:
 
 ```sh
-rdv tag resubmitted
+dvn tag resubmitted
 ```
 
-```text title="rdv answers"
+```text title="dvn answers"
 tagged c8ef6812bea9 as resubmitted
 ```
 
 From then on you can compare the two rounds at any time:
 
 ```sh
-rdv diff submitted resubmitted --limit 0
+dvn diff submitted resubmitted --limit 0
 ```
 
 ## If something goes wrong
 
-**rdv says `unknown-revision`.** There is no version with this name. `rdv tag` lists the names you gave, and `rdv log` all versions.
+**dvn says `unknown-revision`.** There is no version with this name. `dvn tag` lists the names you gave, and `dvn log` all versions.
 
 ## Related
 

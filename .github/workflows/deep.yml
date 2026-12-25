@@ -1,4 +1,4 @@
-# Checks that take too long for every change: damaged files and mixes of Git and rdv that
+# Checks that take too long for every change: damaged files and mixes of Git and dvn that
 # no run before has tried, and the unsafe code under Miri.
 name: Deep checks
 on:
@@ -23,12 +23,12 @@ jobs:
         shell: bash
         run: |
           from=$((GITHUB_RUN_NUMBER * 3000))
-          RDV_DAMAGED="$from-$((from + 3000))" cargo +stable test --release --locked -p rdv-cli --test tables more_damaged -- --ignored
-      - name: Git and rdv in random order
+          DVN_DAMAGED="$from-$((from + 3000))" cargo +stable test --release --locked -p dvn-cli --test tables more_damaged -- --ignored
+      - name: Git and dvn in random order
         shell: bash
         run: |
           from=$((GITHUB_RUN_NUMBER * 300))
-          RDV_MIXED="$from-$((from + 300))" cargo +stable test --release --locked -p rdv-cli --test git more_mixed -- --ignored
+          DVN_MIXED="$from-$((from + 300))" cargo +stable test --release --locked -p dvn-cli --test git more_mixed -- --ignored
 
   # A fuzzer grows new files from one of every format and watches what the readers do.
   fuzz:
@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install nightly --profile minimal
       - run: cargo install cargo-fuzz --locked
-      - run: RDV_SEEDS=$PWD/fuzz/corpus cargo test --release --locked -p rdv-cli --test tables write_the_seeds -- --ignored
+      - run: DVN_SEEDS=$PWD/fuzz/corpus cargo test --release --locked -p dvn-cli --test tables write_the_seeds -- --ignored
       - run: cargo +nightly fuzz run show -- -max_total_time=900 -timeout=60 -rss_limit_mb=4096
       - run: cargo +nightly fuzz run diff -- -max_total_time=900 -timeout=60 -rss_limit_mb=4096
       - if: failure()
@@ -48,13 +48,13 @@ jobs:
           path: fuzz/artifacts
 
   # Miri runs no code in C and no call of the system. That leaves the comparison of rows
-  # with the instructions of the processor, which is the other unsafe code of rdv.
+  # with the instructions of the processor, which is the other unsafe code of dvn.
   miri:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install nightly --profile minimal --component miri
-      - run: "cargo +nightly miri test --locked -p rdv-core --lib -- compare::"
+      - run: "cargo +nightly miri test --locked -p dvn-core --lib -- compare::"
         env:
           MIRIFLAGS: -Zmiri-disable-isolation

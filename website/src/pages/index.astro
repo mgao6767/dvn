@@ -8,14 +8,14 @@ import light from '../assets/logo-light.svg?url';
 import Install from '../components/Install.astro';
 import Versions from '../components/Versions.astro';
 
-const title = 'rdv: version control for datasets';
+const title = 'dvn: version control for datasets';
 const description = 'Keep every version of your data files, see which rows and columns changed, and get any version back. For CSV, SAS, Stata, R, Parquet and Excel files.';
-const github = 'https://github.com/mgao6767/rdv';
+const github = 'https://github.com/mgao6767/dvn';
 const questions = [
-	{ q: 'The provider sent a new file. What is different?', a: 'See the rows and columns that changed, also among millions of rows.', c: 'rdv diff', to: '/guide/see-changes/' },
-	{ q: 'Which data did we submit with the paper?', a: 'Give that version a name on the day. Come back to it a year later, byte for byte.', c: 'rdv tag submitted', to: '/guide/papers/' },
-	{ q: 'My script broke the file. Can I have yesterday’s?', a: 'Every version you kept is still there. Take one out beside the file you have now.', c: 'rdv checkout HEAD~1 --output old.csv -- data/loans.csv', to: '/guide/go-back/' },
-	{ q: 'Is my co-author working with the same data?', a: 'A small text file names the exact data. Each of you can check your own copy against it.', c: 'rdv status --lock', to: '/guide/coauthors/' },
+	{ q: 'The provider sent a new file. What is different?', a: 'See the rows and columns that changed, also among millions of rows.', c: 'dvn diff', to: '/guide/see-changes/' },
+	{ q: 'Which data did we submit with the paper?', a: 'Give that version a name on the day. Come back to it a year later, byte for byte.', c: 'dvn tag submitted', to: '/guide/papers/' },
+	{ q: 'My script broke the file. Can I have yesterday’s?', a: 'Every version you kept is still there. Take one out beside the file you have now.', c: 'dvn checkout HEAD~1 --output old.csv -- data/loans.csv', to: '/guide/go-back/' },
+	{ q: 'Is my co-author working with the same data?', a: 'A small text file names the exact data. Each of you can check your own copy against it.', c: 'dvn status --lock', to: '/guide/coauthors/' },
 ];
 ---
 <!doctype html>
@@ -43,9 +43,9 @@ const questions = [
 	<body>
 		<a class="skip" href="#main">Skip to the content</a>
 		<header class="wide">
-			<a class="logo" href="/" aria-label="rdv, front page"><img class="on-light" src={light} alt="" width="93" height="32" /><img class="on-dark" src={dark} alt="" width="93" height="32" /></a>
+			<a class="logo" href="/" aria-label="dvn, front page"><img class="on-light" src={light} alt="" width="93" height="32" /><img class="on-dark" src={dark} alt="" width="93" height="32" /></a>
 			<nav aria-label="Main">
-				<a href="/start/what-is-rdv/">Guide</a>
+				<a href="/start/what-is-dvn/">Guide</a>
 				<a href="/developers/interface/">Developers</a>
 				<a href="/ai/">AI agents</a>
 				<a href={github}>GitHub</a>
@@ -57,7 +57,7 @@ const questions = [
 			<section class="wide hero">
 				<h1>Know what changed in&nbsp;your&nbsp;data.</h1>
 				<div class="lead">
-					<p>rdv keeps every version of your data files. It shows you the rows and columns that changed, and gives you any version back.</p>
+					<p>dvn keeps every version of your data files. It shows you the rows and columns that changed, and gives you any version back.</p>
 					<p class="go"><a class="button" href="/start/first-project/">Try it in ten minutes</a> <a class="quiet" href="#install">Install</a></p>
 				</div>
 			</section>
@@ -67,15 +67,15 @@ const questions = [
 				<div>
 					<h2>One file, and its whole history</h2>
 					<p>A table in your paper says 0.42. A year later the same code gives 0.39. The code did not change, so was it the data?</p>
-					<p>A folder full of copies cannot tell you. rdv can: you keep one file under one name, and every version of it is stored behind it with a date and your own note.</p>
+					<p>A folder full of copies cannot tell you. dvn can: you keep one file under one name, and every version of it is stored behind it with a date and your own note.</p>
 				</div>
 				<div class="compare">
 					<figure>
-						<figcaption>Without rdv</figcaption>
+						<figcaption>Without dvn</figcaption>
 						<ul class="mess"><li>loans.csv</li><li>loans_new.csv</li><li>loans_final.csv</li><li>loans_final_v3.csv</li><li>loans_final_v3_fixed.csv</li></ul>
 					</figure>
 					<figure class="with">
-						<figcaption>With rdv</figcaption>
+						<figcaption>With dvn</figcaption>
 						<p class="one">loans.csv</p>
 						<ol><li>Keep 2022 and later</li><li>Correct a rate, add loan-to-value</li><li>Data as received</li></ol>
 					</figure>
@@ -91,7 +91,7 @@ const questions = [
 
 			<section class="wide formats">
 				<h2>Your files stay as they are</h2>
-				<p>There is nothing to convert or upload, and no account. rdv runs on your own computer, and Stata, SAS, R, Python or Excel go on opening the same files.</p>
+				<p>There is nothing to convert or upload, and no account. dvn runs on your own computer, and Stata, SAS, R, Python or Excel go on opening the same files.</p>
 				<dl>
 					<div><dt>.csv <span>.tsv .txt</span></dt><dd>Rows and columns</dd></div>
 					<div><dt>.dta</dt><dd>Rows and columns</dd></div>
@@ -104,7 +104,7 @@ const questions = [
 			<section class="wide start" id="install">
 				<div>
 					<h2>Start today</h2>
-					<p>rdv is free and open source. It is one small program that you use by typing short commands. If you have never done that, the <a href="/start/install/">guide</a> shows each step.</p>
+					<p>dvn is free and open source. It is one small program that you use by typing short commands. If you have never done that, the <a href="/start/install/">guide</a> shows each step.</p>
 				</div>
 				<div>
 					<Install />
@@ -116,7 +116,7 @@ const questions = [
 				<h2>Good to know</h2>
 				<ul>
 					<li><b>It is not a backup.</b> The versions are on the same disk as your files. Keep a copy of the folder somewhere else.</li>
-					<li><b>It does not send data anywhere.</b> Your files never leave your computer, and rdv does not share them with others for you.</li>
+					<li><b>It does not send data anywhere.</b> Your files never leave your computer, and dvn does not share them with others for you.</li>
 					<li><b>It is young.</b> Every byte is checked when it is read back, but keep the originals of data that you cannot replace.</li>
 				</ul>
 			</section>
@@ -127,7 +127,7 @@ const questions = [
 			</section>
 		</main>
 		<footer class="wide">
-			<p>rdv, Research Data Version. MIT licence. By <a href="https://mingze-gao.com">Mingze Gao</a>, author of <a href="https://frds.io">frds</a>.</p>
+			<p>dvn, data versioning. MIT licence. By <a href="https://mingze-gao.com">Mingze Gao</a>, author of <a href="https://frds.io">frds</a>.</p>
 			<p><a href={github}>Source</a> <a href={`${github}/issues`}>Report a problem</a> <a href="/developers/changes/">Changes</a> <a href="/llms.txt">llms.txt</a></p>
 		</footer>
 		<script>

@@ -415,6 +415,68 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7eed2c4702fa172d1ce21078faa7c5203e69f5394d48cc436d25928394a867a2"
 
 [[package]]
+name = "dvn-bench"
+version = "0.4.0"
+dependencies = [
+ "blake3",
+ "clap",
+ "dvn-core",
+ "dvn-cuda",
+ "libc",
+ "serde_json",
+ "zstd-safe",
+]
+
+[[package]]
+name = "dvn-cli"
+version = "0.4.0"
+dependencies = [
+ "anstream",
+ "clap",
+ "dvn-core",
+ "flate2",
+ "parquet",
+ "rust_xlsxwriter",
+ "serde_json",
+ "terminal_size",
+]
+
+[[package]]
+name = "dvn-core"
+version = "0.4.0"
+dependencies = [
+ "anstyle",
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-ipc",
+ "arrow-schema",
+ "blake3",
+ "bytes",
+ "calamine",
+ "dvn-cuda",
+ "flate2",
+ "libc",
+ "libz-rs-sys",
+ "lz4_flex",
+ "memchr",
+ "num-bigint",
+ "parquet",
+ "snap",
+ "tempfile",
+ "toml",
+ "unicode-width",
+ "zip",
+ "zstd-safe",
+]
+
+[[package]]
+name = "dvn-cuda"
+version = "0.0.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "encoding_rs"
 version = "0.8.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -795,68 +857,6 @@ name = "r-efi"
 version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
-
-[[package]]
-name = "rdv-bench"
-version = "0.4.0"
-dependencies = [
- "blake3",
- "clap",
- "libc",
- "rdv-core",
- "rdv-cuda",
- "serde_json",
- "zstd-safe",
-]
-
-[[package]]
-name = "rdv-cli"
-version = "0.4.0"
-dependencies = [
- "anstream",
- "clap",
- "flate2",
- "parquet",
- "rdv-core",
- "rust_xlsxwriter",
- "serde_json",
- "terminal_size",
-]
-
-[[package]]
-name = "rdv-core"
-version = "0.4.0"
-dependencies = [
- "anstyle",
- "arrow-array",
- "arrow-buffer",
- "arrow-ipc",
- "arrow-schema",
- "blake3",
- "bytes",
- "calamine",
- "flate2",
- "libc",
- "libz-rs-sys",
- "lz4_flex",
- "memchr",
- "num-bigint",
- "parquet",
- "rdv-cuda",
- "snap",
- "tempfile",
- "toml",
- "unicode-width",
- "zip",
- "zstd-safe",
-]
-
-[[package]]
-name = "rdv-cuda"
-version = "0.0.0"
-dependencies = [
- "libc",
-]
 
 [[package]]
 name = "rust_xlsxwriter"

@@ -6,16 +6,16 @@ sidebar:
 ---
 
 ```sh
-rdv diff
+dvn diff
 ```
 
 compares your files as they are now with the last version you saved. In large files, start with the summary only:
 
 ```sh
-rdv diff --limit 0
+dvn diff --limit 0
 ```
 
-```text title="rdv answers"
+```text title="dvn answers"
 modified  data/loans.csv  rows: 1 added, 1 removed, 1 changed; columns: ltv added (228 -> 272 bytes)
   changed in: rate (1)
   line 1 was taken as the column names; values in columns that came or went are not compared
@@ -48,43 +48,43 @@ In a terminal, added is green and removed is red. All commands [use the same col
 
 | Question | Command |
 |---|---|
-| Which rows are gone? | `rdv diff --only removed` |
-| Which are new? | `rdv diff --only added` |
-| Where did the rate change? | `rdv diff --changed-in rate` |
-| The same, with two columns only? | `rdv diff --changed-in rate --columns loan,rate` |
-| What are changes 101 to 200? | `rdv diff --changes 101:200` |
-| What exactly is change 257, with all its columns? | `rdv diff --changes 257 --full` |
+| Which rows are gone? | `dvn diff --only removed` |
+| Which are new? | `dvn diff --only added` |
+| Where did the rate change? | `dvn diff --changed-in rate` |
+| The same, with two columns only? | `dvn diff --changed-in rate --columns loan,rate` |
+| What are changes 101 to 200? | `dvn diff --changes 101:200` |
+| What exactly is change 257, with all its columns? | `dvn diff --changes 257 --full` |
 
 ## Compare other versions
 
 ```sh
-rdv diff HEAD~1 HEAD         # what the latest version changed
-rdv diff HEAD~3              # your files now, with an earlier version
-rdv diff submitted           # your files now, with a version you gave a name
+dvn diff HEAD~1 HEAD         # what the latest version changed
+dvn diff HEAD~3              # your files now, with an earlier version
+dvn diff submitted           # your files now, with a version you gave a name
 ```
 
-The text after `#` is a remark. You don't have to type it. With several files, add a file name at the end to see only that one: `rdv diff -- data/loans.csv`.
+The text after `#` is a remark. You don't have to type it. With several files, add a file name at the end to see only that one: `dvn diff -- data/loans.csv`.
 
 ## When it shows more than you expect
 
-**The rows are in another order.** rdv pairs rows in the order of the file, because a file in another order is another file. Say which columns identify a row, and it finds the rows wherever they are:
+**The rows are in another order.** dvn pairs rows in the order of the file, because a file in another order is another file. Say which columns identify a row, and it finds the rows wherever they are:
 
 ```sh
-rdv diff --key firm,year
+dvn diff --key firm,year
 ```
 
-If two rows have the same firm and year, rdv says so and names them. Then add another column.
+If two rows have the same firm and year, dvn says so and names them. Then add another column.
 
-**A column has a new name.** It counts as one column removed and one added, because rdv doesn't guess. Tell it both names, the old one first:
+**A column has a new name.** It counts as one column removed and one added, because dvn doesn't guess. Tell it both names, the old one first:
 
 ```sh
-rdv diff --rename rate int_rate
+dvn diff --rename rate int_rate
 ```
 
 **All values of a column changed.** That is often a matter of format: `4.50` and `4.5` are different text in a CSV file. Rounding is another reason. This takes numbers for equal that differ by no more than 0.001, and gives the largest difference in each column:
 
 ```sh
-rdv diff --tolerance 0.001
+dvn diff --tolerance 0.001
 ```
 
 With `--tolerance 0`, only the way a number is written doesn't matter.

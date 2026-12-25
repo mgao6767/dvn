@@ -1,6 +1,6 @@
-"""Draw the terminal pictures of the README from what rdv really prints.
+"""Draw the terminal pictures of the README from what dvn really prints.
 
-python scripts/screenshots.py target/release/rdv    # needs git and pandas
+python scripts/screenshots.py target/release/dvn    # needs git and pandas
 
 All data is generated, and the same on every run. The pictures go to docs/images.
 """
@@ -71,12 +71,12 @@ def loans() -> pd.DataFrame:
 def main() -> None:
     program = Path(sys.argv[1]).resolve()
     program = program if program.exists() else program.with_suffix(".exe")
-    with tempfile.TemporaryDirectory(prefix="rdv-shots-") as folder:
+    with tempfile.TemporaryDirectory(prefix="dvn-shots-") as folder:
         top = Path(folder)
         paper = top / "paper"
         for new in (top / "bin", paper / "data"):
             new.mkdir(parents=True)
-        shutil.copy(program, top / "bin" / f"rdv{program.suffix}")
+        shutil.copy(program, top / "bin" / f"dvn{program.suffix}")
         (top / "config").write_text("[user]\nname = a\nemail = a@example.org\n[core]\nautocrlf = false\n")
         env = os.environ | {
             "PATH": f"{top / 'bin'}{os.pathsep}{os.environ['PATH']}",
@@ -100,7 +100,7 @@ def main() -> None:
         colour = f"--color always --width {WIDTH}"
         first = loans()
         write(first)
-        for command in ("git init -q -b main", "rdv init", "rdv add data", 'rdv commit -m "Raw extract"', "rdv git on"):
+        for command in ("git init -q -b main", "dvn init", "dvn add data", 'dvn commit -m "Raw extract"', "dvn git on"):
             run(command)
         run("git add -A")
         run('git commit -q -m "Raw extract"')
@@ -115,15 +115,15 @@ def main() -> None:
         write(table)
         draw(
             "diff",
-            "rdv diff lists two corrected rates, one removed row, one added row and a new column among 60,000 rows",
-            run(f"rdv diff {colour}", "rdv diff"),
+            "dvn diff lists two corrected rates, one removed row, one added row and a new column among 60,000 rows",
+            run(f"dvn diff {colour}", "dvn diff"),
         )
-        run('rdv commit -m "Correct rates, add loan-to-value"')
+        run('dvn commit -m "Correct rates, add loan-to-value"')
         run('git commit -q -a -m "Correct rates, add loan-to-value"')
 
         run("git switch -q -c robustness")
         write(table.drop(index=[4, 7777, 40000]))
-        run('rdv commit -m "Without outliers"')
+        run('dvn commit -m "Without outliers"')
         run('git commit -q -a -m "Without outliers"')
         run("git switch -q main")
         switch = run("git switch robustness")
@@ -137,8 +137,8 @@ def main() -> None:
         table.to_stata(paper / "loans.dta", write_index=False, version=118)
         draw(
             "show",
-            "rdv show prints the columns and the first rows of a Stata file",
-            run(f"rdv show loans.dta --limit 6 {colour}", "rdv show loans.dta --limit 6"),
+            "dvn show prints the columns and the first rows of a Stata file",
+            run(f"dvn show loans.dta --limit 6 {colour}", "dvn show loans.dta --limit 6"),
         )
 
 

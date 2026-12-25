@@ -1,8 +1,8 @@
 ---
-title: Install rdv on Windows, Mac or Linux
-description: Install rdv with one line pasted into a terminal. No administrator rights and no account needed.
+title: Install dvn on Windows, Mac or Linux
+description: Install dvn with one line pasted into a terminal. No administrator rights and no account needed.
 sidebar:
-  label: Install rdv
+  label: Install dvn
 ---
 
 import { Steps, Tabs, TabItem } from '@astrojs/starlight/components';
@@ -18,16 +18,16 @@ You need no administrator rights and no account.
 2. Copy this line, paste it into the window with a right click, and press Enter:
 
    ```powershell
-   irm https://github.com/mgao6767/rdv/releases/latest/download/install.ps1 | iex
+   irm https://github.com/mgao6767/dvn/releases/latest/download/install.ps1 | iex
    ```
 
 3. Check that it worked:
 
    ```powershell
-   rdv --version
+   dvn --version
    ```
 
-   It answers with the name and the version, such as `rdv 0.2.1`.
+   It answers with the name and the version, such as `dvn 0.2.1`.
 
 </Steps>
 </TabItem>
@@ -39,16 +39,16 @@ You need no administrator rights and no account.
 2. Copy this line, paste it into the window, and press Enter:
 
    ```sh
-   curl -LsSf https://github.com/mgao6767/rdv/releases/latest/download/install.sh | sh
+   curl -LsSf https://github.com/mgao6767/dvn/releases/latest/download/install.sh | sh
    ```
 
 3. Close the window, open a new one, and check that it worked:
 
    ```sh
-   rdv --version
+   dvn --version
    ```
 
-   It answers with the name and the version, such as `rdv 0.2.1`. If it says `command not found`, see [below](#the-terminal-does-not-find-rdv).
+   It answers with the name and the version, such as `dvn 0.2.1`. If it says `command not found`, see [below](#the-terminal-does-not-find-dvn).
 
 </Steps>
 </TabItem>
@@ -58,16 +58,16 @@ You need no administrator rights and no account.
 1. Open a terminal and run:
 
    ```sh
-   curl -LsSf https://github.com/mgao6767/rdv/releases/latest/download/install.sh | sh
+   curl -LsSf https://github.com/mgao6767/dvn/releases/latest/download/install.sh | sh
    ```
 
 2. Open a new terminal and check that it worked:
 
    ```sh
-   rdv --version
+   dvn --version
    ```
 
-   It answers with the name and the version, such as `rdv 0.2.1`. If it says `command not found`, see [below](#the-terminal-does-not-find-rdv).
+   It answers with the name and the version, such as `dvn 0.2.1`. If it says `command not found`, see [below](#the-terminal-does-not-find-dvn).
 
 </Steps>
 </TabItem>
@@ -75,7 +75,7 @@ You need no administrator rights and no account.
 
 ## Go to your folder
 
-rdv works in the folder where the terminal is. This is the step that trips up most people who are new to a terminal:
+dvn works in the folder where the terminal is. This is the step that trips up most people who are new to a terminal:
 
 <Tabs syncKey="os">
 <TabItem label="Windows">
@@ -103,10 +103,10 @@ Type `cd`, a space and the path of the folder. In most file managers you can als
 
 | System | The program |
 |---|---|
-| Windows | The folder `%LOCALAPPDATA%\Programs\rdv` |
-| Mac and Linux | The file `~/.local/bin/rdv` |
+| Windows | The folder `%LOCALAPPDATA%\Programs\dvn` |
+| Mac and Linux | The file `~/.local/bin/dvn` |
 
-## The terminal does not find rdv
+## The terminal does not find dvn
 
 If a new terminal says `command not found`, the folder of the program is not in the list of places where the terminal looks. Add it once.
 
@@ -124,4 +124,4 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
 
 Then open a new terminal.
 
-You can also download the program by hand from the [list of releases](https://github.com/mgao6767/rdv/releases/latest). There are packages for Windows on Intel and AMD processors, and for Mac and Linux on Intel, AMD and ARM.
+You can also download the program by hand from the [list of releases](https://github.com/mgao6767/dvn/releases/latest). There are packages for Windows on Intel and AMD processors, and for Mac and Linux on Intel, AMD and ARM.

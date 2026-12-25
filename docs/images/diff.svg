@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="892" height="278" viewBox="0 0 892 278" role="img" aria-label="rdv diff lists two corrected rates, one removed row, one added row and a new column among 60,000 rows">
+<svg xmlns="http://www.w3.org/2000/svg" width="892" height="278" viewBox="0 0 892 278" role="img" aria-label="dvn diff lists two corrected rates, one removed row, one added row and a new column among 60,000 rows">
   <rect x=".5" y=".5" width="891" height="277" rx="10" fill="#0d1117" stroke="#30363d"/>
   <circle cx="24" cy="20" r="6" fill="#ff5f57"/><circle cx="44" cy="20" r="6" fill="#febc2e"/><circle cx="64" cy="20" r="6" fill="#28c840"/>
   <g font-family="ui-monospace,SFMono-Regular,Consolas,Menlo,monospace" font-size="12.5" fill="#c9d1d9">
-  <text y="66"><tspan x="24.0" textLength="7.4" fill="#56d364">$</tspan><tspan x="38.8" textLength="59.2">rdv diff</tspan></text>
+  <text y="66"><tspan x="24.0" textLength="7.4" fill="#56d364">$</tspan><tspan x="38.8" textLength="59.2">dvn diff</tspan></text>
   <text y="87"><tspan x="24.0" textLength="59.2" fill="#fff" font-weight="700">modified</tspan><tspan x="98.0" textLength="103.6" fill="#fff" font-weight="700">data/loans.csv</tspan><tspan x="216.4" textLength="636.4" fill="#fff" font-weight="700">rows: 1 added, 1 removed, 2 changed; columns: ltv added (1,618,708 -&gt; 1,918,712 bytes)</tspan></text>
   <text y="108"><tspan x="38.8" textLength="148.0" fill="#8b949e">changed in: rate (2)</tspan></text>
   <text y="129"><tspan x="38.8" textLength="666.0" fill="#8b949e">line 1 was taken as the column names; values in columns that came or went are not compared</tspan></text>

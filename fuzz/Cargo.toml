@@ -1,16 +1,16 @@
 [package]
-name = "rdv-fuzz"
+name = "dvn-fuzz"
 version = "0.0.0"
 edition = "2024"
 publish = false
-description = "Fuzz targets for the readers of rdv. Run with cargo-fuzz."
+description = "Fuzz targets for the readers of dvn. Run with cargo-fuzz."
 
 [package.metadata]
 cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-rdv-core = { path = "../rdv-core" }
+dvn-core = { path = "../dvn-core" }
 tempfile = "3"
 
 [[bin]]
@@ -27,5 +27,5 @@ test = false
 doc = false
 bench = false
 
-# Not a part of the workspace of rdv: it needs a nightly compiler.
+# Not a part of the workspace of dvn: it needs a nightly compiler.
 [workspace]

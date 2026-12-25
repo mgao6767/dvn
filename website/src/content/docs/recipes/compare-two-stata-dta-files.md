@@ -5,15 +5,15 @@ description: List the observations and variables that differ between two Stata d
 
 You have `patients_old.dta` and `patients_new.dta` and want to know what differs between them: which observations were added or dropped, which values changed, and which variables are new.
 
-This needs no project and no Stata. rdv only reads the two files.
+This needs no project and no Stata. dvn only reads the two files.
 
 1. Open a terminal [in the folder with the files](/start/install/#go-to-your-folder) and compare. The older file comes first.
 
    ```sh
-   rdv diff --files patients_old.dta patients_new.dta
+   dvn diff --files patients_old.dta patients_new.dta
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  patients_old.dta -> patients_new.dta  rows: 1 added, 1 removed, 1 changed; 8 rows, 7 columns; columns: bmi added (4,627 -> 5,331 bytes)
      changed in: sbp (1)
      the file also differs outside its rows (labels, dates), which is not compared
@@ -29,7 +29,7 @@ This needs no project and no Stata. rdv only reads the two files.
 2. If the two files are sorted differently, name the variable that identifies an observation.
 
    ```sh
-   rdv diff --files patients_old.dta patients_new.dta --key patient
+   dvn diff --files patients_old.dta patients_new.dta --key patient
    ```
 
    With two variables, separate them with a comma, as in `--key firm,year`.
@@ -37,10 +37,10 @@ This needs no project and no Stata. rdv only reads the two files.
 3. To look into one of the files:
 
    ```sh
-   rdv show patients_new.dta
+   dvn show patients_new.dta
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    patients_new.dta  stata  8 rows, 7 columns, 5,331 bytes
      columns: patient (number), site (text), visit (date), age (number), sbp (number), treated (number), bmi (number)
      row  patient  site  visit       age  sbp  treated   bmi
@@ -54,7 +54,7 @@ This needs no project and no Stata. rdv only reads the two files.
        8      209  A     2024-03-11   52  136        1  25.6
    ```
 
-Dates are written out, and numbers are shown as they are stored, not as their value labels. A Stata file also holds labels and the time when it was written. rdv says when these differ and does not compare them.
+Dates are written out, and numbers are shown as they are stored, not as their value labels. A Stata file also holds labels and the time when it was written. dvn says when these differ and does not compare them.
 
 ## Related
 

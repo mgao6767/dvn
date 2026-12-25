@@ -1,0 +1,45 @@
+[package]
+name = "dvn-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Storage engine of dvn, version control for large data files"
+
+[dependencies]
+anstyle = "1.0"
+arrow-array = { version = "60", default-features = false }
+arrow-buffer = { version = "60", default-features = false }
+arrow-ipc = { version = "60", default-features = false, features = ["lz4", "zstd"] }
+arrow-schema = { version = "60", default-features = false }
+blake3 = "1.8.9"
+bytes = "1.12"
+calamine = { version = "0.41", default-features = false }
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+# The zlib that flate2 uses, with a function to copy a decoder on its way.
+libz-rs-sys = "0.6"
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-decode", "checked-decode"] }
+memchr = "2.8"
+num-bigint = "0.5"
+# Without its codecs, which do not bound what a page unpacks to.
+parquet = { version = "60.2", default-features = false }
+dvn-cuda = { path = "../dvn-cuda", optional = true }
+snap = "1.1"
+tempfile = "3"
+# Only its parser. dvn writes its one TOML file itself.
+toml = { version = "1.2", default-features = false, features = ["parse", "std"] }
+unicode-width = "0.2"
+# The archive that a workbook is, as calamine reads it.
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
+zstd-safe = { version = "8.4", default-features = false, features = ["std"] }
+
+[features]
+# Experimental. Loads the CUDA driver at run time and only when a commit asks for it.
+cuda = ["dep:dvn-cuda"]
+fault-injection = []
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+

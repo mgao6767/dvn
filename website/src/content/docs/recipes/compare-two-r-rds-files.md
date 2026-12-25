@@ -5,15 +5,15 @@ description: List the rows and columns that differ between two .rds files writte
 
 You saved a data frame with `saveRDS` last month and again today, as `firms_v1.rds` and `firms_v2.rds`. You want to know which rows and values differ.
 
-This needs no project and no R. rdv only reads the two files.
+This needs no project and no R. dvn only reads the two files.
 
 1. Open a terminal [in the folder with the files](/start/install/#go-to-your-folder) and compare. The older file comes first.
 
    ```sh
-   rdv diff --files firms_v1.rds firms_v2.rds
+   dvn diff --files firms_v1.rds firms_v2.rds
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  firms_v1.rds -> firms_v2.rds  rows: 1 added, 1 removed, 1 changed; 6 rows, 4 columns (410 -> 408 bytes)
      changed in: sales (1)
      #  row  @@   firm   year  sales     employees
@@ -27,10 +27,10 @@ This needs no project and no R. rdv only reads the two files.
 2. To look into a file:
 
    ```sh
-   rdv show firms_v2.rds
+   dvn show firms_v2.rds
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    firms_v2.rds  rds  6 rows, 4 columns, 408 bytes
      columns: firm (text), year (number), sales (number), employees (number)
      row  firm     year  sales  employees

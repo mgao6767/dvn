@@ -5,42 +5,42 @@ description: Save every version of a CSV file with one command and see what chan
 
 You have `loans.csv` and you change it from time to time. You want every earlier state back when you need it, without learning Git and without keeping copies under new names.
 
-You need [rdv installed](/start/install/). The example uses a project folder with the file in `data/loans.csv`.
+You need [dvn installed](/start/install/). The example uses a project folder with the file in `data/loans.csv`.
 
-1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and tell rdv to look after it. You do this once for each project.
+1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and tell dvn to look after it. You do this once for each project.
 
    ```sh
-   rdv init
+   dvn init
    ```
 
 2. Say which files belong to the history. A folder stands for all files in it.
 
    ```sh
-   rdv add data
+   dvn add data
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    tracking 1 file
      data/loans.csv
    ```
 
-3. Save the first version, with a note for your later self. `commit` is the word rdv uses for saving a version.
+3. Save the first version, with a note for your later self. `commit` is the word dvn uses for saving a version.
 
    ```sh
-   rdv commit -m "Data as received"
+   dvn commit -m "Data as received"
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    committed acbee3f7e30c  1 added, 0 modified, 0 removed; 197 bytes stored
    ```
 
 4. Work as always. When the file has changed, ask what is different.
 
    ```sh
-   rdv diff
+   dvn diff
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  data/loans.csv  rows: 0 added, 0 removed, 1 changed (329 -> 328 bytes)
      changed in: rate (1)
      #  line  @@   loan  state  year  amount  rate
@@ -52,16 +52,16 @@ You need [rdv installed](/start/install/). The example uses a project folder wit
 5. Save the new state as the next version.
 
    ```sh
-   rdv commit -m "Correct the rate of loan 1004"
+   dvn commit -m "Correct the rate of loan 1004"
    ```
 
 6. List the versions. The latest is at the top.
 
    ```sh
-   rdv log
+   dvn log
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    commit 03423149594d  2026-12-25T03:07:08Z  0 added, 1 modified, 0 removed
      data: 925adef9f610
        Correct the rate of loan 1004
@@ -72,7 +72,7 @@ You need [rdv installed](/start/install/). The example uses a project folder wit
 
 The code after `commit` is the ID of a version. Yours are different, and so are the times, which are in universal time (UTC).
 
-The file stays one file under one name. The history is in a hidden folder named `.rdv` inside the project. It is on the same disk as your data, so it protects you from changes, not from losing the computer.
+The file stays one file under one name. The history is in a hidden folder named `.dvn` inside the project. It is on the same disk as your data, so it protects you from changes, not from losing the computer.
 
 ## Related
 

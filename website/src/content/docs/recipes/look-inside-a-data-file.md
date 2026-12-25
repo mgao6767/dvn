@@ -10,10 +10,10 @@ This needs no project, and it works for files of any size.
 1. Open a terminal [in the folder with the file](/start/install/#go-to-your-folder) and show the file.
 
    ```sh
-   rdv show survey.csv --limit 5
+   dvn show survey.csv --limit 5
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    survey.csv  csv  401 lines, 5 columns, 8,938 bytes
      columns: id, age, region, income, trust
      line    id  age  region  income  trust
@@ -30,10 +30,10 @@ This needs no project, and it works for files of any size.
 2. Show rows from the middle of the file.
 
    ```sh
-   rdv show survey.csv --rows 201:205
+   dvn show survey.csv --rows 201:205
    ```
 
-   ```text title="Part of what rdv answers"
+   ```text title="Part of what dvn answers"
      line    id  age  region  income  trust
       201  5200   33  East     29500      4
       202  5201   60  North    47000      5
@@ -46,16 +46,16 @@ This needs no project, and it works for files of any size.
 3. Show some columns only.
 
    ```sh
-   rdv show survey.csv --rows 201:205 --columns id,income
+   dvn show survey.csv --rows 201:205 --columns id,income
    ```
 
-4. A Stata file works in the same way. rdv also says what kind of values each variable holds.
+4. A Stata file works in the same way. dvn also says what kind of values each variable holds.
 
    ```sh
-   rdv show patients.dta
+   dvn show patients.dta
    ```
 
-   ```text title="Part of what rdv answers"
+   ```text title="Part of what dvn answers"
    patients.dta  stata  8 rows, 7 columns, 5,331 bytes
      columns: patient (number), site (text), visit (date), age (number), sbp (number), treated (number), bmi (number)
      row  patient  site  visit       age  sbp  treated   bmi
@@ -66,10 +66,10 @@ This needs no project, and it works for files of any size.
 5. See one row with each column on a line of its own.
 
    ```sh
-   rdv show patients.dta --rows 3 --full
+   dvn show patients.dta --rows 3 --full
    ```
 
-   ```text title="Part of what rdv answers"
+   ```text title="Part of what dvn answers"
      row 3
        patient: 204
        site: B
@@ -83,7 +83,7 @@ This needs no project, and it works for files of any size.
 
 In a CSV file the rows are counted by the lines of the file, and line 1 holds the column names. In the other formats the first row of data is row 1.
 
-For an Excel workbook, `rdv show book.xlsx --sheet NAME` shows another sheet than the first.
+For an Excel workbook, `dvn show book.xlsx --sheet NAME` shows another sheet than the first.
 
 ## Related
 

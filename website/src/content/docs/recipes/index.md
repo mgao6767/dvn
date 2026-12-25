@@ -5,9 +5,9 @@ sidebar:
   label: All recipes
 ---
 
-Each recipe solves one task in a few steps, with the commands to type and what rdv answers. You need [rdv installed](/start/install/) and a terminal [in the folder of your data](/start/install/#go-to-your-folder). You do not need to know Git.
+Each recipe solves one task in a few steps, with the commands to type and what dvn answers. You need [dvn installed](/start/install/) and a terminal [in the folder of your data](/start/install/#go-to-your-folder). You do not need to know Git.
 
-New to rdv? [Your first project](/start/first-project/) takes ten minutes and shows the idea.
+New to dvn? [Your first project](/start/first-project/) takes ten minutes and shows the idea.
 
 ## Start keeping versions
 
@@ -91,4 +91,4 @@ For people who keep their code in Git. Everybody else can skip this part.
 | [Rename a data file and keep its history](/recipes/rename-a-data-file/) | A new name, with the old versions in reach |
 | [Move a project and its history to another folder or disk](/recipes/move-a-project-to-another-disk/) | The project in a new place, checked |
 
-rdv keeps the history on your own disk. It does not copy data to other computers, and it is no backup. [Keep your data safe](/guide/keep-it-safe/) says what that means.
+dvn keeps the history on your own disk. It does not copy data to other computers, and it is no backup. [Keep your data safe](/guide/keep-it-safe/) says what that means.

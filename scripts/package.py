@@ -1,4 +1,4 @@
-"""Build the native rdv CLI, exercise the packaged executable, and write a checksummed archive
+"""Build the native dvn CLI, exercise the packaged executable, and write a checksummed archive
 and a wheel for pip."""
 import argparse
 import base64
@@ -23,15 +23,15 @@ def run(*args, cwd=ROOT, env=None):
 def build():
     """Build the CLI with paths that are the same on every computer, and return its path."""
     home = Path.home()
-    folders = {ROOT: "rdv",
+    folders = {ROOT: "dvn",
                Path(os.environ.get("CARGO_HOME", home / ".cargo")): "cargo",
                Path(run("rustc", "--print", "sysroot").strip()): "rust"}
     flags = os.environ.get("CARGO_ENCODED_RUSTFLAGS", "").split("\x1f")
     flags += [f"--remap-path-prefix={path}={name}" for path, name in folders.items()]
     env = os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(filter(None, flags))}
     target = ROOT / "target" / "package"
-    run("cargo", "build", "--locked", "--release", "-p", "rdv-cli", "--target-dir", str(target), env=env)
-    binary = target / "release" / ("rdv.exe" if os.name == "nt" else "rdv")
+    run("cargo", "build", "--locked", "--release", "-p", "dvn-cli", "--target-dir", str(target), env=env)
+    binary = target / "release" / ("dvn.exe" if os.name == "nt" else "dvn")
     contents = binary.read_bytes().lower()
     for path in (home, *folders):
         for text in {str(path), path.as_posix()}:
@@ -74,22 +74,22 @@ def copy_notices(metadata, cli_id, dest):
 
 def smoke(binary, work):
     work.mkdir()
-    def rdv(*args):
+    def dvn(*args):
         return run(str(binary), *args, cwd=work)
     original = bytes(range(256)) * 2051
     corrected = b"prefix" + original
     path = work / "data"
-    rdv("init")
+    dvn("init")
     for i, data in enumerate((original, corrected)):
         path.write_bytes(data)
         if i == 0:
-            rdv("add", "--", "data")
-        rdv("commit", "-m", f"revision {i}", "--threads", "2")
+            dvn("add", "--", "data")
+        dvn("commit", "-m", f"revision {i}", "--threads", "2")
     path.unlink()
-    rdv("gc")
-    rdv("verify")
+    dvn("gc")
+    dvn("verify")
     for rev, expected in (("HEAD~1", original), ("HEAD", corrected)):
-        rdv("checkout", rev, "--output", "export", "--", "data")
+        dvn("checkout", rev, "--output", "export", "--", "data")
         output = work / "export"
         if output.read_bytes() != expected:
             raise RuntimeError(f"packaged executable could not restore {rev}")
@@ -104,22 +104,22 @@ WHEEL_PLATFORMS = {
     "x86_64-apple-darwin": "macosx_11_0_x86_64",
     "aarch64-apple-darwin": "macosx_11_0_arm64",
 }
-WHEEL_NAME = "rdv_cli"
+WHEEL_NAME = "dvn"
 
 
 def wheel(binary, version, host, output, scratch):
-    """A wheel with the program alone, so that `pip install rdv-cli` puts `rdv` on the PATH.
+    """A wheel with the program alone, so that `pip install dvn` puts `dvn` on the PATH.
     It has no Python in it. The same input gives the same bytes."""
     tag = f"py3-none-{WHEEL_PLATFORMS[host]}"
     info = f"{WHEEL_NAME}-{version}.dist-info"
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     metadata = "\n".join([
         "Metadata-Version: 2.1",
-        "Name: rdv-cli",
+        "Name: dvn",
         f"Version: {version}",
         "Summary: Version control for large data files",
-        "Home-page: https://github.com/mgao6767/rdv",
-        "Project-URL: Documentation, https://mgao6767.github.io/rdv/",
+        "Home-page: https://github.com/mgao6767/dvn",
+        "Project-URL: Documentation, https://mgao6767.github.io/dvn/",
         "License: MIT",
         "Classifier: Programming Language :: Rust",
         "Classifier: Topic :: Scientific/Engineering",
@@ -132,7 +132,7 @@ def wheel(binary, version, host, output, scratch):
     files = [
         (f"{WHEEL_NAME}-{version}.data/scripts/{binary.name}", binary.read_bytes(), 0o755),
         (f"{info}/METADATA", metadata.encode("utf-8"), 0o644),
-        (f"{info}/WHEEL", f"Wheel-Version: 1.0\nGenerator: rdv package.py\nRoot-Is-Purelib: false\nTag: {tag}\n".encode(), 0o644),
+        (f"{info}/WHEEL", f"Wheel-Version: 1.0\nGenerator: dvn package.py\nRoot-Is-Purelib: false\nTag: {tag}\n".encode(), 0o644),
         (f"{info}/licenses/LICENSE", (ROOT / "LICENSE").read_bytes(), 0o644),
     ]
     record = ""
@@ -156,7 +156,7 @@ def wheel(binary, version, host, output, scratch):
     run(str(bin / ("python.exe" if os.name == "nt" else "python")), "-m", "pip", "install",
         "--no-index", "--no-deps", "--disable-pip-version-check", "--quiet", str(path))
     said = run(str(bin / binary.name), "--version").strip()
-    if said != f"rdv {version}":
+    if said != f"dvn {version}":
         raise RuntimeError(f"the wheel installed a program that says {said!r}")
     path.replace(output / path.name)
     print(output / path.name)
@@ -172,11 +172,11 @@ def main():
     host = next(s.removeprefix("host: ") for s in run("rustc", "-vV").splitlines() if s.startswith("host: "))
     # Only the crates that this platform uses.
     metadata = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", host))
-    package = next(p for p in metadata["packages"] if p["name"] == "rdv-cli")
-    name = f"rdv-{package['version']}-{host}"
+    package = next(p for p in metadata["packages"] if p["name"] == "dvn-cli")
+    name = f"dvn-{package['version']}-{host}"
     # The archive has no version in its name, so that a link to the latest one stays the same.
     exe = binary.name
-    with tempfile.TemporaryDirectory(prefix=".rdv-package-", dir=output) as temp:
+    with tempfile.TemporaryDirectory(prefix=".dvn-package-", dir=output) as temp:
         scratch = Path(temp)
         folder = scratch / name
         folder.mkdir()
@@ -187,14 +187,14 @@ def main():
             (folder / doc).parent.mkdir(exist_ok=True)
             shutil.copyfile(ROOT / doc, folder / doc)
         shutil.copytree(ROOT / "benchmarks", folder / "benchmarks")
-        fixture = Path("rdv-core/tests/fixtures/record.hex")
+        fixture = Path("dvn-core/tests/fixtures/record.hex")
         (folder / fixture).parent.mkdir(parents=True)
         shutil.copyfile(ROOT / fixture, folder / fixture)
-        cli_fixtures = Path("rdv-cli/tests/fixtures")
+        cli_fixtures = Path("dvn-cli/tests/fixtures")
         shutil.copytree(ROOT / cli_fixtures, folder / cli_fixtures)
         copy_notices(metadata, package["id"], folder / "third-party")
         if os.name == "nt":
-            archive = scratch / f"rdv-{host}.zip"
+            archive = scratch / f"dvn-{host}.zip"
             with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zipped:
                 for entry in sorted(folder.rglob("*")):
                     if entry.is_file():
@@ -202,7 +202,7 @@ def main():
             with zipfile.ZipFile(archive) as zipped:
                 zipped.extractall(scratch / "unpacked")
         else:
-            archive = scratch / f"rdv-{host}.tar.gz"
+            archive = scratch / f"dvn-{host}.tar.gz"
             with tarfile.open(archive, "w:gz") as tar:
                 tar.add(folder, arcname=name)
             with tarfile.open(archive) as tar:

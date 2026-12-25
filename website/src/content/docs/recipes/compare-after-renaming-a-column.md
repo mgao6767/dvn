@@ -8,10 +8,10 @@ In the new file, the variable `rate` is called `int_rate`. A comparison shows on
 1. Compare the files as they are.
 
    ```sh
-   rdv diff --files loans_old.csv loans_new.csv
+   dvn diff --files loans_old.csv loans_new.csv
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  loans_old.csv -> loans_new.csv  rows: 0 added, 0 removed, 0 changed; columns: int_rate added; rate removed (328 -> 332 bytes)
      line 1 was taken as the column names; values in columns that came or went are not compared
      all other values are unchanged
@@ -20,15 +20,15 @@ In the new file, the variable `rate` is called `int_rate`. A comparison shows on
      #  line  @@   loan  state  year  amount  rate  int_rate
    ```
 
-   rdv does not guess that the two columns are one. Since exactly one column went and one came, it prints the option that pairs them.
+   dvn does not guess that the two columns are one. Since exactly one column went and one came, it prints the option that pairs them.
 
 2. Give both names, the old one first.
 
    ```sh
-   rdv diff --files loans_old.csv loans_new.csv --rename rate int_rate
+   dvn diff --files loans_old.csv loans_new.csv --rename rate int_rate
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  loans_old.csv -> loans_new.csv  rows: 0 added, 0 removed, 1 changed; 12 rows, 5 columns (328 -> 332 bytes)
      changed in: int_rate (1)
      compared under two names: rate->int_rate
@@ -41,7 +41,7 @@ In the new file, the variable `rate` is called `int_rate`. A comparison shows on
 
 For more than one renamed column, repeat the option: `--rename rate int_rate --rename amount principal`.
 
-The same option works inside a project, as in `rdv diff --rename rate int_rate`.
+The same option works inside a project, as in `dvn diff --rename rate int_rate`.
 
 ## Related
 

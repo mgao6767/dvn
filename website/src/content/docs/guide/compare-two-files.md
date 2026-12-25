@@ -5,13 +5,13 @@ sidebar:
   label: Compare any two files
 ---
 
-You received `loans_v2.csv` and want to know how it differs from `loans_v1.csv`. This works in any folder, without `rdv init`:
+You received `loans_v2.csv` and want to know how it differs from `loans_v1.csv`. This works in any folder, without `dvn init`:
 
 ```sh
-rdv diff --files loans_v1.csv loans_v2.csv
+dvn diff --files loans_v1.csv loans_v2.csv
 ```
 
-The old file comes first. rdv only reads the two files and changes nothing. [See what changed](/guide/see-changes/) explains the answer, and all options there work here too, such as `--limit 0` for the summary.
+The old file comes first. dvn only reads the two files and changes nothing. [See what changed](/guide/see-changes/) explains the answer, and all options there work here too, such as `--limit 0` for the summary.
 
 ## Which files go together
 
@@ -29,14 +29,14 @@ The old file comes first. rdv only reads the two files and changes nothing. [See
 To see the columns and the first rows of a file without opening a statistics program:
 
 ```sh
-rdv show loans.dta
-rdv show loans.dta --rows 501:520 --columns loan,rate
+dvn show loans.dta
+dvn show loans.dta --rows 501:520 --columns loan,rate
 ```
 
-It works for CSV, Stata, SAS, R (`.rds`) and Parquet files of any size, and for Excel workbooks: `rdv show book.xlsx --sheet Notes`.
+It works for CSV, Stata, SAS, R (`.rds`) and Parquet files of any size, and for Excel workbooks: `dvn show book.xlsx --sheet Notes`.
 
 ## Are two files the same?
 
-If they are, rdv says `identical`. A text file can hold the same numbers and still differ, for example with `4.5` in one and `4.50` in the other. rdv then shows these rows as changed, unless you add `--tolerance 0`.
+If they are, dvn says `identical`. A text file can hold the same numbers and still differ, for example with `4.5` in one and `4.50` in the other. dvn then shows these rows as changed, unless you add `--tolerance 0`.
 
 If the files are sorted differently, name the columns that identify a row: `--key firm,year`. If a column was renamed, give both names: `--rename rate int_rate`. [More about both](/guide/see-changes/#when-it-shows-more-than-you-expect)

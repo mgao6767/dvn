@@ -5,7 +5,7 @@ description: Add one line to the end of a do-file, an R script or a Python scrip
 
 Your script writes `data/loans.csv`. You want each run to save a version, so that you never forget.
 
-The file must be in the history already: run `rdv init`, `rdv add data` and a first `rdv commit` once. `commit` is the word rdv uses for saving a version. Then run the script from the project folder.
+The file must be in the history already: run `dvn init`, `dvn add data` and a first `dvn commit` once. `commit` is the word dvn uses for saving a version. Then run the script from the project folder.
 
 ## Python
 
@@ -16,18 +16,18 @@ import pandas as pd
 loans = pd.read_csv("data/loans.csv")
 loans = loans[loans["rate"] < 20]
 loans.to_csv("data/loans.csv", index=False)
-subprocess.run(["rdv", "commit", "-m", "Drop loans with a rate above 20"], check=True)
+subprocess.run(["dvn", "commit", "-m", "Drop loans with a rate above 20"], check=True)
 ```
 
-Running it prints the answer of rdv:
+Running it prints the answer of dvn:
 
-```text title="rdv answers"
+```text title="dvn answers"
 committed 6d0324ff564d  0 added, 1 modified, 0 removed; 195 bytes stored
 ```
 
-Run it a second time, and the data is the same as before. rdv then makes no new version:
+Run it a second time, and the data is the same as before. dvn then makes no new version:
 
-```text title="rdv answers"
+```text title="dvn answers"
 unchanged 6d0324ff564d
 ```
 
@@ -37,10 +37,10 @@ unchanged 6d0324ff564d
 loans <- read.csv("data/loans.csv")
 loans <- loans[loans$year >= 2022, ]
 write.csv(loans, "data/loans.csv", row.names = FALSE, quote = FALSE)
-system2("rdv", c("commit", "-m", shQuote("Keep 2022 and later")))
+system2("dvn", c("commit", "-m", shQuote("Keep 2022 and later")))
 ```
 
-```text title="rdv answers"
+```text title="dvn answers"
 committed 79b851d1e74d  0 added, 1 modified, 0 removed; 147 bytes stored
 ```
 
@@ -48,16 +48,16 @@ committed 79b851d1e74d  0 added, 1 modified, 0 removed; 147 bytes stored
 
 ```stata
 save data/loans.dta, replace
-shell rdv commit -m "Winsorise at 1%"
+shell dvn commit -m "Winsorise at 1%"
 ```
 
 ## Check the result
 
 ```sh
-rdv log
+dvn log
 ```
 
-```text title="rdv answers"
+```text title="dvn answers"
 commit 79b851d1e74d  2026-12-25T03:07:12Z  0 added, 1 modified, 0 removed
   data: 12caf310144a
     Keep 2022 and later
@@ -73,9 +73,9 @@ Each `commit` in the list is one saved version, the latest at the top.
 
 ## If something goes wrong
 
-**rdv says `not-a-repository`.** The script did not run in the project folder. Start it from there, or change to that folder at the top of the script.
+**dvn says `not-a-repository`.** The script did not run in the project folder. Start it from there, or change to that folder at the top of the script.
 
-**rdv says `file-changed-during-read`.** The script was still writing. Close or save the dataset before the line with `rdv commit`.
+**dvn says `file-changed-during-read`.** The script was still writing. Close or save the dataset before the line with `dvn commit`.
 
 ## Related
 

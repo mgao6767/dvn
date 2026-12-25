@@ -4,7 +4,7 @@ Core i5-13600K with 20 threads, Windows build 26300, NTFS on an NVMe drive. Your
 
 ## Tables
 
-A generated table of loan payments with 2 million rows and 7 columns, 79 MB as CSV and 80 MB as Stata. Each line is one commit on top of the first version. "Added" is what `.rdv` grew by, and `diff` compares the two commits.
+A generated table of loan payments with 2 million rows and 7 columns, 79 MB as CSV and 80 MB as Stata. Each line is one commit on top of the first version. "Added" is what `.dvn` grew by, and `diff` compares the two commits.
 
 | Version | CSV added, MB | Commit, s | `diff`, s | Stata added, MB | Commit, s | `diff`, s |
 |---|---:|---:|---:|---:|---:|---:|
@@ -25,7 +25,7 @@ A generated table of loan payments with 2 million rows and 7 columns, 79 MB as C
 
 ```sh
 cargo build --release
-python scripts/table-bench.py target/release/rdv    # needs numpy and pandas
+python scripts/table-bench.py target/release/dvn    # needs numpy and pandas
 ```
 
 ## Targets
@@ -64,21 +64,21 @@ The rows at 16 GiB, 100 GiB and 1 TiB, the startup time and the historical summa
 
 ```sh
 cargo build --release --workspace --locked
-cargo run --release --locked -p rdv-bench -- run --case sparse --profile cdc --storage compact --threads 1,4,8 --size 64MiB > results.jsonl
-cargo run --release --locked -p rdv-bench -- report --input results.jsonl
-cargo run --release --locked -p rdv-bench -- baseline --profile cdc --size 64MiB
-cargo run --release --locked -p rdv-bench -- sweep --generations 7 --runs 1 --warmups 0
-cargo run --release --locked -p rdv-bench -- run --case many-files --size 16MiB
-cargo run --release --locked -p rdv-bench -- run --data uncut --size 256MiB --threads 1,16 --memory 32MiB --runs 1 --warmups 0
-cargo run --release --locked -p rdv-bench -- scan --size 1GiB --profile cdc --threads 1,4,8,16
-cargo run --release --locked -p rdv-bench -- clone --size 256MiB --generations 6
-cargo build --release --locked --workspace --features rdv-cli/cuda,rdv-bench/cuda
-target/release/rdv-bench gpu --runs 10
-python scripts/sparse-growth.py target/release/rdv.exe SCRATCH_DIR 100
-cargo test --release -p rdv-core -- --ignored --nocapture summarises
+cargo run --release --locked -p dvn-bench -- run --case sparse --profile cdc --storage compact --threads 1,4,8 --size 64MiB > results.jsonl
+cargo run --release --locked -p dvn-bench -- report --input results.jsonl
+cargo run --release --locked -p dvn-bench -- baseline --profile cdc --size 64MiB
+cargo run --release --locked -p dvn-bench -- sweep --generations 7 --runs 1 --warmups 0
+cargo run --release --locked -p dvn-bench -- run --case many-files --size 16MiB
+cargo run --release --locked -p dvn-bench -- run --data uncut --size 256MiB --threads 1,16 --memory 32MiB --runs 1 --warmups 0
+cargo run --release --locked -p dvn-bench -- scan --size 1GiB --profile cdc --threads 1,4,8,16
+cargo run --release --locked -p dvn-bench -- clone --size 256MiB --generations 6
+cargo build --release --locked --workspace --features dvn-cli/cuda,dvn-bench/cuda
+target/release/dvn-bench gpu --runs 10
+python scripts/sparse-growth.py target/release/dvn.exe SCRATCH_DIR 100
+cargo test --release -p dvn-core -- --ignored --nocapture summarises
 ```
 
-`--data records|csv|runs|zeros|uncut` replaces the random fixture contents. Each run records the peak resident memory of every subcommand. `--memory 64MiB` sets the limit for each of them and fails the run if one goes over it. CI does this on Linux, Windows and macOS. `RDV_DRIVE` also applies to the runs.
+`--data records|csv|runs|zeros|uncut` replaces the random fixture contents. Each run records the peak resident memory of every subcommand. `--memory 64MiB` sets the limit for each of them and fails the run if one goes over it. CI does this on Linux, Windows and macOS. `DVN_DRIVE` also applies to the runs.
 
 For a long-history fixture use `run --case history --size 256KiB --generations 1000 --profile cdc --runs 1 --warmups 0`. Both command and baseline result files support the report command.
 

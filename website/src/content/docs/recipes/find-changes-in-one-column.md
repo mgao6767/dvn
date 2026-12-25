@@ -10,10 +10,10 @@ You need a saved version from before the change.
 1. Ask in which columns values changed.
 
    ```sh
-   rdv diff --limit 0
+   dvn diff --limit 0
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  data/survey.csv  rows: 0 added, 0 removed, 53 changed (8,938 -> 8,937 bytes)
      changed in: income (52), region (1)
      0 of 53 changes shown. Next: --changes 1:53
@@ -24,10 +24,10 @@ You need a saved version from before the change.
 2. List the rows that changed in `income`.
 
    ```sh
-   rdv diff --changed-in income --limit 5
+   dvn diff --changed-in income --limit 5
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  data/survey.csv  rows: 0 added, 0 removed, 53 changed (8,938 -> 8,937 bytes)
      changed in: income (52), region (1)
      #  line  @@     id  age  region  income        trust
@@ -45,10 +45,10 @@ You need a saved version from before the change.
 3. Show only the columns you care about.
 
    ```sh
-   rdv diff --changed-in income --columns id,income --limit 5
+   dvn diff --changed-in income --columns id,income --limit 5
    ```
 
-   ```text title="Part of what rdv answers"
+   ```text title="Part of what dvn answers"
      #  line  @@     id  income
      1     7  ->   5006  68000->60000
      2     9  ->   5008  65000->60000
@@ -60,10 +60,10 @@ You need a saved version from before the change.
 4. Look at the change you did not expect.
 
    ```sh
-   rdv diff --changed-in region
+   dvn diff --changed-in region
    ```
 
-   ```text title="Part of what rdv answers"
+   ```text title="Part of what dvn answers"
      #  line  @@     id  age  region       income  trust
      3    11  ->   5010   67  South->West   30500      4
      1 of 53 changes match --changed-in region

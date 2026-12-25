@@ -8,18 +8,18 @@ You come back to a project after some weeks, or a script has run, and you want t
 1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and ask.
 
    ```sh
-   rdv status
+   dvn status
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    clean: 2 files
    ```
 
    `clean` means that every file is the same as in the last saved version.
 
-2. If something changed, rdv names the file.
+2. If something changed, dvn names the file.
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    pending: 1 of 2 files
      modified  data/survey.csv
    ```
@@ -27,10 +27,10 @@ You come back to a project after some weeks, or a script has run, and you want t
 3. See what changed in it.
 
    ```sh
-   rdv diff
+   dvn diff
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  data/survey.csv  rows: 0 added, 0 removed, 1 changed (8,938 -> 8,938 bytes)
      changed in: age (1)
      #  line  @@     id  age     region  income  trust
@@ -39,17 +39,17 @@ You come back to a project after some weeks, or a script has run, and you want t
 
    Here the age of respondent 5003 went from 53 to 35.
 
-Then either save the change as a new version with `rdv commit -m "..."`, or [undo it](/recipes/undo-a-change-to-a-stata-dta-file/).
+Then either save the change as a new version with `dvn commit -m "..."`, or [undo it](/recipes/undo-a-change-to-a-stata-dta-file/).
 
 ## To be sure
 
-`rdv status` is fast because it trusts the size and the time of a file that has not been touched. To make it read every file from start to end, add `--exact`:
+`dvn status` is fast because it trusts the size and the time of a file that has not been touched. To make it read every file from start to end, add `--exact`:
 
 ```sh
-rdv status --exact
+dvn status --exact
 ```
 
-```text title="rdv answers"
+```text title="dvn answers"
 clean: 2 files
 ```
 

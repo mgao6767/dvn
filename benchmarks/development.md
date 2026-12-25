@@ -1,6 +1,6 @@
 # Measurements during development
 
-How builds before the first release compared with each other, for whoever works on rdv. All data is generated. Most of these builds packed with LZ4 and not with Zstandard, so times and stored sizes differ from those of the current one, which are in the [measurements](README.md).
+How builds before the first release compared with each other, for whoever works on dvn. All data is generated. Most of these builds packed with LZ4 and not with Zstandard, so times and stored sizes differ from those of the current one, which are in the [measurements](README.md).
 
 Core i5-13600K, Windows build 26300, NTFS on an NVMe drive, unless stated.
 
@@ -37,7 +37,7 @@ The "before" rows used eight workers, then the default, which was one worker per
 | | 64 | 49 | 38 | 39 | 23 | 20 | 22 | 38 |
 | | 256 | 113 | 41 | 39 | 24 | 21 | 22 | 71 |
 
-The first file is incompressible and has no Gear cut, so every chunk is 1 MiB long. `rdv-bench run --data uncut --memory 32MiB` makes such a file and fails if a command exceeds the limit, on any system. With one and with 64 threads, limits of 32, 64 and 512 MiB held as well. Repositories of 2,000 files of 33 to 60 KB and of 400 files of 300 to 500 KB peaked at 30, 54 and 84 MiB under the same limits.
+The first file is incompressible and has no Gear cut, so every chunk is 1 MiB long. `dvn-bench run --data uncut --memory 32MiB` makes such a file and fails if a command exceeds the limit, on any system. With one and with 64 threads, limits of 32, 64 and 512 MiB held as well. Repositories of 2,000 files of 33 to 60 KB and of 400 files of 300 to 500 KB peaked at 30, 54 and 84 MiB under the same limits.
 
 What less memory costs, for a 512 MiB table (medians in milliseconds, three rounds, four for `diff`):
 
@@ -101,7 +101,7 @@ The cost is memory. Committing 512 MiB of random data peaks at 72 MiB (fixed) an
 
 ### Many small files
 
-Windows Defender checks every new file when it is first opened, which here takes several milliseconds. rdv keeps a few small records per file, so with many files this decides the speed. Medians in milliseconds for 600 files of up to 60 KB. Each command ran directly after a first commit in its own repository, three rounds:
+Windows Defender checks every new file when it is first opened, which here takes several milliseconds. dvn keeps a few small records per file, so with many files this decides the speed. Medians in milliseconds for 600 files of up to 60 KB. Each command ran directly after a first commit in its own repository, three rounds:
 
 | Command | Before | Now |
 |---|---:|---:|
@@ -190,7 +190,7 @@ The best case gained 6%, below the 15% that was the aim, and unchanged commits b
 
 ## Clones and patch overhead
 
-Seven versions of a 256 MiB file with one eight-byte edit per 256 KiB block used 1,879 MB as full copies and 270 MB in rdv. Rewriting the whole file each time gave the same figures. No available volume supports cloning, so the clone rows record only the refusal. A clone must allocate at least one cluster per edited block, 4 MiB per version here with 4 KiB clusters, against about 0.3 MB for rdv. [Results](clone/windows-ntfs.jsonl)
+Seven versions of a 256 MiB file with one eight-byte edit per 256 KiB block used 1,879 MB as full copies and 270 MB in dvn. Rewriting the whole file each time gave the same figures. No available volume supports cloning, so the clone rows record only the refusal. A clone must allocate at least one cluster per edited block, 4 MiB per version here with 4 KiB clusters, against about 0.3 MB for dvn. [Results](clone/windows-ntfs.jsonl)
 
 A sparse edit costs about 167 bytes per block: 83 in the pack, 48 in the index and 36 in the manifest. Packing descriptors together could remove most of the 83. The growth target does not need it.
 
@@ -281,8 +281,8 @@ The runner builds a new disposable repository for each repetition. Generation us
 
 ```sh
 cargo build --release --workspace --locked
-cargo run --release --locked -p rdv-bench -- run --case sparse --size 64MiB --seed 42 --threads 1 --device cpu > results.jsonl
-cargo run --release --locked -p rdv-bench -- report --input results.jsonl
+cargo run --release --locked -p dvn-bench -- run --case sparse --size 64MiB --seed 42 --threads 1 --device cpu > results.jsonl
+cargo run --release --locked -p dvn-bench -- report --input results.jsonl
 ```
 
 Use `generate` in place of `run` to retain the input, edited copy and edit log in the reported directory. The original reference runner capped each input at 1 GiB. The runner checks free space before generation and validates its ownership marker before removing a run directory. Two warmups precede ten measured repetitions by default. The runner includes CLI startup and sync calls in each timing and excludes fixture generation and independent digest checks.

@@ -8,10 +8,10 @@ You saved a version and then found out that it was a mistake. You want every fil
 1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and look at the history.
 
    ```sh
-   rdv log
+   dvn log
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    commit a1b135d00f7e  2026-12-25T03:07:17Z  0 added, 1 modified, 0 removed
      data: 23e195d96a2d
        Drop loan 1007, add loan 1013 and loan-to-value
@@ -25,10 +25,10 @@ You saved a version and then found out that it was a mistake. You want every fil
 2. Undo it.
 
    ```sh
-   rdv revert HEAD
+   dvn revert HEAD
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    reverted to f0de046fed6b with the new commit 409a0547e207: 1 file changed
      modified  data/loans.csv
    ```
@@ -38,10 +38,10 @@ You saved a version and then found out that it was a mistake. You want every fil
 3. Look at the history again.
 
    ```sh
-   rdv log
+   dvn log
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    commit 409a0547e207  2026-12-25T03:07:17Z  0 added, 1 modified, 0 removed
      data: 0d52bf03cd52
        Revert a1b135d00f7ee4638a3f8bf2cc9edc616b0c228cf2c1c3c3dd058f352370bbf3
@@ -53,20 +53,20 @@ You saved a version and then found out that it was a mistake. You want every fil
        Data as received
    ```
 
-rdv did not delete the mistaken version. It made a new version on top that is the same as the one before the mistake. So you can undo the undoing as well: run `rdv revert HEAD` once more.
+dvn did not delete the mistaken version. It made a new version on top that is the same as the one before the mistake. So you can undo the undoing as well: run `dvn revert HEAD` once more.
 
 Only the latest version can be undone in this way. To get an older state back, see [go back to last week's version](/recipes/go-back-to-an-earlier-version/).
 
 ## If something goes wrong
 
-**rdv says `pending-changes`.**
+**dvn says `pending-changes`.**
 
-```text title="rdv answers"
+```text title="dvn answers"
 error[pending-changes]: data/loans.csv has changes that are not committed
-  keep them: rdv commit -m "..."
+  keep them: dvn commit -m "..."
 ```
 
-A file has changes that you never saved, and the undo would write over them. Save them first with `rdv commit -m "..."`. `commit` is the word rdv uses for saving a version. Then you can undo that version and the one before.
+A file has changes that you never saved, and the undo would write over them. Save them first with `dvn commit -m "..."`. `commit` is the word dvn uses for saving a version. Then you can undo that version and the one before.
 
 ## Related
 

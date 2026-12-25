@@ -1,36 +1,47 @@
 # Changes
 
-rdv follows [semantic versioning](https://semver.org). Before 1.0, a minor version may add a repository format or change [the interface](docs/interface.md). New versions keep reading the older formats.
+dvn follows [semantic versioning](https://semver.org). Before 1.0, a minor version may add a repository format or change [the interface](docs/interface.md). New versions keep reading the older formats.
+
+Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: where it says `dvn` for 0.3.0 or before, the command of that release was `rdv`, its folder `.rdv`, its lock `rdv.lock` and its variables `RDV_...`.
 
 ## 0.4.0 (2026-12-25)
 
-Closer to Git. In a clone that is connected already, run `rdv git on` once more. A repository whose commits say who made them needs this version or a later one: rdv 0.3.0 and before do not open it.
+**rdv is now dvn**, for data versioning. The old name was awkward to type. The command is `dvn`, the hidden folder `.dvn`, the lock `dvn.lock`, the variables `DVN_THREADS`, `DVN_MEMORY` and so on, and the project is at <https://github.com/mgao6767/dvn>. The stored format is the same, so a project of rdv keeps its whole history. To move one over:
+
+1. If the project is connected to Git, run `rdv git off` in it with the old program.
+2. Rename the folder `.rdv` to `.dvn`, and the file `rdv.lock` to `dvn.lock` if there is one.
+3. In `.gitignore` and `.gitattributes`, write `dvn` for `rdv` in the lines that rdv added.
+4. Install dvn, remove the program `rdv`, and run `dvn git on` if the project was connected.
+
+In a project that still has `.rdv`, dvn says so and starts nothing beside it.
+
+Closer to Git. In a clone that is connected already, run `dvn git on` once more. A repository whose commits say who made them needs this version or a later one: dvn 0.3.0 and before do not open it.
 
 New:
 
-- **The data follows more of Git.** After `git reset --hard`, `git stash`, `git stash pop`, `git cherry-pick`, `git revert` and each step of a rebase, the data files are those that the lock names, as after `git switch`. `rdv git on` sets up the hook `post-index-change` for it, which needs Git 2.22 or later.
-- **`rdv commit` stages the lock.** It adds `rdv.lock` to the index of Git, so the next `git commit` has it without `git add`. `.gitignore` goes along if only lines of rdv are new in it. `rdv revert` does the same. With `--json`, a `staged` line names each file.
-- **A folder with the data of a version:** `rdv checkout git:v1-submitted --into package` writes every data file of that Git tag below a new folder, for a replication package. It replaces nothing.
-- **`rdv forget` knows the branches of Git.** Before it takes a version out, it lists the branches and tags whose lock still names it.
-- **`rdv log` names the branches and tags of Git** beside the commit that has their data. With `--json` the commit has them in `git`.
-- **Commits say who made them.** rdv takes the name and the address that Git would take, from `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `user.name` and `user.email`, so nothing has to be set up. `RDV_AUTHOR="Name <email>"` says another, and `RDV_AUTHOR=` nobody. `rdv log` shows them, and with `--json` a commit has `author` and `email`.
-- **Commits say which code they were made with:** the ID of the Git commit that was checked out, as `code` in `rdv log`.
-- **`rdv git on` is the one command to start with.** It starts the repository of rdv if there is none. In a clone, it takes every data file that is exactly what the lock names into the history, so a co-author has nothing to do by hand.
-- In a Git repository, `rdv init` names the next step, `rdv git on`.
-- **A data ID for citing.** Each commit has an ID of its files alone, which follows from their names and contents and from nothing else: not from when, by whom or in which history they were committed. `rdv log` and `rdv status --lock` show it, the second also without a repository, so a reader of a paper can check that their files are the cited data. `data:ID` works wherever a revision goes, as in `rdv checkout data:4f2a9c1e --into package`.
+- **The data follows more of Git.** After `git reset --hard`, `git stash`, `git stash pop`, `git cherry-pick`, `git revert` and each step of a rebase, the data files are those that the lock names, as after `git switch`. `dvn git on` sets up the hook `post-index-change` for it, which needs Git 2.22 or later.
+- **`dvn commit` stages the lock.** It adds `dvn.lock` to the index of Git, so the next `git commit` has it without `git add`. `.gitignore` goes along if only lines of dvn are new in it. `dvn revert` does the same. With `--json`, a `staged` line names each file.
+- **A folder with the data of a version:** `dvn checkout git:v1-submitted --into package` writes every data file of that Git tag below a new folder, for a replication package. It replaces nothing.
+- **`dvn forget` knows the branches of Git.** Before it takes a version out, it lists the branches and tags whose lock still names it.
+- **`dvn log` names the branches and tags of Git** beside the commit that has their data. With `--json` the commit has them in `git`.
+- **Commits say who made them.** dvn takes the name and the address that Git would take, from `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `user.name` and `user.email`, so nothing has to be set up. `DVN_AUTHOR="Name <email>"` says another, and `DVN_AUTHOR=` nobody. `dvn log` shows them, and with `--json` a commit has `author` and `email`.
+- **Commits say which code they were made with:** the ID of the Git commit that was checked out, as `code` in `dvn log`.
+- **`dvn git on` is the one command to start with.** It starts the repository of dvn if there is none. In a clone, it takes every data file that is exactly what the lock names into the history, so a co-author has nothing to do by hand.
+- In a Git repository, `dvn init` names the next step, `dvn git on`.
+- **A data ID for citing.** Each commit has an ID of its files alone, which follows from their names and contents and from nothing else: not from when, by whom or in which history they were committed. `dvn log` and `dvn status --lock` show it, the second also without a repository, so a reader of a paper can check that their files are the cited data. `data:ID` works wherever a revision goes, as in `dvn checkout data:4f2a9c1e --into package`.
 - **Binary workbooks of Excel** (`.xlsb`) are read by `diff` and `show` as the other workbooks are.
 - **Feather files.** `diff` and `show` read Feather files of version 2 (Arrow files), packed or not, with categories, dates, times, decimals and integers of 64 bits in full.
 - **SPSS files.** `diff` and `show` read `.sav` and `.zsav` files, in each way that SPSS packs their rows, with long names, texts of any length, dates and missing values.
 - **A promise about stored repositories.** Every release reads the repositories that the releases before it wrote. [What stays stable](docs/interface.md#what-stays-stable) says so.
-- **Packages.** A release has a wheel for each platform, which `pip install` puts into a Python environment as the command `rdv`, and a Homebrew formula and a winget manifest for it.
+- **Packages.** A release has a wheel for each platform, which `pip install` puts into a Python environment as the command `dvn`, and a Homebrew formula and a winget manifest for it.
 
 Changed:
 
 - **A row that went and a row that came.** In SAS, Stata, SPSS, R, Parquet, Feather and Excel files with as many rows as before, `diff` read a removed row and an added one as rows that changed in place, where that reported fewer values. A row that both versions hold in full now counts as the same row, as a line of text always did.
 - Wording: `verify` says `1 commit`, `1 version of a file` and `1 chunk`, a list says `0 of 1 change shown`, and `checkout --output` writes the number of bytes with its thousands apart, as `--into` does.
-- After `rdv commit`, `git diff` shows nothing for the lock, because it is staged. `git diff --cached` shows the rows.
+- After `dvn commit`, `git diff` shows nothing for the lock, because it is staged. `git diff --cached` shows the rows.
 - After `git stash --all`, the data files that a commit holds are back at once.
-- `rdv git on` in a Git repository without rdv starts one, where it answered `not-a-repository` before.
+- `dvn git on` in a Git repository without dvn starts one, where it answered `not-a-repository` before.
 - New repositories say in their format that commits may have notes, and an older one says so from its first commit with an author. Its data and its history stay as they are.
 
 ## 0.3.0 (2026-12-25)
@@ -40,46 +51,46 @@ More kinds of tables, rows compared by a key, and data that can be taken out of 
 New:
 
 - **R files.** `diff` and `show` read the data frames, tibbles and data tables that `saveRDS` writes, packed or not. Changed types, factor levels and labels are named. With `saveRDS(..., compress = FALSE)`, new versions stay small.
-- **Excel workbooks.** `diff` and `show` read the sheets of `.xlsx`, `.xlsm` and `.xls` files: `rdv diff --sheet NAME`, and without it the first sheet. Values are taken as they are stored, not as they are formatted, and `diff` names the other sheets that differ. A workbook of today and one of before 2007 are compared with each other as well. Binary workbooks (`.xlsb`) and those with a password are not read.
+- **Excel workbooks.** `diff` and `show` read the sheets of `.xlsx`, `.xlsm` and `.xls` files: `dvn diff --sheet NAME`, and without it the first sheet. Values are taken as they are stored, not as they are formatted, and `diff` names the other sheets that differ. A workbook of today and one of before 2007 are compared with each other as well. Binary workbooks (`.xlsb`) and those with a password are not read.
 - **Rows in another order:** `diff --key loan,year` pairs rows by the values of these columns, wherever they stand, and says so if they do not tell all rows apart.
 - **Renamed columns:** `diff --rename OLD NEW` compares a column under two names.
 - **Rounding:** `diff --tolerance 0.001` takes numbers this close for equal, and gives the largest difference in each column.
 - Lists of columns take any name: one with a comma goes between double quotes, `--columns 'loan,"rate, adjusted"'`. An unknown name is answered with a similar one if there is one.
-- **`git clean -x` and `git stash --all` leave the history alone.** In a Git repository, rdv marks `.rdv` as a folder that Git keeps its hands off. Before, both commands deleted or moved every version of the data. [How it works](docs/git.md)
-- **Data that must be destroyed:** `rdv forget --force -- PATH` takes every version that the last commit does not hold out of the history, for a licence that ended or a person who asked to be removed. Commits keep their IDs and say what was there. Without `--force` it lists what would go.
+- **`git clean -x` and `git stash --all` leave the history alone.** In a Git repository, dvn marks `.dvn` as a folder that Git keeps its hands off. Before, both commands deleted or moved every version of the data. [How it works](docs/git.md)
+- **Data that must be destroyed:** `dvn forget --force -- PATH` takes every version that the last commit does not hold out of the history, for a licence that ended or a person who asked to be removed. Commits keep their IDs and say what was there. Without `--force` it lists what would go.
 - On a Mac with a processor of Apple, the built-in drive counts as an SSD without `--drive ssd`, which makes first commits faster there.
-- The files of a release carry a signed statement of where they were built: `gh attestation verify FILE --repo mgao6767/rdv`.
+- The files of a release carry a signed statement of where they were built: `gh attestation verify FILE --repo mgao6767/dvn`.
 
 Fixed:
 
-- A repository whose empty folders were lost, as after `git stash --all` or a copy by a program that leaves them out, was called damaged. rdv now makes them again.
-- After a merge conflict in `rdv.lock` that was added to Git with its marks, by `git add -A` for example, rdv kept advising two commands that changed nothing. It now names the commits whose lock is whole.
+- A repository whose empty folders were lost, as after `git stash --all` or a copy by a program that leaves them out, was called damaged. dvn now makes them again.
+- After a merge conflict in `dvn.lock` that was added to Git with its marks, by `git add -A` for example, dvn kept advising two commands that changed nothing. It now names the commits whose lock is whole.
 - Commits to a hard disk, or to any drive on a Mac without `--drive ssd`, took several MiB more than planned and could exceed a `--memory` near the least of 32 MiB. They now join what they write in a buffer that never grows.
 
 ## 0.2.1 (2026-12-24)
 
-An interface that people, scripts and AI agents can rely on. [What stays the same, and all fields of `--json`](https://github.com/mgao6767/rdv/blob/main/docs/interface.md). Repositories stay as they are: 0.1.0 and 0.2.1 read each other's. 0.2.0 was not released.
+An interface that people, scripts and AI agents can rely on. [What stays the same, and all fields of `--json`](https://github.com/mgao6767/dvn/blob/main/docs/interface.md). Repositories stay as they are: 0.1.0 and 0.2.1 read each other's. 0.2.0 was not released.
 
 New:
 
-- **rdv and Git.** `rdv git on` writes `rdv.lock`, a small text file for Git that names the content of every data file. The data then follows `git switch`, `git diff` shows rows and columns, and `git:REV` stands for the data of a Git commit wherever rdv takes a revision. `rdv status --lock` says whether the data on the disk is that of the code, also without a repository. [How it works](https://github.com/mgao6767/rdv/blob/main/docs/git.md). Without the file nothing is different.
-- `rdv tag NAME [REV]` names a commit. The name works wherever a revision does.
-- `rdv show FILE` shows the columns and rows of CSV, SAS, Stata and Parquet files and of other text, from the disk or as `REV:PATH` from a commit. `--rows`, `--limit`, `--columns` and `--full` choose what to show.
+- **dvn and Git.** `dvn git on` writes `dvn.lock`, a small text file for Git that names the content of every data file. The data then follows `git switch`, `git diff` shows rows and columns, and `git:REV` stands for the data of a Git commit wherever dvn takes a revision. `dvn status --lock` says whether the data on the disk is that of the code, also without a repository. [How it works](https://github.com/mgao6767/dvn/blob/main/docs/git.md). Without the file nothing is different.
+- `dvn tag NAME [REV]` names a commit. The name works wherever a revision does.
+- `dvn show FILE` shows the columns and rows of CSV, SAS, Stata and Parquet files and of other text, from the disk or as `REV:PATH` from a commit. `--rows`, `--limit`, `--columns` and `--full` choose what to show.
 - Any part of a comparison: every change has a number, and `diff` takes `--changes 101:200`, `--only added|removed|changed`, `--changed-in COLUMN`, `--columns` and `--full`. What is left out is counted, with the option that shows it.
 - `--json` works with every command. For `diff` it now gives every changed row with all its values.
 - **Colours in every answer.** In a terminal, green is new or in order, red is gone or wrong, yellow has changed or needs a look, and grey can wait. A suggested command that destroys something is red. `--color` works with every command, and pipes, files and `--json` get no colours. The words are the same with and without.
 - Errors have a name, such as `error[pending-changes]`, and suggest commands that can be run as they are. An option after `--` is still a file name, and the error now says so.
 - `diff REV` compares the working files with a commit, `log -- PATH` lists the commits that changed a file, `log --limit N` the last ones, `add FOLDER` tracks what is in it, and `checkout --output -` writes to stdout.
 - `commit -- PATH` commits only some files.
-- `init` keeps `.rdv` out of Git with a `.gitignore` in it.
-- For programs in Rust, `rdv-core` gives every answer as data: `diff_items`, `show_items` and their relatives hand over one row at a time. A `Watch` tells how much was read and stops the work, `OpenOptions` limits how long to wait for a busy repository, and `init_apart` keeps the history outside the working folder.
+- `init` keeps `.dvn` out of Git with a `.gitignore` in it.
+- For programs in Rust, `dvn-core` gives every answer as data: `diff_items`, `show_items` and their relatives hand over one row at a time. A `Watch` tells how much was read and stops the work, `OpenOptions` limits how long to wait for a busy repository, and `init_apart` keeps the history outside the working folder.
 
 Changed:
 
 - `diff --json` has another form, `schema` 2: one object to a line, with the last one of the type `end`.
 - `diff` puts the counts and notes above the rows and numbers the changes.
 - `status` gives a definite answer. It reads a file whose time changed and whose size did not, instead of asking for an exact scan.
-- Enums and option structs of `rdv-core` can grow. Start from `Default` and set the fields.
+- Enums and option structs of `dvn-core` can grow. Start from `Default` and set the fields.
 - Work that was done again for neighbouring chunks and rows is done once. In generated tables of up to 150 MB, comparing two versions from the history takes a fifth to a half less time, `verify` about 40% less.
 - A commit finds the rows that stayed after a sample screen, and wherever blocks of rows came, went or moved. In a generated panel of 19 MB, keeping only complete cases, starting later or leaving out an industry used to store most of the table again, about 6 MB, and now adds about 0.1 MB or less. What is stored no longer grows with the number of threads. A commit that finds more old rows can take longer.
 - `checkout --output` can write to a folder behind a link, such as `/tmp` on macOS. It still does not replace a file or a link.
@@ -94,7 +105,7 @@ The first version.
 - Tables in delimited text, SAS and Stata files are recognised, and each of their columns is packed together. A column that is added, moved or recomputed does not store the other columns again.
 - `diff` shows the rows that differ in delimited text, SAS, Stata and Parquet files as a table with the marks of the Tabular Diff Format: added, removed and changed rows with their numbers, and columns that were added, removed or moved. Filtered rows, dropped blocks and new variables are counted as what they are. It fits the terminal (`--width`) and is coloured there (`--color`). SAS files may be compressed, and Parquet columns that are only stored in another way are told from those with other values. It reads only the chunks that differ. `--stat` gives one line per file without reading content, and `--regions`, `--bytes` and `--json` describe the changed bytes.
 - `diff --files OLD NEW` compares any two files without a repository, and `diff REV:PATH REV:PATH` two files in the history.
-- Every byte read from a repository is checked against its BLAKE3 hash. If rdv stops at any point, the repository is in the old or the new state, and an interrupted checkout is undone or completed the next time rdv runs.
+- Every byte read from a repository is checked against its BLAKE3 hash. If dvn stops at any point, the repository is in the old or the new state, and an interrupted checkout is undone or completed the next time dvn runs.
 - `--threads`, `--memory` and `--drive` work with every command, and one memory limit covers all buffers, queues and caches.
 - The command line is parsed by `clap`: every command has `--help`, options take `--name value` or `--name=value`, and a mistake is answered with the usage and exit code 2.
 - The Windows program shows its version and publisher in its file properties.

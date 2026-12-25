@@ -8,10 +8,10 @@ You saved a version of `data/loans.csv` some time ago. Now the file is different
 1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and ask for the summary first. In a large file this is the safe start.
 
    ```sh
-   rdv diff --limit 0
+   dvn diff --limit 0
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  data/loans.csv  rows: 1 added, 1 removed, 1 changed; columns: ltv added (329 -> 392 bytes)
      changed in: rate (1)
      line 1 was taken as the column names; values in columns that came or went are not compared
@@ -23,10 +23,10 @@ You saved a version of `data/loans.csv` some time ago. Now the file is different
 2. List the changes.
 
    ```sh
-   rdv diff
+   dvn diff
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    modified  data/loans.csv  rows: 1 added, 1 removed, 1 changed; columns: ltv added (329 -> 392 bytes)
      changed in: rate (1)
      line 1 was taken as the column names; values in columns that came or went are not compared
@@ -40,10 +40,10 @@ You saved a version of `data/loans.csv` some time ago. Now the file is different
 3. Look at one change with every column on a line of its own. The number is the one in the column `#`.
 
    ```sh
-   rdv diff --changes 2 --full
+   dvn diff --changes 2 --full
    ```
 
-   ```text title="Part of what rdv answers"
+   ```text title="Part of what dvn answers"
      change 2: line 8 removed
        loan: 1007
        state: FL
@@ -62,7 +62,7 @@ You saved a version of `data/loans.csv` some time ago. Now the file is different
 | `---` | The row was removed. Above a column name, the column was removed |
 | `line` | The line of the row in the file. Line 1 holds the column names |
 
-rdv compares with the last saved version and changes nothing. To keep the new state, save it with `rdv commit -m "..."`. `commit` is the word rdv uses for saving a version.
+dvn compares with the last saved version and changes nothing. To keep the new state, save it with `dvn commit -m "..."`. `commit` is the word dvn uses for saving a version.
 
 ## Related
 

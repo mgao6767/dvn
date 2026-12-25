@@ -3,7 +3,7 @@
 //! The input is two files: four bytes say how long the first one is.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use rdv_core::{DiffOptions, Limits, diff_files};
+use dvn_core::{DiffOptions, Limits, diff_files};
 use std::{fs, io, sync::OnceLock};
 
 static FOLDER: OnceLock<tempfile::TempDir> = OnceLock::new();

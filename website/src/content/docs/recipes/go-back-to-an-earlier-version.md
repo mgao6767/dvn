@@ -8,10 +8,10 @@ Last week's numbers were right and today's are not. You saved versions along the
 1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and list the versions of the file. The latest is at the top.
 
    ```sh
-   rdv log -- data/loans.csv
+   dvn log -- data/loans.csv
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    commit ea87893b37a8  2026-12-25T03:07:17Z  0 added, 1 modified, 0 removed
      data: 23e195d96a2d
        Drop loan 1007, add loan 1013 and loan-to-value
@@ -28,10 +28,10 @@ Last week's numbers were right and today's are not. You saved versions along the
 2. Look into the earlier version to see whether it is the right one.
 
    ```sh
-   rdv show HEAD~1:data/loans.csv --limit 3
+   dvn show HEAD~1:data/loans.csv --limit 3
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    HEAD~1:data/loans.csv  csv  13 lines, 5 columns, 328 bytes
      columns: loan, state, year, amount, rate
      line  loan  state  year  amount  rate
@@ -44,10 +44,10 @@ Last week's numbers were right and today's are not. You saved versions along the
 3. Write it to a new file beside the present one. This is the safe way: nothing you have is touched.
 
    ```sh
-   rdv checkout HEAD~1 --output data/loans-before.csv -- data/loans.csv
+   dvn checkout HEAD~1 --output data/loans-before.csv -- data/loans.csv
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    wrote 328 bytes to data/loans-before.csv
    ```
 
@@ -56,10 +56,10 @@ Last week's numbers were right and today's are not. You saved versions along the
 If you want to go on working from the earlier version:
 
 ```sh
-rdv checkout HEAD~1 -- data/loans.csv
+dvn checkout HEAD~1 -- data/loans.csv
 ```
 
-```text title="rdv answers"
+```text title="dvn answers"
 restored from dfbfb9ba2837: 1 file changed
   modified  data/loans.csv
 ```
@@ -67,14 +67,14 @@ restored from dfbfb9ba2837: 1 file changed
 `data/loans.csv` is now the earlier version. The later one is still in the history. Save the state as a new version, so that the history shows what you did. This is what `commit` does:
 
 ```sh
-rdv commit -m "Back to the version before loan-to-value"
+dvn commit -m "Back to the version before loan-to-value"
 ```
 
 ## If something goes wrong
 
-**rdv says `destination-exists`.** There is already a file with the name after `--output`, and rdv does not write over it. Choose another name.
+**dvn says `destination-exists`.** There is already a file with the name after `--output`, and dvn does not write over it. Choose another name.
 
-**rdv says `pending-changes`.** The present file has changes that you never saved. Save them first with `rdv commit -m "..."`, and run the command again.
+**dvn says `pending-changes`.** The present file has changes that you never saved. Save them first with `dvn commit -m "..."`, and run the command again.
 
 ## Related
 

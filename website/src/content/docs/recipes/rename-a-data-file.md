@@ -1,17 +1,17 @@
 ---
 title: Rename a data file and keep its history
-description: Give a data file a new name or move it to another folder, and tell rdv about it so that old and new versions stay within reach.
+description: Give a data file a new name or move it to another folder, and tell dvn about it so that old and new versions stay within reach.
 ---
 
-You renamed `data/loans.csv` to `data/mortgages.csv`. rdv knows files by their names, so it now misses the old one and does not know the new one.
+You renamed `data/loans.csv` to `data/mortgages.csv`. dvn knows files by their names, so it now misses the old one and does not know the new one.
 
-1. Rename or move the file as you always do. Then look at what rdv sees.
+1. Rename or move the file as you always do. Then look at what dvn sees.
 
    ```sh
-   rdv status
+   dvn status
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    pending: 1 of 1 file
      missing  data/loans.csv
    ```
@@ -19,17 +19,17 @@ You renamed `data/loans.csv` to `data/mortgages.csv`. rdv knows files by their n
 2. Add the file under its new name, and stop tracking the old name.
 
    ```sh
-   rdv add data/mortgages.csv
-   rdv rm --cached -- data/loans.csv
+   dvn add data/mortgages.csv
+   dvn rm --cached -- data/loans.csv
    ```
 
 3. Check before you save.
 
    ```sh
-   rdv status
+   dvn status
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    pending: 2 of 2 files
      removed  data/loans.csv
      added    data/mortgages.csv
@@ -38,22 +38,22 @@ You renamed `data/loans.csv` to `data/mortgages.csv`. rdv knows files by their n
 4. Save a version, which is what `commit` does.
 
    ```sh
-   rdv commit -m "Rename loans.csv to mortgages.csv"
+   dvn commit -m "Rename loans.csv to mortgages.csv"
    ```
 
-   ```text title="rdv answers"
+   ```text title="dvn answers"
    committed dd6d66ce4fc6  1 added, 0 modified, 1 removed; 0 bytes stored
    ```
 
-   `0 bytes stored` says that the rename cost no space. rdv keeps the same content only once.
+   `0 bytes stored` says that the rename cost no space. dvn keeps the same content only once.
 
 The earlier versions are still in the history under the old name. List them with the old name:
 
 ```sh
-rdv log -- data/loans.csv
+dvn log -- data/loans.csv
 ```
 
-```text title="rdv answers"
+```text title="dvn answers"
 commit dd6d66ce4fc6  2026-12-25T03:07:21Z  1 added, 0 modified, 1 removed
   data: 629e75fa9a5e
     Rename loans.csv to mortgages.csv
@@ -65,10 +65,10 @@ commit 93dac0935d0c  2026-12-25T03:07:21Z  1 added, 0 modified, 0 removed
 To compare a version under the old name with one under the new name, give each as a version, a colon and the file:
 
 ```sh
-rdv diff HEAD~1:data/loans.csv HEAD:data/mortgages.csv
+dvn diff HEAD~1:data/loans.csv HEAD:data/mortgages.csv
 ```
 
-```text title="rdv answers"
+```text title="dvn answers"
 identical: HEAD~1:data/loans.csv and HEAD:data/mortgages.csv
 ```
 

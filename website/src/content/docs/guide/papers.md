@@ -10,8 +10,8 @@ sidebar:
 Save the data, and give this version a name:
 
 ```sh
-rdv commit -m "Data for the first submission"
-rdv tag submitted
+dvn commit -m "Data for the first submission"
+dvn tag submitted
 ```
 
 A tag never moves. Whatever happens to the data later, `submitted` stays this version.
@@ -21,33 +21,33 @@ A tag never moves. Whatever happens to the data later, `submitted` stays this ve
 A year later the data has moved on. See how it differs from what you submitted:
 
 ```sh
-rdv diff submitted --limit 0
+dvn diff submitted --limit 0
 ```
 
 Take the submitted version out, to run the old code on the old data:
 
 ```sh
-rdv checkout submitted --output data/loans-submitted.csv -- data/loans.csv
+dvn checkout submitted --output data/loans-submitted.csv -- data/loans.csv
 ```
 
 When you resubmit, add the next name, and you can compare the two rounds at any time:
 
 ```sh
-rdv tag resubmitted
-rdv diff submitted resubmitted
+dvn tag resubmitted
+dvn diff submitted resubmitted
 ```
 
-`rdv tag` alone lists all names.
+`dvn tag` alone lists all names.
 
 ## A folder for the replication package
 
 Journals ask for the data behind the paper. This writes every data file of the submitted version into a new folder, each under its own name and folder:
 
 ```sh
-rdv checkout submitted --into package
+dvn checkout submitted --into package
 ```
 
-Your working files stay as they are, and no file in `package` is replaced. If your code is in Git, name the data by the Git tag instead: `rdv checkout git:v1-submitted --into package`.
+Your working files stay as they are, and no file in `package` is replaced. If your code is in Git, name the data by the Git tag instead: `dvn checkout git:v1-submitted --into package`.
 
 ## Notes that help later
 
@@ -63,6 +63,6 @@ Save after each step that you may want to come back to. A new version of a large
 
 ## Which data gave this result
 
-Write the ID of the version into the log of your analysis or into the notes of the table. `rdv log --limit 1` shows it. The ID covers every byte of every file in that version, so two people who have the same ID have the same data.
+Write the ID of the version into the log of your analysis or into the notes of the table. `dvn log --limit 1` shows it. The ID covers every byte of every file in that version, so two people who have the same ID have the same data.
 
-If you keep your code in Git, rdv can do this for you: every Git commit then names its data. See [work with co-authors](/guide/coauthors/).
+If you keep your code in Git, dvn can do this for you: every Git commit then names its data. See [work with co-authors](/guide/coauthors/).

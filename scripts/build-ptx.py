@@ -1,4 +1,4 @@
-"""Compile rdv-cuda/src/kernel.cu to PTX with NVRTC. Needs only the NVRTC library, not the CUDA toolkit.
+"""Compile dvn-cuda/src/kernel.cu to PTX with NVRTC. Needs only the NVRTC library, not the CUDA toolkit.
 
 usage: python scripts/build-ptx.py PATH_TO_NVRTC_LIBRARY
 """
@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "rdv-cuda/src/kernel.cu"
+SOURCE = ROOT / "dvn-cuda/src/kernel.cu"
 # The oldest target that NVRTC 13 accepts. The driver compiles PTX for newer devices.
 OPTIONS = [b"--gpu-architecture=compute_75"]
 

@@ -3,6 +3,7 @@
 //! A message that starts with "assumed:" checks something that the design leaves open. If it
 //! fails, the test may be wrong and not the program.
 mod mixed;
+mod travel;
 
 use serde_json::Value;
 use std::{

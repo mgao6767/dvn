@@ -6,7 +6,7 @@ Examples:
   dvn diff --changes 101:200               part of a long list of changes
   dvn diff HEAD~1 HEAD --json              every change, for a program
 
-Version control for large data files on one machine
+Version control for large data files
 
 Usage: dvn [OPTIONS] <COMMAND>
 
@@ -26,6 +26,11 @@ Commands:
   verify    Check every stored byte
   recover   Finish or undo a checkout that was interrupted
   gc        Remove what is no longer needed
+  bundle    Write versions into one file, which `dvn import` takes in elsewhere
+  import    Add the versions of a bundle to the commits
+  remote    List the folders that versions are sent to and taken from, or name one
+  push      Send to a remote the commits that it does not have
+  fetch     Take from a remote the versions that are not here
   forget    Take old versions of files out of the history for good
   help      Print this message or the help of the given subcommand(s)
 

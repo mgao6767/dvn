@@ -36,7 +36,7 @@ impl Profile {
             .find(|(p, compact, notes)| bytes == p.header(*compact, *notes))
             .ok_or_else(|| bad("unsupported repository format or required features"))
     }
-    fn number(self) -> u32 {
+    pub(crate) fn number(self) -> u32 {
         if self == Self::Gear { 2 } else { 1 }
     }
     fn valid_lengths(self, bytes: u64, count: u64, last: bool) -> bool {

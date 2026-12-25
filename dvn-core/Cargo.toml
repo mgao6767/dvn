@@ -34,6 +34,7 @@ unicode-width = "0.2"
 # The archive that a workbook is, as calamine reads it.
 zip = { version = "9.10", default-features = false, features = ["deflate"] }
 zstd-safe = { version = "8.4", default-features = false, features = ["std"] }
+tar = { version = "0.4", default-features = false }
 
 [features]
 # Experimental. Loads the CUDA driver at run time and only when a commit asks for it.

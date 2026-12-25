@@ -1567,6 +1567,8 @@ fn follow(folder: &str, start: bool, limits: Limits) -> Result<Option<String>> {
     drop(repo);
     let mut repo = open(&root, true, limits)?;
     let listed = keep_out(&repo);
+    // What a co-author committed comes from the remotes, if there are any.
+    let _ = repo.fetch_for_lock();
     let done = repo.checkout_lock(&[], false)?;
     listed?;
     let files: Vec<String> = done.files.into_iter().map(|(path, _)| path).collect();

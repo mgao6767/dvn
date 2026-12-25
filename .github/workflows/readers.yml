@@ -33,7 +33,7 @@ jobs:
           python-version: '3.12'
       - run: pip install pandas pyarrow pyreadstat pyreadr openpyxl xlsxwriter xlwt xlrd
       # R writes the dates, times and missing values that pyreadr cannot write.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends r-base-core
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends r-base-core r-cran-foreign r-cran-haven
       # A format that was skipped for want of a library fails the run.
       - run: python scripts/crosscheck.py target/release/dvn --require-all --self-test --keep files
       # The files of a run that failed, to see what a library wrote here.

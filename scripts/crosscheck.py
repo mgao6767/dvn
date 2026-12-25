@@ -66,7 +66,7 @@ KNOWN: dict[tuple[str, str | None], tuple[list[tuple[object, str]], str]] = {}
 
 # What no library here can write, or what dvn says it does not read. These never fail.
 NOT_COVERED = [
-    ("sas7bdat", "no Python library writes it, so there is nothing to generate"),
+    ("sas7bdat", "no Python library writes it, so none is generated. Files that SAS wrote are checked where a package brings them or --native names them"),
     ("SAS transport (.xpt)", "dvn does not read it: `show` says it is no table"),
     ("R save() files (.RData)", "dvn says it does not read them, only saveRDS files"),
     ("R files packed with xz or bzip2", "dvn says it does not read them"),
@@ -153,7 +153,7 @@ def time_nanos(t: dt.time) -> int:
 class Rules:
     """What a format does that the comparison has to know."""
 
-    def __init__(self, zero_sign=True, time_in_1960=False, legacy=None, seconds_in_double=None, beyond=None):
+    def __init__(self, zero_sign=True, time_in_1960=False, legacy=None, seconds_in_double=None, beyond=None, family=None):
         # Rule: Parquet, Stata and SPSS files show -0 as "-0". For Feather, R and Excel
         # dvn shows "0": its readers say "there are two zeros" and write one of them.
         self.zero_sign = zero_sign
@@ -175,6 +175,55 @@ class Rules:
         # that is stored. Parquet: "N days" and "N ns". Feather: the days, and the
         # seconds with their fraction.
         self.beyond = beyond
+        # Rules for files that Stata ("stata"), SAS ("sas") or SPSS ("spss") wrote, which
+        # use more of these formats than a library writes:
+        # - dvn knows display formats for days and times that the library leaves as the
+        #   stored number, such as %d of Stata, MONYY of SAS and QYR of SPSS. The day or
+        #   moment that dvn shows must then be that number, counted the way of the
+        #   program: days or milliseconds since 1960 in Stata, days or seconds since
+        #   1960 in SAS, seconds since 14 October 1582 in SPSS.
+        # - The interface says a time with more to it than milliseconds is given as its
+        #   number. That number must be the moment of the library in seconds since
+        #   1960, or since midnight. The library cuts it to microseconds.
+        # - A text whose width cuts a character in two is no UTF-8. The interface says
+        #   such bytes come as base64. The library drops the cut character.
+        self.family = family
+
+
+def dated(text, number, family):
+    """None if the day, moment or time that dvn shows is the stored number."""
+    since = days_of(dt.date(1582, 10, 14) if family == "spss" else dt.date(1960, 1, 1))
+    number = Fraction(number)
+    day, moment, clock = parse_day(text), parse_moment(text), parse_time(text)
+    if day is not None:
+        want = number / 86400 if family == "spss" else number
+        return None if day - since == want else "is another day than the stored number"
+    # Stata stores milliseconds, which dvn shows as they are. The others store seconds
+    # in a double, of which dvn shows the nearest millisecond.
+    unit, step = (10**6, 0) if family == "stata" else (10**9, 10**6)
+    if moment is not None:
+        near = abs(moment[0] - since * DAY_NS - number * unit) * 2 <= step
+        return None if near and not moment[1] else "is another moment than the stored number"
+    if clock is not None and family == "sas":
+        return None if abs(clock - number * unit) * 2 <= step else "is another time than the stored number"
+    return "is no number"
+
+
+def fine(text, nanos):
+    """None if the number that dvn shows is this time in seconds, and has more to it
+    than milliseconds."""
+    if not re.match(r"-?\d+\.\d+\Z", text):
+        return "is no date with a time"
+    got = Fraction(Decimal(text)) * 10**9
+    if got % 10**6 == 0:
+        return "is a number although the time has no more than milliseconds"
+    return None if abs(got - nanos) < 1000 else "is another number of seconds"
+
+
+def cut_within(stored, whole):
+    """Whether the bytes are this text and the start of one more character."""
+    rest = stored[len(whole) :]
+    return stored.startswith(whole) and 0 < len(rest) < 4 and rest[0] >= 0xC0 and all(0x80 <= b < 0xC0 for b in rest[1:])
 
 
 NUMBER = re.compile(r"-?(\d+(\.\d+)?(e-?\d+)?|inf|Inf|NaN)\Z")
@@ -257,13 +306,19 @@ def compare(dvn, ref, rules):
         return None if dvn is None else "should be null"
     if dvn is None:
         return "is null"
-    if kind == "bytes" or (kind == "text" and isinstance(dvn, dict)):
+    if kind == "bytes" or (kind == "text" and (isinstance(dvn, dict) or rules.legacy)):
         # Rule: the interface says bytes that are not UTF-8 come as {"base64": ...}.
         # Bytes that are UTF-8 come as text.
         if kind == "text":
             if rules.legacy is None:
                 return "is base64, but the text is UTF-8"
-            want = ref[1].encode(rules.legacy)
+            try:
+                want = ref[1].encode(rules.legacy)
+            except (UnicodeEncodeError, LookupError):
+                want = ref[1].encode("utf-8")
+            if rules.family and isinstance(dvn, dict) and set(dvn) == {"base64"}:
+                if cut_within(base64.b64decode(dvn["base64"]), ref[1].encode("utf-8")):
+                    return None
         else:
             want = ref[1]
         try:
@@ -286,6 +341,8 @@ def compare(dvn, ref, rules):
     if kind == "tagged":
         # Rule: the interface says special missing values keep their names, as ".a".
         return None if dvn == "." + ref[1] else "should be ." + ref[1]
+    if kind in ("int", "float") and rules.family and not NUMBER.match(dvn):
+        return dated(dvn, ref[1], rules.family)
     if kind == "int":
         if not NUMBER.match(dvn) or dvn in ("inf", "Inf", "NaN", "-inf", "-Inf"):
             return "is no number"
@@ -314,6 +371,8 @@ def compare(dvn, ref, rules):
                 return "is no number of seconds"
             return None if Decimal(dvn) * 10**9 == ref[1] else "is another number of seconds"
         got = parse_moment(dvn)
+        if got is None and rules.family == "sas":
+            return fine(dvn, ref[1] - days_of(dt.date(1960, 1, 1)) * DAY_NS)
         if got is None:
             return "is no date with a time"
         if rules.seconds_in_double:
@@ -330,6 +389,8 @@ def compare(dvn, ref, rules):
             got = parse_moment(dvn)
             at_1960 = days_of(dt.date(1960, 1, 1)) * DAY_NS + ref[1]
             return None if got == (at_1960, False) else "is another time on 1960-01-01"
+        if rules.family == "sas" and parse_time(dvn) is None:
+            return fine(dvn, ref[1])
         return None if parse_time(dvn) == ref[1] else "is another time"
     raise AssertionError(kind)
 
@@ -2124,6 +2185,128 @@ def run_xls(ctx):
 
 
 # ---------------------------------------------------------------------------------
+# Files that Stata, SAS and SPSS wrote themselves.
+# ---------------------------------------------------------------------------------
+
+
+# Folders with more such files, given with --native.
+NATIVE = []
+
+
+def native_files():
+    """Sample files that libraries bring along: the packages foreign and haven of R,
+    and linearmodels and pyfixest of Python. Nothing is fetched: what is not installed
+    is not checked."""
+    import importlib.util
+
+    folders = list(NATIVE)
+    if shutil.which("Rscript"):
+        ask = "for (p in c('haven', 'foreign')) cat(system.file(package = p), ';')"
+        done = subprocess.run([shutil.which("Rscript"), "--vanilla", "-e", ask], capture_output=True)
+        folders += [part.strip() for part in done.stdout.decode("utf-8", "replace").split(";") if part.strip()]
+    for module in ("linearmodels", "pyfixest"):
+        spec = importlib.util.find_spec(module)
+        if spec and spec.submodule_search_locations:
+            folders += list(spec.submodule_search_locations)
+    found = []
+    for folder in folders:
+        for at, _, names in os.walk(folder):
+            found += [os.path.join(at, name) for name in names if name.lower().endswith((".dta", ".sav", ".zsav", ".sas7bdat"))]
+    return sorted(found)
+
+
+def stata_version(path):
+    with open(path, "rb") as file:
+        start = file.read(32)
+    tagged = re.match(rb"<stata_dta><header><release>(\d+)", start)
+    return int(tagged[1]) if tagged else start[0]
+
+
+def without_deleted(got, rows, rules):
+    """The rows of dvn that are the rows of the library, in their order, or None if
+    some row of the library is not among them."""
+    kept, at = [], 0
+    for want in rows:
+        while at < len(got):
+            values = got[at].get("values", [])
+            at += 1
+            if len(values) == len(want) and all(compare(v, r, rules) is None for v, r in zip(values, want)):
+                kept.append({"type": "row", "row": len(kept) + 1, "values": values})
+                break
+        else:
+            return None
+    return kept
+
+
+def run_native(ctx):
+    import pyreadstat
+
+    files = native_files()
+    if not files:
+        ctx.tally.notes.append("files of Stata, SAS and SPSS themselves: no library that brings some is installed")
+        return
+    old, unread = [], []
+    for path in files:
+        folder, name = os.path.split(path)
+        label = f"{os.path.basename(os.path.dirname(folder))}/{os.path.basename(folder)}/{name}"
+        if os.path.getsize(path) == 0:
+            continue
+        kind = name.lower().rsplit(".", 1)[1]
+        family = {"dta": "stata", "sas7bdat": "sas"}.get(kind, "spss")
+        read = {"stata": pyreadstat.read_dta, "sas": pyreadstat.read_sas7bdat, "spss": pyreadstat.read_sav}[family]
+        try:
+            names, rows, meta = readstat_cells(read, path, tagged=family != "spss")
+        except Exception:
+            # The library does not read the file, so there is nothing to compare with.
+            unread.append(label)
+            continue
+        try:
+            head, got = dvn_show(ctx.dvn, folder, name)
+        except Broken as error:
+            # Rule: the guide says dvn reads Stata files from version 113 on. An older
+            # one is shown as no table, and nothing is said of its rows. That is no
+            # wrong reading.
+            if family == "stata" and stata_version(path) < 113 and "this is no table that dvn can read" in str(error):
+                old.append(label)
+                continue
+            ctx.broken("native", label, error)
+            continue
+        # Rule: a time with leap seconds (%tC of Stata) is shown as the number that is
+        # stored, as the reader says: turning it into a moment needs a table of them.
+        for n, column in enumerate(names):
+            if (getattr(meta, "original_variable_types", {}).get(column) or "").startswith("%tC"):
+                stored = read(path, output_format="dict", disable_datetime_conversion=True)[0][column]
+                for row, value in zip(rows, stored):
+                    row[n] = c_int(int(value)) if plain(value) is not None else NULL
+        # Stata files name no encoding. Since version 118 their text is UTF-8.
+        modern = family == "stata" and stata_version(path) >= 118
+        encoding = meta.file_encoding or ("utf-8" if modern else "latin-1")
+        if family == "stata":
+            rules = Rules(zero_sign=True, time_in_1960=True, legacy=encoding, family=family)
+        else:
+            rules = Rules(zero_sign=True, seconds_in_double=10**6, legacy=encoding, family=family)
+        # Rule: the guide lists the long strings (strL) of Stata as not read.
+        types = [column.get("type") for column in head["columns"]]
+        for n, column in enumerate(types[: len(names)]):
+            if column not in ("number", "text", "date", "datetime", "time") and meta.readstat_variable_types[names[n]] == "string":
+                for row in rows:
+                    row[n] = NESTED
+        # Rule: SAS leaves a row that was deleted where it is and marks it. dvn shows
+        # such rows as well, and says so. Every row of the library must then be among
+        # those of dvn, in the same order.
+        if len(got) > len(rows) and any("marked as deleted" in note for note in head.get("notes", [])):
+            kept = without_deleted(got, rows, rules)
+            if kept is not None:
+                ctx.tally.notes.append(f"{label}: dvn shows {len(got) - len(rows)} rows more, which the file marks as deleted, and says so")
+                head, got = dict(head, rows=len(kept)), kept
+        check_table(ctx.tally, "native", label, head, got, [spelled(n) for n in names], rows, rules, ctx.self_test)
+    if old:
+        ctx.tally.notes.append(f"{len(old)} Stata files of a version before 113: dvn says that it does not read them")
+    if unread:
+        ctx.tally.notes.append(f"{len(unread)} files that pyreadstat does not read: nothing to compare with")
+
+
+# ---------------------------------------------------------------------------------
 # The ID of a table.
 # ---------------------------------------------------------------------------------
 
@@ -2239,6 +2422,7 @@ FORMATS = [
     ("xlsx", ["openpyxl"], run_xlsx),
     ("xlsx shared", ["openpyxl", "xlsxwriter"], run_xlsx_shared),
     ("xls", ["xlwt", "xlrd"], run_xls),
+    ("native", ["pyreadstat"], run_native),
     ("table ID", ["pandas", "pyarrow", "numpy", "pyreadstat"], run_table_id),
 ]
 
@@ -2266,8 +2450,10 @@ def main():
     parser.add_argument("--keep", metavar="DIR", help="write the generated files here and leave them")
     parser.add_argument("--require-all", action="store_true", help="fail if a format was skipped for want of a library")
     parser.add_argument("--self-test", action="store_true", help="also change reference cells and require that each change is noticed")
+    parser.add_argument("--native", metavar="DIR", action="append", default=[], help="also check the files of Stata, SAS and SPSS below this folder; may be given more than once")
     parser.add_argument("--only", metavar="FORMAT", action="append", help="check only this format; may be given more than once")
     args = parser.parse_args()
+    NATIVE.extend(args.native)
     unknown = [name for name in args.only or [] if name not in [f[0] for f in FORMATS]]
     if unknown:
         parser.error(f"no such format: {', '.join(unknown)}. There are: {', '.join(f[0] for f in FORMATS)}")

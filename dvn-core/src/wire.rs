@@ -571,10 +571,13 @@ impl Session {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
         // A test build can talk to a program of this machine, without ssh.
         let direct = cfg!(feature = "fault-injection") && var("DVN_TEST_SSH").is_some();
+        // The command says what the connection may do, where whoever runs the other
+        // machine can see it and decide, before a byte is exchanged.
+        let write = writable.then_some("--write");
         let mut command = match direct {
             true => {
                 let mut command = Command::new(std::env::current_exe()?);
-                command.args(["serve", &path]);
+                command.arg("serve").args(write).arg(&path);
                 command
             }
             false => {
@@ -588,7 +591,8 @@ impl Session {
                 if let Some(port) = to.port {
                     command.args(["-p", &port.to_string()]);
                 }
-                command.args([&to.host, &program, "serve", &path]);
+                command.args([&to.host, &program, "serve"]);
+                command.args(write).arg(&path);
                 command
             }
         };
@@ -713,8 +717,11 @@ fn there(path: &str) -> Result<String> {
 }
 /// Be the other side of a connection: what `dvn serve PATH` runs. It reads requests from
 /// `input` and answers on `output` until the side that began says that it is done.
+///
+/// Without `may_write` the repository is only read, whatever the other side asks for.
 pub fn serve(
     path: &str,
+    may_write: bool,
     input: impl Read + Send + 'static,
     output: impl Write + Send + 'static,
     limits: Limits,
@@ -726,6 +733,15 @@ pub fn serve(
         (OPEN, body) if body.first().is_some_and(|how| *how <= 1) => body[0] == 1,
         _ => return Err(confused()),
     };
+    if writable && !may_write {
+        pipe.fail(
+            &Error::unsupported(
+                "the repository is open for reading only: dvn serve was started there without --write",
+            )
+            .named("read-only"),
+        );
+        return Ok(());
+    }
     let open = || -> Result<Repo> {
         let (root, db, alone) = locate(&there(path)?)?;
         let options = OpenOptions {

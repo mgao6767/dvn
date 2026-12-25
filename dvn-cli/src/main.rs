@@ -439,6 +439,9 @@ enum Command {
     /// Answer a fetch or a push from another machine. ssh starts this, not people
     #[command(hide = true)]
     Serve {
+        /// Let the other side push. Without it the repository is only read
+        #[arg(long)]
+        write: bool,
         /// The folder of the repository, with %XX for what a shell would change
         #[arg(value_name = "PATH")]
         path: String,
@@ -1012,10 +1015,10 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             },
         );
     }
-    if let Command::Serve { path } = &command {
+    if let Command::Serve { write, path } = &command {
         // The answers are bytes for the program at the other end, and nothing else is
         // written to them.
-        dvn_core::serve(path, io::stdin(), io::stdout(), limits)?;
+        dvn_core::serve(path, *write, io::stdin(), io::stdout(), limits)?;
         return Ok(0);
     }
     if let Command::Clone { bare, source, dir } = command {

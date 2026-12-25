@@ -906,18 +906,26 @@ fn another_machine_is_named_and_reached() {
     assert_eq!(ann.end(&["status"])["clean"], true);
     // dvn serve answers a program, and says nothing to anything else.
     use std::{io::Write, process::Stdio};
-    let mut serve = hub.command(&["serve", "."]);
-    serve.stdin(Stdio::piped()).stdout(Stdio::piped());
-    let mut child = serve.spawn().unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"hello, is this a shell?\n")
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
+    let said = |args: &[&str], input: &[u8]| {
+        let mut serve = hub.command(args);
+        serve.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = serve.spawn().unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let out = said(&["serve", "."], b"hello, is this a shell?\n");
     assert!(!out.status.success());
     assert_eq!(out.stdout, b"DVNP1\n");
+    // Without --write it only reads, whatever is asked of it: a key that is bound to
+    // `dvn serve PATH` on the other machine can fetch and cannot push.
+    let push = b"DVNP1\no\x01\0\0\0\x01";
+    let out = said(&["serve", "."], push);
+    assert_eq!(out.stdout[..7], *b"DVNP1\ne");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("read-only"));
+    let out = said(&["serve", "--write", "."], push);
+    assert_eq!(out.stdout[..7], *b"DVNP1\ni");
+    let out = said(&["serve", "."], b"DVNP1\no\x01\0\0\0\0");
+    assert_eq!(out.stdout[..7], *b"DVNP1\ni");
     hub.ok(&["fsck"]);
     ann.ok(&["fsck"]);
 }

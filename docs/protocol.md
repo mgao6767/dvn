@@ -14,10 +14,20 @@ The side that runs `dvn fetch`, `dvn pull`, `dvn push` or `dvn clone` is the cli
 starts the server on the other machine with
 
 ```
-ssh [-p PORT] HOST dvn serve PATH
+ssh [-p PORT] HOST dvn serve PATH             to fetch or clone
+ssh [-p PORT] HOST dvn serve --write PATH     to push
 ```
 
-and the two talk over the input and the output of that program. `ssh` does the
+and the two talk over the input and the output of that program.
+
+The command line says what the connection may do. Without `--write` the server only
+reads the repository, whatever the client asks for afterwards. So whoever runs the
+other machine decides who may push before a byte is exchanged, with what `ssh` already
+has: a key that `authorized_keys` binds to `command="dvn serve PATH"` can fetch and
+cannot push, and a program in that place can read the command that the client wanted
+from `SSH_ORIGINAL_COMMAND` and allow it or not. Git has two programs for the same
+purpose, `git-upload-pack` and `git-receive-pack`; dvn is one program, and has one
+word. `ssh` does the
 encryption and decides who may come in: dvn opens no port and asks for no password.
 The environment variable `DVN_SSH` names another program than `ssh`, and
 `DVN_REMOTE_DVN` another program than `dvn` on the other machine.
@@ -53,7 +63,7 @@ The client opens:
 | `o` | 1 byte: 0 to read, 1 to push | open the repository at `PATH` |
 
 To push, the server takes the lock of the repository, and waits up to 30 seconds for
-it. The server answers with `i`, or with `e` and ends.
+it. A server that was started without `--write` answers 1 with `e`, named `read-only`. The server answers with `i`, or with `e` and ends.
 
 | kind | body |
 |---|---|

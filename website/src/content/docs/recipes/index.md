@@ -44,6 +44,7 @@ None of these needs a project. Two files are enough.
 | [Compare two Parquet or Feather files](/recipes/compare-two-parquet-or-feather-files/) | Rows that differ, without loading the files |
 | [Compare two R data frames saved as .rds files](/recipes/compare-two-r-rds-files/) | Rows that differ, without starting R |
 | [Check whether two data files are identical](/recipes/check-two-files-are-identical/) | A clear answer for you and a co-author |
+| [Check that two files hold the same table, in any format or order](/recipes/check-two-files-hold-the-same-table/) | One ID for the same columns and values |
 | [Compare two datasets that are sorted differently](/recipes/compare-files-sorted-differently/) | Rows matched by an ID column |
 | [Compare two files after a column was renamed](/recipes/compare-after-renaming-a-column/) | The renamed variable as one column |
 | [Compare two datasets and ignore rounding differences](/recipes/ignore-rounding-differences/) | Only the differences that matter |

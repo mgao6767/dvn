@@ -169,6 +169,21 @@ New variables, filtered rows and dropped years are counted as what they are, als
 dvn show HEAD~3:loans.dta --rows 501:520 --columns loan,rate
 ```
 
+**The same table in another file.** A file that was sorted, saved again or converted is another file, but it may hold the same table. `--table-id` gives an ID of the column names and the values alone:
+
+```console
+$ dvn show loans.dta --table-id
+loans.dta  stata  4 rows, 4 columns, 3,207 bytes
+  columns: loan (number), firm (text), rate (number), year (number)
+  table ID: t1:54bf7d41a4aba0dfee652525e5085ae8a956cc0022088d4ecf41da9252683062
+$ dvn show loans_sorted.parquet --table-id
+loans_sorted.parquet  parquet  4 rows, 4 columns, 2,767 bytes
+  columns: firm (text), loan (number), year (number), rate (number)
+  table ID: t1:54bf7d41a4aba0dfee652525e5085ae8a956cc0022088d4ecf41da9252683062
+```
+
+The same ID means the same columns with the same values in the same rows, in any order of rows and columns and in any format. dvn errs to one side only: tables with one ID are the same, while the same data can get two IDs where a format writes a value another way, as a CSV file does with `6.0` for the number 6. The ID is experimental, and [FORMAT.md](FORMAT.md#table-ids) defines it.
+
 **What belongs together.** Rows are paired in the order of the files, a renamed column counts as one removed and one added, and values are compared exactly. dvn does not guess, but you can tell it more:
 
 | The files differ in this way | Option |
@@ -303,7 +318,7 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 | `dvn status` | Show which files changed. `--exact` reads all of them to be sure |
 | `dvn commit -m MESSAGE [-- PATH...]` | Store all tracked files as they are now, or only some |
 | `dvn log [-- PATH...]` | List the commits, or those that changed a file |
-| `dvn show FILE` | Show the columns and some rows, also of `REV:PATH` |
+| `dvn show FILE` | Show the columns and some rows, also of `REV:PATH`. With `--table-id`, the ID of its table |
 | `dvn diff [REV [REV]]` | Show the rows and columns that changed |
 | `dvn diff --files OLD NEW` | Compare any two files |
 | `dvn checkout REV [-- PATH...]` | Put earlier versions back in place. `HEAD` stays at the last commit |

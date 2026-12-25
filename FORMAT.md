@@ -118,6 +118,31 @@ The side data says where these other bytes belong: a number of runs, then for ea
 
 The writer takes the shape from the header of SAS (`sas7bdat`) and Stata (`dta`) files whose rows are at regular places, and from the lines of a chunk in other files. How it finds a shape is no part of the format.
 
+## Table IDs
+
+`dvn show --table-id` gives an ID of a table that is no part of a repository and is stored nowhere. It is defined here because it must never change. An ID is the name of its definition, a colon, and 64 hexadecimal digits. This is the definition `t1`.
+
+The ID covers the names of the columns and the values of all rows. It does not cover the format of the file, its compression, the order of the rows, the order of the columns, the types of the columns, labels or formats of display. Two tables with the same ID are the same table. The same data in two files can have two IDs, where the files write a value differently.
+
+**Columns.** The name of a column is its bytes. If the table has no names, as a sheet or a text without a row of names, the name of a column is its number, counted from 1 and written in decimal. The columns are put in the order of their names as bytes. Columns of one name keep the order that they have in the file.
+
+**Values.** A value is the text that `dvn show --json` gives for it, as [the interface](docs/interface.md#values) says, with these rules:
+
+1. A value of delimited text is the characters of its field, without the quotes around a quoted field and with each doubled quote inside as one.
+2. A missing value and an empty text are both no value.
+3. In a column whose type is `number`, a number of 32 bits is first written as the shortest decimal number that names the same number of 64 bits. So the number that is shown as `0.1` is `0.10000000149011612`.
+4. In a column whose type is `number`, a value that is a decimal number is written in one form: a minus sign if it is below zero, its digits, and a point with digits if it has a fraction. It has no plus sign, no exponent, no zeros that could be left out, a `0` before a point that would stand first, and zero is `0` without a sign. A value that is no such number, such as `NaN`, `inf` or the special missing value `.a`, stays as it is. So does a number whose last digit is more than 4096 places from the point.
+5. A text file and a workbook have no types, so rule 3 and rule 4 do not apply to them: `6.0` and `6` are two values there.
+6. Bytes that are not UTF-8 are the bytes themselves, not their base64.
+
+A table with a value that dvn does not read has no ID.
+
+**A row.** The hash of a row is BLAKE3 in its mode for deriving keys with the context `dvn table ID t1: a row`. Its input is, for each column in the order above: the length of the name as u64, the name, and then either the byte 0 for no value, or the byte 1, the length of the value as u64 and the value. From this hash 2048 bytes of output are taken and read as 256 numbers of 64 bits.
+
+**The table.** The 256 numbers of all rows are added, each place by itself and modulo 2^64. A sum does not depend on the order of the rows, and a row that is there twice is added twice. Fewer than 2^64 rows cannot add up to a multiple of 2^64 of one row, so equal rows never cancel. The ID is BLAKE3 with the context `dvn table ID t1: a table` over: the number of rows as u64; the byte 1 if the columns have names, else 0; the number of columns as u64; for each column in the order above the length of its name as u64 and the name; and the 256 sums as u64.
+
+All integers are little-endian. Finding two tables with one ID means finding rows whose hashes add up to the same sums, which is the problem that LtHash rests on, here with 256 numbers of 64 bits.
+
 ## State and transaction files
 
 HEAD contains exactly the hexadecimal S ID with no newline. States and commits use their IDs as filenames. Trees and files share the manifests directory. Commit writes page and file records under `tmp-*` names, syncs them, and only then renames them, so a record with its final name is complete. Objects can exist on disk before HEAD references them. Once HEAD is durable, a writer deletes all state records except the current one and its predecessor. The active state's pack list controls lookup.

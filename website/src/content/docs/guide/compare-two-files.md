@@ -35,6 +35,8 @@ dvn show loans.dta --rows 501:520 --columns loan,rate
 
 It works for CSV, Stata, SAS, R (`.rds`) and Parquet files of any size, and for Excel workbooks: `dvn show book.xlsx --sheet Notes`.
 
+`dvn show loans.dta --table-id` gives the table an ID instead of rows. Two files with the same ID hold the same columns and values, whatever their format and the order of their rows. See [the recipe](/recipes/check-two-files-hold-the-same-table/).
+
 ## Are two files the same?
 
 If they are, dvn says `identical`. A text file can hold the same numbers and still differ, for example with `4.5` in one and `4.50` in the other. dvn then shows these rows as changed, unless you add `--tolerance 0`.

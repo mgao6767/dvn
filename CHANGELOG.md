@@ -6,7 +6,10 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 
 ## Unreleased
 
-- **The readers are checked against other programs.** A script writes files of every format with pandas, pyarrow, pyreadstat, pyreadr, openpyxl, XlsxWriter, xlwt and R, and compares every cell that `dvn show` gives with what the library reads: 1.7 million cells in 136 files. It runs on GitHub with a short fuzzing whenever a reader changes.
+- **A table ID, experimental.** `dvn show FILE --table-id` gives an ID of the column names and the values of a table, and of nothing else. The same table has the same ID as a Stata, SAS, SPSS, R, Parquet or Feather file, sorted in any way and with its columns in any order. Tables with one ID are the same. The same data can get two IDs where a format writes a value another way: text files are read as text, so `6.0` in a CSV file is not the number 6. A table with values that dvn does not read gets no ID but the error `no-table-id`. [FORMAT.md](FORMAT.md#table-ids) defines the ID under the name `t1`.
+- Numbers of 32 bits in Feather files are shown as in Parquet and Stata files: `0.1` and not `0.10000000149011612`.
+- A sheet of a workbook without a row of names has `"name":null` for its columns with `--json`, as the interface says. It had their numbers as names.
+- **The readers are checked against other programs.** A script writes files of every format with pandas, pyarrow, pyreadstat, pyreadr, openpyxl, XlsxWriter, xlwt and R, and compares every cell that `dvn show` gives with what the library reads: 1.7 million cells in 136 files. It also checks that one table has one table ID in every format. It runs on GitHub with a short fuzzing whenever a reader changes.
 - A moment before 1970 with a fraction of a second, in a year that has no four digits, was shown two seconds off for Feather files. The check above found it.
 - **`diff --key-numbers`** reads the values of a key as numbers, so that `007`, `7` and `7.0` are one key. No digit is lost, however long the number is.
 - **`init` warns in a synced folder.** In a folder of Dropbox, OneDrive, iCloud Drive, Google Drive, Box, Nextcloud, ownCloud or Syncthing, a warning named `synced-folder` says what such a service can do to a history. dvn is not tested there.

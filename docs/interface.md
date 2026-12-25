@@ -62,7 +62,7 @@ Every change has a number, in the column `#`. It stays the same whatever else is
 - **Each call compares again.** To go through a long list, write it to a file once with `--json` and search that file.
 - **Files on the disk can change between two calls.** The parts belong together only if `old_id` and `new_id` are the same in both. Between two commits nothing can change.
 
-`dvn show` has the same options for the rows of one file: `--rows 501:520`, `--limit`, `--columns`, `--sheet` and `--full`. It takes a file on the disk, for which it needs no repository, or a file in a commit: `dvn show HEAD~3:loans.dta`.
+`dvn show` has the same options for the rows of one file: `--rows 501:520`, `--limit`, `--columns`, `--sheet` and `--full`. `--table-id` gives no rows but the ID of the whole table, so it goes with none of the options that choose a part. It takes a file on the disk, for which it needs no repository, or a file in a commit: `dvn show HEAD~3:loans.dta`.
 
 ## JSON
 
@@ -137,7 +137,7 @@ A range is `[first, end]`, counted from 0, without the byte at `end`.
 
 | Command | Lines | Fields of `end` |
 |---|---|---|
-| `show` | One `file` with `path`, `format`, `bytes`, `lines` or `rows`, `columns` and `notes`. A `row` for each row with `line` or `row`, and `values` | `shown`, `complete` |
+| `show` | One `file` with `path`, `format`, `bytes`, `lines` or `rows`, `columns` and `notes`. A `row` for each row with `line` or `row`, and `values`. With `--table-id` no `row` but one `table_id` with `id`, and `complete` is `true` | `shown`, `complete` |
 | `status` | A `file` with `path` and `state` for every tracked file: `unchanged`, `added`, `modified`, `removed` or `missing` | `files`, `pending`, `clean` |
 | `add`, `rm` | A `file` with `path` and `tracked`, which is `true` or `false` now, for every file that it concerns | `files`, `already_tracked`, `skipped` |
 | `commit` | One `commit` with `id`, `new`, `added`, `modified`, `removed`, `tracked_bytes`, `stored_bytes`, `reused_bytes` and `repeated_bytes`. `new` is `false` if nothing had changed. After `commit -- PATH`, `tracked_bytes` and `reused_bytes` are about these files only | |
@@ -162,6 +162,19 @@ With a lock, some answers have more:
 - `add` begins with a `skipped` line with `path` and `reason` for each file in a folder that belongs to Git, and with a `tracked_by_git` line for each file you named that Git tracks as well.
 - In `diff`, a `file` whose content is not here has `not_held`, which is `old`, `new` or `both`, and no rows. That is also how a version shows that `forget` took out.
 
+### The table ID
+
+```console
+$ dvn show loans.dta --table-id --json
+{"type":"file","path":"loans.dta","format":"stata","bytes":3207,"rows":4,"columns":[{"name":"loan","type":"number"},{"name":"firm","type":"text"},{"name":"rate","type":"number"},{"name":"year","type":"number"}],"notes":[]}
+{"type":"table_id","id":"t1:54bf7d41a4aba0dfee652525e5085ae8a956cc0022088d4ecf41da9252683062"}
+{"type":"end","schema":2,"shown":0,"complete":true}
+```
+
+The ID is of the names of the columns and of every value, and of nothing else. Two tables with the same ID are the same, whatever the format of their files and the order of their rows and columns. Two IDs that differ say less: the data differs, or a format wrote a value in another way. A text file is read as text, so its `6.0` is not the `6` of a file that holds numbers. The part before the colon names the definition in [FORMAT.md](../FORMAT.md#table-ids). Compare IDs only as whole strings, and treat IDs of two definitions as not comparable.
+
+A file that is no table, or a table with a value that dvn does not read, has no ID: the error is `no-table-id`, and nothing is written to stdout. The ID is experimental until a release says otherwise. `t1` itself does not change.
+
 ## Errors
 
 ```console
@@ -183,7 +196,7 @@ A warning has the type `warning` and no `exit`, and the command does its work. `
 |---|---|---|
 | 0 | Done | |
 | 1 | Something differs, only with `diff --exit-code` | |
-| 2 | Wrong usage | `usage`, `not-a-repository`, `unknown-revision`, `unknown-path`, `unknown-column`, `unknown-sheet`, `no-workbook`, `unsupported-path`, `not-a-file`, `bad-lock`, `no-lock`, `not-held`, `forgotten` |
+| 2 | Wrong usage | `usage`, `not-a-repository`, `unknown-revision`, `unknown-path`, `unknown-column`, `unknown-sheet`, `no-workbook`, `no-table-id`, `unsupported-path`, `not-a-file`, `bad-lock`, `no-lock`, `not-held`, `forgotten` |
 | 3 | A conflict with what is on the disk | `conflict`, `pending-changes`, `destination-exists`, `file-not-found`, `file-changed-during-read`, `recovery-blocked`, `repository-busy`, `tag-exists`, `behind-lock` |
 | 4 | Stored data is damaged | `damaged-data` |
 | 5 | Input, output, or not supported | `input-output`, `permission-denied`, `no-space`, `cancelled`, `unsupported`, `git-not-found`, `git-failed` |

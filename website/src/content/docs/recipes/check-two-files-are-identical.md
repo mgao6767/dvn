@@ -43,6 +43,7 @@ This works for every kind of file. For CSV, Stata, SAS, SPSS, R, Parquet, Feathe
 
 ## Related
 
+- [Check that two files hold the same table, in any format or order](/recipes/check-two-files-hold-the-same-table/)
 - [Send a co-author exactly the version a table was made from](/recipes/record-which-data-a-table-used/)
 - [Check that a data file is the one the code was run with](/recipes/check-data-matches-the-code/), for projects with Git
 - [Work with co-authors](/guide/coauthors/)

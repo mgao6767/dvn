@@ -260,6 +260,19 @@ pub fn earlier(cwd: &Path) -> Option<Error> {
     );
     Some(Error::invalid(text).named("not-a-repository"))
 }
+/// Whether a folder is itself a repository, as a bare one is: it has no `.dvn`, it is one.
+pub fn alone(dir: &Path) -> bool {
+    dir.file_name().is_some_and(|name| name != ".dvn")
+        && dir.join("FORMAT").is_file()
+        && dir.join("HEAD").is_file()
+        && dir.join("states").is_dir()
+}
+/// The nearest folder around this one that is itself a repository.
+pub fn bare_repo(cwd: &Path) -> Option<PathBuf> {
+    cwd.ancestors()
+        .find(|dir| alone(dir))
+        .map(Path::to_path_buf)
+}
 pub fn existing_repo(cwd: &Path) -> Result<Option<PathBuf>> {
     for dir in cwd.ancestors() {
         match fs::symlink_metadata(dir.join(".dvn")) {

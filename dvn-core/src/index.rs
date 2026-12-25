@@ -184,6 +184,7 @@ impl Repo {
         options: AddOptions,
         mut progress: impl FnMut(crate::CommitProgress<'_>) -> std::ops::ControlFlow<()>,
     ) -> Result<Staged> {
+        self.worktree()?;
         self.mutation()?;
         self.no_index()?;
         let head = self.tree(self.state.tip)?;
@@ -356,6 +357,7 @@ impl Repo {
     }
     /// Commit what the index holds. No working file is read.
     pub fn commit_staged(&mut self, message: &str) -> Result<Committed> {
+        self.worktree()?;
         self.mutation()?;
         self.no_index()?;
         self.settled()?;
@@ -426,6 +428,7 @@ impl Repo {
         rev: Option<&str>,
         specs: &[String],
     ) -> Result<Vec<(String, FileState)>> {
+        self.worktree()?;
         self.mutation()?;
         self.no_index()?;
         let head = self.tree(self.state.tip)?;
@@ -509,6 +512,7 @@ impl Repo {
         force: bool,
         recursive: bool,
     ) -> Result<crate::Tracked> {
+        self.worktree()?;
         self.mutation()?;
         let indexing = self.indexing()?;
         let mut names = BTreeSet::new();
@@ -600,6 +604,7 @@ impl Repo {
     /// Move `HEAD` and its branch to a commit, and with it the index and the working files
     /// as far as `mode` says.
     pub fn reset(&mut self, mode: Reset, rev: Option<&str>) -> Result<Moved> {
+        self.worktree()?;
         self.mutation()?;
         self.leads()?;
         if mode == Reset::Soft {
@@ -611,6 +616,7 @@ impl Repo {
         if mode == Reset::Hard {
             files = self.move_head(self.state.head.clone(), Some(to), true)?
         } else {
+            self.whole_at(to)?;
             let head = self.tree(self.state.tip)?;
             let target = self.tree(Some(to))?;
             let was = self.state.index(&head);
@@ -643,6 +649,7 @@ impl Repo {
     /// The files that are not in the index and that no `.dvnignore` leaves out. A folder
     /// without a tracked file is named once, with `/` at its end.
     pub fn untracked(&self) -> Result<Vec<String>> {
+        self.worktree()?;
         let mut out = Vec::new();
         let mut ignores = Ignores::new(&self.root);
         self.walk("", &mut ignores, Some(&mut out))?;
@@ -712,6 +719,7 @@ impl Repo {
     /// first state is that of the working file against the last commit, as before the
     /// index.
     pub(crate) fn index_status(&self, exact: bool) -> Result<Vec<Row>> {
+        self.worktree()?;
         let known = self.known()?;
         let head = &known.head;
         let all: BTreeSet<&String> = head.keys().chain(self.state.tracked.keys()).collect();

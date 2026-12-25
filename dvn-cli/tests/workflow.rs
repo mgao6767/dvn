@@ -9,6 +9,7 @@ static SEQ: AtomicUsize = AtomicUsize::new(0);
 mod branches;
 mod index;
 mod merge;
+mod remote;
 
 struct Sandbox(PathBuf);
 #[test]

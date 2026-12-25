@@ -502,8 +502,21 @@ impl Repo {
         if let Some(earlier) = paths::earlier(cwd) {
             return Err(earlier);
         }
-        Self::create(&cwd.join(".dvn"), profile, compact)?;
+        Self::create(&cwd.join(".dvn"), profile, compact, false)?;
         sync_dir(cwd)
+    }
+    /// Make the folder `dir` a repository without working files, which others push to
+    /// and clone. The folder is new or empty.
+    pub fn init_bare(dir: &Path, profile: Profile, compact: bool) -> Result<()> {
+        let dir = std::path::absolute(dir)?;
+        if let Some(parent) = dir.parent() {
+            fs::create_dir_all(parent)?
+        }
+        Self::create(&dir, profile, compact, true)?;
+        match dir.parent() {
+            Some(parent) => sync_dir(parent),
+            None => Ok(()),
+        }
     }
     /// Keep the history of the folder `work` in the new folder `store`, which is neither
     /// inside `work` nor around it. Nothing is written to `work`. To open it, name both in
@@ -526,29 +539,47 @@ impl Repo {
         }
         separate(&work, &there.canonicalize()?.join(rest))?;
         fs::create_dir_all(parent)?;
-        Self::create(&parent.join(name), profile, compact)?;
+        Self::create(&parent.join(name), profile, compact, false)?;
         sync_dir(parent)
     }
-    fn create(db: &Path, profile: Profile, compact: bool) -> Result<()> {
-        fs::create_dir(db).map_err(|e| match e.kind() {
-            std::io::ErrorKind::AlreadyExists => {
-                let db = db.display().to_string();
-                Error::conflict(format!("{db} exists already"))
-                    .named("destination-exists")
-                    .about(db)
+    fn create(db: &Path, profile: Profile, compact: bool, bare: bool) -> Result<()> {
+        let exists = || {
+            let db = db.display().to_string();
+            let what = match bare {
+                true => "exists already and is not empty",
+                false => "exists already",
+            };
+            Error::conflict(format!("{db} {what}"))
+                .named("destination-exists")
+                .about(db)
+        };
+        match fs::create_dir(db) {
+            Ok(()) => {}
+            // A bare repository may take a folder that is there and empty.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !bare || !db.is_dir() || fs::read_dir(db)?.next().is_some() {
+                    return Err(exists());
+                }
             }
-            _ => e.into(),
-        })?;
+            Err(e) => return Err(e.into()),
+        }
         let lock = File::create_new(db.join("lock"))?;
         lock.lock()?;
         for dir in DIRS {
             fs::create_dir(db.join(dir))?
         }
-        let key = put(&db.join("states"), b'S', &State::default().encode()?)?;
+        let mut state = State::default();
+        state.settings.bare = bare;
+        let key = put(&db.join("states"), b'S', &state.encode()?)?;
         publish(&db.join("HEAD"), hex(&key).as_bytes())?;
         // Data in a folder that Git tracks is not to end up in Git through the back door.
         synced_new(&db.join(".gitignore"), b"*\n")?;
-        synced_new(&db.join("FORMAT"), &profile.header(compact, Level::Notes))?;
+        // That it is bare is said in a part of the state, which the header has to allow.
+        let level = match bare {
+            true => Level::Names,
+            false => Level::Notes,
+        };
+        synced_new(&db.join("FORMAT"), &profile.header(compact, level))?;
         sync_dir(db)
     }
     pub fn open(cwd: &Path, writable: bool) -> Result<Self> {
@@ -565,11 +596,16 @@ impl Repo {
     }
     /// Open the repository of a folder in the way that the options say.
     pub fn open_by(cwd: &Path, options: &OpenOptions) -> Result<Self> {
-        let (limits, writable) = (options.limits.check()?, options.writable);
         let none = |what: &str| Error::invalid(what).named("not-a-repository");
         let (root, db) = match &options.store {
             None => {
                 let found = paths::existing_repo(cwd)?;
+                // A folder that is itself a repository, and nearer than any `.dvn`.
+                if let Some(bare) = paths::bare_repo(cwd)
+                    && found.as_ref().is_none_or(|root| bare.starts_with(root))
+                {
+                    return Self::open_at(bare.clone(), bare, false, true, options);
+                }
                 if let Some(root) = &found
                     && root.join(Lock::NAME).is_file()
                     && paths::elsewhere(cwd, root)
@@ -600,6 +636,18 @@ impl Repo {
                 (std::path::absolute(cwd)?, std::path::absolute(store)?)
             }
         };
+        Self::open_at(root, db, options.store.is_some(), false, options)
+    }
+    /// Open the repository in the folder `db`, whose working files are in `root`. `alone`
+    /// says that `db` was found as a repository by itself, which a bare one is.
+    pub(crate) fn open_at(
+        root: PathBuf,
+        db: PathBuf,
+        apart: bool,
+        alone: bool,
+        options: &OpenOptions,
+    ) -> Result<Self> {
+        let (limits, writable) = (options.limits.check()?, options.writable);
         for name in ["lock", "FORMAT", "HEAD"].into_iter().chain(DIRS) {
             let found = match fs::symlink_metadata(db.join(name)) {
                 // An empty folder holds nothing, so one that is missing is the same. Git,
@@ -637,10 +685,18 @@ impl Repo {
             std::str::from_utf8(&read_small(&db.join("HEAD"))?).map_err(|_| bad("invalid HEAD"))?,
         )?;
         let state = State::decode(&get(&db.join("states"), b'S', state_id)?)?;
+        // Its working files are somewhere that only whoever made it knows.
+        if alone && !state.settings.bare {
+            return Err(Error::invalid(format!(
+                "{} holds the history of a repository whose working files are elsewhere",
+                db.display()
+            ))
+            .named("not-a-repository"));
+        }
         let mut repo = Self {
             root,
             db,
-            apart: options.store.is_some(),
+            apart,
             state,
             state_id,
             profile,
@@ -727,6 +783,21 @@ impl Repo {
     /// How a checkout that was interrupted ended when the repository was opened.
     pub fn recovery(&self) -> Recovery {
         self.recovery
+    }
+    /// Whether this is a repository without working files.
+    pub fn bare(&self) -> bool {
+        self.state.settings.bare
+    }
+    /// What needs working files or an index is not done in a bare repository.
+    pub(crate) fn worktree(&self) -> Result<()> {
+        match self.bare() {
+            false => Ok(()),
+            true => Err(Error::invalid(
+                "this repository is bare: it has no working files and no index",
+            )
+            .named("bare-repository")
+            .next("work in a clone of it", "dvn clone PATH")),
+        }
     }
     pub(crate) fn mutation(&self) -> Result<()> {
         if self.db.join("transactions/active").try_exists()? {
@@ -872,6 +943,7 @@ impl Repo {
         Ok((found.into_iter().collect(), skipped))
     }
     pub fn track(&mut self, paths: &[String], add: bool) -> Result<Tracked> {
+        self.worktree()?;
         self.mutation()?;
         let mut state = self.state.clone();
         let mut done = Tracked::default();
@@ -1251,6 +1323,7 @@ impl Repo {
         files: &[String],
         progress: &mut dyn FnMut(CommitProgress<'_>) -> std::ops::ControlFlow<()>,
     ) -> Result<Committed> {
+        self.worktree()?;
         self.mutation()?;
         let locked = self.locked()?.is_some();
         if !locked && let Take::Commit(_) = take {
@@ -1928,6 +2001,7 @@ impl Repo {
     /// counts instead of the last commit. A file with the size
     /// and the time that it had then counts as unchanged. With `exact`, it is read as well.
     pub fn status(&self, exact: bool) -> Result<Status> {
+        self.worktree()?;
         let lock = self.locked()?;
         if lock.is_none() {
             let rows = self.index_status(exact)?;
@@ -1960,6 +2034,7 @@ impl Repo {
                 files: rows.into_iter().map(|row| (row.0, row.1)).collect(),
                 merging: self.state.merge.as_ref().map(|merge| hex(&merge.theirs)),
                 unmerged,
+                upstream: self.upstream()?,
             });
         }
         let known = self.known()?;
@@ -2033,6 +2108,7 @@ impl Repo {
             head: None,
             merging: None,
             unmerged: Vec::new(),
+            upstream: None,
         })
     }
     /// Hash a working file. Its committed version only speeds up finding the same chunks.

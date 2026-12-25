@@ -14,11 +14,14 @@ struct Record {
     text: String,
     /// Whether all text is coloured. Without the codes it has to be the same.
     painted: bool,
+    /// The folder below the sandbox whose log has every commit.
+    home: &'static str,
 }
 impl Record {
     fn new(painted: bool) -> Self {
         Self {
             painted,
+            home: "",
             s: Sandbox::new(),
             text: String::new(),
         }
@@ -95,9 +98,20 @@ impl Record {
             }
         }
         self.text = self.text.replace("cd \"ROOT\"", "cd ROOT");
-        if self.s.0.join(".dvn").exists() {
+        // A folder below it is written as the system writes it.
+        self.text = self
+            .text
+            .replace("ROOT\\\\", "ROOT/")
+            .replace("ROOT\\", "ROOT/");
+        let home = self.s.0.join(self.home);
+        if home.join(".dvn").exists() {
             let mut commits = Vec::new();
-            for line in self.s.ok(&["log", "--json"]).lines() {
+            let log = Command::new(env!("CARGO_BIN_EXE_dvn"))
+                .args(["log", "--json"])
+                .current_dir(&home)
+                .output()
+                .unwrap();
+            for line in String::from_utf8(log.stdout).unwrap().lines() {
                 let line: Value = serde_json::from_str(line).unwrap();
                 if line["type"] == "commit" {
                     commits.push([&line["id"], &line["time"]].map(|v| v.as_str().unwrap().into()))
@@ -115,9 +129,17 @@ impl Record {
         // How well something packs is no part of the contract.
         let mut text = String::new();
         for line in self.text.split_inclusive('\n') {
-            let packed = ["stored_bytes", "bytes stored", "removed: ", "removable: "];
-            let packed =
-                packed.iter().any(|what| line.contains(what)) || line.contains("\"packed_bytes\"");
+            let packed = [
+                "stored_bytes",
+                "bytes stored",
+                "removed: ",
+                "removable: ",
+                "\"packed_bytes\"",
+                "\"chunks\":",
+                " chunk, ",
+                " chunks, ",
+            ];
+            let packed = packed.iter().any(|what| line.contains(what));
             text += &if packed { sizes(line) } else { line.into() }
         }
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contract");
@@ -155,6 +177,9 @@ fn sizes(line: &str) -> String {
         ("; ", " bytes by"),
         ("\"packed_bytes\":", ","),
         ("\"bytes\":", ","),
+        // What a fetch or a push copied.
+        ("chunk, ", " bytes"),
+        ("chunks, ", " bytes"),
     ] {
         let Some(end) = out.find(after) else { continue };
         let found = match before.starts_with('"') {
@@ -595,6 +620,129 @@ fn merging(mut r: Record) {
     r.run("log --oneline");
     r.run("fsck");
     r.check("merge")
+}
+#[test]
+fn remotes_answer_the_same() {
+    remotes(Record::new(false))
+}
+#[test]
+fn remotes_answer_the_same_in_colour() {
+    remotes(Record::new(true))
+}
+/// Ann always commits before Bob, whose commit is the first parent of the merge, so that
+/// the log has one order whatever second each commit falls into.
+fn remotes(mut r: Record) {
+    r.home = "ann";
+    r.say("A shared repository and two clones");
+    r.run("init --bare shared.dvn");
+    r.run("init --bare shared.dvn");
+    r.run("clone shared.dvn ann");
+    r.run("clone shared.dvn ann");
+    r.run_in("ann", "status");
+    r.run_in("ann", "push");
+    r.write("ann/loans.csv", b"id,amount\n1,100\n2,200\n");
+    r.run_in("ann", "add loans.csv");
+    r.run_in("ann", "commit -m first");
+    r.run_in("ann", "status");
+    r.run_in("ann", "push");
+    r.run_in("ann", "push --json");
+    r.run_in("ann", "status");
+    r.run("clone shared.dvn bob");
+    r.run("clone --bare shared.dvn mirror.dvn --json");
+    r.run("clone shared.dvn");
+    r.run("clone nowhere");
+    r.run("clone https://example.org/loans.dvn");
+    r.say("Both change the same row");
+    r.write("ann/loans.csv", b"id,amount\n1,100\n2,300\n");
+    r.run_in("ann", "commit -a -m \"Ann changes row 2\"");
+    r.run_in("ann", "push");
+    r.write("bob/loans.csv", b"id,amount\n1,100\n2,250\n");
+    r.run_in("bob", "commit -a -m \"Bob changes row 2\"");
+    r.run_in("bob", "status");
+    r.run_in("bob", "push");
+    r.run_in("bob", "push --json");
+    r.run_in("bob", "fetch");
+    r.run_in("bob", "fetch");
+    r.run_in("bob", "fetch --json");
+    r.run_in("bob", "status");
+    r.run_in("bob", "status --json");
+    r.run_in("bob", "pull --ff-only");
+    r.run_in("bob", "pull");
+    r.run_in("bob", "pull");
+    r.run_in("bob", "status");
+    r.write("bob/loans.csv", b"id,amount\n1,100\n2,275\n");
+    r.run_in("bob", "add loans.csv");
+    r.run_in("bob", "merge --continue");
+    r.run_in("bob", "tag agreed");
+    r.run_in("bob", "push --tags");
+    r.run_in("bob", "push");
+    r.run_in("ann", "pull --json");
+    r.run_in("ann", "log --oneline");
+    r.run_in("bob", "log --oneline");
+    r.say("A branch that is new there, and one that goes");
+    r.run_in("bob", "switch -c side");
+    r.run_in("bob", "push");
+    r.run_in("bob", "push origin side");
+    r.run_in("bob", "push -u origin side");
+    r.run_in("bob", "status");
+    r.run_in("ann", "fetch");
+    r.run_in("ann", "branch -a");
+    r.run_in("bob", "push --delete origin side --json");
+    r.run_in("bob", "push --delete origin side");
+    r.run_in("bob", "push --delete origin main");
+    r.run_in("ann", "fetch");
+    r.run_in("ann", "fetch --prune");
+    r.run_in("bob", "switch main");
+    r.say("Commits that are not here");
+    r.write("ann/loans.csv", b"id,amount\n1,100\n2,275\n3,50\n");
+    r.run_in("ann", "commit -a -m \"Ann adds a row\"");
+    r.run_in("ann", "push");
+    r.run_in("bob", "reset --hard HEAD~1");
+    r.run_in("bob", "push");
+    r.run_in("bob", "pull");
+    r.run_in("bob", "reset --hard HEAD~1");
+    r.run_in("bob", "push --force");
+    r.run_in("ann", "pull");
+    r.run_in("ann", "status");
+    r.run_in("ann", "push");
+    r.say("The names of other repositories");
+    r.run_in("bob", "remote");
+    r.run_in("bob", "remote -v");
+    r.run_in("bob", "remote --json");
+    r.run_in("bob", "remote add second ../ann");
+    r.run_in("bob", "remote add second ../ann");
+    r.run_in("bob", "remote add far ssh://example.org/loans.dvn");
+    r.run_in("bob", "remote add a/b ../ann");
+    r.run_in("bob", "fetch --all");
+    r.run_in("bob", "switch -c second/mine");
+    r.run_in("bob", "remote rename second other --json");
+    r.run_in("bob", "remote set-url other ../mirror.dvn");
+    r.run_in("bob", "remote -v");
+    r.run_in("bob", "push other main");
+    r.run_in("bob", "remote remove other");
+    r.run_in("bob", "remote remove other");
+    r.run_in("bob", "fetch other");
+    r.say("Who commits");
+    r.run_in("bob", "config user.name");
+    r.run_in("bob", "config user.name \"Grace Hopper\"");
+    r.run_in("bob", "config user.email grace@example.org --json");
+    r.run_in("bob", "config user.name");
+    r.run_in("bob", "config user.name --json");
+    r.run_in("bob", "config --list");
+    r.run_in("bob", "config --list --json");
+    r.run_in("bob", "config --unset user.name");
+    r.run_in("bob", "config --unset user.email --json");
+    r.run_in("bob", "config core.bare true");
+    r.run_in("bob", "config");
+    r.say("A repository without working files");
+    r.run_in("shared.dvn", "status");
+    r.run_in("shared.dvn", "add .");
+    r.run_in("shared.dvn", "log --oneline -n 2");
+    r.run_in("shared.dvn", "branch");
+    r.run_in("shared.dvn", "tag");
+    r.run_in("shared.dvn", "config --list");
+    r.run_in("mirror.dvn", "fsck");
+    r.check("remote")
 }
 #[test]
 fn damage_is_told_the_same() {

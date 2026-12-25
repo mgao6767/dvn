@@ -299,6 +299,7 @@ impl Repo {
         result.map(|()| size)
     }
     pub fn checkout(&mut self, rev: &str, selected: &[String], force: bool) -> Result<Restored> {
+        self.worktree()?;
         self.mutation()?;
         let target = self.version(rev)?;
         for p in selected {
@@ -319,6 +320,7 @@ impl Repo {
     /// or for every file in a folder, and an empty name for every file. A file that the
     /// revision does not have is removed and no longer tracked.
     pub fn restore_from(&mut self, rev: &str, specs: &[String], force: bool) -> Result<Restored> {
+        self.worktree()?;
         self.mutation()?;
         if specs.iter().any(|spec| spec.is_empty()) {
             return self.checkout(rev, &[], force);
@@ -330,6 +332,7 @@ impl Repo {
     /// they hold now. The index stays as it is: the files then differ from it, or are as
     /// it has them.
     pub fn restore_worktree(&mut self, rev: Option<&str>, specs: &[String]) -> Result<Restored> {
+        self.worktree()?;
         self.mutation()?;
         let from_index = rev.is_none();
         let rev = rev.unwrap_or(crate::index::INDEX);
@@ -402,6 +405,7 @@ impl Repo {
     /// Content that some commit holds is replaced, and all other content only with `force`.
     /// A file that is not tracked is taken over if it has the right content already.
     pub fn checkout_lock(&mut self, selected: &[String], force: bool) -> Result<Restored> {
+        self.worktree()?;
         self.mutation()?;
         let target = self.lock_version()?;
         let files = self.install(&target, selected, force, Goal::Lock)?;
@@ -426,6 +430,7 @@ impl Repo {
     /// Undo what a commit changed, in a new commit after `HEAD`. A file that the commit
     /// changed must still be as the commit left it.
     pub fn revert(&mut self, rev: &str) -> Result<Restored> {
+        self.worktree()?;
         self.mutation()?;
         self.not_merging()?;
         let id = self.resolve(rev)?;
@@ -554,6 +559,7 @@ impl Repo {
         force: bool,
         goal: Goal<'_>,
     ) -> Result<Vec<(String, FileState)>> {
+        self.worktree()?;
         let locked = self.locked()?.is_some();
         let to_lock = matches!(goal, Goal::Lock);
         let known = self.known()?;

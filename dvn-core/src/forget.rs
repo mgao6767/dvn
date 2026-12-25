@@ -52,7 +52,7 @@ pub(crate) fn load(db: &Path) -> Result<BTreeSet<Id>> {
     r.end()?;
     Ok(all)
 }
-fn save(db: &Path, all: &BTreeSet<Id>) -> Result<()> {
+pub(crate) fn save(db: &Path, all: &BTreeSet<Id>) -> Result<()> {
     let mut v = (all.len() as u64).to_le_bytes().to_vec();
     for id in all {
         v.extend(id)
@@ -233,6 +233,19 @@ impl Repo {
         }
         if self.forgotten.len() != before && self.writable {
             save(&self.db, &self.forgotten)?
+        }
+        Ok(())
+    }
+    /// A branch names only a commit whose files are all here: what a branch names counts
+    /// as held, so a name for a commit with forgotten content would say that it is back.
+    pub(crate) fn whole_at(&self, commit: Id) -> Result<()> {
+        if self.forgotten.is_empty() {
+            return Ok(());
+        }
+        for (path, id) in self.tree(Some(commit))? {
+            if self.forgotten.contains(&id) {
+                return Err(self.lacking(Some(id), &path, &hex(&commit)));
+            }
         }
         Ok(())
     }

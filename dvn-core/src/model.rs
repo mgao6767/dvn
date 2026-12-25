@@ -18,6 +18,99 @@ const NAMES: u8 = 1;
 const INDEX: u8 = 2;
 /// The part of a state with a merge that is not ended.
 const MERGE: u8 = 3;
+/// The part of a state with what is set for the repository.
+const SETTINGS: u8 = 4;
+/// What is set for one repository: who commits, the other repositories that it knows, and
+/// whether it has working files at all.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    /// A repository without working files and without an index, which others push to.
+    pub bare: bool,
+    /// Who makes the commits, if that is set here. Empty if not.
+    pub name: String,
+    pub email: String,
+    /// The address of each remote, by its name.
+    pub remotes: BTreeMap<String, String>,
+    /// For a branch, the remote and the branch there that it follows.
+    pub upstreams: BTreeMap<String, (String, String)>,
+}
+impl Settings {
+    /// One line that a commit can carry.
+    pub fn line(text: &str) -> bool {
+        text.chars().count() <= 200 && !text.chars().any(char::is_control)
+    }
+    fn check(&self) -> Result<()> {
+        if !Self::line(&self.name) || !Self::line(&self.email) {
+            return Err(bad(
+                "the name or the address of who commits is no single line",
+            ));
+        }
+        for (name, address) in &self.remotes {
+            crate::names::remote(name).map_err(|e| bad(e.to_string()))?;
+            crate::names::address(address).map_err(|e| bad(e.to_string()))?
+        }
+        for (branch, (remote, theirs)) in &self.upstreams {
+            for name in [branch, theirs] {
+                crate::names::branch(name).map_err(|e| bad(e.to_string()))?
+            }
+            if !self.remotes.contains_key(remote) {
+                return Err(bad("a branch follows a remote that is not there"));
+            }
+        }
+        Ok(())
+    }
+    fn encode(&self) -> Result<Vec<u8>> {
+        self.check()?;
+        let mut v = vec![self.bare as u8];
+        string(&mut v, &self.name)?;
+        string(&mut v, &self.email)?;
+        v.extend((self.remotes.len() as u64).to_le_bytes());
+        for (name, address) in &self.remotes {
+            string(&mut v, name)?;
+            string(&mut v, address)?
+        }
+        v.extend((self.upstreams.len() as u64).to_le_bytes());
+        for (branch, (remote, theirs)) in &self.upstreams {
+            string(&mut v, branch)?;
+            string(&mut v, remote)?;
+            string(&mut v, theirs)?
+        }
+        Ok(v)
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let mut all = Self {
+            bare: match r.take(1)?[0] {
+                0 => false,
+                1 => true,
+                _ => return Err(bad("unsupported settings of a state")),
+            },
+            name: r.string()?,
+            email: r.string()?,
+            ..Self::default()
+        };
+        for _ in 0..r.u64()? {
+            let name = r.string()?;
+            if all.remotes.keys().next_back().is_some_and(|k| *k >= name) {
+                return Err(bad("the remotes of a state are not in order"));
+            }
+            all.remotes.insert(name, r.string()?);
+        }
+        for _ in 0..r.u64()? {
+            let branch = r.string()?;
+            if all
+                .upstreams
+                .keys()
+                .next_back()
+                .is_some_and(|k| *k >= branch)
+            {
+                return Err(bad("the upstreams of a state are not in order"));
+            }
+            all.upstreams.insert(branch, (r.string()?, r.string()?));
+        }
+        all.check()?;
+        Ok(all)
+    }
+}
 /// A merge that has begun and has no commit yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Merging {
@@ -50,6 +143,7 @@ pub struct State {
     pub staged: Tree,
     /// The merge that is under way.
     pub merge: Option<Merging>,
+    pub settings: Settings,
 }
 impl Default for State {
     fn default() -> Self {
@@ -62,6 +156,7 @@ impl Default for State {
             refs: BTreeMap::new(),
             staged: Tree::new(),
             merge: None,
+            settings: Settings::default(),
         }
     }
 }
@@ -89,7 +184,10 @@ impl State {
     /// Whether this is a state as it was before there were names: `HEAD` names `main`, and
     /// nothing else has a name. Such a state is written as it was then.
     pub fn plain(&self) -> bool {
-        self.unnamed() && self.staged.is_empty() && self.merge.is_none()
+        self.unnamed()
+            && self.staged.is_empty()
+            && self.merge.is_none()
+            && self.settings == Settings::default()
     }
     /// Whether `HEAD` names `main`, and nothing else has a name.
     pub fn unnamed(&self) -> bool {
@@ -205,6 +303,15 @@ impl State {
             v.extend((part.len() as u64).to_le_bytes());
             v.extend(part)
         }
+        if self.settings != Settings::default() {
+            if self.settings.bare && !(self.tracked.is_empty() && self.merge.is_none()) {
+                return Err(bad("a bare repository has no index"));
+            }
+            let part = self.settings.encode()?;
+            v.push(SETTINGS);
+            v.extend((part.len() as u64).to_le_bytes());
+            v.extend(part)
+        }
         Ok(v)
     }
     pub fn decode(bytes: &[u8]) -> Result<Self> {
@@ -314,6 +421,15 @@ impl State {
                     }
                     paths::names(merge.conflicts.keys()).map_err(|e| bad(e.to_string()))?;
                     state.merge = Some(merge)
+                }
+                SETTINGS => {
+                    state.settings = Settings::decode(&mut r)?;
+                    if state.settings == Settings::default() {
+                        return Err(bad("the settings of a state are not as they are written"));
+                    }
+                    if state.settings.bare && !(state.tracked.is_empty() && state.merge.is_none()) {
+                        return Err(bad("a bare repository has no index"));
+                    }
                 }
                 _ => return Err(bad("unsupported part of a state")),
             }

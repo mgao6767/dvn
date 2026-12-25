@@ -35,6 +35,26 @@ A merge found a file that both branches changed, and you have not yet said what 
 
 A merge is not ended yet, and the command would get in its way. `dvn status` shows what is left. End it with `dvn merge --continue`, or undo it with `dvn merge --abort`.
 
+### `not-fast-forward`
+
+From `dvn push`: a coauthor sent versions that you do not have yet, and your push would drop them. Run `dvn pull`, which brings them and merges them into yours, and push again. From `dvn pull --ff-only` or `dvn merge --ff-only`: both sides have new versions, so run it without `--ff-only`.
+
+### `no-upstream`
+
+`dvn push` or `dvn pull` does not know where this branch goes. Say it once: `dvn push -u origin NAME`. From then on plain `dvn push` and `dvn pull` work on that branch.
+
+### `bare-repository`
+
+You are in a shared repository that has no files of its own. Work in your own copy: `dvn clone FOLDER`.
+
+### `branch-in-use`
+
+From `dvn push`: the repository that you push to has its files on that branch, and a push would change the branch under them. Push to a shared repository made with `dvn init --bare`, or let the owner of that folder run `dvn pull`.
+
+### `other-format`
+
+The two repositories were made with different `--profile` or `--storage` options, so they store the same file differently and cannot exchange versions. Make the new one with `dvn clone`, which takes the options of its source.
+
 ### `file-not-found`
 
 A file that you named is not on the disk. Check the name, and the folder that the terminal is in.

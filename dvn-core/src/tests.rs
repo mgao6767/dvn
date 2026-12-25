@@ -1548,6 +1548,79 @@ fn a_commit_of_a_merge_is_pinned() {
     let key = put(dir.path(), b'M', &single).unwrap();
     assert!(Commit::load(dir.path(), key).is_err());
 }
+/// The settings of a repository are written in one way.
+#[test]
+fn a_state_with_settings_is_pinned() {
+    use crate::model::State;
+    let mut state = State {
+        generation: 11,
+        ..State::default()
+    };
+    let plain = state.encode().unwrap();
+    let settings = &mut state.settings;
+    settings.name = "Ann".into();
+    settings.email = "ann@example.org".into();
+    let origin = "file:///srv/loans.dvn";
+    settings.remotes.insert("origin".into(), origin.into());
+    settings
+        .remotes
+        .insert("backup".into(), "/srv/backup.dvn".into());
+    settings
+        .upstreams
+        .insert("main".into(), ("origin".into(), "main".into()));
+    assert!(!state.plain());
+    let text = |part: &mut Vec<u8>, text: &str| {
+        part.extend((text.len() as u32).to_le_bytes());
+        part.extend(text.as_bytes())
+    };
+    let mut part = vec![0];
+    text(&mut part, "Ann");
+    text(&mut part, "ann@example.org");
+    part.extend(2u64.to_le_bytes());
+    for word in ["backup", "/srv/backup.dvn", "origin", origin] {
+        text(&mut part, word)
+    }
+    part.extend(1u64.to_le_bytes());
+    for word in ["main", "origin", "main"] {
+        text(&mut part, word)
+    }
+    let mut written = plain.clone();
+    written.push(4);
+    written.extend((part.len() as u64).to_le_bytes());
+    written.extend(&part);
+    assert_eq!(state.encode().unwrap(), written);
+    assert_eq!(State::decode(&written).unwrap().settings, state.settings);
+    let framed = frame(b'S', &written).unwrap();
+    let hex: String = framed.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        hex,
+        include_str!("../tests/fixtures/state-settings.hex").trim()
+    );
+    // It comes last.
+    state.staged.insert("a.csv".into(), [0x33; 32]);
+    state.tracked.insert("a.csv".into(), None);
+    let both = state.encode().unwrap();
+    assert!(both.ends_with(&written[plain.len()..]));
+    assert_eq!(State::decode(&both).unwrap().settings, state.settings);
+    // A bare repository has no index, and a branch follows a remote that is there.
+    let mut wrong = state.clone();
+    wrong.settings.bare = true;
+    assert!(wrong.encode().is_err());
+    wrong.tracked.clear();
+    wrong.staged.clear();
+    let bare = wrong.encode().unwrap();
+    assert!(State::decode(&bare).unwrap().settings.bare);
+    let mut wrong = state.clone();
+    wrong.settings.remotes.remove("origin");
+    assert!(wrong.encode().is_err());
+    let mut wrong = state.clone();
+    wrong.settings.name = "two\nlines".into();
+    assert!(wrong.encode().is_err());
+    let mut wrong = written.clone();
+    let flag = plain.len() + 9;
+    wrong[flag] = 2;
+    assert!(State::decode(&wrong).is_err());
+}
 /// A state with a merge that is open is written in one way.
 #[test]
 fn a_state_with_a_merge_is_pinned() {

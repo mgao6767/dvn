@@ -1956,6 +1956,10 @@ impl Repo {
         opts: &DiffOptions,
         out: &mut dyn Sink<DiffItem>,
     ) -> Result<Outcome> {
+        // Fewer than two commits means the working files or the index.
+        if revs.len() < 2 || revs.iter().any(|rev| rev.starts_with(':')) {
+            self.worktree()?
+        }
         opts.check()?;
         if revs.len() > 2 {
             return Err(Error::invalid(

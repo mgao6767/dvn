@@ -106,6 +106,8 @@ pub struct Status {
     /// The files that both sides of the merge changed and that are not settled yet. They
     /// are in neither `staged` nor `unstaged`.
     pub unmerged: Vec<(String, crate::Unmerged)>,
+    /// The branch of a remote that this branch follows, and how far the two are apart.
+    pub upstream: Option<crate::Upstream>,
 }
 impl Status {
     fn pending(&self) -> Vec<(&str, FileState)> {
@@ -183,6 +185,30 @@ impl Status {
             (None, Some(id)) => format!("at {}, on no branch\n", paint.id(id)),
             (None, None) => "no commit yet\n".to_string(),
         };
+        if let Some(up) = &self.upstream {
+            let name = paint.strong(&up.name);
+            let commits = |n: u64| match n {
+                1 => "1 commit".to_string(),
+                n => format!("{} commits", group(n)),
+            };
+            let line = match (up.ahead, up.behind) {
+                (0, 0) => format!("up to date with {name}"),
+                (ahead, 0) => format!(
+                    "ahead of {name} by {}. To send them: dvn push",
+                    commits(ahead)
+                ),
+                (0, behind) => format!(
+                    "behind {name} by {}. To take them: dvn pull",
+                    commits(behind)
+                ),
+                (ahead, behind) => format!(
+                    "{} here and {} at {name} are not in the other. To bring them together: dvn pull",
+                    commits(ahead),
+                    commits(behind)
+                ),
+            };
+            let _ = writeln!(out, "{line}");
+        }
         if let Some(theirs) = &self.merging {
             let short = &theirs[..theirs.len().min(12)];
             let _ = writeln!(
@@ -359,6 +385,11 @@ impl Status {
         if let Some(theirs) = &self.merging {
             end.text("merging", theirs)
                 .number("unmerged", self.unmerged.len() as u64);
+        }
+        if let Some(up) = &self.upstream {
+            end.text("upstream", &up.name)
+                .number("ahead", up.ahead)
+                .number("behind", up.behind);
         }
         end.flag("clean", pending == 0 && self.merging.is_none());
         out + &end.line() + "\n"
@@ -1126,6 +1157,10 @@ impl crate::Merged {
         out
     }
     pub fn json(&self) -> String {
+        self.json_with(|_| {})
+    }
+    /// The same, with more fields at the end.
+    pub(crate) fn json_with(&self, more: impl FnOnce(&mut Object)) -> String {
         use crate::MergeEnd;
         let mut out = String::new();
         let rows: Vec<(&str, FileState)> = self.files.iter().map(|(p, s)| (&p[..], *s)).collect();
@@ -1158,6 +1193,7 @@ impl crate::Merged {
         }
         end.number("files", self.files.len() as u64)
             .number("unmerged", self.unmerged.len() as u64);
+        more(&mut end);
         out + &end.line() + "\n"
     }
 }

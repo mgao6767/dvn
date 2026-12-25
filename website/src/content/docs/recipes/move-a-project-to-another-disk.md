@@ -36,7 +36,7 @@ The whole history is in the hidden folder `.dvn` inside your project folder. So 
 
 On the new computer, [install dvn](/start/install/) first.
 
-dvn does not copy the folder for you, and it does not send data to other computers. It is no backup program either. Include the project folder, with the hidden folder `.dvn` in it, in the backup that you already make.
+dvn does not copy the folder for you, and it sends nothing by itself. It is no backup program either. Include the project folder, with the hidden folder `.dvn` in it, in the backup that you already make.
 
 ## If something goes wrong
 

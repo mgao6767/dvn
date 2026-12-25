@@ -306,6 +306,7 @@ impl Repo {
         options: MergeOptions,
         message: Option<&str>,
     ) -> Result<Merged> {
+        self.worktree()?;
         self.mutation()?;
         self.leads()?;
         self.not_merging()?;
@@ -408,6 +409,7 @@ impl Repo {
     }
     /// End a merge whose files are all settled, with the commit that has two parents.
     pub fn merge_continue(&mut self) -> Result<Committed> {
+        self.worktree()?;
         self.mutation()?;
         let merge = self.state.merge.as_ref().ok_or_else(none)?;
         let message = merge.message.clone();
@@ -417,6 +419,7 @@ impl Repo {
     /// what the last commit has, in the index and in the working folder, whatever was
     /// done to them since. Other files stay as they are, staged or not.
     pub fn merge_abort(&mut self) -> Result<Merged> {
+        self.worktree()?;
         self.mutation()?;
         let merge = self.state.merge.clone().ok_or_else(none)?;
         let ours = self.state.tip.ok_or_else(none)?;
@@ -455,6 +458,7 @@ impl Repo {
     /// Make unmerged working files what one side has: `:ours` or `:theirs`. They stay
     /// unmerged until `add` settles them.
     pub fn restore_side(&mut self, side: &str, specs: &[String]) -> Result<Restored> {
+        self.worktree()?;
         self.mutation()?;
         let target = self.version(side)?;
         let named = self.unmerged_paths(side, specs)?;

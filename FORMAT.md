@@ -119,6 +119,27 @@ The merged commit of an open merge is part of the history like the tip, whether 
 
 Every commit that `HEAD`, a branch or a tag leads to is part of the history. A commit that none of them leads to is unused, and `dvn gc` removes it with what only it needs.
 
+## Settings and other repositories
+
+**Part 4 of the state, the settings.** What is set for this one repository is in its state, so a remote, the names of its branches and what follows it change together or not at all. The part holds, in this order:
+
+- a u8 that is 1 if the repository is bare and 0 otherwise,
+- the name of who makes the commits as a string, and then the address, each empty if it is not set,
+- a u64 count and that many (remote string, address string) entries in the byte order of the remotes, each once,
+- a u64 count and that many (branch string, remote string, branch string) entries in the byte order of the first branch, each once: the branch here, and the remote and its branch that it follows.
+
+The name and the address are each one line of at most 200 characters without control characters. A remote is named as `REMOTE` is in a [name](#names). Its address has 1 to 4096 bytes and no control character: it is the path of a folder, or `file://` and a path. A branch follows only a remote that has an entry. Part 4 is not written if nothing is set, and it needs `refs-v1`, like every part.
+
+**A bare repository** is the folder that `.dvn` is elsewhere, under any name and by itself, with the u8 set. It has no working folder, so its state tracks no file, has no part 2 and no part 3, and it has no `seen` and no `dvn.lock`. Its header has `refs-v1` from the start. Its `HEAD` names the branch that a clone starts on. A folder `.dvn` in a working folder never has the u8 set.
+
+The checked-in hex record is a state of generation 11 without a tip, tracked files or packs. It is not bare, the commits are made by `Ann` with the address `ann@example.org`, the remote `backup` is at `/srv/backup.dvn` and `origin` at `file:///srv/loans.dvn`, and the branch `main` follows `main` of `origin`. [Settings fixture](dvn-core/tests/fixtures/state-settings.hex)
+
+A remote has no layout of its own: it is a repository, and commits get from one to another as records that both hold in the same bytes under the same IDs. A record is read where it is, checked against its ID, and written where it is missing. That is why two repositories exchange commits only if their headers name the same profile and the same storage: only then does the same file have the same F ID and the same pages in both.
+
+The order makes every moment safe. First the chunks go into new packs, which no state names yet. A chunk that is stored as a difference is copied as it is if the receiver has what it builds on, or gets it in the same pack before it, and stored by itself otherwise. Each new pack is read back and every chunk checked against its ID. Then come the pages, the F records and the trees, then the header if the commits need more of it, then the commits. Last, one state names the new packs and moves the names: `refs/remotes/REMOTE/…` after a fetch, and the branch of the receiver after a push. A receiver that stops before that has files that nothing names, which `dvn gc` removes, and it has every commit that it had.
+
+Content that is [forgotten](#tags-seen-files-and-the-lock) at the receiver does not come back: of such a file only the F record travels. Content that is forgotten at the sender travels as its F record, and the receiver adds the ID to its own `forgotten`, before its state, unless it has the content whole. The one exception is a push, for the files of the commit that the branch is moved to: what a branch names is whole. No tree and no ID changes by any of it.
+
 ## Files and pages
 
 The F payload is 52 bytes. At offset 0 a u32 profile identifies fixed (1) or Gear (2). At offsets 4 and 12 two u64s give the logical byte length and chunk count. At offset 20 a 32-byte ID identifies the root page. The root is the smallest depth that can contain the count. Fanout is 256, chunks are in logical order and only the rightmost page at a level may be short.

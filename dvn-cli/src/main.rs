@@ -172,14 +172,35 @@ enum Hasher {
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Start a repository in the current folder
+    /// Start a repository in the current folder, or in DIR
     Init {
+        /// Make a repository without working files, for others to clone and push to
+        #[arg(long)]
+        bare: bool,
         /// How files are cut into chunks
         #[arg(long, value_enum, default_value = "cdc")]
         profile: Chunks,
         /// How chunks are stored
         #[arg(long, value_enum, default_value = "compact")]
         storage: Storage,
+        /// The folder, which is made if it is not there [default: the current folder]
+        #[arg(value_name = "DIR")]
+        dir: Option<PathBuf>,
+    },
+    /// Make a repository from another one, with its commits and its files
+    #[command(
+        long_about = "Make a repository from another one.\n\nThe new repository gets every commit that the branches of the other lead to, and the files of the branch that the other is on. It knows the other as the remote `origin`, and its branch follows the branch there, so `dvn pull` and `dvn push` need no names.\n\nPATH is the folder of a repository, bare or with working files, or `file://` and its path. Without DIR the clone goes into a folder of the same name below the current one."
+    )]
+    Clone {
+        /// Make a clone without working files, which has the branches of the other as its own
+        #[arg(long)]
+        bare: bool,
+        /// The repository to clone: a folder, or file:// and a path
+        #[arg(value_name = "PATH")]
+        source: String,
+        /// The folder for the clone, which is new or empty
+        #[arg(value_name = "DIR")]
+        dir: Option<PathBuf>,
     },
     /// Stage what files hold for the next commit. With dvn git on, only track them
     Add {
@@ -415,6 +436,89 @@ enum Command {
         #[arg(value_name = "COMMIT")]
         rev: String,
     },
+    /// List the repositories that this one exchanges commits with, or name one
+    Remote {
+        /// Show the address of each
+        #[arg(short, long)]
+        verbose: bool,
+        #[command(subcommand)]
+        command: Option<RemoteCommand>,
+    },
+    /// Bring the commits of a remote, and note where its branches are
+    #[command(
+        long_about = "Bring the commits of a remote, and note where its branches are.\n\nEvery commit that a branch of the remote leads to and that is not here is copied, with its files, and each chunk is checked against its ID. Then `REMOTE/BRANCH` names where each branch of the remote is, for all of them in one step. No working file and no branch of this repository changes: `dvn merge REMOTE/BRANCH` or `dvn pull` does that.\n\nWithout REMOTE it is the remote that the branch of HEAD follows, or `origin`."
+    )]
+    Fetch {
+        /// Fetch from every remote
+        #[arg(long, conflicts_with = "remote")]
+        all: bool,
+        /// Drop the names of branches that the remote no longer has
+        #[arg(short, long)]
+        prune: bool,
+        /// The remote [default: the one that the branch follows, or origin]
+        #[arg(value_name = "REMOTE")]
+        remote: Option<String>,
+    },
+    /// Fetch from a remote and merge its branch into this one
+    #[command(
+        long_about = "Fetch from a remote and merge its branch into the branch of HEAD.\n\nWithout names it is the branch that this one follows, which `dvn clone` and `dvn push -u` set. A pull merges as `dvn merge` does, and never rebases: a file that both sides changed is unmerged, and stays as it is here until it is settled."
+    )]
+    Pull {
+        /// Only move the branch forward, and refuse if that takes a new commit
+        #[arg(long)]
+        ff_only: bool,
+        /// Fetch from every remote first
+        #[arg(long)]
+        all: bool,
+        /// The remote [default: the one that the branch follows]
+        #[arg(value_name = "REMOTE")]
+        remote: Option<String>,
+        /// The branch there to merge [default: the one that the branch follows]
+        #[arg(value_name = "BRANCH")]
+        branch: Option<String>,
+    },
+    /// Send the commits of a branch to a remote, and move the branch there
+    #[command(
+        long_about = "Send the commits of a branch to a remote, and move the branch there.\n\nThe branch there moves only forward: if it has commits that are not here, the push is refused, and `dvn pull` brings them first. A branch that the other repository has its working files on is not moved either, so push to a bare repository.\n\nWithout names it is the branch of HEAD and the branch that it follows. `dvn push -u REMOTE BRANCH` sends a branch for the first time and lets it follow."
+    )]
+    Push {
+        /// Let the branch follow the one that it is pushed to
+        #[arg(short = 'u', long)]
+        set_upstream: bool,
+        /// Move the branch there even if that drops commits, and replace tags
+        #[arg(short, long)]
+        force: bool,
+        /// Send every tag as well
+        #[arg(long)]
+        tags: bool,
+        /// Remove the branch at the remote
+        #[arg(short, long, requires = "branch", conflicts_with_all = ["set_upstream", "tags"])]
+        delete: bool,
+        /// The remote [default: the one that the branch follows]
+        #[arg(value_name = "REMOTE")]
+        remote: Option<String>,
+        /// The branch to send [default: the branch of HEAD]
+        #[arg(value_name = "BRANCH")]
+        branch: Option<String>,
+    },
+    /// Show or set who makes the commits of this repository
+    #[command(
+        long_about = "Show or set who makes the commits of this repository.\n\n`dvn config user.name \"Ada Lovelace\"` and `dvn config user.email ada@example.org` set it, `dvn config user.name` shows it, and `--unset` takes it away. Without it, the author is the one that Git has, as before. The variable DVN_AUTHOR comes before both.\n\n`--list` shows every setting under the name that Git has for it: the remotes, and which branch follows which."
+    )]
+    Config {
+        /// Take the setting away
+        #[arg(long, requires = "key", conflicts_with = "value")]
+        unset: bool,
+        /// List every setting
+        #[arg(short, long, conflicts_with_all = ["key", "value"])]
+        list: bool,
+        /// user.name or user.email
+        #[arg(value_name = "KEY", required_unless_present = "list")]
+        key: Option<String>,
+        /// The new value. Without it, the setting is shown
+        #[arg(value_name = "VALUE")]
+        value: Option<String>,
+    },
     /// Check every stored byte
     #[command(name = "fsck", alias = "verify")]
     Verify,
@@ -437,6 +541,37 @@ enum Command {
         /// Files and folders whose old versions go
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<String>,
+    },
+}
+#[derive(Subcommand)]
+enum RemoteCommand {
+    /// Give the repository at PATH the name NAME
+    Add {
+        #[arg(value_name = "NAME")]
+        name: String,
+        /// A folder, or file:// and a path
+        #[arg(value_name = "PATH")]
+        address: String,
+    },
+    /// Forget a remote and what is known of its branches. The repository itself stays
+    Remove {
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+    /// Give a remote another name
+    Rename {
+        #[arg(value_name = "OLD")]
+        old: String,
+        #[arg(value_name = "NEW")]
+        new: String,
+    },
+    /// Change the address of a remote
+    SetUrl {
+        #[arg(value_name = "NAME")]
+        name: String,
+        /// A folder, or file:// and a path
+        #[arg(value_name = "PATH")]
+        address: String,
     },
 }
 #[derive(Subcommand)]
@@ -801,41 +936,84 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         })?;
         Ok(0)
     };
-    if let Command::Init { profile, storage } = command {
-        let profile = match profile {
-            Chunks::Fixed => Profile::Fixed,
-            Chunks::Cdc => Profile::Gear,
-        };
-        Repo::init_with_storage(cwd, profile, matches!(storage, Storage::Compact))?;
-        git::shelter_or_warn(cwd, json);
-        if git::linked(cwd) {
-            let e = Error::invalid("this is a linked working tree of Git, and git worktree remove deletes it without asking, with the data and the history that dvn keeps here")
-                .named("history-at-risk")
-                .next("let Git refuse that", "git worktree lock .");
-            git::warn(&e, json)
-        }
-        let place = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    // A folder that a service copies to other computers is no place for a history.
+    let warn_synced = |place: &Path| {
+        let place = place.canonicalize().unwrap_or_else(|_| place.to_path_buf());
         if let Some(service) = synced::service(&place, &|path| path.exists()) {
             let e = Error::invalid(format!("this folder is in {service}, and dvn is not tested in folders that a service copies to other computers. Such a service copies the history file by file, so another computer can hold it half written, and two computers that commit give it conflicting copies. Use the project from one computer at a time, let the copying finish in between, and keep a backup"))
                 .named("synced-folder")
                 .next("check the history after it was copied", "dvn fsck");
             git::warn(&e, json)
         }
-        let path = cwd.display().to_string();
+    };
+    if let Command::Init {
+        bare,
+        profile,
+        storage,
+        dir,
+    } = command
+    {
+        let profile = match profile {
+            Chunks::Fixed => Profile::Fixed,
+            Chunks::Cdc => Profile::Gear,
+        };
+        let compact = matches!(storage, Storage::Compact);
+        let place = match &dir {
+            Some(dir) => cwd.join(dir),
+            None => cwd.to_path_buf(),
+        };
+        let place = place.as_path();
+        if bare {
+            Repo::init_bare(place, profile, compact)?
+        } else {
+            if dir.is_some() {
+                std::fs::create_dir_all(place)?
+            }
+            Repo::init_with_storage(place, profile, compact)?;
+            git::shelter_or_warn(place, json);
+            if git::linked(place) {
+                let e = Error::invalid("this is a linked working tree of Git, and git worktree remove deletes it without asking, with the data and the history that dvn keeps here")
+                    .named("history-at-risk")
+                    .next("let Git refuse that", "git worktree lock .");
+                git::warn(&e, json)
+            }
+        }
+        warn_synced(place);
+        let path = place.display().to_string();
         // Beside code in Git, the next step is the one that ties the two together.
-        let next = match git::around(cwd) {
-            true => {
+        let next = match (bare, git::around(place)) {
+            (true, _) => {
+                "  a bare repository: it has no working files. To work with it: dvn clone PATH\n"
+            }
+            (false, true) => {
                 "  this folder is in a Git repository. To tie the data to its commits: dvn git on\n"
             }
-            false => "",
+            (false, false) => "",
         };
         return say(
             &|paint| {
                 let head = paint.head(Tone::Good, "initialised");
                 format!("{head} {path}\n{}", paint.soft(next))
             },
-            &|| format!("{}\n", json::end().text("path", &path).line()),
+            &|| {
+                let mut end = json::end();
+                end.text("path", &path);
+                if bare {
+                    end.flag("bare", true);
+                }
+                format!("{}\n", end.line())
+            },
         );
+    }
+    if let Command::Clone { bare, source, dir } = command {
+        let (repo, done) = Repo::clone_from(&source, cwd, dir.as_deref(), bare, limits)?;
+        let place = Path::new(&done.path);
+        if !bare {
+            git::shelter_or_warn(place, json)
+        }
+        warn_synced(place);
+        drop(repo);
+        return say(&|paint| done.painted(paint), &|| done.json());
     }
     // A list of paths that turned out empty must not stand for everything.
     if let Command::Checkout { paths, .. } | Command::Commit { paths, .. } = &command
@@ -928,6 +1106,8 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         Command::Forget { force, .. } => *force,
         Command::Tag { delete, name, .. } => delete.is_some() || name.is_some(),
         Command::Branch { names, .. } => !names.is_empty(),
+        Command::Remote { command, .. } => command.is_some(),
+        Command::Config { value, unset, .. } => value.is_some() || *unset,
         Command::Status { .. } | Command::Log { .. } | Command::Diff(_) | Command::Verify => false,
         _ => true,
     };
@@ -956,7 +1136,198 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
     };
     let mut repo = open(cwd, writer, limits, json).map_err(hint)?;
     match command {
-        Command::Init { .. } | Command::Show(_) => unreachable!("they were done before"),
+        Command::Init { .. } | Command::Clone { .. } | Command::Show(_) => {
+            unreachable!("they were done before")
+        }
+        Command::Remote { verbose, command } => {
+            let Some(command) = command else {
+                let all = repo.remotes();
+                return say(
+                    &|paint| {
+                        let width = all.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
+                        let line = |(name, address): &(String, String)| match verbose {
+                            true => {
+                                format!("{}  {address}\n", paint.strong(&format!("{name:width$}")))
+                            }
+                            false => format!("{name}\n"),
+                        };
+                        all.iter().map(line).collect()
+                    },
+                    &|| {
+                        let line = |(name, address): &(String, String)| {
+                            let mut line = json::Object::new("remote");
+                            line.text("name", name).text("address", address);
+                            format!("{}\n", line.line())
+                        };
+                        let lines: String = all.iter().map(line).collect();
+                        let mut end = json::end();
+                        end.number("remotes", all.len() as u64);
+                        format!("{lines}{}\n", end.line())
+                    },
+                );
+            };
+            let (done, name) = match &command {
+                RemoteCommand::Add { name, address } => {
+                    repo.remote_add(name, address, cwd)?;
+                    ("added", name)
+                }
+                RemoteCommand::SetUrl { name, address } => {
+                    repo.remote_set_url(name, address, cwd)?;
+                    ("changed", name)
+                }
+                RemoteCommand::Remove { name } => {
+                    repo.remote_remove(name)?;
+                    ("removed", name)
+                }
+                RemoteCommand::Rename { old, new } => {
+                    repo.remote_rename(old, new)?;
+                    ("renamed", new)
+                }
+            };
+            git::upgraded(&repo, json);
+            let address = repo.config_get(&format!("remote.{name}.url"));
+            say(
+                &|paint| {
+                    let head = paint.head(Tone::Good, done);
+                    let name = paint.strong(name);
+                    match (&command, &address) {
+                        (RemoteCommand::Rename { old, .. }, _) => {
+                            format!("{head} {old} to {name}\n")
+                        }
+                        (_, Some(address)) => format!("{head} {name}: {address}\n"),
+                        (_, None) => format!("{head} {name}\n"),
+                    }
+                },
+                &|| {
+                    let mut end = json::end();
+                    end.text("done", done).text("name", name);
+                    if let RemoteCommand::Rename { old, .. } = &command {
+                        end.text("old", old);
+                    }
+                    if let Some(address) = &address {
+                        end.text("address", address);
+                    }
+                    format!("{}\n", end.line())
+                },
+            )
+        }
+        Command::Fetch { all, prune, remote } => {
+            let names: Vec<Option<String>> = match all {
+                true => repo
+                    .remotes()
+                    .into_iter()
+                    .map(|(name, _)| Some(name))
+                    .collect(),
+                false => vec![remote],
+            };
+            if names.is_empty() {
+                // The error that says how to name one.
+                repo.fetch(None, prune)?;
+            }
+            let mut done = Vec::new();
+            for name in &names {
+                done.push(repo.fetch(name.as_deref(), prune)?)
+            }
+            git::upgraded(&repo, json);
+            say(
+                &|paint| done.iter().map(|one| one.painted(paint)).collect(),
+                &|| done.iter().map(|one| one.json()).collect(),
+            )
+        }
+        Command::Pull {
+            ff_only,
+            all,
+            remote,
+            branch,
+        } => {
+            if all {
+                for (name, _) in repo.remotes() {
+                    if Some(&name) != remote.as_ref() {
+                        repo.fetch(Some(&name), false)?;
+                    }
+                }
+            }
+            git::notes_later(&mut repo);
+            let done = repo.pull(remote.as_deref(), branch.as_deref(), ff_only)?;
+            git::upgraded(&repo, json);
+            say(&|paint| done.painted(paint), &|| done.json())?;
+            Ok(match done.merged.end {
+                dvn_core::MergeEnd::Conflicts => 1,
+                _ => 0,
+            })
+        }
+        Command::Push {
+            set_upstream,
+            force,
+            tags,
+            delete,
+            remote,
+            branch,
+        } => {
+            let options = dvn_core::PushOptions::new(set_upstream, force, tags, delete);
+            let done = repo.push(remote.as_deref(), branch.as_deref(), options)?;
+            git::upgraded(&repo, json);
+            say(&|paint| done.painted(paint), &|| done.json())
+        }
+        Command::Config {
+            unset,
+            list,
+            key,
+            value,
+        } => {
+            if list {
+                let all = repo.config_list();
+                return say(
+                    &|_| {
+                        all.iter()
+                            .map(|(key, value)| format!("{key}={value}\n"))
+                            .collect()
+                    },
+                    &|| {
+                        let line = |(key, value): &(String, String)| {
+                            let mut line = json::Object::new("config");
+                            line.text("key", key).text("value", value);
+                            format!("{}\n", line.line())
+                        };
+                        let lines: String = all.iter().map(line).collect();
+                        let mut end = json::end();
+                        end.number("settings", all.len() as u64);
+                        format!("{lines}{}\n", end.line())
+                    },
+                );
+            }
+            let key = key.unwrap_or_default();
+            let end = |value: Option<&str>| {
+                let mut end = json::end();
+                end.text("key", &key);
+                match value {
+                    Some(value) => end.text("value", value),
+                    None => end.raw("value", "null"),
+                };
+                format!("{}\n", end.line())
+            };
+            if value.is_some() || unset {
+                repo.config_set(&key, value.as_deref())?;
+                git::upgraded(&repo, json);
+                let now = repo.config_get(&key);
+                return say(
+                    &|paint| match &now {
+                        Some(value) => {
+                            format!("{} {key}: {value}\n", paint.head(Tone::Good, "set"))
+                        }
+                        None => format!("{} {key}\n", paint.head(Tone::Good, "unset")),
+                    },
+                    &|| end(now.as_deref()),
+                );
+            }
+            // As in Git: a setting that is not set shows as nothing, and the exit code says so.
+            let now = repo.config_get(&key);
+            say(
+                &|_| now.iter().map(|value| format!("{value}\n")).collect(),
+                &|| end(now.as_deref()),
+            )?;
+            Ok(i32::from(now.is_none()))
+        }
         Command::Add {
             all,
             update,

@@ -64,6 +64,13 @@ A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn st
 | `dvn merge --continue` | End a merge once each such file is settled with `dvn add PATH` |
 | `dvn merge --abort` | Undo a merge that is not ended |
 | `dvn branch` | List the branches |
+| `dvn init --bare FOLDER` | Make a shared repository without files of its own, for a group to send versions to |
+| `dvn clone FOLDER` | Make your own copy of a repository, with its versions and files |
+| `dvn push` | Send your versions to the repository that you cloned |
+| `dvn pull` | Bring the versions of the others and merge them into yours |
+| `dvn fetch` | Bring them without changing your files |
+| `dvn remote -v` | List the repositories that this one exchanges versions with |
+| `dvn config user.name "NAME"` | Say who makes the versions here. Also `user.email` |
 | `dvn tag NAME` | Give the latest version a name |
 | `dvn tag` | List the names |
 

@@ -83,6 +83,7 @@ mod parallel;
 mod paths;
 mod peek;
 mod recent;
+mod remote;
 mod repo;
 mod report;
 mod reuse;
@@ -122,6 +123,10 @@ pub use pages::Profile;
 pub use paint::{Paint, Tone};
 pub use paths::earlier as earlier_name;
 pub use peek::{ShowOptions, show_file, show_file_items};
+pub use remote::{
+    Cloned, Copied, Fetched, NameChange, ORIGIN, Pulled, PushOptions, Pushed, RemoteBranch,
+    Upstream,
+};
 pub use repo::{CommitProgress, Device, Notes, OpenOptions, Repo, default_workers};
 #[doc(hidden)]
 pub use report::split_names;

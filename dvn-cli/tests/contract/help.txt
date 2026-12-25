@@ -11,7 +11,8 @@ Version control for large data files on one machine
 Usage: dvn [OPTIONS] <COMMAND>
 
 Commands:
-  init      Start a repository in the current folder
+  init      Start a repository in the current folder, or in DIR
+  clone     Make a repository from another one, with its commits and its files
   add       Stage what files hold for the next commit. With dvn git on, only track them
   rm        Delete files and stage that, or with --cached only stop tracking them
   status    Show what is staged, what changed and what is not tracked
@@ -28,6 +29,11 @@ Commands:
   tag       List the names of commits, or give one a name
   git       Connect with the Git repository around this one, so that code and data stay together
   revert    Undo what a commit changed, with a new commit
+  remote    List the repositories that this one exchanges commits with, or name one
+  fetch     Bring the commits of a remote, and note where its branches are
+  pull      Fetch from a remote and merge its branch into this one
+  push      Send the commits of a branch to a remote, and move the branch there
+  config    Show or set who makes the commits of this repository
   fsck      Check every stored byte
   recover   Finish or undo a checkout that was interrupted
   gc        Remove what is no longer needed
@@ -77,13 +83,26 @@ Close programs that write to tracked files before commit or checkout.
 Deleted bytes remain in history. Keep a separate backup for device loss.
 
 $ dvn init --help
-Start a repository in the current folder
+Start a repository in the current folder, or in DIR
 
-Usage: dvn init [OPTIONS]
+Usage: dvn init [OPTIONS] [DIR]
+
+Arguments:
+  [DIR]
+          The folder, which is made if it is not there [default: the current folder]
 
 Options:
+      --bare
+          Make a repository without working files, for others to clone and push to
+
       --json
           One object of JSON to a line, for programs. The last one has the type "end"
+
+      --color <WHEN>
+          When to colour text. A pipe and NO_COLOR turn auto off
+          
+          [default: auto]
+          [possible values: auto, always, never]
 
       --profile <PROFILE>
           How files are cut into chunks
@@ -93,12 +112,6 @@ Options:
           - cdc:   Chunks that end where the content says, so inserted bytes move no later chunk
           
           [default: cdc]
-
-      --color <WHEN>
-          When to colour text. A pipe and NO_COLOR turn auto off
-          
-          [default: auto]
-          [possible values: auto, always, never]
 
       --storage <STORAGE>
           How chunks are stored

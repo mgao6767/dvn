@@ -236,6 +236,23 @@ The same ID means the same columns with the same values in the same rows, in any
 
 If a key does not tell all rows apart, dvn says so and names two rows with the same one. Column names can hold anything. In a list, one with a comma goes between double quotes: `--columns 'loan,"rate, adjusted"'`. The number of the column works too: `--columns 1,4`.
 
+## Sharing a repository
+
+Without Git around the data, dvn itself takes commits from one repository to another, with the commands of Git. A remote is a repository in a folder that your computer reaches: on a network drive, an external disk or the same disk.
+
+```console
+$ dvn init --bare /mnt/group/loans.dvn        # once: a repository without working files, on the group's drive
+$ dvn clone /mnt/group/loans.dvn loans        # each person: a clone with the files
+$ cd loans
+$ dvn add loans.csv && dvn commit -m "First version"
+$ dvn push                                    # send your commits
+$ dvn pull                                    # bring and merge those of the others
+```
+
+`dvn push` moves the branch there only forward. If a coauthor pushed first, yours is refused, and `dvn pull` merges their commits into your branch. A file that both of you changed is [unmerged](docs/guide.md#commands) and stays as you have it until you say what it should be. `dvn status` says whether your branch is ahead of the shared one or behind it.
+
+Every chunk is checked against its ID when it arrives, and a push or a fetch that is interrupted leaves both repositories as they were. Put the shared repository on a real disk or a network drive, not in a folder that Dropbox, OneDrive or a similar service copies. Other machines over SSH or HTTPS are not built yet.
+
 ## With Git
 
 Git keeps the code, dvn keeps the data, and `dvn.lock` ties them together. It is a small text file in Git that names every data file by its content. The data itself stays out of Git.
@@ -263,7 +280,7 @@ dvn checkout git:v1-submitted --into package   # all data of that tag in a folde
 dvn status --lock                              # is this the data that the code was committed with?
 ```
 
-The last command also works in a clone without an dvn repository, so a colleague or a replicator can check their own copy of the data. dvn does not copy data between computers.
+The last command also works in a clone without an dvn repository, so a colleague or a replicator can check their own copy of the data. With `dvn git on`, dvn does not copy data between computers: you share the files as you do now.
 
 **A file that was only saved again.** Stata writes the time into every file, and a sort changes every byte, so a file can differ from the lock and still hold the same data. `dvn git on --table-ids` lets the lock keep the [table ID](#comparing-data) of each file, for everybody who has the lock:
 
@@ -376,7 +393,11 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 
 | Command | What it does |
 |---|---|
-| `dvn init` | Start a repository in this folder |
+| `dvn init [DIR]` | Start a repository in this folder, or in DIR. `--bare` makes one without working files, for others to push to |
+| `dvn clone PATH [DIR]` | Make a repository from another one, with its commits and files |
+| `dvn fetch`, `dvn pull`, `dvn push` | Bring the commits of a remote, bring and merge them, or send yours. `push -u REMOTE BRANCH` the first time |
+| `dvn remote [-v]` | List the other repositories that this one knows. `add NAME PATH`, `remove`, `rename`, `set-url` |
+| `dvn config user.name NAME` | Say who makes the commits here, also `user.email`. `--list` shows every setting |
 | `dvn add PATH...` | Stage what files hold, or all files in a folder, for the next commit. `-A` every file, `-u` only tracked ones |
 | `dvn rm PATH...` | Delete files and stage that. With `--cached` the files stay and are no longer tracked |
 | `dvn status` | Show the branch and what is staged, not staged and not tracked. `-s` for one line each, `--exact` reads every file to be sure |

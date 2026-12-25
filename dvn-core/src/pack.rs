@@ -162,6 +162,12 @@ struct Entry {
     stored: u32,
     len: u32,
 }
+/// A record in the store of another repository that is to be taken over: where it lies,
+/// its pack, the chunk, and its stored and its own length.
+type Foreign = (usize, u64, Id, Id, u32, u32);
+/// How many chunks may lie between a chunk and one that stands alone where it is read
+/// across two repositories. Each stores none deeper than the codec allows.
+pub(crate) const FAR: u8 = 16;
 pub type Marks = Vec<Vec<u64>>;
 /// The chunks that the files of the history are made of.
 pub struct Live {
@@ -766,6 +772,214 @@ impl Store {
             }
         }
         Err(bad("delta chain exceeds its depth limit"))
+    }
+    /// A chunk read from several stores: its record from one that has it, and what that
+    /// builds on from wherever it is, at most `steps` records deep. A record that cannot
+    /// be read in one store does not end the search: another may hold the chunk in
+    /// another form.
+    ///
+    /// The stores of two repositories need not keep to one depth together, so the rule of
+    /// the codec is not asked here. Every chunk on the way is compared with its ID.
+    pub fn across(stores: &[&Store], i: Id, len: Option<u32>, steps: u8) -> Result<Buffer> {
+        let mut failed = None;
+        for store in stores {
+            let Some(e) = store.find(&i)? else {
+                continue;
+            };
+            if len.is_some_and(|len| len != e.len) {
+                continue;
+            }
+            let read = || -> Result<Buffer> {
+                let mut record = Buffer::new(36 + e.stored as usize);
+                read_at(&*store.pack_file(e.pack)?, &mut record, e.offset)?;
+                if record[..32] != i || record[32..36] != e.len.to_le_bytes() {
+                    return Err(bad("invalid chunk header"));
+                }
+                let data = if e.stored == e.len {
+                    record.skip(36);
+                    record
+                } else {
+                    if steps == 0 {
+                        return Err(bad("chunks build on each other too deeply"));
+                    }
+                    if matches!(record.get(36), Some(&(codec::DENSE | codec::TABLE)))
+                        && !store.dense
+                    {
+                        return Err(bad("unsupported chunk codec"));
+                    }
+                    let mut room = store.max_chunk() * codec::BASE_CHUNKS;
+                    // A base was compared with its ID where it was read, so the decoder
+                    // is told that it stands alone.
+                    let decoded = codec::decode(&record[36..], e.len, 1, |key, len, shape| {
+                        let bytes = Self::across(stores, key, len, steps - 1)?;
+                        room = room
+                            .checked_sub(bytes.len())
+                            .ok_or_else(|| bad("bases of a chunk are too long"))?;
+                        let bytes = match shape {
+                            Some(shape) => shape.split(&bytes).bytes,
+                            None => bytes,
+                        };
+                        Ok((Arc::new(bytes), 0))
+                    })?;
+                    decoded.0
+                };
+                if id(b'B', &data) != i {
+                    return Err(bad("chunk checksum mismatch"));
+                }
+                Ok(data)
+            };
+            match read() {
+                Ok(done) => return Ok(done),
+                Err(e) => failed = Some(e),
+            }
+        }
+        Err(failed.unwrap_or_else(|| bad(format!("missing chunk {}", hex(&i)))))
+    }
+    /// Take over from the store of another repository the chunks of `wanted` that are not
+    /// here, into new packs in `dir`. Returns the packs, and how many chunks and stored
+    /// bytes they got.
+    ///
+    /// A record is copied as it is if all that it builds on is here, or came before it, in
+    /// a form that keeps it within the depth that a reader allows. Otherwise the chunk is
+    /// read from wherever its parts are and stored standing alone. No chunk is stored
+    /// twice: a record must come after what it builds on, and a second copy of a chunk in
+    /// a later pack would come after records that build on the first.
+    ///
+    /// Sealing reads every new chunk back with the packs of this store, and so checks each
+    /// against its ID. After an error the new packs are removed.
+    pub fn adopt(
+        &mut self,
+        from: &Store,
+        wanted: &[Id],
+        dir: &Path,
+        tmp: &Path,
+    ) -> Result<(Vec<Id>, u64, u64)> {
+        // Where each chunk lies, in the order in which the records lie.
+        let mut todo: Vec<Foreign> = Vec::new();
+        let mut listed = std::collections::HashSet::new();
+        for key in wanted {
+            if self.contains(key)? || !listed.insert(*key) {
+                continue;
+            }
+            let e = from
+                .find(key)?
+                .ok_or_else(|| bad(format!("missing chunk {}", hex(key))))?;
+            todo.push((e.segment, e.offset, e.pack, *key, e.stored, e.len))
+        }
+        drop(listed);
+        todo.sort_unstable();
+        let shares = self.limits.writing(dir);
+        let lanes = Lanes::from(shares).in_order();
+        let limits = (shares.workers, shares.room);
+        let compact = self.compact;
+        let mut writer = Writer::new(dir, tmp, self, limits, lanes);
+        // How deep each new chunk is: how many others lie between it and one that stands
+        // alone.
+        let mut depths: std::collections::HashMap<Id, u8> = std::collections::HashMap::new();
+        let mut bytes = 0u64;
+        let mut pass = |writer: &mut Writer<'_>, todo: Vec<Foreign>| -> Result<Vec<Foreign>> {
+            let coming: std::collections::HashSet<Id> = todo.iter().map(|item| item.3).collect();
+            let mut later = Vec::new();
+            crate::parallel::ordered(
+                limits,
+                |item: &Foreign| crate::buffer::footprint(item.4 as usize),
+                |item: Foreign| {
+                    let (_, offset, pack, key, stored, len) = item;
+                    let mut record = Buffer::new(36 + stored as usize);
+                    read_at(&*from.pack_file(pack)?, &mut record, offset)?;
+                    if record[..32] != key || record[32..36] != len.to_le_bytes() {
+                        return Err(bad("pack and index disagree on a chunk"));
+                    }
+                    record.skip(36);
+                    Ok((item, record))
+                },
+                |(item, record)| {
+                    let (_, _, _, key, stored, len) = item;
+                    let form = match stored == len {
+                        true => Form::Alone,
+                        false => codec::form(&record[..record.len().min(codec::START)])?,
+                    };
+                    let bases: &[Id] = match &form {
+                        Form::Alone => &[],
+                        Form::Delta(base) => std::slice::from_ref(base),
+                        Form::Dense(bases) => bases,
+                    };
+                    // What it builds on comes in this turn, further on, or in the next.
+                    if bases
+                        .iter()
+                        .any(|base| coming.contains(base) && !depths.contains_key(base))
+                    {
+                        later.push(item);
+                        return Ok(());
+                    }
+                    // How deep a chunk is on which a new one may build. None if it is not here.
+                    let depth = |base: &Id| -> Result<Option<u8>> {
+                        match depths.get(base) {
+                            Some(depth) => Ok(Some(*depth)),
+                            None if writer.store.contains(base)? => {
+                                writer.store.depth(*base).map(Some)
+                            }
+                            None => Ok(None),
+                        }
+                    };
+                    let fits = match &form {
+                        Form::Alone => Some(0),
+                        Form::Delta(base) => depth(base)?
+                            .map(|depth| depth + 1)
+                            .filter(|depth| *depth <= codec::MAX_DEPTH),
+                        Form::Dense(bases) => {
+                            let mut alone = true;
+                            for base in bases {
+                                alone &= depth(base)? == Some(0)
+                            }
+                            alone.then_some(1)
+                        }
+                    };
+                    let (depth, payload) = match fits {
+                        Some(depth) => (depth, record),
+                        None => {
+                            let all = [from, &*writer.store];
+                            let raw = Self::across(&all, key, Some(len), FAR)?;
+                            let alone = match compact {
+                                true => codec::independent(&raw).unwrap_or(raw),
+                                false => raw,
+                            };
+                            (0, alone)
+                        }
+                    };
+                    depths.insert(key, depth);
+                    bytes += payload.len() as u64;
+                    writer.append(key, len, payload)
+                },
+                |push| todo.into_iter().try_for_each(push),
+            )?;
+            Ok(later)
+        };
+        let mut work = || -> Result<()> {
+            while !todo.is_empty() {
+                let before = todo.len();
+                todo = pass(&mut writer, std::mem::take(&mut todo))?;
+                if todo.len() == before {
+                    return Err(bad("chunks build on each other in a circle"));
+                }
+            }
+            Ok(())
+        };
+        let mut done = work();
+        if done.is_ok() {
+            done = writer.seal()
+        }
+        let packs = std::mem::take(&mut writer.packs);
+        drop(writer);
+        if let Err(e) = done {
+            for pack in packs {
+                for ext in ["pack", "idx"] {
+                    let _ = fs::remove_file(dir.join(format!("{}.{ext}", hex(&pack))));
+                }
+            }
+            return Err(e);
+        }
+        Ok((packs, depths.len() as u64, bytes))
     }
     /// How a record is stored, from its first bytes.
     fn form(&self, e: Entry) -> Result<Form> {
@@ -1409,6 +1623,8 @@ impl<'a> Writer<'a> {
             );
             written[start..].sort_unstable();
         }
+        // Known before they are checked: whoever removes packs after an error finds them.
+        self.packs.extend(finished.iter().map(|(key, _)| *key));
         let store = &*self.store;
         let (recent, limits) = store.shared((self.threads, self.room));
         crate::parallel::ordered(
@@ -1417,9 +1633,7 @@ impl<'a> Writer<'a> {
             |(_, object, len)| store.read_near(object, len, &recent).map(drop),
             |()| Ok(()),
             |push| written.into_iter().try_for_each(push),
-        )?;
-        self.packs.extend(finished.iter().map(|(key, _)| *key));
-        Ok(())
+        )
     }
 }
 impl Pending {

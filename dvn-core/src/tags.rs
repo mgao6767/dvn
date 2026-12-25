@@ -46,7 +46,7 @@ impl Repo {
         self.db.join("tags")
     }
     /// The names of all tags in their order.
-    fn tag_names(&self) -> Result<Vec<String>> {
+    pub(crate) fn tag_names(&self) -> Result<Vec<String>> {
         let dir = self.tag_dir();
         match fs::symlink_metadata(&dir) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -143,6 +143,20 @@ impl Repo {
             self.free_of_branches(name)?
         }
         let tag = self.tag_of(name.to_string(), id)?;
+        self.write_tag(name, id)?;
+        Ok(tag)
+    }
+    /// Every tag that can be read, with its commit.
+    pub(crate) fn tag_list(&self) -> Vec<(String, Id)> {
+        let names = self.tag_names().unwrap_or_default().into_iter();
+        names
+            .filter_map(|name| Some((self.read_tag(&name).ok()?, name)))
+            .map(|(id, name)| (name, id))
+            .collect()
+    }
+    /// Write a tag whose name is free and whose commit is here.
+    pub(crate) fn write_tag(&self, name: &str, id: Id) -> Result<()> {
+        check(name)?;
         let dir = self.tag_dir();
         if !dir.try_exists()? {
             fs::create_dir(&dir)?;
@@ -156,8 +170,7 @@ impl Repo {
             let _ = fs::remove_file(tmp);
             return Err(e);
         }
-        sync_dir(&dir)?;
-        Ok(tag)
+        sync_dir(&dir)
     }
     /// Remove a tag, and say what it named. The commit stays.
     pub fn untag(&mut self, name: &str) -> Result<Tag> {

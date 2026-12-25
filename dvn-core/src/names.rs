@@ -33,6 +33,25 @@ pub(crate) fn branch(name: &str) -> Result<()> {
     }
     Ok(())
 }
+/// Whether a remote may have this name: one part of the name of a branch.
+pub(crate) fn remote(name: &str) -> Result<()> {
+    match part(name) && !name.eq_ignore_ascii_case("head") {
+        true => Ok(()),
+        false => Err(Error::invalid(format!(
+            "{name:?} cannot be a remote: use 1 to 100 of A-Z a-z 0-9 . _ - and start with a letter or a digit"
+        ))
+        .named("bad-name")),
+    }
+}
+/// Whether this can be kept as the address of a remote.
+pub(crate) fn address(address: &str) -> Result<()> {
+    match !address.is_empty() && address.len() <= 4096 && !address.chars().any(char::is_control) {
+        true => Ok(()),
+        false => Err(Error::invalid(
+            "the address of a remote is one line of at most 4096 bytes",
+        )),
+    }
+}
 /// Whether a state may hold this name in full.
 pub(crate) fn full(name: &str) -> Result<()> {
     if let Some(rest) = name.strip_prefix(HEADS) {
@@ -192,9 +211,20 @@ impl Repo {
         if self.tagged(name)?.is_some() {
             return Err(taken("tag", name));
         }
+        // `origin/main` is where the branch main of the remote origin was last seen.
+        let remotes = self.state.settings.remotes.keys();
+        if let Some(remote) = remotes.into_iter().find(|remote| {
+            name.strip_prefix(&remote[..])
+                .is_some_and(|rest| rest.starts_with('/'))
+        }) {
+            return Err(Error::invalid(format!(
+                "{name:?} cannot be a branch: names that start with {remote}/ are the branches of the remote {remote}"
+            ))
+            .named("bad-name"));
+        }
         Ok(())
     }
-    fn no_branch(&self, name: &str) -> Error {
+    pub(crate) fn no_branch(&self, name: &str) -> Error {
         Error::invalid(format!("there is no branch {name}"))
             .named("unknown-revision")
             .next("list the branches", "dvn branch")
@@ -205,6 +235,7 @@ impl Repo {
         self.leads()?;
         self.free(name)?;
         let id = self.resolve(rev.unwrap_or("HEAD"))?;
+        self.whole_at(id)?;
         self.rename_in(|state| {
             state.refs.insert(format!("{HEADS}{name}"), id);
         })?;
@@ -240,6 +271,7 @@ impl Repo {
         let gone = self.branch_of(name, Some(id))?;
         self.rename_in(|state| {
             state.refs.remove(&format!("{HEADS}{name}"));
+            state.settings.upstreams.remove(name);
         })?;
         Ok(gone)
     }
@@ -273,6 +305,9 @@ impl Repo {
             if current {
                 state.head = Some(new.to_string())
             }
+            if let Some(follows) = state.settings.upstreams.remove(&old) {
+                state.settings.upstreams.insert(new.to_string(), follows);
+            }
         })?;
         self.branch_of(new, id)
     }
@@ -282,6 +317,7 @@ impl Repo {
     /// committed. One that differs must be as the old commit has it, or the switch is
     /// refused. With `force`, every tracked file is made what the new commit has.
     pub fn switch_to(&mut self, start: Start<'_>, force: bool) -> Result<Switched> {
+        self.worktree()?;
         self.mutation()?;
         self.leads()?;
         self.not_merging()?;

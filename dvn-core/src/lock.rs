@@ -486,6 +486,7 @@ impl Repo {
     }
     /// Write the lock from the last commit if there is none. True if it was written.
     pub fn start_lock(&mut self) -> Result<bool> {
+        self.worktree()?;
         self.mutation()?;
         self.lockable()?;
         if self.locked()?.is_some() {
@@ -757,6 +758,7 @@ impl Repo {
     /// the size and the time that it had when it was last read is not read again, except
     /// with `exact`.
     pub fn lock_status(&self, exact: bool) -> Result<Vec<LockedFile>> {
+        self.worktree()?;
         let wanted = self.needed()?.tree()?;
         let known = self.known()?;
         let paths: BTreeSet<&String> = wanted.keys().chain(self.state.tracked.keys()).collect();

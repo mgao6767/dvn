@@ -41,9 +41,11 @@ Then open a terminal [in the folder `my-paper`](/start/install/#go-to-your-folde
    ```
 
    ```text title="dvn answers"
-   tracking 1 file
-     data/loans.csv
+   staged 1 file; 157 bytes stored
+     added  data/loans.csv
    ```
+
+   `staged` means that the file is ready for the next version.
 
 3. Save a version, with a note for your later self.
 
@@ -52,7 +54,7 @@ Then open a terminal [in the folder `my-paper`](/start/install/#go-to-your-folde
    ```
 
    ```text title="dvn answers"
-   committed 9a2494f43bb1  1 added, 0 modified, 0 removed; 157 bytes stored
+   committed 9a2494f43bb1  1 added, 0 modified, 0 removed; 0 bytes stored
    ```
 
 </Steps>
@@ -70,9 +72,13 @@ dvn status
 ```
 
 ```text title="dvn answers"
-pending: 1 of 1 file
+on main
+not staged: 1 file
   modified  data/loans.csv
+  To commit them: dvn add PATH and then dvn commit, or dvn commit -a
 ```
+
+`main` is the name of your line of versions. `not staged` means that the change is in no version yet.
 
 The colours mean the same in every answer: green is new or in order, yellow has changed, and red is gone or wrong.
 
@@ -99,10 +105,10 @@ The first line is the summary. Below it, each change has a line:
 - `---` Loan 1006 is gone.
 - `+++` Loan 1009 is new. The `+++` above `ltv` says that this column is new as well.
 
-You agree with all of it, so save it as the next version:
+You agree with all of it, so save it as the next version. With `-a`, the version takes every file that you have added, as it is now:
 
 ```sh
-dvn commit -m "Correct a rate, add loan-to-value"
+dvn commit -a -m "Correct a rate, add loan-to-value"
 ```
 
 ## Get the old version back
@@ -144,7 +150,7 @@ Four commands cover most days:
 |---|---|
 | You wonder whether something changed | `dvn status` |
 | You want to see what | `dvn diff` |
-| The data is worth keeping | `dvn commit -m "What you did"` |
+| The data is worth keeping | `dvn commit -a -m "What you did"` |
 | You look for an earlier version | `dvn log` |
 
 **Next:** try it on a copy of your own data, and read how to [see what changed](/guide/see-changes/) in a large file.

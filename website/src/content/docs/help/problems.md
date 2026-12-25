@@ -13,18 +13,30 @@ An error has a name in brackets, says what is wrong, and often lists commands th
 error[not-a-repository]: this folder is in no repository of dvn
 ```
 
-The terminal is in the wrong folder, or you haven't run `dvn init` in this one yet. [Go to your project folder](/start/install/#go-to-your-folder) and try again. If you only want to compare two files, you don't need a repository: use [`dvn diff --files`](/guide/compare-two-files/).
+The terminal is in the wrong folder, or you haven't run `dvn init` in this one yet. [Go to your project folder](/start/install/#go-to-your-folder) and try again. If you only want to compare two files, you don't need a repository: use [`dvn diff --no-index`](/guide/compare-two-files/).
 
 ### `pending-changes`
 
-A file has changes that you haven't saved, and the command would write over them. Save them with `dvn commit -m "..."`, and run the command again. [Go back](/guide/go-back/) explains the other way, `--force`, which destroys them.
+A file has changes that you haven't saved, and the command would write over them. Save them with `dvn commit -a -m "..."`, and run the command again. [Go back](/guide/go-back/) explains the other way, `--force`, which destroys them.
+
+### `nothing-staged`
+
+```text
+error[nothing-staged]: nothing is staged, and data/loans.csv changed since the last commit
+```
+
+`dvn commit -m "..."` saves only what you chose with `dvn add`, and you chose nothing. To save every tracked file as it is now, run `dvn commit -a -m "..."`. [Choose what to save](/guide/staging/) explains the other way.
 
 ### `file-not-found`
 
-A file that belongs to the history is not on the disk any more. dvn offers both ways out:
+A file that you named is not on the disk. Check the name, and the folder that the terminal is in.
+
+In a project with Git, `dvn commit` also says this when a tracked file is gone, and offers both ways out:
 
 - **You deleted it on purpose:** `dvn rm --cached -- data/loans.csv`. Its earlier versions stay in the history.
 - **You want it back:** `dvn checkout --force HEAD -- data/loans.csv`.
+
+Without Git, `dvn status` calls such a file `missing`, and `dvn commit -a` leaves it out of the new version. The second command still brings it back.
 
 ### `unknown-revision`
 
@@ -52,11 +64,11 @@ This comes up in a project with Git, after a merge in which you and a co-author 
 
 ### `damaged-data`
 
-The disk no longer holds what dvn wrote to it. dvn never gives you wrong data in place of it. Run `dvn verify` to see which versions are affected, and get the project folder from your backup.
+The disk no longer holds what dvn wrote to it. dvn never gives you wrong data in place of it. Run `dvn fsck` to see which versions are affected, and get the project folder from your backup.
 
 ## No error, but not what you expected
 
-**A new file isn't noticed.** `dvn status` only speaks about files that you have added. Run `dvn add data` again after you put a new file there.
+**A new file isn't saved.** A version takes only files that you have added. `dvn status` lists the others under `untracked`. Run `dvn add data` again after you put a new file there.
 
 **`dvn diff` shows nearly every row.** The rows are probably in another order. `dvn diff --key firm,year` pairs them by the columns that identify a row. See [when it shows more than you expect](/guide/see-changes/#when-it-shows-more-than-you-expect).
 

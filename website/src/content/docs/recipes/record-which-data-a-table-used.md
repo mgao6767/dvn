@@ -9,7 +9,7 @@ Every saved version has a data ID. It follows from the names and the contents of
 
 ## When you make the table
 
-Save a version first with `dvn commit -m "..."`. `commit` is the word dvn uses for saving a version. Then look at the latest one:
+Save a version first with `dvn commit -a -m "..."`. `commit` is the word dvn uses for saving a version. Then look at the latest one:
 
 ```sh
 dvn log --limit 1

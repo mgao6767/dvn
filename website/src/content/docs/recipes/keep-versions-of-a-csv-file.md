@@ -20,8 +20,8 @@ You need [dvn installed](/start/install/). The example uses a project folder wit
    ```
 
    ```text title="dvn answers"
-   tracking 1 file
-     data/loans.csv
+   staged 1 file; 197 bytes stored
+     added  data/loans.csv
    ```
 
 3. Save the first version, with a note for your later self. `commit` is the word dvn uses for saving a version.
@@ -31,7 +31,7 @@ You need [dvn installed](/start/install/). The example uses a project folder wit
    ```
 
    ```text title="dvn answers"
-   committed acbee3f7e30c  1 added, 0 modified, 0 removed; 197 bytes stored
+   committed acbee3f7e30c  1 added, 0 modified, 0 removed; 0 bytes stored
    ```
 
 4. Work as always. When the file has changed, ask what is different.
@@ -49,10 +49,10 @@ You need [dvn installed](/start/install/). The example uses a project folder wit
 
    Here the rate of loan 1004 went from 49.80 to 4.98.
 
-5. Save the new state as the next version.
+5. Save the new state as the next version. With `-a`, it takes every tracked file as it is now.
 
    ```sh
-   dvn commit -m "Correct the rate of loan 1004"
+   dvn commit -a -m "Correct the rate of loan 1004"
    ```
 
 6. List the versions. The latest is at the top.

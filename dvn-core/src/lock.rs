@@ -423,9 +423,13 @@ impl Known<'_> {
     /// The content of a file with this size and time.
     pub fn id(&self, p: &str, now: Option<Hint>) -> Option<Id> {
         let now = now?;
+        // The hint is of the file when it had what the index holds for it.
         let hint = self.repo.state.tracked.get(p).copied().flatten();
-        let head = self.head.get(p).filter(|_| hint == Some(now));
-        head.copied().or_else(|| self.seen.id(p, now))
+        // A state that is written under a lock has nothing staged, so there this is what
+        // the last commit has.
+        let indexed = self.repo.state.indexed(&self.head, p);
+        let indexed = indexed.filter(|_| hint == Some(now));
+        indexed.or_else(|| self.seen.id(p, now))
     }
 }
 impl Repo {
@@ -617,6 +621,12 @@ impl Repo {
             let mut version = self.version_of(lock, rev)?;
             version.named = true;
             return Ok(version);
+        }
+        if rev == crate::index::INDEX {
+            return Ok(self.committed("the index".into(), self.index()?));
+        }
+        if rev == crate::index::HEAD {
+            return Ok(self.committed("HEAD".into(), self.tree(self.state.tip)?));
         }
         let id = self.resolve(rev)?;
         Ok(self.committed(hex(&id), self.tree(Some(id))?))

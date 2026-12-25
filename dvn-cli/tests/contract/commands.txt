@@ -23,10 +23,11 @@ $ dvn log --json
 {"type":"end","schema":2,"commits":0,"shown":0,"complete":true}
 
 $ dvn status
+on main, which has no commit yet
 clean: no files are tracked. To track some: dvn add PATH
 
 $ dvn status --json
-{"type":"end","schema":2,"files":0,"pending":0,"clean":true}
+{"type":"end","schema":2,"branch":"main","files":0,"pending":0,"staged":0,"unstaged":0,"untracked":0,"clean":true}
 
 $ dvn commit -m nothing
 committed COMMIT-1  0 added, 0 modified, 0 removed; N bytes stored
@@ -40,17 +41,17 @@ identical: 0 files
 ## Files and commits
 
 $ dvn add loans.csv sub
-tracking 3 files
-  loans.csv
-  sub/more/two words.txt
-  sub/notes.txt
+staged 3 files; N bytes stored
+  added  loans.csv
+  added  sub/more/two words.txt
+  added  sub/notes.txt
 
 $ dvn add . --json
-{"type":"end","schema":2,"files":0,"already_tracked":3,"skipped":0}
+{"type":"end","schema":2,"staged":0,"unchanged":3,"skipped":0,"stored_bytes":N}
 
 $ dvn add one.csv --json
-{"type":"file","path":"one.csv","tracked":true}
-{"type":"end","schema":2,"files":1,"already_tracked":0,"skipped":0}
+{"type":"file","path":"one.csv","state":"added"}
+{"type":"end","schema":2,"staged":1,"unchanged":0,"skipped":0,"stored_bytes":N}
 
 $ dvn rm --cached --json -- one.csv
 {"type":"file","path":"one.csv","tracked":false}
@@ -61,59 +62,74 @@ stderr: error[file-not-found]: nothing-here is missing
 exit: 3
 
 $ dvn status
-pending: 3 of 3 files
+on main
+staged: 3 files
   added  loans.csv
   added  sub/more/two words.txt
   added  sub/notes.txt
 
 $ dvn status --json
-{"type":"file","path":"loans.csv","state":"added"}
-{"type":"file","path":"sub/more/two words.txt","state":"added"}
-{"type":"file","path":"sub/notes.txt","state":"added"}
-{"type":"end","schema":2,"files":3,"pending":3,"clean":false}
+{"type":"file","path":"loans.csv","state":"added","staged":"added"}
+{"type":"file","path":"sub/more/two words.txt","state":"added","staged":"added"}
+{"type":"file","path":"sub/notes.txt","state":"added","staged":"added"}
+{"type":"end","schema":2,"branch":"main","head":"COMMIT-1","files":3,"pending":3,"staged":3,"unstaged":0,"untracked":0,"clean":false}
 
 $ dvn commit -m "first version"
 committed COMMIT-2  3 added, 0 modified, 0 removed; N bytes stored
 
 $ dvn status
+on main
 clean: 3 files
 
 $ dvn add extra.csv
-tracking 1 file
-  extra.csv
+staged 1 file; N bytes stored
+  added  extra.csv
 
 $ dvn status
-pending: 3 of 4 files
-  added     extra.csv
+on main
+staged: 1 file
+  added  extra.csv
+not staged: 2 files
   modified  loans.csv
   missing   sub/notes.txt
+  The next commit takes what is staged. To stage these too: dvn add PATH
 
 $ dvn status --limit 1
-pending: 3 of 4 files
+on main
+staged: 1 file
   added  extra.csv
-  1 of 3 files listed. All of them: --json
+not staged: 2 files
+  modified  loans.csv
+  1 of 2 files listed. All of them: --json
+  The next commit takes what is staged. To stage these too: dvn add PATH
 
 $ dvn status --json
-{"type":"file","path":"extra.csv","state":"added"}
-{"type":"file","path":"loans.csv","state":"modified"}
+{"type":"file","path":"extra.csv","state":"added","staged":"added"}
+{"type":"file","path":"loans.csv","state":"modified","unstaged":"modified"}
 {"type":"file","path":"sub/more/two words.txt","state":"unchanged"}
-{"type":"file","path":"sub/notes.txt","state":"missing"}
-{"type":"end","schema":2,"files":4,"pending":3,"clean":false}
+{"type":"file","path":"sub/notes.txt","state":"missing","unstaged":"missing"}
+{"type":"end","schema":2,"branch":"main","head":"COMMIT-2","files":4,"pending":3,"staged":1,"unstaged":2,"untracked":0,"clean":false}
 
 $ dvn status --exact
-pending: 3 of 4 files
-  added     extra.csv
+on main
+staged: 1 file
+  added  extra.csv
+not staged: 2 files
   modified  loans.csv
   missing   sub/notes.txt
+  The next commit takes what is staged. To stage these too: dvn add PATH
 
 $ dvn commit -m second
-stderr: error[file-not-found]: sub/notes.txt is missing
-stderr:   leave it out: dvn rm --cached -- sub/notes.txt
-stderr:   put it back:  dvn checkout --force HEAD -- sub/notes.txt
+committed COMMIT-3  1 added, 0 modified, 0 removed; N bytes stored
+
+$ dvn commit -m second
+stderr: error[nothing-staged]: nothing is staged, and loans.csv and 1 other file changed since the last commit
+stderr:   stage every change to the tracked files: dvn add -u
+stderr:   commit every tracked file as it is:      dvn commit -a -m second
 exit: 3
 
 $ dvn commit -m second --json
-stderr: {"type":"error","error":"file-not-found","message":"sub/notes.txt is missing","path":"sub/notes.txt","next":[{"purpose":"leave it out","command":"dvn rm --cached -- sub/notes.txt"},{"purpose":"put it back","command":"dvn checkout --force HEAD -- sub/notes.txt"}],"exit":3}
+stderr: {"type":"error","error":"nothing-staged","message":"nothing is staged, and loans.csv and 1 other file changed since the last commit","next":[{"purpose":"stage every change to the tracked files","command":"dvn add -u"},{"purpose":"commit every tracked file as it is","command":"dvn commit -a -m second"}],"exit":3}
 exit: 3
 
 $ dvn commit -m some -- never.csv
@@ -143,20 +159,23 @@ $ dvn rm --cached --json -- sub/notes.txt
 stderr: {"type":"error","error":"unknown-path","message":"sub/notes.txt is not tracked","path":"sub/notes.txt","next":[{"purpose":"list the files","command":"dvn status --json"}],"exit":2}
 exit: 2
 
-$ dvn commit -m second --json
-{"type":"commit","id":"COMMIT-3","new":true,"added":1,"modified":1,"removed":1,"tracked_bytes":166,"stored_bytes":N,"reused_bytes":5,"repeated_bytes":0}
+$ dvn commit -a -m third --json
+{"type":"commit","id":"COMMIT-4","new":true,"added":0,"modified":1,"removed":1,"tracked_bytes":166,"stored_bytes":N,"reused_bytes":13,"repeated_bytes":0}
 {"type":"end","schema":2}
 
-$ dvn commit -m again
-unchanged COMMIT-3
+$ dvn commit -a -m again
+unchanged COMMIT-4
 
-$ dvn commit -m again --json
-{"type":"commit","id":"COMMIT-3","new":false,"added":0,"modified":0,"removed":0,"tracked_bytes":166,"stored_bytes":N,"reused_bytes":166,"repeated_bytes":0}
+$ dvn commit -a -m again --json
+{"type":"commit","id":"COMMIT-4","new":false,"added":0,"modified":0,"removed":0,"tracked_bytes":166,"stored_bytes":N,"reused_bytes":166,"repeated_bytes":0}
 {"type":"end","schema":2}
 
 $ dvn log
-commit COMMIT-3  TIME  1 added, 1 modified, 1 removed  on: HEAD, main
+commit COMMIT-4  TIME  0 added, 1 modified, 1 removed  on: HEAD, main
   author: Ada Lovelace <ada@example.org>  data: 10fc785a5bf4
+    third
+commit COMMIT-3  TIME  1 added, 0 modified, 0 removed
+  author: Ada Lovelace <ada@example.org>  data: b76135f39093
     second
 commit COMMIT-2  TIME  3 added, 0 modified, 0 removed
   author: Ada Lovelace <ada@example.org>  data: 60f1e8b5b3da
@@ -166,30 +185,32 @@ commit COMMIT-1  TIME  0 added, 0 modified, 0 removed
     nothing
 
 $ dvn log --json
-{"type":"commit","id":"COMMIT-3","parent":"COMMIT-2","time":"TIME","added":1,"modified":1,"removed":1,"message":"second","head":true,"branches":["main"],"data":"10fc785a5bf47befed6e91f498a526825cf5a78b89e5b76f3883bac6e651278b","author":"Ada Lovelace","email":"ada@example.org"}
+{"type":"commit","id":"COMMIT-4","parent":"COMMIT-3","time":"TIME","added":0,"modified":1,"removed":1,"message":"third","head":true,"branches":["main"],"data":"10fc785a5bf47befed6e91f498a526825cf5a78b89e5b76f3883bac6e651278b","author":"Ada Lovelace","email":"ada@example.org"}
+{"type":"commit","id":"COMMIT-3","parent":"COMMIT-2","time":"TIME","added":1,"modified":0,"removed":0,"message":"second","data":"b76135f39093c7f403f04852b883dd871f899cccb9731d299d5c2f386d547cff","author":"Ada Lovelace","email":"ada@example.org"}
 {"type":"commit","id":"COMMIT-2","parent":"COMMIT-1","time":"TIME","added":3,"modified":0,"removed":0,"message":"first version","data":"60f1e8b5b3daae0547ee4f5ef34540ebb3df62bdf2afc2f0a2a8c43c8364587c","author":"Ada Lovelace","email":"ada@example.org"}
 {"type":"commit","id":"COMMIT-1","parent":null,"time":"TIME","added":0,"modified":0,"removed":0,"message":"nothing","data":"6296de340f30930f5f0f2138ed1d2a2c20edd570791da078c2e7a794a9953114","author":"Ada Lovelace","email":"ada@example.org"}
-{"type":"end","schema":2,"commits":3,"shown":3,"complete":true}
+{"type":"end","schema":2,"commits":4,"shown":4,"complete":true}
 
 $ dvn log -n 1
-commit COMMIT-3  TIME  1 added, 1 modified, 1 removed  on: HEAD, main
+commit COMMIT-4  TIME  0 added, 1 modified, 1 removed  on: HEAD, main
   author: Ada Lovelace <ada@example.org>  data: 10fc785a5bf4
-    second
-1 of 3 commits listed. All of them: -n 3
+    third
+1 of 4 commits listed. All of them: -n 4
 
 $ dvn log --limit 1 --json
-{"type":"commit","id":"COMMIT-3","parent":"COMMIT-2","time":"TIME","added":1,"modified":1,"removed":1,"message":"second","head":true,"branches":["main"],"data":"10fc785a5bf47befed6e91f498a526825cf5a78b89e5b76f3883bac6e651278b","author":"Ada Lovelace","email":"ada@example.org"}
-{"type":"end","schema":2,"commits":3,"shown":1,"complete":false}
+{"type":"commit","id":"COMMIT-4","parent":"COMMIT-3","time":"TIME","added":0,"modified":1,"removed":1,"message":"third","head":true,"branches":["main"],"data":"10fc785a5bf47befed6e91f498a526825cf5a78b89e5b76f3883bac6e651278b","author":"Ada Lovelace","email":"ada@example.org"}
+{"type":"end","schema":2,"commits":4,"shown":1,"complete":false}
 
 $ dvn log --oneline
-COMMIT-3 (HEAD, main) second
+COMMIT-4 (HEAD, main) third
+COMMIT-3 second
 COMMIT-2 first version
 COMMIT-1 nothing
 
 $ dvn log -- sub/notes.txt
-commit COMMIT-3  TIME  1 added, 1 modified, 1 removed  on: HEAD, main
+commit COMMIT-4  TIME  0 added, 1 modified, 1 removed  on: HEAD, main
   author: Ada Lovelace <ada@example.org>  data: 10fc785a5bf4
-    second
+    third
 commit COMMIT-2  TIME  3 added, 0 modified, 0 removed
   author: Ada Lovelace <ada@example.org>  data: 60f1e8b5b3da
     first version
@@ -201,26 +222,24 @@ exit: 2
 ## Back in time
 
 $ dvn checkout HEAD~1 -- .
-restored from COMMIT-2: 3 files changed
-  removed   extra.csv
+restored from COMMIT-3: 2 files changed
   modified  loans.csv
   added     sub/notes.txt
 
 $ dvn checkout HEAD~1 --json -- .
-stderr: {"type":"error","error":"pending-changes","message":"extra.csv has changes that are not committed","path":"extra.csv","next":[{"purpose":"keep them","command":"dvn commit -m \"...\""},{"purpose":"destroy them","command":"dvn checkout --force HEAD~1 -- extra.csv"}],"exit":3}
+stderr: {"type":"error","error":"pending-changes","message":"loans.csv has changes that are not committed","path":"loans.csv","next":[{"purpose":"keep them","command":"dvn commit -a -m \"...\""},{"purpose":"destroy them","command":"dvn checkout --force HEAD~1 -- loans.csv"}],"exit":3}
 exit: 3
 
 $ dvn checkout HEAD -- .
-stderr: error[pending-changes]: extra.csv has changes that are not committed
-stderr:   keep them:    dvn commit -m "..."
-stderr:   destroy them: dvn checkout --force HEAD -- extra.csv
+stderr: error[pending-changes]: loans.csv has changes that are not committed
+stderr:   keep them:    dvn commit -a -m "..."
+stderr:   destroy them: dvn checkout --force HEAD -- loans.csv
 exit: 3
 
 $ dvn checkout --force HEAD --json -- .
-{"type":"file","path":"extra.csv","state":"added"}
 {"type":"file","path":"loans.csv","state":"modified"}
 {"type":"file","path":"sub/notes.txt","state":"removed"}
-{"type":"end","schema":2,"from":"COMMIT-3","commit":null,"files":3}
+{"type":"end","schema":2,"from":"COMMIT-4","commit":null,"files":2}
 
 $ dvn checkout HEAD~1 --output - -- loans.csv
 loan,state,grade,rate
@@ -242,7 +261,7 @@ $ dvn checkout HEAD~1 --output older.csv --json -- loans.csv
 {"type":"end","schema":2,"path":"older.csv","bytes":91}
 
 $ dvn checkout HEAD~7
-stderr: error[unknown-revision]: HEAD~7 does not exist. The first commit is HEAD~2
+stderr: error[unknown-revision]: HEAD~7 does not exist. The first commit is HEAD~3
 stderr:   list the commits: dvn log
 exit: 2
 
@@ -256,35 +275,30 @@ stderr: error[usage]: no path follows --
 exit: 2
 
 $ dvn revert HEAD~1
-stderr: error[conflict]: loans.csv was changed again after the commit COMMIT-2, so what that commit did to it cannot be undone alone
-stderr:   see the commits that changed it: dvn log -- loans.csv
-exit: 3
+reverted the commit COMMIT-3 with the new commit COMMIT-5: 1 file changed
+  removed  extra.csv
 
 $ dvn revert HEAD
-reverted to COMMIT-2 with the new commit COMMIT-4: 3 files changed
-  removed   extra.csv
-  modified  loans.csv
-  added     sub/notes.txt
+reverted to COMMIT-4 with the new commit COMMIT-6: 1 file changed
+  added  extra.csv
 
 $ dvn revert HEAD --json
-{"type":"file","path":"extra.csv","state":"added"}
-{"type":"file","path":"loans.csv","state":"modified"}
-{"type":"file","path":"sub/notes.txt","state":"removed"}
-{"type":"end","schema":2,"from":"COMMIT-3","commit":"COMMIT-5","files":3}
+{"type":"file","path":"extra.csv","state":"removed"}
+{"type":"end","schema":2,"from":"COMMIT-5","commit":"COMMIT-7","files":1}
 
 ## Care
 
 $ dvn verify
-verified: 5 commits, 5 versions of files, 5 chunks
+verified: 7 commits, 5 versions of files, 5 chunks
 
 $ dvn verify --json
-{"type":"end","schema":2,"sound":true,"commits":5,"file_versions":5,"chunks":5,"forgotten":0,"damaged":0}
+{"type":"end","schema":2,"sound":true,"commits":7,"file_versions":5,"chunks":5,"forgotten":0,"damaged":0}
 
 $ dvn gc --dry-run --json
-{"type":"end","schema":2,"dry_run":true,"files":1,"bytes":N,"packed_bytes":N,"fewer_packs":1}
+{"type":"end","schema":2,"dry_run":true,"files":4,"bytes":N,"packed_bytes":N,"fewer_packs":3}
 
 $ dvn gc
-removed: N bytes in 1 file; N bytes by rewriting packs, 1 fewer pack
+removed: N bytes in 4 files; N bytes by rewriting packs, 3 fewer packs
 
 $ dvn gc
 nothing to remove
@@ -301,8 +315,13 @@ $ dvn recover --json
 ## From a folder
 
 sub $ dvn status
-pending: 1 of 3 files
+on main
+not staged: 1 file
   modified  loans.csv
+  To commit them: dvn add PATH and then dvn commit, or dvn commit -a
+untracked: 2
+  old.csv
+  older.csv
 
 sub $ dvn checkout HEAD -- ../loans.csv
 stderr: error[unsupported-path]: ../loans.csv: expected a path below the current folder, without ..

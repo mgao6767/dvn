@@ -23,14 +23,14 @@ Copy this into the file that your agent reads at the start:
 
 The data files of this project are versioned with dvn (`dvn --help`).
 
-- Before changing data, run `dvn status`. If something is pending, ask before you go on.
+- Before changing data, run `dvn status`. If it lists changes, ask before you go on.
 - After changing data, run `dvn diff --limit 0` and compare the counts with what you
   meant to do. Look at details with `--changes 1:20`, `--only removed`,
   `--changed-in COLUMN` or `--columns A,B`.
 - If nearly all rows differ, the order may have changed: add `--key ID,YEAR` with the
   columns that identify a row. `--rename OLD NEW` and `--tolerance 0.001` exist too.
 - Report the counts of added, removed and changed rows to the user.
-- Save with `dvn commit -m "what was done and why"` when the user agrees.
+- Save with `dvn commit -a -m "what was done and why"` when the user agrees.
 - Never use `--force`, `dvn git off`, `git clean -x`, or delete `.dvn` without asking.
 - To look at an old version, use `dvn show HEAD~1:PATH`, or
   `dvn checkout HEAD~1 --output NEW -- PATH`, which overwrites nothing.

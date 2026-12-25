@@ -1248,6 +1248,78 @@ fn reading_ahead_changes_no_traversal() {
     assert!(walk(files[1], Some(&loaded)).is_ok());
     std::fs::remove_dir_all(dir).unwrap();
 }
+/// A state with staged files is written in one way.
+#[test]
+fn a_state_with_an_index_is_pinned() {
+    use crate::model::State;
+    let (one, file) = ([0x11; 32], [0x33; 32]);
+    let mut state = State {
+        generation: 7,
+        ..State::default()
+    };
+    state.set_tip(Some(one));
+    state.tracked.insert("a.csv".into(), None);
+    state.tracked.insert("b.csv".into(), Some((9, 8, 7, 6)));
+    let plain = state.encode().unwrap();
+    assert!(state.plain());
+    // b.csv is staged with a content of its own, and HEAD is on main.
+    state.staged.insert("b.csv".into(), file);
+    assert!(!state.plain());
+    let mut index = 1u64.to_le_bytes().to_vec();
+    index.extend(5u32.to_le_bytes());
+    index.extend(b"b.csv");
+    index.extend(file);
+    let mut written = plain.clone();
+    written.push(2);
+    written.extend((index.len() as u64).to_le_bytes());
+    written.extend(&index);
+    assert_eq!(state.encode().unwrap(), written);
+    let read = State::decode(&written).unwrap();
+    assert_eq!(read.staged, state.staged);
+    assert_eq!((read.head.as_deref(), read.tip), (Some("main"), Some(one)));
+    let framed = frame(b'S', &written).unwrap();
+    let text: String = framed.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        text,
+        include_str!("../tests/fixtures/state-index.hex").trim()
+    );
+    // With names it comes after them.
+    state.set_head(None, Some(one));
+    let both = state.encode().unwrap();
+    assert!(both.ends_with(&written[plain.len()..]));
+    assert_eq!(State::decode(&both).unwrap().staged, state.staged);
+    // An index of nothing is not written, and only a tracked file is staged.
+    let mut empty = plain.clone();
+    empty.push(2);
+    empty.extend(8u64.to_le_bytes());
+    empty.extend(0u64.to_le_bytes());
+    assert!(State::decode(&empty).is_err());
+    state.staged.insert("c.csv".into(), file);
+    assert!(state.encode().is_err());
+    let mut other = index.clone();
+    other[12] = b'c';
+    let mut untracked = plain.clone();
+    untracked.push(2);
+    untracked.extend((other.len() as u64).to_le_bytes());
+    untracked.extend(&other);
+    assert!(State::decode(&untracked).is_err());
+    // What the index holds: the staged content, or else that of the commit.
+    state.staged.remove("c.csv");
+    let head: crate::model::Tree =
+        [("a.csv".to_string(), one), ("gone.csv".to_string(), one)].into();
+    assert_eq!(state.indexed(&head, "a.csv"), Some(one));
+    assert_eq!(state.indexed(&head, "b.csv"), Some(file));
+    assert_eq!(state.indexed(&head, "gone.csv"), None);
+    let index = state.index(&head);
+    assert_eq!(index.len(), 2);
+    let mut again = state.clone();
+    again.set_index(&index, &head, &index);
+    assert_eq!(again.staged, state.staged);
+    assert_eq!(again.tracked, state.tracked);
+    again.set_index(&index, &head, &head);
+    assert!(again.staged.is_empty() && again.tracked.contains_key("gone.csv"));
+    assert!(!again.tracked.contains_key("b.csv"));
+}
 /// A state with names is written in one way, and one without them as it always was.
 #[test]
 fn a_state_with_names_is_pinned() {

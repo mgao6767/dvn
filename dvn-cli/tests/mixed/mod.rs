@@ -263,7 +263,7 @@ impl<'a> Story<'a> {
                     self.p.write(path, &text);
                     self.dvn(&["add", "data"]);
                 }
-                self.dvn(&["commit", "-m", &format!("commit {n}")]);
+                self.dvn(&["commit", "-a", "-m", &format!("commit {n}")]);
             }
             10 => {
                 let all = [
@@ -494,7 +494,7 @@ fn story(seed: u64, steps: usize) -> usize {
     // A commit of everything may be refused. Where a file is missing, the way out that dvn
     // gives is taken.
     for _ in 0..FILES.len() {
-        let all = story.dvn(&["commit", "-m", "all"]);
+        let all = story.dvn(&["commit", "-a", "-m", "all"]);
         let error: Value = serde_json::from_str(all.err.lines().last().unwrap_or("null")).unwrap();
         if error["error"] != "file-not-found" {
             break;
@@ -616,7 +616,7 @@ fn set_up(w: &World, n: usize, order: &[Step]) {
             Step::Data => {
                 p.write("data/a.csv", A1);
                 p.ok(&["add", "data"]);
-                p.ok(&["commit", "-m", "first"]);
+                p.ok(&["commit", "-a", "-m", "first"]);
             }
             Step::GitOn => drop(p.ok(&["git", "on"])),
             Step::Record => {

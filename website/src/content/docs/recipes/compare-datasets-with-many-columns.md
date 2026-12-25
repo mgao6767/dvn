@@ -10,7 +10,7 @@ The example compares two files. The same options work with `dvn diff` inside a p
 1. Compare. dvn shows the first columns and every column with a change, and leaves out the rest.
 
    ```sh
-   dvn diff --files panel_old.csv panel_new.csv
+   dvn diff --no-index panel_old.csv panel_new.csv
    ```
 
    ```text title="dvn answers"
@@ -28,7 +28,7 @@ The example compares two files. The same options work with `dvn diff` inside a p
 2. Pick the columns yourself.
 
    ```sh
-   dvn diff --files panel_old.csv panel_new.csv --columns firm,year,x08,x29
+   dvn diff --no-index panel_old.csv panel_new.csv --columns firm,year,x08,x29
    ```
 
    ```text title="Part of what dvn answers"
@@ -41,13 +41,13 @@ The example compares two files. The same options work with `dvn diff` inside a p
 3. Show only the rows that changed in one variable.
 
    ```sh
-   dvn diff --files panel_old.csv panel_new.csv --changed-in x39
+   dvn diff --no-index panel_old.csv panel_new.csv --changed-in x39
    ```
 
 4. See one change with each column on a line of its own. Nothing is left out or shortened.
 
    ```sh
-   dvn diff --files panel_old.csv panel_new.csv --changes 2 --full
+   dvn diff --no-index panel_old.csv panel_new.csv --changes 2 --full
    ```
 
    ```text title="Part of what dvn answers"

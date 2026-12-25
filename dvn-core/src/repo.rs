@@ -407,7 +407,15 @@ pub(crate) fn utc(ns: i64) -> String {
     )
 }
 /// Files added, modified and removed between two versions.
-fn count(old: &Tree, new: &Tree) -> (u64, u64, u64) {
+/// What a run of the files is for.
+#[derive(Clone, Copy)]
+pub(crate) enum Take<'a> {
+    /// A commit with this message.
+    Commit(&'a str),
+    /// The index: the files that are read are staged, and these are staged as removed.
+    Stage(&'a [String]),
+}
+pub(crate) fn count(old: &Tree, new: &Tree) -> (u64, u64, u64) {
     let added = new.keys().filter(|p| !old.contains_key(*p)).count();
     let removed = old.keys().filter(|p| !new.contains_key(*p)).count();
     let modified = new
@@ -741,8 +749,19 @@ impl Repo {
             .generation
             .checked_add(1)
             .ok_or_else(|| bad("generation overflow"))?;
+        // With a lock, Git has the index: what was staged before the lock came is let go,
+        // and the content stays stored until gc. And only a tracked file is ever staged.
+        if self.lock().is_some() {
+            state.staged.clear()
+        }
+        let tracked = &state.tracked;
+        state.staged.retain(|p, _| tracked.contains_key(p));
         if !state.plain() {
-            self.raise(Level::Names)?
+            self.raise(Level::Names)?;
+            if !state.unnamed() && self.state.unnamed() {
+                let order = std::sync::atomic::Ordering::Relaxed;
+                self.branched.store(true, order)
+            }
         }
         put(&self.db.join("states"), b'S', &state.encode()?)
     }
@@ -763,6 +782,7 @@ impl Repo {
         let previous = std::mem::replace(&mut self.state_id, key);
         self.state = state;
         stop("after-head");
+        self.lower();
         self.prune_states(previous);
         self.reconcile()
     }
@@ -787,6 +807,17 @@ impl Repo {
     /// The files that are meant by these names, in which a folder stands for all files in
     /// it, and how many links and repositories in folders were left out.
     pub fn find(&self, cwd: &Path, inputs: &[String]) -> Result<(Vec<String>, u64)> {
+        self.find_with(cwd, inputs, false)
+    }
+    /// The same, and in a folder without the files that `.dvnignore` leaves out, unless
+    /// they are tracked.
+    pub(crate) fn find_with(
+        &self,
+        cwd: &Path,
+        inputs: &[String],
+        ignoring: bool,
+    ) -> Result<(Vec<String>, u64)> {
+        let mut ignores = crate::index::Ignores::new(&self.root);
         let mut found = BTreeSet::new();
         let mut skipped = 0;
         for input in inputs {
@@ -818,8 +849,13 @@ impl Repo {
                     let path = format!("{folder}{name}");
                     let top = |name| item.path().join(name).try_exists();
                     let other = meta.is_dir() && (top(".dvn")? || top(".git")?);
+                    let left_out = ignoring
+                        && !self.state.tracked.contains_key(&path)
+                        && ignores.ignored(&path, meta.is_dir());
                     if paths::link(&meta) || other || !(meta.is_dir() || meta.is_file()) {
                         skipped += 1
+                    } else if left_out {
+                        continue;
                     } else if meta.is_dir() {
                         folders.push(path + "/")
                     } else {
@@ -838,6 +874,7 @@ impl Repo {
         for p in paths {
             crate::paths::key(p)?;
             if !add {
+                state.staged.remove(p);
                 if state.tracked.remove(p).is_none() {
                     return Err(Error::invalid(format!("{p} is not tracked"))
                         .named("unknown-path")
@@ -1063,12 +1100,23 @@ impl Repo {
             if to == Level::Notes {
                 self.upgraded.store(true, order)
             }
-            if to >= Level::Names {
-                self.branched.store(true, order)
-            }
+            let _ = order;
             *level = to;
         }
         Ok(())
+    }
+    /// Let FORMAT stop asking for names and an index once the state has neither, so that
+    /// a reader from before them opens the repository again. The state is published by
+    /// then. If this fails, the header asks for more than is needed, which harms nothing,
+    /// and the next state without them tries again.
+    fn lower(&self) {
+        let mut level = self.level.lock().unwrap();
+        if *level == Level::Names && self.state.plain() {
+            let header = self.profile.header(self.compact, Level::Notes);
+            if publish(&self.db.join("FORMAT"), &header).is_ok() {
+                *level = Level::Notes
+            }
+        }
     }
     pub(crate) fn new_commit(&self, tree: Id, message: &str) -> Result<Id> {
         let mut notes = BTreeMap::new();
@@ -1157,7 +1205,7 @@ impl Repo {
         files: &[String],
         mut progress: impl FnMut(CommitProgress<'_>) -> std::ops::ControlFlow<()>,
     ) -> Result<Committed> {
-        self.commit_now(message, files, &mut progress)
+        self.commit_now(Take::Commit(message), files, &mut progress)
             .map_err(|e| match e.path.clone() {
                 Some(p) if e.name == "file-not-found" => {
                     let word = crate::word(&p);
@@ -1175,9 +1223,9 @@ impl Repo {
                 _ => e,
             })
     }
-    fn commit_now(
+    pub(crate) fn commit_now(
         &mut self,
-        message: &str,
+        take: Take<'_>,
         files: &[String],
         progress: &mut dyn FnMut(CommitProgress<'_>) -> std::ops::ControlFlow<()>,
     ) -> Result<Committed> {
@@ -1215,6 +1263,18 @@ impl Repo {
                 let named = base.tree.get(p).copied();
                 names.contains(p).then(|| named.unwrap_or_default())
             })?
+        }
+        // Without a lock, a tracked file that is gone is removed by the commit, as in Git.
+        let mut gone = Vec::new();
+        if !locked {
+            for p in &names {
+                if (files.is_empty() || files.contains(p))
+                    && paths::inspect(&self.root, p)?.is_none()
+                {
+                    gone.push(p.clone())
+                }
+            }
+            names.retain(|p| !gone.contains(p));
         }
         let mut names: Vec<String> = names.into_iter().collect();
         let mut tree = Tree::new();
@@ -1269,6 +1329,9 @@ impl Repo {
         let mut writer = Writer::new(&packs, &tmp, &mut view, shares.both(), shares.into());
         let mut stamps = Vec::new();
         let mut state = self.state.clone();
+        for p in &gone {
+            state.tracked.remove(p);
+        }
         let mut total = 0u64;
         let manifests = self.db.join("manifests");
         let records = Records::new(&manifests);
@@ -1491,6 +1554,64 @@ impl Repo {
         if locked {
             self.lock_stands()?
         }
+        // Without a lock there is an index. The files that were read have in it what was
+        // read, and the others what they had.
+        let was = self.state.index(previous);
+        let mut index = match files.is_empty() {
+            true => tree.clone(),
+            false => was.clone(),
+        };
+        for p in files {
+            match tree.get(p) {
+                Some(id) => index.insert(p.clone(), *id),
+                None => index.remove(p),
+            };
+        }
+        let reindex = |state: &mut State, head: &Tree, index: &Tree| {
+            let hints = state.tracked.clone();
+            state.set_index(&was, head, index);
+            for (p, _) in &stamps {
+                if let Some(hint) = hints.get(*p) {
+                    state.tracked.insert((*p).clone(), *hint);
+                }
+            }
+        };
+        let message = match take {
+            Take::Commit(message) => message,
+            Take::Stage(gone) => {
+                for p in gone {
+                    index.remove(p);
+                }
+                let staged = count(&was, &index);
+                reindex(&mut state, previous, &index);
+                if state.tracked != self.state.tracked
+                    || state.staged != self.state.staged
+                    || state.packs != self.state.packs
+                {
+                    let key = self.stage_state(&mut state)?;
+                    self.switch(key, state)?;
+                }
+                return Ok(Committed {
+                    id: String::new(),
+                    new: false,
+                    added: staged.0,
+                    modified: staged.1,
+                    removed: staged.2,
+                    tracked_bytes: total,
+                    stored_bytes: payload,
+                    reused_bytes: reused,
+                    repeated_bytes: pending,
+                    lock_written: false,
+                    base_bytes,
+                });
+            }
+        };
+        match locked {
+            // A lock that came after files were staged: Git has the index from then on,
+            // and this commit takes the files as they are.
+            true => state.staged.clear(),
+            false => reindex(&mut state, &tree, &index),
+        }
         // The files of this commit follow the lock then, and the others as much as before.
         let mut follows = if whole {
             tree.clone()
@@ -1516,7 +1637,7 @@ impl Repo {
             let seen = locked
                 .then(|| self.settle(&mut state, (&head, &head), &tree, &stamps, followed.clone()));
             // A checkout leaves no status hints. This scan just verified fresh ones.
-            if state.tracked != self.state.tracked {
+            if state.tracked != self.state.tracked || state.staged != self.state.staged {
                 let key = self.stage_state(&mut state)?;
                 self.switch(key, state)?;
             }
@@ -1772,6 +1893,26 @@ impl Repo {
     /// and the time that it had then counts as unchanged. With `exact`, it is read as well.
     pub fn status(&self, exact: bool) -> Result<Status> {
         let lock = self.locked()?;
+        if lock.is_none() {
+            let rows = self.index_status(exact)?;
+            let part = |staged: bool| {
+                let pick = |row: &crate::index::Row| match staged {
+                    true => row.2,
+                    false => row.3,
+                };
+                let some = rows
+                    .iter()
+                    .filter_map(|row| Some((row.0.clone(), pick(row)?)));
+                some.collect::<Vec<_>>()
+            };
+            return Ok(Status {
+                staged: part(true),
+                unstaged: part(false),
+                untracked: self.untracked()?,
+                head: Some(self.head()),
+                files: rows.into_iter().map(|row| (row.0, row.1)).collect(),
+            });
+        }
         let known = self.known()?;
         let base = match lock {
             Some(lock) => lock.tree()?,
@@ -1835,7 +1976,13 @@ impl Repo {
             };
             files.push((p.to_string(), state))
         }
-        Ok(Status { files })
+        Ok(Status {
+            files,
+            staged: Vec::new(),
+            unstaged: Vec::new(),
+            untracked: Vec::new(),
+            head: None,
+        })
     }
     /// Hash a working file. Its committed version only speeds up finding the same chunks.
     pub(crate) fn working_id(&self, p: &str, earlier: Option<Id>) -> Result<Option<Id>> {
@@ -1986,11 +2133,18 @@ impl Repo {
         // The chunks that files are made of. The others that are read are what they build on.
         let direct = std::cell::RefCell::new(store.verification_map());
         let mut forgotten = BTreeSet::new();
-        for i in self.reached()? {
-            let c = self.commit_obj(i)?;
+        // After the commits, what the index holds and no commit has yet.
+        let rounds = self.reached()?.into_iter().map(Some).chain([None]);
+        for round in rounds {
             let manifests = self.db.join("manifests");
-            let new: Vec<_> = load_tree(&manifests, c.tree)?
-                .into_values()
+            let all: Vec<Id> = match round {
+                Some(i) => load_tree(&manifests, self.commit_obj(i)?.tree)?
+                    .into_values()
+                    .collect(),
+                None => self.state.staged.values().copied().collect(),
+            };
+            let new: Vec<_> = all
+                .into_iter()
                 .filter(|f| match self.forgotten.contains(f) {
                     true => forgotten.insert(*f) && false,
                     false => files.insert(*f),
@@ -2024,7 +2178,7 @@ impl Repo {
                     },
                 )?;
             }
-            commits += 1;
+            commits += u64::from(round.is_some());
         }
         let (marks, direct) = (marks.into_inner(), direct.into_inner());
         let chunks: u64 = marks

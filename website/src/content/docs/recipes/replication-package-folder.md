@@ -24,13 +24,18 @@ The journal asks for the data behind the paper. Your working files have changed 
    ```
 
    ```text title="dvn answers"
+   on main
    clean: 2 files
+   untracked: 1
+     package/
    ```
+
+   `untracked` says that dvn keeps no versions of the new folder.
 
 3. If you want to see that the folder really holds the older data, compare one of its files with your present one.
 
    ```sh
-   dvn diff --files package/data/loans.csv data/loans.csv --limit 0
+   dvn diff --no-index package/data/loans.csv data/loans.csv --limit 0
    ```
 
    ```text title="dvn answers"

@@ -20,7 +20,7 @@ A participant asks you to delete their answers. Deleting the row from `data/surv
 2. Save the file as it should stay. `commit` is the word dvn uses for saving a version.
 
    ```sh
-   dvn commit -m "Without participant 5042"
+   dvn commit -a -m "Without participant 5042"
    ```
 
    ```text title="dvn answers"

@@ -74,7 +74,7 @@ dvn commit -m "Back to the version before loan-to-value"
 
 **dvn says `destination-exists`.** There is already a file with the name after `--output`, and dvn does not write over it. Choose another name.
 
-**dvn says `pending-changes`.** The present file has changes that you never saved. Save them first with `dvn commit -m "..."`, and run the command again.
+**dvn says `pending-changes`.** The present file has changes that you never saved. Save them first with `dvn commit -a -m "..."`, and run the command again.
 
 ## Related
 

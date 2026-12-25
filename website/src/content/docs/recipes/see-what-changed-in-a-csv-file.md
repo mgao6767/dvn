@@ -62,7 +62,7 @@ You saved a version of `data/loans.csv` some time ago. Now the file is different
 | `---` | The row was removed. Above a column name, the column was removed |
 | `line` | The line of the row in the file. Line 1 holds the column names |
 
-dvn compares with the last saved version and changes nothing. To keep the new state, save it with `dvn commit -m "..."`. `commit` is the word dvn uses for saving a version.
+dvn compares with the last saved version and changes nothing. To keep the new state, save it with `dvn commit -a -m "..."`. `commit` is the word dvn uses for saving a version.
 
 ## Related
 

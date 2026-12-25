@@ -39,6 +39,8 @@ enum Goal<'a> {
     Revert(Id, Id),
     /// `HEAD` on this branch and commit, with the files of the commit.
     Switch(&'a Option<String>, Option<Id>),
+    /// The working files alone, from this revision. The index stays as it is.
+    Worktree(&'a str),
 }
 pub(crate) struct Plan {
     old: Id,
@@ -316,6 +318,43 @@ impl Repo {
         if specs.iter().any(|spec| spec.is_empty()) {
             return self.checkout(rev, &[], force);
         }
+        let selected = self.selected(rev, specs)?;
+        self.checkout(rev, &selected, force)
+    }
+    /// Make working files what a revision has, or without one what the index has, whatever
+    /// they hold now. The index stays as it is: the files then differ from it, or are as
+    /// it has them.
+    pub fn restore_worktree(&mut self, rev: Option<&str>, specs: &[String]) -> Result<Restored> {
+        self.mutation()?;
+        let rev = rev.unwrap_or(crate::index::INDEX);
+        let target = self.version(rev)?;
+        let selected = match specs.iter().any(|spec| spec.is_empty()) {
+            true => {
+                let all = target.tree.keys().chain(self.state.tracked.keys());
+                all.cloned().collect::<BTreeSet<_>>().into_iter().collect()
+            }
+            false => self.selected(rev, specs)?,
+        };
+        // A file that is tracked while nothing of it is stored has no content to go back to.
+        let index = self.index()?;
+        let mut chosen = Vec::new();
+        for p in selected {
+            match target.tree.contains_key(&p) || index.contains_key(&p) {
+                true => chosen.push(p),
+                false if specs.contains(&p) => return Err(self.no_file(rev, &p)),
+                false => {}
+            }
+        }
+        let files = self.install(&target, &chosen, true, Goal::Worktree(rev))?;
+        Ok(Restored {
+            from: target.from,
+            commit: None,
+            undone: None,
+            files,
+        })
+    }
+    /// The files that names stand for: a file, or every file in a folder.
+    fn selected(&self, rev: &str, specs: &[String]) -> Result<Vec<String>> {
         let target = self.version(rev)?;
         let base = self.base_tree()?;
         let known = target.tree.keys().chain(base.keys());
@@ -330,8 +369,7 @@ impl Repo {
                 selected.insert(spec.clone());
             }
         }
-        let selected: Vec<String> = selected.into_iter().collect();
-        self.checkout(rev, &selected, force)
+        Ok(selected.into_iter().collect())
     }
     /// Restore the files that the lock names, and track exactly these. With a selection,
     /// the others stay as they are.
@@ -440,7 +478,7 @@ impl Repo {
     /// The error for a file whose content would be lost.
     fn pending(&self, p: &str, missing: bool, goal: Goal<'_>) -> Error {
         let rev = match goal {
-            Goal::Revision(rev) => Some(rev),
+            Goal::Revision(rev) | Goal::Worktree(rev) => Some(rev),
             Goal::Lock => Some("--lock"),
             Goal::Revert(..) | Goal::Switch(..) => None,
         };
@@ -463,7 +501,9 @@ impl Repo {
             match goal {
                 // The other files are those of another lock.
                 Goal::Lock => format!("dvn commit -m \"...\" -- {word}"),
-                _ => "dvn commit -m \"...\"".into(),
+                _ if self.lock().is_some() => "dvn commit -m \"...\"".into(),
+                // Without a lock, a commit takes what is staged, and -a every file.
+                _ => "dvn commit -a -m \"...\"".into(),
             },
         );
         match (rev, goal) {
@@ -597,17 +637,25 @@ impl Repo {
             // A file that only the lock names came with it, and nobody took it out here.
             let taken_out =
                 !tracked && base.is_some() && (!locked || head.get(&p) == base.as_ref());
+            // What is staged and in no commit would be gone with the index entry.
+            let only_worktree = matches!(goal, Goal::Worktree(_));
+            let staged = !locked && !only_worktree && self.state.staged.contains_key(&p);
             let pending = match goal {
                 Goal::Lock => lost,
                 _ => {
                     let added = tracked && base.is_none();
-                    lost || taken_out || added || tracked && actual != base
+                    lost || taken_out || added || staged || tracked && actual != base
                 }
             };
             if !force && pending {
                 return Err(self.pending(&p, tracked && actual.is_none(), goal));
             }
-            if new.is_some() {
+            if only_worktree {
+                // The index is not touched. The file differs from it now, or may.
+                if tracked && actual != new {
+                    state.tracked.insert(p.clone(), None);
+                }
+            } else if new.is_some() {
                 // With a lock, a hint that stays true is kept. Without one, the next commit
                 // finds all of them again.
                 let hint = self.state.tracked.get(&p).copied().flatten();
@@ -615,6 +663,15 @@ impl Repo {
                 state.tracked.insert(p.clone(), hint.filter(|_| keep));
             } else {
                 state.tracked.remove(&p);
+            }
+            if !locked && !only_worktree {
+                // The index has the file as the target does. Where `HEAD` stays, that is
+                // staged, and where it moves to the target, nothing is.
+                let moves = matches!(goal, Goal::Switch(..) | Goal::Revert(..));
+                match new.filter(|new| !moves && head.get(&p) != Some(new)) {
+                    Some(new) => state.staged.insert(p.clone(), new),
+                    None => state.staged.remove(&p),
+                };
             }
             seen.note(&p, hint, new.filter(|_| actual == new));
             if actual != new && (tracked || new.is_some()) {

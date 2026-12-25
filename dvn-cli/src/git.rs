@@ -477,7 +477,7 @@ pub fn upgraded(repo: &Repo, json: bool) {
         crate::tell(|paint| paint.soft(line) + "\n")
     }
     if repo.branched() && !json {
-        let line = "this repository now has more than the branch main. dvn 0.5.0 and before do not open it any more";
+        let line = "this repository now has more than the branch main. dvn 0.5.0 and before do not open it while it has";
         crate::tell(|paint| paint.soft(line) + "\n")
     }
 }

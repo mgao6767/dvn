@@ -41,12 +41,12 @@ fn two_branches() -> Sandbox {
     s.write("a", b"a on main");
     s.write("b", b"b on both");
     s.ok(&["add", "--", "a", "b"]);
-    s.ok(&["commit", "-m", "first"]);
+    s.ok(&["commit", "-a", "-m", "first"]);
     s.ok(&["switch", "-c", "side"]);
     s.write("a", b"a on side");
     s.write("c", b"c on side");
     s.ok(&["add", "--", "c"]);
-    s.ok(&["commit", "-m", "on side"]);
+    s.ok(&["commit", "-a", "-m", "on side"]);
     s
 }
 
@@ -65,7 +65,7 @@ fn a_repository_of_0_5_0_opens_with_the_branch_main() {
     assert_eq!(header(&s), old);
     // A commit on its one branch leaves it as an older dvn reads it.
     s.write("sample", b"once more");
-    s.ok(&["commit", "-m", "next"]);
+    s.ok(&["commit", "-a", "-m", "next"]);
     assert!(!header(&s).contains("refs-v1"));
     s.ok(&["verify"]);
     // Its first other branch says so in the header, and tells the person once.
@@ -86,6 +86,8 @@ fn a_repository_stays_readable_for_0_5_0_until_it_has_names() {
     s.ok(&["init"]);
     s.write("a", b"one");
     s.ok(&["add", "--", "a"]);
+    // What is staged is more than an older dvn knows, until it is committed.
+    assert!(header(&s).contains("refs-v1"));
     s.ok(&["commit", "-m", "first"]);
     let plain = header(&s);
     assert!(!plain.contains("refs-v1"));
@@ -123,7 +125,7 @@ fn two_branches_take_different_commits_and_switch_puts_their_files_in_place() {
     assert!(!s.0.join("c").exists());
     // Each takes its own commits.
     s.write("b", b"b on main");
-    s.ok(&["commit", "-m", "on main"]);
+    s.ok(&["commit", "-a", "-m", "on main"]);
     let (_, main) = head(&s);
     let said = |rev: &str| -> Vec<String> {
         let mut all = json(&s, &["log", rev]);
@@ -209,7 +211,7 @@ fn head_can_name_a_commit_and_what_is_left_behind_is_told() {
     assert_eq!(head(&s), (None, side.clone()));
     assert_eq!(s.read("a"), b"a on side");
     s.write("a", b"a alone");
-    s.ok(&["commit", "-m", "alone"]);
+    s.ok(&["commit", "-a", "-m", "alone"]);
     let (none, alone) = head(&s);
     assert!(none.is_none() && alone != side);
     // The branches stayed where they were.
@@ -291,7 +293,7 @@ fn a_new_repository_can_start_on_another_branch() {
     assert_eq!(head(&s), (Some("trunk".into()), None));
     s.write("a", b"one");
     s.ok(&["add", "--", "a"]);
-    s.ok(&["commit", "-m", "first"]);
+    s.ok(&["commit", "-a", "-m", "first"]);
     assert_eq!(names(&s), ["trunk"]);
     assert_eq!(head(&s).0.as_deref(), Some("trunk"));
     assert_eq!(failed(&s, &["switch", "main"]).0, "unknown-revision");
@@ -355,7 +357,7 @@ fn an_interrupted_change_of_names_is_whole_or_not_there() {
     s.ok(&["init"]);
     s.write("a", b"one");
     s.ok(&["add", "--", "a"]);
-    s.ok(&["commit", "-m", "first"]);
+    s.ok(&["commit", "-a", "-m", "first"]);
     crash(&s, &["branch", "new"], "before-head");
     assert!(header(&s).contains("refs-v1"));
     assert_eq!(names(&s), ["main"]);
@@ -370,13 +372,13 @@ fn any_commit_can_be_reverted_if_its_files_were_not_changed_again() {
     s.write("a", b"a1");
     s.write("b", b"b1");
     s.ok(&["add", "--", "a", "b"]);
-    s.ok(&["commit", "-m", "one"]);
+    s.ok(&["commit", "-a", "-m", "one"]);
     s.write("a", b"a2");
     s.write("new", b"n");
     s.ok(&["add", "--", "new"]);
-    s.ok(&["commit", "-m", "two"]);
+    s.ok(&["commit", "-a", "-m", "two"]);
     s.write("b", b"b2");
-    s.ok(&["commit", "-m", "three"]);
+    s.ok(&["commit", "-a", "-m", "three"]);
     let two = json(&s, &["log"])[1]["id"].as_str().unwrap().to_string();
     // What two did goes back, and what three did stays.
     let end = json(&s, &["revert", "HEAD~1"]).pop().unwrap();
@@ -390,7 +392,7 @@ fn any_commit_can_be_reverted_if_its_files_were_not_changed_again() {
     // Twice is nothing, and a file that changed again is not guessed at.
     assert_eq!(failed(&s, &["revert", &two]).0, "nothing-to-undo");
     s.write("b", b"b3");
-    s.ok(&["commit", "-m", "five"]);
+    s.ok(&["commit", "-a", "-m", "five"]);
     assert_eq!(failed(&s, &["revert", "HEAD~2"]), ("conflict".into(), 3));
     assert_eq!(s.read("b"), b"b3");
     // The latest one goes back as it always did.
@@ -405,7 +407,7 @@ fn forgetting_keeps_what_the_tip_of_a_branch_holds() {
     let s = two_branches();
     s.ok(&["switch", "main"]);
     s.write("a", b"a newer on main");
-    s.ok(&["commit", "-m", "newer"]);
+    s.ok(&["commit", "-a", "-m", "newer"]);
     s.ok(&["forget", "--force", "a"]);
     // The first version on main is gone, and the one of side is its latest there.
     s.ok(&["verify"]);

@@ -7,7 +7,7 @@ sidebar:
 
 ### Does dvn change my files?
 
-No. It reads them, and writes only when you ask for an earlier version with `dvn checkout` or `dvn revert`.
+No. It reads them, and writes only when you ask for another version with `dvn checkout`, `dvn restore`, `dvn switch`, `dvn reset --hard` or `dvn revert`. It deletes a file only when you run `dvn rm` without `--cached`.
 
 ### How much space does it take?
 

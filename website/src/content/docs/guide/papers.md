@@ -10,7 +10,7 @@ sidebar:
 Save the data, and give this version a name:
 
 ```sh
-dvn commit -m "Data for the first submission"
+dvn commit -a -m "Data for the first submission"
 dvn tag submitted
 ```
 

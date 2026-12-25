@@ -104,7 +104,7 @@ fn the_id_of_a_table_is_the_same_in_every_format() {
     // The same from a commit as from the disk.
     s.ok(&["init"]);
     s.ok(&["add", "a.dta"]);
-    s.ok(&["commit", "-m", "first"]);
+    s.ok(&["commit", "-a", "-m", "first"]);
     assert_eq!(id(&s, "HEAD:a.dta"), ids[0])
 }
 

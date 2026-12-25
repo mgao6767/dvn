@@ -12,9 +12,9 @@ stderr: error[unknown-revision]: there are no commits yet
 exit: 2
 
 $ dvn add a.csv b.csv
-tracking 2 files
-  a.csv
-  b.csv
+staged 2 files; N bytes stored
+  added  a.csv
+  added  b.csv
 
 $ dvn commit -m first
 committed COMMIT-1  2 added, 0 modified, 0 removed; N bytes stored
@@ -26,7 +26,7 @@ $ dvn branch
 
 $ dvn branch work
 made the branch work at COMMIT-1
-stderr: this repository now has more than the branch main. dvn 0.5.0 and before do not open it any more
+stderr: this repository now has more than the branch main. dvn 0.5.0 and before do not open it while it has
 
 $ dvn branch work --json
 stderr: {"type":"error","error":"branch-exists","message":"there is a branch work already","next":[{"purpose":"list the branches","command":"dvn branch"}],"exit":3}
@@ -101,10 +101,10 @@ stderr: error[usage]: name the branch to go to: dvn switch NAME
 stderr:   list the branches: dvn branch
 exit: 2
 
-$ dvn commit -m second
+$ dvn commit -a -m second
 committed COMMIT-2  0 added, 1 modified, 0 removed; N bytes stored
 
-$ dvn commit -m third
+$ dvn commit -a -m third
 committed COMMIT-3  0 added, 1 modified, 0 removed; N bytes stored
 
 $ dvn log --oneline
@@ -153,21 +153,23 @@ $ dvn branch
   work  COMMIT-3  TIME  third
 
 $ dvn status
-pending: 1 of 2 files
+on fix
+not staged: 1 file
   modified  a.csv
+  To commit them: dvn add PATH and then dvn commit, or dvn commit -a
 
 $ dvn switch main
 stderr: error[pending-changes]: a.csv has changes that are not committed
-stderr:   keep them:    dvn commit -m "..."
+stderr:   keep them:    dvn commit -a -m "..."
 stderr:   destroy them: dvn restore -- a.csv
 exit: 3
 
 $ dvn switch main --json
-stderr: {"type":"error","error":"pending-changes","message":"a.csv has changes that are not committed","path":"a.csv","next":[{"purpose":"keep them","command":"dvn commit -m \"...\""},{"purpose":"destroy them","command":"dvn restore -- a.csv"}],"exit":3}
+stderr: {"type":"error","error":"pending-changes","message":"a.csv has changes that are not committed","path":"a.csv","next":[{"purpose":"keep them","command":"dvn commit -a -m \"...\""},{"purpose":"destroy them","command":"dvn restore -- a.csv"}],"exit":3}
 exit: 3
 
 $ dvn restore a.csv
-restored from COMMIT-2: 1 file changed
+restored from the index: 1 file changed
   modified  a.csv
 
 $ dvn switch main
@@ -224,11 +226,13 @@ restored from COMMIT-2: 1 file changed
   modified  b.csv
 
 $ dvn status
-pending: 1 of 2 files
+on paper
+not staged: 1 file
   modified  b.csv
+  To commit them: dvn add PATH and then dvn commit, or dvn commit -a
 
 $ dvn restore .
-restored from COMMIT-3: 1 file changed
+restored from the index: 1 file changed
   modified  b.csv
 
 $ dvn restore --source HEAD~2 --json .
@@ -237,13 +241,13 @@ $ dvn restore --source HEAD~2 --json .
 {"type":"end","schema":2,"from":"COMMIT-1","commit":null,"files":2}
 
 $ dvn restore never.csv
-stderr: error[unknown-path]: HEAD has no file never.csv
+stderr: error[unknown-path]: the index has no file never.csv
 stderr:   list the files: dvn status --json
 exit: 2
 
 $ dvn checkout HEAD -- .
 stderr: error[pending-changes]: a.csv has changes that are not committed
-stderr:   keep them:    dvn commit -m "..."
+stderr:   keep them:    dvn commit -a -m "..."
 stderr:   destroy them: dvn checkout --force HEAD -- a.csv
 exit: 3
 
@@ -290,7 +294,7 @@ stderr: error[nothing-to-undo]: nothing is left to undo: every file that the com
 stderr:   list the commits: dvn log
 exit: 2
 
-$ dvn commit -m fifth
+$ dvn commit -a -m fifth
 committed COMMIT-5  0 added, 1 modified, 0 removed; N bytes stored
 
 $ dvn revert paper~3 --json
@@ -308,7 +312,7 @@ $ dvn switch --detach
 switched to no branch at COMMIT-5
 Commits made here belong to no branch. To keep them: dvn switch -c NAME
 
-$ dvn commit -m sixth
+$ dvn commit -a -m sixth
 committed COMMIT-6  0 added, 1 modified, 0 removed; N bytes stored
 
 $ dvn switch main

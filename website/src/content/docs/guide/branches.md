@@ -20,7 +20,7 @@ dvn switch -c winsorised
 You are now on the new branch `winsorised`. Nothing in your files changed. Work as usual and save versions:
 
 ```sh
-dvn commit -m "Winsorise returns at 1%"
+dvn commit -a -m "Winsorise returns at 1%"
 ```
 
 The version belongs to `winsorised`. The branch `main` is where you left it.
@@ -38,7 +38,7 @@ If one of those files has changes that you have not saved, dvn stops and changes
 ```console
 $ dvn switch main
 error[pending-changes]: data/returns.csv has changes that are not committed
-  keep them:    dvn commit -m "..."
+  keep them:    dvn commit -a -m "..."
   destroy them: dvn restore -- data/returns.csv
 ```
 

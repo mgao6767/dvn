@@ -8,7 +8,7 @@ In the new file, the variable `rate` is called `int_rate`. A comparison shows on
 1. Compare the files as they are.
 
    ```sh
-   dvn diff --files loans_old.csv loans_new.csv
+   dvn diff --no-index loans_old.csv loans_new.csv
    ```
 
    ```text title="dvn answers"
@@ -25,7 +25,7 @@ In the new file, the variable `rate` is called `int_rate`. A comparison shows on
 2. Give both names, the old one first.
 
    ```sh
-   dvn diff --files loans_old.csv loans_new.csv --rename rate int_rate
+   dvn diff --no-index loans_old.csv loans_new.csv --rename rate int_rate
    ```
 
    ```text title="dvn answers"

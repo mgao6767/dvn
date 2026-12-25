@@ -138,7 +138,7 @@ impl Repo {
         all
     }
     /// With a lock, the branches of Git lead and the data follows them.
-    fn leads(&self) -> Result<()> {
+    pub(crate) fn leads(&self) -> Result<()> {
         match self.locked()? {
             None => Ok(()),
             Some(_) => Err(Error::invalid(

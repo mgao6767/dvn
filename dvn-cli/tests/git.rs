@@ -439,7 +439,7 @@ fn without_a_lock_nothing_is_different() {
     p.write("data/a.csv", A2);
     let end = p.json(&["status"]).pop().unwrap();
     assert_eq!((&end["pending"], &end["clean"]), (&1.into(), &false.into()));
-    p.ok(&["commit", "-m", "second"]);
+    p.ok(&["commit", "-a", "-m", "second"]);
     for name in ["dvn.lock", ".gitignore", ".gitattributes"] {
         assert!(!p.exists(name), "{name}")
     }
@@ -498,7 +498,7 @@ fn on_writes_the_lock_and_all_that_git_needs() {
     p.write("data/a.csv", A1);
     p.ok(&["add", "data/b.csv"]);
     p.ok(&["add", "data/a.csv"]);
-    let changes = p.json(&["diff"]);
+    let changes = p.json(&["diff", "--staged"]);
     let id = |path: &str| {
         let line = changes.iter().find(|line| line["path"] == path).unwrap();
         line["new_id"].as_str().unwrap().to_string()
@@ -2580,7 +2580,7 @@ fn a_tag_names_a_commit() {
     assert_eq!(p.read("a.csv"), A2);
     // It stays at its commit, and nothing else minds it.
     p.write("a.csv", B1);
-    p.ok(&["commit", "-m", "version 4"]);
+    p.ok(&["commit", "-a", "-m", "version 4"]);
     p.ok(&["verify"]);
     p.ok(&["gc"]);
     assert_eq!(of("submitted"), A2);

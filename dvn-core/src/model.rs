@@ -14,6 +14,8 @@ pub const HEADS: &str = "refs/heads/";
 pub const REMOTES: &str = "refs/remotes/";
 /// The part of a state that says which names there are.
 const NAMES: u8 = 1;
+/// The part of a state with what is staged.
+const INDEX: u8 = 2;
 #[derive(Clone)]
 pub struct State {
     pub generation: u64,
@@ -26,6 +28,11 @@ pub struct State {
     /// Every name with its commit, by its full name such as `refs/heads/main`. The branch
     /// of `HEAD` is here with `tip`, and is not here before its first commit.
     pub refs: BTreeMap<String, Id>,
+    /// The index, where it differs from the commit of `HEAD`: the content that is staged
+    /// for a tracked file. A tracked file that is not here has the content of the commit,
+    /// or none yet if the commit does not have the file. A file of the commit that is not
+    /// tracked is staged as removed.
+    pub staged: Tree,
 }
 impl Default for State {
     fn default() -> Self {
@@ -36,6 +43,7 @@ impl Default for State {
             packs: Vec::new(),
             head: Some(MAIN.into()),
             refs: BTreeMap::new(),
+            staged: Tree::new(),
         }
     }
 }
@@ -63,8 +71,44 @@ impl State {
     /// Whether this is a state as it was before there were names: `HEAD` names `main`, and
     /// nothing else has a name. Such a state is written as it was then.
     pub fn plain(&self) -> bool {
+        self.unnamed() && self.staged.is_empty()
+    }
+    /// Whether `HEAD` names `main`, and nothing else has a name.
+    pub fn unnamed(&self) -> bool {
         let main = format!("{HEADS}{MAIN}");
         self.head.as_deref() == Some(MAIN) && self.refs.keys().all(|name| *name == main)
+    }
+    /// What the index holds for a tracked file: what is staged, or else what the commit of
+    /// `HEAD` has, whose files these are.
+    pub fn indexed(&self, head: &Tree, p: &str) -> Option<Id> {
+        self.tracked.get(p)?;
+        self.staged.get(p).or_else(|| head.get(p)).copied()
+    }
+    /// The files of the index, which the next commit takes.
+    pub fn index(&self, head: &Tree) -> Tree {
+        let ids = self
+            .tracked
+            .keys()
+            .filter_map(|p| Some((p.clone(), self.indexed(head, p)?)));
+        ids.collect()
+    }
+    /// Let the index be these files. `was` is the index before, and `head` are the files
+    /// of the commit that `HEAD` stands for from now on. The hints of files whose content
+    /// in the index changes are dropped.
+    pub fn set_index(&mut self, was: &Tree, head: &Tree, index: &Tree) {
+        let old = was;
+        self.tracked.retain(|p, hint| {
+            if old.get(p) != index.get(p) {
+                *hint = None
+            }
+            // A file that is tracked and has no content yet stays so.
+            index.contains_key(p) || !old.contains_key(p) && !head.contains_key(p)
+        });
+        for p in index.keys() {
+            self.tracked.entry(p.clone()).or_insert(None);
+        }
+        self.staged = index.clone();
+        self.staged.retain(|p, id| head.get(p) != Some(id));
     }
     fn holds(&self) -> bool {
         match &self.head {
@@ -75,6 +119,9 @@ impl State {
     pub fn encode(&self) -> Result<Vec<u8>> {
         if !self.holds() {
             return Err(bad("the branch of HEAD and its commit disagree"));
+        }
+        if self.staged.keys().any(|p| !self.tracked.contains_key(p)) {
+            return Err(bad("a file is staged that is not tracked"));
         }
         let mut v = self.generation.to_le_bytes().to_vec();
         opt(&mut v, self.tip);
@@ -93,7 +140,10 @@ impl State {
         for pack in &self.packs {
             v.extend(pack)
         }
-        if !self.plain() {
+        if self.staged.keys().any(|p| !self.tracked.contains_key(p)) {
+            return Err(bad("a file is staged that is not tracked"));
+        }
+        if !self.unnamed() {
             let mut names = Vec::new();
             match &self.head {
                 Some(branch) => {
@@ -110,6 +160,12 @@ impl State {
             v.push(NAMES);
             v.extend((names.len() as u64).to_le_bytes());
             v.extend(names)
+        }
+        if !self.staged.is_empty() {
+            let index = tree_bytes(&self.staged)?;
+            v.push(INDEX);
+            v.extend((index.len() as u64).to_le_bytes());
+            v.extend(index)
         }
         Ok(v)
     }
@@ -179,8 +235,23 @@ impl State {
                         crate::names::branch(branch).map_err(|e| bad(e.to_string()))?
                     }
                     // Each state has one way to be written.
-                    if state.plain() || !state.holds() {
+                    if state.unnamed() || !state.holds() {
                         return Err(bad("the names of a state are not as they are written"));
+                    }
+                }
+                INDEX => {
+                    for _ in 0..r.u64()? {
+                        let p = r.string()?;
+                        if state.staged.keys().next_back().is_some_and(|k| *k >= p) {
+                            return Err(bad("the staged files of a state are not in order"));
+                        }
+                        if !state.tracked.contains_key(&p) {
+                            return Err(bad("a file is staged that is not tracked"));
+                        }
+                        state.staged.insert(p, r.id()?);
+                    }
+                    if state.staged.is_empty() {
+                        return Err(bad("the index of a state is not as it is written"));
                     }
                 }
                 _ => return Err(bad("unsupported part of a state")),

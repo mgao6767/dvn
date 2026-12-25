@@ -225,6 +225,7 @@ fn commands(mut r: Record) {
     r.run("status --json");
     r.run("status --exact");
     r.run("commit -m second");
+    r.run("commit -m second");
     r.run("commit -m second --json");
     r.run("commit -m some -- never.csv");
     r.run("commit -m some --");
@@ -234,9 +235,9 @@ fn commands(mut r: Record) {
     r.run("rm --cached -- sub/notes.txt");
     r.run("rm --cached -- sub/notes.txt");
     r.run("rm --cached --json -- sub/notes.txt");
-    r.run("commit -m second --json");
-    r.run("commit -m again");
-    r.run("commit -m again --json");
+    r.run("commit -a -m third --json");
+    r.run("commit -a -m again");
+    r.run("commit -a -m again --json");
     r.run("log");
     r.run("log --json");
     r.run("log -n 1");
@@ -313,9 +314,9 @@ fn branches(mut r: Record) {
     r.run("switch never");
     r.run("switch");
     r.write("a.csv", b"id,x\n1,3\n");
-    r.run("commit -m second");
+    r.run("commit -a -m second");
     r.write("b.csv", b"id,y\n1,6\n");
-    r.run("commit -m third");
+    r.run("commit -a -m third");
     r.run("log --oneline");
     r.run("log main..work");
     r.run("log main..work --json");
@@ -361,18 +362,113 @@ fn branches(mut r: Record) {
     r.run("log --oneline");
     r.run("revert paper~2");
     r.write("a.csv", b"id,x\n1,4\n");
-    r.run("commit -m fifth");
+    r.run("commit -a -m fifth");
     r.run("revert paper~3 --json");
     r.run("revert main");
     r.say("A commit that is left behind");
     r.run("switch --detach");
     r.write("b.csv", b"id,y\n1,7\n");
-    r.run("commit -m sixth");
+    r.run("commit -a -m sixth");
     let log = r.s.ok(&["log", "--json", "-n", "1"]);
     let sixth: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
     r.run("switch main");
     r.run(&format!("switch -c kept {}", sixth["id"].as_str().unwrap()));
     r.check("branches")
+}
+#[test]
+fn the_index_answers_the_same() {
+    index(Record::new(false))
+}
+#[test]
+fn the_index_answers_the_same_in_colour() {
+    index(Record::new(true))
+}
+fn index(mut r: Record) {
+    r.run("init");
+    r.write("a.csv", b"id,x\n1,2\n");
+    r.write("b.csv", b"id,y\n1,5\n");
+    r.write("raw/c.csv", b"id,z\n1,7\n");
+    r.write("raw/run.log", b"a log\n");
+    r.write(".dvnignore", b"*.log\n");
+    r.say("What is not tracked");
+    r.run("status");
+    r.run("status -s");
+    r.run("status --json");
+    r.say("Staging");
+    r.run("add a.csv");
+    r.run("add a.csv");
+    r.run("add a.csv --json");
+    r.run("add raw/run.log");
+    r.run("add never.csv");
+    r.run("add");
+    r.run("status");
+    r.run("diff --staged");
+    r.run("diff --staged --stat");
+    r.run("commit -m first");
+    r.write("a.csv", b"id,x\n1,3\n");
+    r.run("add -u");
+    r.write("a.csv", b"id,x\n1,4\n");
+    r.run("status");
+    r.run("status -s");
+    r.run("status --json");
+    r.run("diff");
+    r.run("diff --staged");
+    r.run("diff --cached --json");
+    r.run("diff HEAD");
+    r.run("diff --staged HEAD HEAD");
+    r.run("add -A");
+    r.run("add -A --json");
+    r.run("add -A -u");
+    r.run("status -s");
+    r.say("Taking back what is staged");
+    r.run("restore --staged b.csv");
+    r.run("restore --staged b.csv");
+    r.run("restore --staged --json raw");
+    r.run("restore --staged never.csv");
+    r.run("reset -- a.csv");
+    r.run("status -s");
+    r.run("restore a.csv");
+    r.run("restore a.csv --json");
+    r.run("restore never.csv");
+    r.run("status -s");
+    r.say("Commits");
+    r.run("commit -m none");
+    r.run("commit -m none --json");
+    r.write("a.csv", b"id,x\n1,5\n");
+    r.run("commit -m none");
+    r.run("commit -a -m second -- a.csv");
+    r.run("commit -a -m second");
+    r.run("add b.csv raw");
+    r.run("commit -m third --json");
+    r.say("Removing");
+    r.write("b.csv", b"id,y\n1,6\n");
+    r.run("rm b.csv");
+    r.run("rm --cached b.csv");
+    r.run("status -s");
+    r.run("add b.csv");
+    r.run("rm raw");
+    r.run("rm -r raw");
+    r.run("rm -r raw");
+    r.run("rm -f b.csv --json");
+    r.run("status");
+    r.run("commit -m fourth");
+    r.say("Going back");
+    let log = r.s.ok(&["log", "--json", "-n", "1"]);
+    let fourth: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    r.run("reset --soft HEAD~1");
+    r.run("status -s");
+    r.run("reset HEAD~1");
+    r.run("reset --mixed HEAD --json");
+    r.run("status -s");
+    r.run("reset --hard HEAD~1");
+    r.run("reset --hard --json");
+    r.run("reset --soft --hard");
+    r.run("reset --hard -- a.csv");
+    r.run("reset never");
+    r.run(&format!("reset --hard {}", fourth["id"].as_str().unwrap()));
+    r.run("status");
+    r.run("log --oneline");
+    r.check("index")
 }
 #[test]
 fn damage_is_told_the_same() {
@@ -472,7 +568,7 @@ fn changes(mut r: Record) {
     r.run("diff --exit-code -- same.csv");
     r.run("diff -- same.csv --json");
     r.run("diff --json -- same.csv");
-    r.run("commit -m second");
+    r.run("commit -a -m second");
     r.run("diff");
     r.run("diff --json");
     r.run("diff HEAD~1 HEAD -- loans.csv");
@@ -614,9 +710,9 @@ fn advice_can_be_followed() {
             write(name, "id,v\n1,2\n");
             s.ok(&["add", "--", name]);
         }
-        s.ok(&["commit", "-m", "first"]);
+        s.ok(&["commit", "-a", "-m", "first"]);
         write("a.csv", "id,v\n1,3\n");
-        s.ok(&["commit", "-m", "second"]);
+        s.ok(&["commit", "-a", "-m", "second"]);
         s
     };
     type Spoil = fn(&Path);
@@ -668,8 +764,8 @@ fn advice_can_be_followed() {
             3,
         ),
         (edit, "", &["revert", "HEAD"], "pending-changes", 1),
-        (lose, "", &["commit", "-m", "x"], "file-not-found", 2),
-        (lose, "sub", &["commit", "-m", "x"], "file-not-found", 3),
+        (lose, "", &["commit", "-m", "x"], "nothing-staged", 2),
+        (lose, "sub", &["commit", "-m", "x"], "nothing-staged", 2),
         (lose, "", &["revert", "HEAD"], "pending-changes", 2),
         (nothing, "", &["revert", "HEAD~1"], "unknown-revision", 1),
         (

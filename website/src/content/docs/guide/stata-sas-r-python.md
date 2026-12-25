@@ -38,23 +38,23 @@ A script that writes the data can save it too, so you never forget. The computer
 ```stata
 * Stata
 save data/loans.dta, replace
-shell dvn commit -m "Winsorise at 1%"
+shell dvn commit -a -m "Winsorise at 1%"
 ```
 
 ```r
 # R
 saveRDS(loans, "data/loans.rds", compress = FALSE)
-system2("dvn", c("commit", "-m", shQuote("Winsorise at 1%")))
+system2("dvn", c("commit", "-a", "-m", shQuote("Winsorise at 1%")))
 ```
 
 ```python
 # Python
 import subprocess
 loans.to_csv("data/loans.csv", index=False)
-subprocess.run(["dvn", "commit", "-m", "Winsorise at 1%"], check=True)
+subprocess.run(["dvn", "commit", "-a", "-m", "Winsorise at 1%"], check=True)
 ```
 
-If nothing changed, dvn makes no new version. A file must have been added once with `dvn add`.
+With `-a`, the version takes every tracked file as it is now. If nothing changed, dvn makes no new version. A file must have been added once with `dvn add`.
 
 ## Keep the order and the format steady
 

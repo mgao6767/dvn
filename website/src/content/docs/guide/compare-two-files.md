@@ -8,7 +8,7 @@ sidebar:
 You received `loans_v2.csv` and want to know how it differs from `loans_v1.csv`. This works in any folder, without `dvn init`:
 
 ```sh
-dvn diff --files loans_v1.csv loans_v2.csv
+dvn diff --no-index loans_v1.csv loans_v2.csv
 ```
 
 The old file comes first. dvn only reads the two files and changes nothing. [See what changed](/guide/see-changes/) explains the answer, and all options there work here too, such as `--limit 0` for the summary.

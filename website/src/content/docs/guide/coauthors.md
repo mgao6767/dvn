@@ -55,10 +55,10 @@ Everybody who can see the Git project can see the names, sizes and IDs of the da
 
 ## If you don't use Git
 
-Run `dvn diff --files` on your file and theirs:
+Run `dvn diff --no-index` on your file and theirs:
 
 ```sh
-dvn diff --files data/loans.csv their-loans.csv --limit 0
+dvn diff --no-index data/loans.csv their-loans.csv --limit 0
 ```
 
 It says `identical`, or what differs.

@@ -19,7 +19,7 @@ You have a Stata dataset, `data/patients.dta`, and your do-files replace it with
    ```
 
    ```text title="dvn answers"
-   committed 3e0200c3a404  1 added, 0 modified, 0 removed; 544 bytes stored
+   committed 3e0200c3a404  1 added, 0 modified, 0 removed; 0 bytes stored
    ```
 
 3. Run your do-file in Stata as always. Close the dataset, then ask how much changed.
@@ -56,10 +56,10 @@ You have a Stata dataset, `data/patients.dta`, and your do-files replace it with
 
    `---` is a removed observation and `+++` a new one. `->` is a changed one, with the old and the new value: the blood pressure of patient 206 was 1380 and is now 138. The `+++` above `bmi` marks the new variable.
 
-5. If this is what you wanted, save it as the next version.
+5. If this is what you wanted, save it as the next version. With `-a`, it takes every tracked file as it is now.
 
    ```sh
-   dvn commit -m "Correct a blood pressure, add BMI"
+   dvn commit -a -m "Correct a blood pressure, add BMI"
    ```
 
 Dates are written out, as in `2024-03-05`. A Stata file also holds things outside its rows, such as labels and the time when it was written. dvn says when these differ and does not compare them.

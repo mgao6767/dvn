@@ -9,7 +9,7 @@ sidebar:
 dvn diff
 ```
 
-compares your files as they are now with the last version you saved. In large files, start with the summary only:
+compares your files as they are now with the last version you saved. If you have [staged](/guide/staging/) something with `dvn add`, it compares with what you staged, and `dvn diff HEAD` compares with the last version. In large files, start with the summary only:
 
 ```sh
 dvn diff --limit 0

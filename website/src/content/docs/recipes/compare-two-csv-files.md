@@ -12,7 +12,7 @@ This needs no project and no `dvn init`. dvn only reads the two files.
 2. Compare them. The older file comes first.
 
    ```sh
-   dvn diff --files loans_january.csv loans_march.csv
+   dvn diff --no-index loans_january.csv loans_march.csv
    ```
 
    ```text title="dvn answers"
@@ -31,7 +31,7 @@ This needs no project and no `dvn init`. dvn only reads the two files.
 3. For large files, ask for the counts only.
 
    ```sh
-   dvn diff --files loans_january.csv loans_march.csv --limit 0
+   dvn diff --no-index loans_january.csv loans_march.csv --limit 0
    ```
 
    ```text title="dvn answers"

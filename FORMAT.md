@@ -1,6 +1,6 @@
 # dvn repository format
 
-FORMAT pins the storage capabilities and the chunk profile of a repository. Readers fail closed on any header they do not know. A repository keeps its profile and its storage for life. The capabilities `notes-v1` and `refs-v1` are each added once, as described below.
+FORMAT pins the storage capabilities and the chunk profile of a repository. Readers fail closed on any header they do not know. A repository keeps its profile and its storage for life. The capability `notes-v1` is added once and stays. `refs-v1` is there while the state needs it, as described below.
 
 Up to 0.3.0, dvn was called rdv and kept a repository in the folder `.rdv`. The format did not change with the name, which is why its constants still carry the old one: `RDV 1` in the header, `RDV` at the start of a record, `RDVP` and `RDVEND` in a pack, and the seed `rdv-gear-v1` of the Gear table.
 
@@ -12,7 +12,7 @@ The following header selects the default Gear profile and compact encoding. Fixe
 
 With `notes-v1` at the end of the `required` line, as in `required=raw,pages,compact-v1,notes-v1`, commits may have notes. dvn after 0.3.0 starts every repository with it. In a repository without it, the writer replaces FORMAT by the header with `notes-v1`, durably, before it writes the first commit that has notes. A reader from before the notes then fails closed on the header, and never meets a commit that it would take for damage.
 
-With `refs-v1` after `notes-v1`, as in `required=raw,pages,compact-v1,notes-v1,refs-v1`, a state may have [names](#names): branches other than `main`, and a `HEAD` that names a commit and no branch. `refs-v1` is never there without `notes-v1`. A repository starts without it, and its one branch is then `main`. The writer replaces FORMAT by the header with `refs-v1`, durably, before it writes the first state that has names. A reader from before the names then fails closed on the header, and never meets a state that it would take for damage. A repository of an earlier version opens as it is: its commits are those of the branch `main`.
+With `refs-v1` after `notes-v1`, as in `required=raw,pages,compact-v1,notes-v1,refs-v1`, a state may have [names](#names) and an [index](#the-index): branches other than `main`, a `HEAD` that names a commit and no branch, and files whose staged content is not that of the last commit. `refs-v1` is never there without `notes-v1`. A repository starts without it, and its one branch is then `main`. The writer replaces FORMAT by the header with `refs-v1`, durably, before it writes the first state that has names or an index. A reader from before the names then fails closed on the header, and never meets a state that it would take for damage. Once the writer has published a state that has neither names nor an index, it replaces FORMAT by the header without `refs-v1` again, and such a reader opens the repository as before. If that replacement is lost, the header asks for more than the state needs. That harms nothing, and the next such state makes up for it. A repository of an earlier version opens as it is: its commits are those of the branch `main`.
 
 ```text
 RDV 1
@@ -57,7 +57,7 @@ The checked-in hex record is a tree without entries. Its T ID is the last 32 byt
 
 The tip of a state is the commit that `HEAD` stands for: the files in the working folder started from it, and the next commit has it as its parent.
 
-A state that ends after its packs is a state *without names*. `HEAD` then names the branch `main`, and `main` names the tip, or nothing before the first commit. A state must be written this way if it can be, so every state has one form and one ID.
+A state that ends after its packs has no parts. `HEAD` then names the branch `main`, `main` names the tip, or nothing before the first commit, and nothing is staged. A part is written only if it is needed, so every state has one form and one ID.
 
 Otherwise parts follow the packs. A part is a u8 number, a u64 length N and N bytes. Parts are in the order of their numbers, each at most once. A reader rejects a part whose number it does not know.
 
@@ -73,6 +73,30 @@ The branch that `HEAD` names has the tip as its commit. Before its first commit 
 The checked-in hex record is a state of generation 7 without tracked files or packs. `HEAD` names the commit `22…22` and no branch, `main` names `11…11` and `side` names `22…22`. [State fixture](dvn-core/tests/fixtures/state-names.hex)
 
 One replacement of the file HEAD publishes a state, so any number of names move together or not at all.
+
+Part 1 is not written if `HEAD` names `main` and no other name exists.
+
+## The index
+
+The index says which content of each file the next commit takes. Its files are the tracked files of the state. The tree of the tip gives the content of each, except where part 2 gives another one.
+
+**Part 2, the index.** A u64 count, and that many (path string, F ID) entries in the byte order of their paths, each path once and each a tracked path. The entry is the staged content of the file. It is not the content that the tree of the tip has for the path: such an entry is left out. Part 2 is not written if it has no entry.
+
+So for a path, with the tree of the tip:
+
+| Tracked | In the tree | In part 2 | The file is |
+|---|---|---|---|
+| yes | yes | no | as in the last commit |
+| yes | yes | yes | staged with other content |
+| yes | no | yes | staged as new |
+| yes | no | no | tracked, with no content staged yet. A state from before the index tracks a new file this way |
+| no | yes | no | staged as removed |
+
+The hint of a tracked file is the size, the time and the place of the working file when it last had the content that the index holds for it. A hint decides nothing: it only saves reading a file that looks as it did.
+
+Staged content is kept like committed content: `dvn gc` does not remove it, and `dvn fsck` reads it.
+
+The checked-in hex record is a state of generation 7 with the tip `11…11` and no packs. It tracks `a.csv` without a hint and `b.csv` with the hint 9, 8, 7, 6, and `b.csv` is staged with the content `33…33`. [Index fixture](dvn-core/tests/fixtures/state-index.hex)
 
 Every commit that `HEAD`, a branch or a tag leads to is part of the history. A commit that none of them leads to is unused, and `dvn gc` removes it with what only it needs.
 

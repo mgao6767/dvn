@@ -41,7 +41,7 @@ If the present file has changes that you never saved, dvn stops:
 
 ```text title="dvn answers"
 error[pending-changes]: data/loans.csv has changes that are not committed
-  keep them:    dvn commit -m "..."
+  keep them:    dvn commit -a -m "..."
   destroy them: dvn checkout --force HEAD~1 -- data/loans.csv
 ```
 

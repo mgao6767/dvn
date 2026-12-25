@@ -10,7 +10,7 @@ dvn pairs rows in the order of the file, because a file in another order is anot
 1. This is what it looks like without help.
 
    ```sh
-   dvn diff --files loans.csv loans_by_state.csv --limit 0
+   dvn diff --no-index loans.csv loans_by_state.csv --limit 0
    ```
 
    ```text title="dvn answers"
@@ -21,7 +21,7 @@ dvn pairs rows in the order of the file, because a file in another order is anot
 2. Name the column that identifies a row.
 
    ```sh
-   dvn diff --files loans.csv loans_by_state.csv --key loan
+   dvn diff --no-index loans.csv loans_by_state.csv --key loan
    ```
 
    ```text title="dvn answers"
@@ -43,7 +43,7 @@ The same option works inside a project, as in `dvn diff --key loan`, and for Sta
 **dvn says that the key does not tell the rows apart.**
 
 ```sh
-dvn diff --files loans.csv loans_by_state.csv --key state
+dvn diff --no-index loans.csv loans_by_state.csv --key state
 ```
 
 ```text title="dvn answers"

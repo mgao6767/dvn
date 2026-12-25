@@ -65,6 +65,7 @@ mod format;
 mod found;
 mod gear;
 mod guide;
+mod index;
 #[doc(hidden)]
 pub mod json;
 mod limits;
@@ -100,11 +101,15 @@ pub use answer::{
     Committed, Damage, Damaged, FileState, Log, Logged, Reclaimed, Recovery, Restored, Status,
     Tracked, Verified,
 };
+pub use answer::{unstaged, unstaged_json};
 pub use diff::{Change, DiffOptions, Outcome, diff_files, diff_files_items};
 pub use forget::{Forgotten, ForgottenFile};
 pub use found::{
     ColumnDiff, DiffItem, FileDiff, FileInfo, Row, RowCounts, RowDiff, ShowItem, Value,
 };
+pub use index::{AddOptions, IGNORE, Moved, Reset, Staged};
+#[doc(hidden)]
+pub use index::{HEAD as HEAD_REV, INDEX as INDEX_REV};
 pub use limits::{Drive, Limits};
 pub use lock::{Lock, LockState, Locked, LockedFile, check_lock};
 pub use names::{Branch, Head, Start, Switched};

@@ -12,7 +12,7 @@ This needs no project. dvn only reads the two files.
 2. Compare the two.
 
    ```sh
-   dvn diff --files loans.csv loans_from_coauthor.csv
+   dvn diff --no-index loans.csv loans_from_coauthor.csv
    ```
 
    ```text title="dvn answers"
@@ -24,7 +24,7 @@ This needs no project. dvn only reads the two files.
 3. If they differ, dvn counts how. Add `--limit 0` to get only the counts.
 
    ```sh
-   dvn diff --files loans.csv loans_other.csv --limit 0
+   dvn diff --no-index loans.csv loans_other.csv --limit 0
    ```
 
    ```text title="dvn answers"

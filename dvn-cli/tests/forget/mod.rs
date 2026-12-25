@@ -50,7 +50,7 @@ fn three(s: &Sandbox) -> Vec<(Vec<u8>, Vec<u8>)> {
         if n == 0 {
             s.ok(&["add", "data"]);
         }
-        s.ok(&["commit", "-m", "next"]);
+        s.ok(&["commit", "-a", "-m", "next"]);
     }
     // The first lies there as it is. The others are differences from it.
     let lies = holds(&s.0.join(".dvn"), &versions[0].1);
@@ -113,7 +113,7 @@ fn forgotten_content_is_gone_and_the_rest_stays() {
     );
     assert_eq!(s.ok(&["log", "--json"]), log);
     assert_eq!(out_of(&s, "HEAD"), versions[2].0);
-    assert_eq!(s.ok(&["status"]), "clean: 1 file\n");
+    assert_eq!(s.ok(&["status"]), "on main\nclean: 1 file\n");
     let compared = s.ok(&["diff", "HEAD~2", "HEAD"]);
     assert!(compared.contains("data/a.bin  not held here"), "{compared}");
     // What is gone is refused by its name, and nothing changes.
@@ -139,7 +139,7 @@ fn forgotten_content_is_gone_and_the_rest_stays() {
 
     // A commit of the same content holds it again, for every commit that names it.
     fs::write(s.0.join("data/a.bin"), &versions[0].0).unwrap();
-    s.ok(&["commit", "-m", "the first again"]);
+    s.ok(&["commit", "-a", "-m", "the first again"]);
     assert_eq!(out_of(&s, "HEAD~3"), versions[0].0);
     assert_eq!(out_of(&s, "HEAD~1"), versions[2].0);
     let verified = s.ok(&["verify"]);
@@ -184,14 +184,14 @@ fn the_same_content_under_other_names_is_told() {
     write("data/a.bin", 1);
     write("data/twin.bin", 1);
     s.ok(&["add", "data"]);
-    s.ok(&["commit", "-m", "one"]);
+    s.ok(&["commit", "-a", "-m", "one"]);
     write("data/a.bin", 2);
     write("data/twin.bin", 3);
     write("data/copy.bin", 2);
     s.ok(&["add", "data"]);
-    s.ok(&["commit", "-m", "two"]);
+    s.ok(&["commit", "-a", "-m", "two"]);
     write("data/a.bin", 4);
-    s.ok(&["commit", "-m", "three"]);
+    s.ok(&["commit", "-a", "-m", "three"]);
     // The first version goes for both names. The second is still a file of the last commit.
     let asked = s.ok(&["forget", "--", "data/a.bin"]);
     let expected = "would forget: 1 version of data/a.bin, 5,000 bytes\n\
@@ -226,7 +226,7 @@ fn the_same_content_under_other_names_is_told() {
     assert_eq!(fs::read(s.0.join("second")).unwrap(), noise(2, 5000));
     // A file that left the last commit has no version that stays.
     s.ok(&["rm", "--cached", "--", "data/copy.bin"]);
-    s.ok(&["commit", "-m", "without the copy"]);
+    s.ok(&["commit", "-a", "-m", "without the copy"]);
     let done = s.ok(&["forget", "--force", "--", "data"]);
     assert!(
         done.contains("forgotten: 1 version of data/a.bin, 5,000 bytes\n"),

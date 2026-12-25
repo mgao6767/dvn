@@ -12,7 +12,7 @@ The whole history is in the hidden folder `.dvn` inside your project. If you cop
 Copy it while no dvn command is running. To check that a copy is complete, open a terminal in it and run:
 
 ```sh
-dvn verify
+dvn fsck
 ```
 
 It reads every stored version and says `verified` if all of them are intact.
@@ -36,7 +36,7 @@ A licence ends, or a participant asks you to remove their answers. The file on y
 First save the file as it should stay:
 
 ```sh
-dvn commit -m "without participant 1042"
+dvn commit -a -m "without participant 1042"
 ```
 
 Then ask what would go. This changes nothing:

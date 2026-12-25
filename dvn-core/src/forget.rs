@@ -209,6 +209,8 @@ impl Repo {
     /// forgotten.
     pub(crate) fn tips(&self) -> Result<BTreeSet<Id>> {
         let mut all: BTreeSet<Id> = self.tree(self.state.tip)?.into_values().collect();
+        // What is staged is the next version, and stays like the last one.
+        all.extend(self.state.staged.values());
         let heads = self
             .state
             .refs

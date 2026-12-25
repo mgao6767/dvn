@@ -12,21 +12,22 @@ Usage: dvn [OPTIONS] <COMMAND>
 
 Commands:
   init      Start a repository in the current folder
-  add       Track files, or all files in a folder
-  rm        Stop tracking files. The files and their history stay
-  status    Show what changed since the last commit
-  commit    Record the current contents of the tracked files
+  add       Stage what files hold for the next commit. With dvn git on, only track them
+  rm        Delete files and stage that, or with --cached only stop tracking them
+  status    Show what is staged, what changed and what is not tracked
+  commit    Record what is staged, or with -a every tracked file as it is
   log       List the commits, the newest first
   show      Show the columns and some rows of a file, from the disk or from a commit
   diff      Show what differs between the working files and a commit, two commits, or any two files
   branch    List the branches, or make, rename or delete one
   switch    Go to another branch, and put its files in place
-  restore   Make working files what a commit has
+  restore   Make working files what the index has, or the index what a commit has
+  reset     Move the branch to a commit, or take files out of the next commit
   checkout  Go to a branch or a commit, restore files, or export them with --output and --into
   tag       List the names of commits, or give one a name
   git       Connect with the Git repository around this one, so that code and data stay together
   revert    Undo what a commit changed, with a new commit
-  verify    Check every stored byte
+  fsck      Check every stored byte
   recover   Finish or undo a checkout that was interrupted
   gc        Remove what is no longer needed
   forget    Take old versions of files out of the history for good
@@ -123,16 +124,19 @@ Limits:
           [possible values: auto, ssd, hdd]
 
 $ dvn add --help
-Track files, or all files in a folder
+Stage what files hold for the next commit. With dvn git on, only track them
 
-Usage: dvn add [OPTIONS] <PATH>...
+Usage: dvn add [OPTIONS] [PATH]...
 
 Arguments:
-  <PATH>...  Files and folders to track. Put -- before a name that starts with a dash
+  [PATH]...  Files and folders to stage. Put -- before a name that starts with a dash
 
 Options:
+  -A, --all           Every file of the repository, and as removed every tracked file that is gone
       --json          One object of JSON to a line, for programs. The last one has the type "end"
       --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+  -u, --update        Only files that are tracked already
+  -f, --force         Also a file that .dvnignore leaves out
   -h, --help          Print help
 
 Limits:
@@ -141,17 +145,19 @@ Limits:
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn rm --help
-Stop tracking files. The files and their history stay
+Delete files and stage that, or with --cached only stop tracking them
 
-Usage: dvn rm [OPTIONS] --cached <PATH>...
+Usage: dvn rm [OPTIONS] <PATH>...
 
 Arguments:
-  <PATH>...  Files to stop tracking
+  <PATH>...  Files to remove
 
 Options:
-      --cached        Says that the working files stay. dvn never deletes them, so it is required
+      --cached        Leave the working files where they are
       --json          One object of JSON to a line, for programs. The last one has the type "end"
       --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+  -f, --force         Delete a file even if it holds content that no commit has
+  -r                  Take every tracked file of a folder
   -h, --help          Print help
 
 Limits:
@@ -160,14 +166,15 @@ Limits:
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn status --help
-Show what changed since the last commit
+Show what is staged, what changed and what is not tracked
 
 Usage: dvn status [OPTIONS]
 
 Options:
-      --exact         Read every tracked file instead of trusting its size and time
       --json          One object of JSON to a line, for programs. The last one has the type "end"
+  -s, --short         One line for each file, as git status -s
       --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+      --exact         Read every tracked file instead of trusting its size and time
       --limit <N>     How many files to list [default: 100]
       --lock          Compare with dvn.lock file by file. This needs no repository
       --exit-code     Exit with 1 if a file is not as the lock says
@@ -179,7 +186,7 @@ Limits:
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn commit --help
-Record the current contents of the tracked files
+Record what is staged, or with -a every tracked file as it is
 
 Usage: dvn commit [OPTIONS] --message <MESSAGE> [-- <PATH>...]
 
@@ -188,17 +195,20 @@ Arguments:
           Only these files. The others stay as they were in the last commit
 
 Options:
+  -a, --all
+          Take every tracked file as it is now, and leave out those that are gone
+
       --json
           One object of JSON to a line, for programs. The last one has the type "end"
-
-  -m, --message <MESSAGE>
-          What this version is, for the log
 
       --color <WHEN>
           When to colour text. A pipe and NO_COLOR turn auto off
           
           [default: auto]
           [possible values: auto, always, never]
+
+  -m, --message <MESSAGE>
+          What this version is, for the log
 
       --device <DEVICE>
           Where chunk IDs are computed
@@ -316,7 +326,7 @@ Usage: dvn diff [OPTIONS] [REV]... [-- <PATH>...]
 
 Arguments:
   [REV]...
-          Two commits to compare, one to compare the working files with, or two files in commits, each as REV:PATH [default: HEAD]
+          Two commits to compare, also as A..B, one to compare the working files with, or two files in commits, each as REV:PATH [default: what is staged, and with dvn git on the lock]
 
   [PATH]...
           Only these files
@@ -384,7 +394,12 @@ Options:
       --exit-code
           Exit with 1 if anything differs
 
-      --files <OLD> <NEW>
+      --staged
+          Compare what is staged with the last commit, or with the one commit given
+          
+          [alias: --cached]
+
+      --no-index <OLD> <NEW>
           Compare these two files on the disk instead. This needs no repository
 
       --lock <OLD> <NEW>
@@ -480,7 +495,7 @@ Limits:
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn restore --help
-Make working files what a commit has
+Make working files what the index has, or the index what a commit has
 
 Usage: dvn restore [OPTIONS] <PATH>...
 
@@ -489,8 +504,10 @@ Arguments:
 
 Options:
       --json          One object of JSON to a line, for programs. The last one has the type "end"
-  -s, --source <REV>  The commit to take the files from [default: HEAD]
+  -s, --source <REV>  The commit to take the files from [default: the index, and HEAD with --staged]
       --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+  -S, --staged        Restore the index, and leave the working files
+  -W, --worktree      Restore the working files. With --staged, both
   -h, --help          Print help
 
 Limits:
@@ -584,7 +601,7 @@ Limits:
 $ dvn verify --help
 Check every stored byte
 
-Usage: dvn verify [OPTIONS]
+Usage: dvn fsck [OPTIONS]
 
 Options:
       --json          One object of JSON to a line, for programs. The last one has the type "end"

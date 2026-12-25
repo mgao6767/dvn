@@ -399,7 +399,7 @@ fn a_commit_can_take_only_some_files() {
         write(name, "1")
     }
     s.ok(&["add", "a", "b", "c"]);
-    s.ok(&["commit", "-m", "one"]);
+    s.ok(&["commit", "-a", "-m", "one"]);
     write("a", "2");
     write("b", "2");
     fs::remove_file(s.0.join("c")).unwrap();

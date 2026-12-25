@@ -63,10 +63,10 @@ Only the latest version can be undone in this way. To get an older state back, s
 
 ```text title="dvn answers"
 error[pending-changes]: data/loans.csv has changes that are not committed
-  keep them: dvn commit -m "..."
+  keep them: dvn commit -a -m "..."
 ```
 
-A file has changes that you never saved, and the undo would write over them. Save them first with `dvn commit -m "..."`. `commit` is the word dvn uses for saving a version. Then you can undo that version and the one before.
+A file has changes that you never saved, and the undo would write over them. Save them first with `dvn commit -a -m "..."`. `commit` is the word dvn uses for saving a version. Then you can undo that version and the one before.
 
 ## Related
 

@@ -203,7 +203,7 @@ fn store(name: &str, whole: &[u8], cases: Range<u64>) {
         if round == 0 {
             s.ok(&["add", "data"]);
         }
-        s.ok(&["commit", "-m", "damaged"]);
+        s.ok(&["commit", "-a", "-m", "damaged"]);
         versions.push(files);
     }
     s.ok(&["verify"]);

@@ -639,6 +639,22 @@ pub fn branches_json(all: &[Branch], head: &Head) -> String {
     whole(out, &end)
 }
 /// What was done to one branch: `created`, `deleted` or `renamed`.
+/// What `rm` did without a lock.
+pub fn removed(done: &dvn_core::Tracked, cached: bool, paint: Paint) -> String {
+    if cached {
+        return done.painted(false, paint);
+    }
+    let count = done.changed.len() as u64;
+    let mut out = format!("{} {}\n", paint.strong("deleted"), files(count));
+    for path in done.changed.iter().take(LISTED as usize) {
+        let _ = writeln!(out, "  {path}");
+    }
+    if count > LISTED {
+        let line = format!("and {} more", files(count - LISTED));
+        let _ = writeln!(out, "  {}", paint.soft(&line));
+    }
+    out
+}
 pub fn branched(branch: &Branch, done: &str, paint: Paint) -> String {
     let name = paint.strong(&branch.name);
     let at = match branch.commit.is_empty() {

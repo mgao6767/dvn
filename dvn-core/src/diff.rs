@@ -1864,6 +1864,11 @@ fn two(
 impl Repo {
     /// The error for a path that a revision does not have.
     pub(crate) fn no_file(&self, rev: &str, path: &str) -> Error {
+        let rev = match rev {
+            crate::index::INDEX => "the index",
+            crate::index::HEAD => "HEAD",
+            rev => rev,
+        };
         let e = Error::invalid(format!("{rev} has no file {path}"))
             .named("unknown-path")
             .about(path);
@@ -1955,6 +1960,8 @@ impl Repo {
             ));
         }
         let was = match revs.first() {
+            // Without a lock, the working files are compared with the index.
+            None if self.indexing()? => self.version(crate::index::INDEX)?,
             None => self.base()?,
             Some(rev) => self.version(rev)?,
         };

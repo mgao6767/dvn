@@ -84,14 +84,22 @@ impl Repo {
                 live.insert(self.db.join("packs").join(format!("{}.{ext}", hex(i))));
             }
         }
-        for i in self.reached()? {
-            let c = self.commit_obj(i)?;
-            live.insert(self.db.join("commits").join(hex(&i)));
-            live.insert(self.db.join("manifests").join(hex(&c.tree)));
+        // After the commits, what the index holds and no commit has yet.
+        let rounds = self.reached()?.into_iter().map(Some).chain([None]);
+        for round in rounds {
             let dir = self.db.join("manifests");
+            let all: Vec<Id> = match round {
+                Some(i) => {
+                    let c = self.commit_obj(i)?;
+                    live.insert(self.db.join("commits").join(hex(&i)));
+                    live.insert(self.db.join("manifests").join(hex(&c.tree)));
+                    load_tree(&dir, c.tree)?.into_values().collect()
+                }
+                None => self.state.staged.values().copied().collect(),
+            };
             // Of what was forgotten, the record with its size stays and its pages go.
-            let files: Vec<_> = load_tree(&dir, c.tree)?
-                .into_values()
+            let files: Vec<_> = all
+                .into_iter()
                 .filter(|f| live.insert(dir.join(hex(f))) && !self.forgotten.contains(f))
                 .collect();
             for group in files.chunks(crate::pages::AHEAD) {

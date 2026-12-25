@@ -10,7 +10,7 @@ This needs no project and no Stata. dvn only reads the two files.
 1. Open a terminal [in the folder with the files](/start/install/#go-to-your-folder) and compare. The older file comes first.
 
    ```sh
-   dvn diff --files patients_old.dta patients_new.dta
+   dvn diff --no-index patients_old.dta patients_new.dta
    ```
 
    ```text title="dvn answers"
@@ -29,7 +29,7 @@ This needs no project and no Stata. dvn only reads the two files.
 2. If the two files are sorted differently, name the variable that identifies an observation.
 
    ```sh
-   dvn diff --files patients_old.dta patients_new.dta --key patient
+   dvn diff --no-index patients_old.dta patients_new.dta --key patient
    ```
 
    With two variables, separate them with a comma, as in `--key firm,year`.

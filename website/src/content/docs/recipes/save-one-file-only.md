@@ -12,9 +12,11 @@ Two files in your project have changed. The loans are ready, but you are still w
    ```
 
    ```text title="dvn answers"
-   pending: 2 of 2 files
+   on main
+   not staged: 2 files
      modified  data/loans.csv
      modified  data/survey.csv
+     To commit them: dvn add PATH and then dvn commit, or dvn commit -a
    ```
 
 2. Save a version of one file. `commit` saves a version, and the file names after `--` say which files it takes.
@@ -34,11 +36,13 @@ Two files in your project have changed. The loans are ready, but you are still w
    ```
 
    ```text title="dvn answers"
-   pending: 1 of 2 files
+   on main
+   not staged: 1 file
      modified  data/survey.csv
+     To commit them: dvn add PATH and then dvn commit, or dvn commit -a
    ```
 
-The survey keeps its changes. They go into a later version, when you run `dvn commit` without a file name or name the survey.
+The survey keeps its changes. They go into a later version, when you run `dvn commit -a` or name the survey.
 
 Write the options first, then `--`, then the file names.
 

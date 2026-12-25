@@ -10,7 +10,7 @@ This needs no project and no R. dvn only reads the two files.
 1. Open a terminal [in the folder with the files](/start/install/#go-to-your-folder) and compare. The older file comes first.
 
    ```sh
-   dvn diff --files firms_v1.rds firms_v2.rds
+   dvn diff --no-index firms_v1.rds firms_v2.rds
    ```
 
    ```text title="dvn answers"

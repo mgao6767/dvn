@@ -2,20 +2,20 @@ $ dvn init
 initialised ROOT
 
 $ dvn add .
-tracking 6 files
-  bytes.bin
-  every.csv
-  loans.csv
-  long.csv
-  same.csv
-  words.txt
+staged 6 files; N bytes stored
+  added  bytes.bin
+  added  every.csv
+  added  loans.csv
+  added  long.csv
+  added  same.csv
+  added  words.txt
 
 $ dvn commit -m first
 committed COMMIT-1  6 added, 0 modified, 0 removed; N bytes stored
 
 $ dvn add new.csv
-tracking 1 file
-  new.csv
+staged 1 file; N bytes stored
+  added  new.csv
 
 $ dvn diff
 modified  bytes.bin  bytes: 4 replaced by 5 (4 -> 5 bytes)
@@ -46,7 +46,6 @@ modified  long.csv  rows: 0 added, 0 removed, 1 changed (82 -> 82 bytes)
   #  line  @@   id  text
   1     2  ->    1  …xxxxxxxxxxxxxxxx1->…xxxxxxxxxxxxxxxx2
   1 value shortened: --full
-added  new.csv  4 bytes
 modified  words.txt  rows: 2 added, 2 removed, 0 changed (14 -> 11 bytes)
   the last line of the new version has no line break
   #  line  @@
@@ -65,13 +64,12 @@ $ dvn diff --json -- loans.csv words.txt bytes.bin long.csv new.csv same.csv
 {"type":"row","n":5,"change":"changed","old_line":7,"new_line":7,"differs":[3],"old":["9","WA","A","1.0"],"new":["9","WA","1.25","2020-02-04"]}
 {"type":"file","path":"long.csv","change":"modified","old_id":"e4a8a762a5c4a3e5f14502330941f504f2122c9a76610b946dc139d0bce33362","new_id":"1f857a8585257ce6621c2cf9cb55d5c0936cab2dd5492d49a6f4e6d1bc70d37f","old_bytes":82,"new_bytes":82,"format":"csv","compared":"rows","old_rows":null,"new_rows":null,"added":0,"removed":0,"changed":1,"matching":1,"shown":1,"columns":[{"name":"id","old":0,"new":0,"changed":0},{"name":"text","old":1,"new":1,"changed":1}],"notes":[]}
 {"type":"row","n":1,"change":"changed","old_line":2,"new_line":2,"differs":[1],"old":["1","xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx1"],"new":["1","xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx2"]}
-{"type":"file","path":"new.csv","change":"added","old_id":null,"new_id":"e078146cd8b379acabebeb08701d42d3e3cd14d47aa741bae647e509d428ed76","old_bytes":0,"new_bytes":4,"format":null,"compared":"none","old_rows":null,"new_rows":null,"added":null,"removed":null,"changed":null,"matching":null,"shown":null,"columns":[],"notes":[]}
 {"type":"file","path":"words.txt","change":"modified","old_id":"d6873b1a780677759536e63ea8cca1a87a6799865c64517d506faa23ed702f14","new_id":"08623dd4ca94c819c78075a0f3339b39b77a7e4f98855ec399e03d7513ea9a50","old_bytes":14,"new_bytes":11,"format":"text","compared":"rows","old_rows":null,"new_rows":null,"added":2,"removed":2,"changed":0,"matching":4,"shown":4,"columns":[{"name":null,"old":0,"new":0}],"notes":["the last line of the new version has no line break"]}
 {"type":"row","n":1,"change":"removed","old_line":2,"old":["two"]}
 {"type":"row","n":2,"change":"removed","old_line":3,"old":["three"]}
 {"type":"row","n":3,"change":"added","new_line":2,"new":["2"]}
 {"type":"row","n":4,"change":"added","new_line":3,"new":["three"]}
-{"type":"end","schema":2,"files":5,"compared":6,"different":true,"complete":true}
+{"type":"end","schema":2,"files":4,"compared":6,"different":true,"complete":true}
 
 $ dvn diff --limit 0
 modified  bytes.bin  bytes: 4 replaced by 5 (4 -> 5 bytes)
@@ -88,7 +86,6 @@ modified  loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; 
 modified  long.csv  rows: 0 added, 0 removed, 1 changed (82 -> 82 bytes)
   changed in: text (1)
   0 of 1 change shown. Next: --changes 1
-added  new.csv  4 bytes
 modified  words.txt  rows: 2 added, 2 removed, 0 changed (14 -> 11 bytes)
   the last line of the new version has no line break
   0 of 4 changes shown. Next: --changes 1:4
@@ -98,9 +95,8 @@ $ dvn diff --limit 0 --json
 {"type":"file","path":"every.csv","change":"modified","old_id":"46ba42cd95ea51197b88dd201d8ed97ccbd32d23692441dd9d96c540735f7d39","new_id":"5c5e9b2ceaac2f685087eee6c9f48463f66ec6adc1d73f836395dc10dc5d799d","old_bytes":989,"new_bytes":991,"format":"csv","compared":"rows","old_rows":null,"new_rows":null,"added":0,"removed":0,"changed":150,"matching":150,"shown":0,"columns":[{"name":"id","old":0,"new":0,"changed":0},{"name":"value","old":1,"new":1,"changed":150}],"notes":[]}
 {"type":"file","path":"loans.csv","change":"modified","old_id":"4551bcb2a0f763f23759ab67f970edb45d3dacaa4295374e346e41256ea44fe5","new_id":"736d8f1dc1f4bd166405960b0562f86331347f0772c80eb740b28b0097b961bb","old_bytes":91,"new_bytes":153,"format":"csv","compared":"rows","old_rows":null,"new_rows":null,"added":1,"removed":1,"changed":3,"matching":5,"shown":0,"columns":[{"name":"loan","old":0,"new":0,"changed":0},{"name":"state","old":1,"new":1,"changed":0},{"name":"grade","old":2},{"name":"rate","old":3,"new":2,"changed":3},{"name":"start","new":3}],"notes":["line 1 was taken as the column names; values in columns that came or went are not compared"]}
 {"type":"file","path":"long.csv","change":"modified","old_id":"e4a8a762a5c4a3e5f14502330941f504f2122c9a76610b946dc139d0bce33362","new_id":"1f857a8585257ce6621c2cf9cb55d5c0936cab2dd5492d49a6f4e6d1bc70d37f","old_bytes":82,"new_bytes":82,"format":"csv","compared":"rows","old_rows":null,"new_rows":null,"added":0,"removed":0,"changed":1,"matching":1,"shown":0,"columns":[{"name":"id","old":0,"new":0,"changed":0},{"name":"text","old":1,"new":1,"changed":1}],"notes":[]}
-{"type":"file","path":"new.csv","change":"added","old_id":null,"new_id":"e078146cd8b379acabebeb08701d42d3e3cd14d47aa741bae647e509d428ed76","old_bytes":0,"new_bytes":4,"format":null,"compared":"none","old_rows":null,"new_rows":null,"added":null,"removed":null,"changed":null,"matching":null,"shown":null,"columns":[],"notes":[]}
 {"type":"file","path":"words.txt","change":"modified","old_id":"d6873b1a780677759536e63ea8cca1a87a6799865c64517d506faa23ed702f14","new_id":"08623dd4ca94c819c78075a0f3339b39b77a7e4f98855ec399e03d7513ea9a50","old_bytes":14,"new_bytes":11,"format":"text","compared":"rows","old_rows":null,"new_rows":null,"added":2,"removed":2,"changed":0,"matching":4,"shown":0,"columns":[{"name":null,"old":0,"new":0}],"notes":["the last line of the new version has no line break"]}
-{"type":"end","schema":2,"files":6,"compared":7,"different":true,"complete":false}
+{"type":"end","schema":2,"files":5,"compared":7,"different":true,"complete":false}
 
 $ dvn diff --limit 2 -- loans.csv
 modified  loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; grade removed (91 -> 153 bytes)
@@ -435,7 +431,7 @@ exit: 2
 $ dvn diff --json -- same.csv
 {"type":"end","schema":2,"files":0,"compared":1,"different":false,"complete":true}
 
-$ dvn commit -m second
+$ dvn commit -a -m second
 committed COMMIT-2  1 added, 5 modified, 0 removed; N bytes stored
 
 $ dvn diff
@@ -510,7 +506,7 @@ exit: 2
 $ dvn diff loans.csv same.csv
 stderr: error[unknown-revision]: loans.csv is no revision. Expected HEAD, HEAD~N, a branch, a tag or at least 8 digits of a commit ID
 stderr:   list the commits:    dvn log
-stderr:   compare these files: dvn diff --files loans.csv same.csv
+stderr:   compare these files: dvn diff --no-index loans.csv same.csv
 exit: 2
 
 $ dvn diff -- nothing.csv

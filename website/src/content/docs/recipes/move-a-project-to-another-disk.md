@@ -14,7 +14,7 @@ The whole history is in the hidden folder `.dvn` inside your project folder. So 
 3. Open a terminal [in the new folder](/start/install/#go-to-your-folder) and check that everything arrived.
 
    ```sh
-   dvn verify
+   dvn fsck
    ```
 
    ```text title="dvn answers"
@@ -30,6 +30,7 @@ The whole history is in the hidden folder `.dvn` inside your project folder. So 
    ```
 
    ```text title="dvn answers"
+   on main
    clean: 1 file
    ```
 

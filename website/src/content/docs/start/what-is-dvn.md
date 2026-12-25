@@ -28,7 +28,8 @@ dvn doesn't watch your files or save by itself. A version exists because you ask
 | **Terminal** | The window in which you type commands. On Windows it is called PowerShell |
 | **Repository** | A folder that dvn looks after. The history is inside it, in a hidden folder named `.dvn` |
 | **Track** | To tell dvn that a file belongs to the history |
-| **Commit** | To save a version of all tracked files, with a note. The saved version is called a commit too |
+| **Stage** | To choose a file, as it is now, for the next version. `dvn add` does this |
+| **Commit** | To save a version, with a note. `dvn commit -a` takes all tracked files as they are now. The saved version is called a commit too |
 | **`HEAD`** | The latest commit. `HEAD~1` is the one before, `HEAD~2` the one before that |
 | **Tag** | A name you give to a commit, such as `submitted` |
 

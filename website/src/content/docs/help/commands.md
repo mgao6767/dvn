@@ -11,9 +11,12 @@ sidebar:
 
 | Command | What it does |
 |---|---|
-| `dvn status` | Say which files changed since the last version |
-| `dvn diff` | Show the rows and columns that changed |
-| `dvn commit -m "Note"` | Save a version of all tracked files |
+| `dvn status` | Say what is staged, which files changed and which are not tracked |
+| `dvn diff` | Show the rows and columns that changed and are not staged |
+| `dvn diff --staged` | Show what is staged for the next version |
+| `dvn add -u` | Stage every tracked file that changed: the next version takes them as they are now |
+| `dvn commit -m "Note"` | Save a version of what is staged |
+| `dvn commit -a -m "Note"` | Save a version of all tracked files as they are now |
 | `dvn commit -m "Note" -- FILE` | Save a new version of this file only |
 | `dvn log` | List the versions, the latest first |
 | `dvn log -- FILE` | List the versions that changed this file |
@@ -23,9 +26,13 @@ sidebar:
 | Command | What it does |
 |---|---|
 | `dvn init` | Look after this folder from now on |
-| `dvn add FOLDER` | Track all files that are in a folder now |
-| `dvn add FILE` | Track one file |
+| `dvn add FOLDER` | Track all files that are in a folder now, and stage them |
+| `dvn add FILE` | Track one file, and stage it |
+| `dvn add -A` | Stage every file, and the removal of tracked files that are gone |
+| `dvn rm FILE` | Delete a file, and stage that. Its earlier versions stay |
 | `dvn rm --cached FILE` | Stop tracking a file. The file and its earlier versions stay |
+
+A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn status` and `dvn add FOLDER` leave out. `dvn add -f FILE` adds such a file all the same.
 
 ## Look
 
@@ -33,8 +40,9 @@ sidebar:
 |---|---|
 | `dvn show FILE` | Show the columns and the first rows |
 | `dvn show HEAD~1:FILE` | The same for an earlier version |
+| `dvn diff HEAD` | Compare your files with the last version, staged or not |
 | `dvn diff HEAD~1 HEAD` | Compare two versions |
-| `dvn diff --files OLD NEW` | Compare any two files |
+| `dvn diff --no-index OLD NEW` | Compare any two files |
 
 ## Go back
 
@@ -42,8 +50,11 @@ sidebar:
 |---|---|
 | `dvn checkout VERSION --output NEW -- FILE` | Write an earlier version to a new file |
 | `dvn checkout VERSION --into FOLDER` | Write all files of a version into a folder |
-| `dvn checkout VERSION -- FILE` | Put an earlier version back in place |
-| `dvn restore FILE` | Throw away the changes to a file since the last commit |
+| `dvn checkout VERSION -- FILE` | Put an earlier version back in place, and stage it |
+| `dvn restore FILE` | Throw away the changes to a file that are not staged |
+| `dvn restore --staged FILE` | Take a file out of the next version. The file stays as it is |
+| `dvn reset` | Take everything out of the next version. The files stay as they are |
+| `dvn reset --hard VERSION` | Go back to a version on this branch. Changes that are not committed are lost |
 | `dvn revert HEAD` | Undo the last commit with a new one |
 | `dvn switch -c NAME` | Start a branch, to try something beside the main line |
 | `dvn switch NAME` | Go to a branch. Its files are put in place |
@@ -60,11 +71,13 @@ sidebar:
 | `dvn status --lock` | Say whether the data is that of the code |
 | `dvn checkout --lock` | Bring the data that belongs to the code |
 
+With `dvn git on`, Git has the staging area of the project. `dvn add` only tracks files, `dvn commit -m "Note"` saves all tracked files as they are now, and what stages or unstages, such as `dvn add -u`, `dvn reset` and `--staged`, answers `follows-git`.
+
 ## Look after the history
 
 | Command | What it does |
 |---|---|
-| `dvn verify` | Check every stored version |
+| `dvn fsck` | Check every stored version |
 | `dvn gc` | Remove what is no longer needed. No version is lost |
 | `dvn recover` | Put things in order after an interruption. The next command does this by itself |
 

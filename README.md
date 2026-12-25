@@ -108,24 +108,38 @@ Start a repository, and commit the data as you received it:
 ```console
 $ dvn init
 $ dvn add data
-tracking 1 file
-  data/loans.csv
+staged 1 file; 180,214 bytes stored
+  added  data/loans.csv
 $ dvn commit -m "Raw extract"
-committed fd2f812a1b7e  1 added, 0 modified, 0 removed; 180,214 bytes stored
+committed fd2f812a1b7e  1 added, 0 modified, 0 removed; 0 bytes stored
 ```
 
 A script, a colleague or an AI agent changes the file. See what happened, and keep it:
 
 ```console
 $ dvn status
-pending: 1 of 1 file
+on main
+not staged: 1 file
   modified  data/loans.csv
+  To commit them: dvn add PATH and then dvn commit, or dvn commit -a
 $ dvn diff                      # the picture at the top of this page
-$ dvn commit -m "Correct rates, add loan-to-value"
+$ dvn commit -a -m "Correct rates, add loan-to-value"
 committed 425d6edde409  0 added, 1 modified, 0 removed; 34,767 bytes stored
 ```
 
 The file is 1.9 MB long. The new column, the two corrected rates and the other edits took 35 KB.
+
+As in Git, `dvn add` stages what a file holds, and `dvn commit` records what is staged. `dvn commit -a` takes every tracked file as it is now, which is all that many projects need. To choose what goes into a commit:
+
+```sh
+dvn add data/loans.csv            # stage this file as it is now
+dvn status                        # staged, not staged, and files that are not tracked
+dvn diff --staged                 # what the next commit changes
+dvn restore --staged data/loans.csv   # take it out of the next commit again
+dvn commit -m "Correct rates"
+```
+
+A file `.dvnignore`, with the syntax of `.gitignore`, names what `status` and `add .` pass over.
 
 Get an earlier version back, beside the present file or in its place:
 
@@ -141,7 +155,7 @@ dvn revert HEAD                                            # undo the last commi
 ```console
 $ dvn checkout HEAD~1 -- .
 error[pending-changes]: data/loans.csv has changes that are not committed
-  keep them:    dvn commit -m "..."
+  keep them:    dvn commit -a -m "..."
   destroy them: dvn checkout --force HEAD~1 -- data/loans.csv
 ```
 
@@ -149,7 +163,7 @@ Try something on a branch, as in Git, and go back to `main` when you like. Each 
 
 ```sh
 dvn switch -c winsorised          # a new branch, starting here
-dvn commit -m "Winsorise at 1%"   # goes to the branch
+dvn commit -a -m "Winsorise at 1%"   # goes to the branch
 dvn switch main                   # the files of main are back
 dvn branch                        # list the branches
 dvn log main..winsorised          # what the branch has and main does not
@@ -160,7 +174,7 @@ dvn log main..winsorised          # what the branch has and main does not
 **Any two files.** This needs no repository:
 
 ```sh
-dvn diff --files loans_v1.csv loans_v2.csv
+dvn diff --no-index loans_v1.csv loans_v2.csv
 ```
 
 **Any two versions:**
@@ -351,7 +365,7 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 - The history is a single line and stays on one machine.
 - A history keeps everything. For data that must be destroyed, `dvn forget` takes old versions out for good. It cannot wipe the drive or your backups.
 - Close programs that write to your files before a commit or checkout.
-- Not tested in folders that Dropbox, OneDrive, iCloud Drive or a similar service copies to other computers, and `init` warns there. Such a service copies the history file by file. Use the project from one computer at a time, let the copying finish in between, and run `dvn verify` after it.
+- Not tested in folders that Dropbox, OneDrive, iCloud Drive or a similar service copies to other computers, and `init` warns there. Such a service copies the history file by file. Use the project from one computer at a time, let the copying finish in between, and run `dvn fsck` after it.
 - Not for source code, backups, or files that change completely each time, such as compressed archives and video.
 - Planned: `diff` for columns of a fixed width and for lists inside Parquet columns.
 
@@ -360,19 +374,21 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 | Command | What it does |
 |---|---|
 | `dvn init` | Start a repository in this folder |
-| `dvn add PATH...` | Track files, or all files in a folder |
-| `dvn rm --cached PATH...` | Stop tracking files. The files and their history stay |
-| `dvn status` | Show which files changed. `--exact` reads all of them to be sure |
-| `dvn commit -m MESSAGE [-- PATH...]` | Store all tracked files as they are now, or only some |
+| `dvn add PATH...` | Stage what files hold, or all files in a folder, for the next commit. `-A` every file, `-u` only tracked ones |
+| `dvn rm PATH...` | Delete files and stage that. With `--cached` the files stay and are no longer tracked |
+| `dvn status` | Show the branch and what is staged, not staged and not tracked. `-s` for one line each, `--exact` reads every file to be sure |
+| `dvn commit -m MESSAGE` | Record what is staged. `-a` takes every tracked file as it is now, and `-- PATH...` only some |
+| `dvn restore --staged PATH...` | Take files out of the next commit. The working files stay |
+| `dvn reset [--soft\|--mixed\|--hard] [REV]` | Move the branch to a commit, with the index and the working files as far as the option says |
 | `dvn log [REV] [-- PATH...]` | List the commits, those that lead to a branch or a commit, or those that changed a file. `--oneline` for one line each |
 | `dvn show FILE` | Show the columns and some rows, also of `REV:PATH`. With `--table-id`, the ID of its table |
-| `dvn diff [REV [REV]]` | Show the rows and columns that changed |
-| `dvn diff --files OLD NEW` | Compare any two files |
+| `dvn diff [REV [REV]]` | Show the rows and columns that changed and are not staged, or between commits. `--staged` for what the next commit changes |
+| `dvn diff --no-index OLD NEW` | Compare any two files |
 | `dvn branch [NAME [REV]]` | List the branches, or make one. `-d` deletes and `-m` renames |
 | `dvn switch NAME` | Go to a branch and put its files in place. `-c NAME` makes it first |
 | `dvn checkout NAME`, `dvn checkout REV` | Go to a branch, or to a commit on no branch, as in Git |
 | `dvn checkout REV -- PATH...` | Put earlier versions of files back in place. `HEAD` stays where it is |
-| `dvn restore [--source REV] PATH...` | Make files what a commit has, whatever they hold now |
+| `dvn restore [--source REV] PATH...` | Make working files what is staged, or what a commit has, whatever they hold now |
 | `dvn checkout REV --output DEST -- PATH` | Export an earlier version to a new file |
 | `dvn checkout REV --into FOLDER` | Export all files of a version into a folder, or the PATHs after `--` |
 | `dvn revert COMMIT` | Undo what a commit changed, with a new commit |
@@ -380,7 +396,7 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 | `dvn git on`, `dvn git off` | Connect with the Git repository around the data, or stop that |
 | `dvn status --lock` | Compare the files with `dvn.lock` |
 | `dvn checkout --lock` | Bring the data that `dvn.lock` names |
-| `dvn verify` | Check every stored byte |
+| `dvn fsck` | Check every stored byte |
 | `dvn recover` | Finish or undo an interrupted checkout. The next command does this by itself |
 | `dvn gc` | Remove what is no longer needed |
 | `dvn forget [--force] PATH...` | Take all versions but the latest of each branch out of the history, for data that must be destroyed |

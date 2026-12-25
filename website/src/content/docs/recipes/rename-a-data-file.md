@@ -12,8 +12,12 @@ You renamed `data/loans.csv` to `data/mortgages.csv`. dvn knows files by their n
    ```
 
    ```text title="dvn answers"
-   pending: 1 of 1 file
+   on main
+   not staged: 1 file
      missing  data/loans.csv
+     To commit them: dvn add PATH and then dvn commit, or dvn commit -a
+   untracked: 1
+     data/mortgages.csv
    ```
 
 2. Add the file under its new name, and stop tracking the old name.
@@ -30,7 +34,8 @@ You renamed `data/loans.csv` to `data/mortgages.csv`. dvn knows files by their n
    ```
 
    ```text title="dvn answers"
-   pending: 2 of 2 files
+   on main
+   staged: 2 files
      removed  data/loans.csv
      added    data/mortgages.csv
    ```
@@ -45,7 +50,7 @@ You renamed `data/loans.csv` to `data/mortgages.csv`. dvn knows files by their n
    committed dd6d66ce4fc6  1 added, 0 modified, 1 removed; 0 bytes stored
    ```
 
-   `0 bytes stored` says that the rename cost no space. dvn keeps the same content only once.
+   The rename cost no space. dvn keeps the same content only once, so `dvn add` stored nothing for the new name.
 
 The earlier versions are still in the history under the old name. List them with the old name:
 

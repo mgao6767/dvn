@@ -365,6 +365,11 @@ fn written(kind: Kind, item: Item<'_>, exact: bool) -> Option<String> {
                 (Some(day), false) if !exact => format!("{day} {}", clock(time)),
                 // Seconds from 1970, for a year that has no four digits.
                 _ if part == 0 => seconds.to_string(),
+                // The seconds are rounded down, so before 1970 the rest counts back
+                // from the next one: -1.5 is held as -2 and half a second.
+                _ if seconds < 0 => {
+                    format!("-{}.{:09}", -(seconds + 1), 1_000_000_000 - part)
+                }
                 _ => format!("{seconds}.{part:09}"),
             }
         }

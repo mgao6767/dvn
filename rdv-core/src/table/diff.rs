@@ -1035,7 +1035,19 @@ impl Tables<'_> {
                 if seek && lost && u.end != x.end && v.end != y.end {
                     return Ok(End::Lost((x, y)));
                 }
-                if settled.is_empty() || self.cost(&was, &now, &steps) < place {
+                // A row that both versions hold in full is the same row, as it is for lines
+                // of text. So the way that leaves more rows as they were is the truer one,
+                // even where rows in place share a value that many rows have.
+                let same = |steps: &[Step]| -> usize {
+                    let same = steps.iter().map(|step| match step {
+                        Step::Same(rows) => *rows,
+                        _ => 0,
+                    });
+                    same.sum()
+                };
+                let paired = self.cost(&was, &now, &steps);
+                let truer = same(&steps) > same(&settled);
+                if settled.is_empty() || paired < place || truer {
                     settled = steps;
                     if !whole {
                         let rows = (was.iter().count(), now.iter().count());

@@ -1,5 +1,7 @@
 //! Rows that are paired by a key, columns with two names, and numbers within a tolerance.
-use super::{Numbers, Sandbox, Table, Trades, csv, packed_rds, panel, rds, sas, sas_binary, stata};
+use super::{
+    Numbers, Sandbox, Table, Trades, csv, numbers, packed_rds, panel, rds, sas, sas_binary, stata,
+};
 use std::{fs, process::Command};
 
 /// Compare two files, and return the exit code, the output and the errors.
@@ -349,4 +351,27 @@ fn a_long_file_is_paired_in_several_rounds() {
     ] {
         assert_eq!(ask(more).1, found)
     }
+}
+
+/// A row before the last one went and a new one came at the end, so the table has as many
+/// rows as before. Read row by row in place, the last two rows would each count as changed
+/// in every column. The row that both versions hold says otherwise.
+#[test]
+fn a_row_that_went_and_one_that_came_are_not_two_changed_rows() {
+    let s = Sandbox::new();
+    let old = numbers(6);
+    let mut new = old.clone();
+    for (_, cells) in &mut new {
+        cells.remove(4);
+        cells.push(7777.0)
+    }
+    new[2].1[1] += 1.0;
+    fs::write(s.0.join("old.dta"), stata(&old)).unwrap();
+    fs::write(s.0.join("new.dta"), stata(&new)).unwrap();
+    let told = s.ok(&["diff", "--files", "old.dta", "new.dta"]);
+    assert!(
+        told.contains("rows: 1 added, 1 removed, 1 changed; 6 rows"),
+        "{told}"
+    );
+    assert!(told.contains("changed in: price (1)"), "{told}");
 }

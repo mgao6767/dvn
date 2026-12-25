@@ -1,11 +1,12 @@
 [package]
 name = "rdv-cuda"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-authors.workspace = true
-license.workspace = true
-repository.workspace = true
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+authors = ["Adrian Gao"]
+license = "MIT"
+repository = "https://github.com/mgao6767/rdv"
+publish = false
 description = "Experimental CUDA batch hashing for rdv chunk IDs"
 
 [dependencies]

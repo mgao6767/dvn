@@ -1,3 +1,5 @@
 /target
 /dist
 __pycache__/
+/rdv-cuda/target
+/rdv-cuda/Cargo.lock

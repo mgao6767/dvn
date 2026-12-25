@@ -736,9 +736,8 @@ dependencies = [
 
 [[package]]
 name = "rdv-cuda"
-version = "0.3.0"
+version = "0.0.0"
 dependencies = [
- "blake3",
  "libc",
 ]
 

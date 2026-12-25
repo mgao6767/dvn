@@ -549,3 +549,87 @@ fn a_remote_has_a_name_and_a_folder_outside() {
     a.refused(&["fetch"], "remote-unreachable");
     a.ok(&["verify"]);
 }
+
+/// Every file below a folder, as its path from there.
+fn files_below(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let mut open = vec![dir.to_path_buf()];
+    while let Some(next) = open.pop() {
+        for entry in fs::read_dir(next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                open.push(path)
+            } else {
+                found.push(path.strip_prefix(dir).unwrap().to_path_buf())
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// A service such as Dropbox brings the files of a remote to another computer one by one,
+/// in an order of its own, and a large one is there in part before it is there in full.
+/// Whenever somebody fetches in between, the fetch works, takes only what is whole, and
+/// leaves a repository that verifies. In the end everything has arrived.
+#[test]
+fn a_remote_that_arrives_file_by_file_reads_at_every_step() {
+    let w = World::new();
+    let a = with_versions(&w, "a", &[1]);
+    a.ok(&["remote", "add", "shared", "../remote"]);
+    a.ok(&["push"]);
+    for v in [2, 3] {
+        put(&a, "data/a.bin", &version(v).0);
+        // A table as well, whose later versions are stored as what differs.
+        put(&a, "data/t.csv", table(0..3000 + v * 40, v == 3).as_bytes());
+        a.ok(&["add", "data"]);
+        a.ok(&["commit", "-m", &format!("version {v}")]);
+        a.ok(&["push"]);
+    }
+    let all = sorted(vec![version(1).0, version(2).0, version(3).0]);
+    let from = w.0.join("remote");
+    let files = files_below(&from);
+    assert!(files.len() > 9, "{files:?}");
+    let orders: [Box<dyn Fn(usize) -> usize>; 3] = [
+        Box::new(|n| n),
+        Box::new(|n| files.len() - 1 - n),
+        // A step that shares no factor with the count reaches every file once.
+        Box::new(|n| {
+            let step = (1..).find(|s| s * 2 > files.len() && gcd(*s, files.len()) == 1);
+            n * step.unwrap() % files.len()
+        }),
+    ];
+    for (turn, order) in orders.iter().enumerate() {
+        let mirror = format!("mirror {turn}");
+        let to = w.0.join(&mirror);
+        let r = empty(&w, &format!("reader {turn}"));
+        r.ok(&["remote", "add", "shared", &format!("../{mirror}")]);
+        let mut versions = 0;
+        for n in 0..files.len() {
+            let file = &files[order(n)];
+            let whole = fs::read(from.join(file)).unwrap();
+            fs::create_dir_all(to.join(file).parent().unwrap()).unwrap();
+            for part in [&whole[..whole.len() / 2], &whole[..]] {
+                fs::write(to.join(file), part).unwrap();
+                let taken = end(&r, &["fetch"]);
+                versions += taken["versions"].as_u64().unwrap();
+                if turn == 2 || n % 5 == 0 {
+                    r.ok(&["verify"]);
+                }
+            }
+        }
+        assert_eq!(versions, 3, "order {turn}");
+        r.ok(&["verify"]);
+        assert_eq!(versions_here(&r), all, "order {turn}");
+        let last = end(&r, &["fetch"]);
+        assert_eq!(
+            (&last["versions"], &last["waiting"]),
+            (&0.into(), &0.into())
+        );
+        // The mirror is the remote now, and takes a push like it.
+        assert_eq!(files_below(&to), files);
+    }
+}
+fn gcd(a: usize, b: usize) -> usize {
+    if b == 0 { a } else { gcd(b, a % b) }
+}

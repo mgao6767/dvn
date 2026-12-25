@@ -8,8 +8,8 @@ import light from '../assets/logo-light.svg?url';
 import Install from '../components/Install.astro';
 import Versions from '../components/Versions.astro';
 
-const title = 'dvn: version control for datasets';
-const description = 'Keep every version of your data files, see which rows and columns changed, and get any version back. For CSV, SAS, Stata, R, Parquet and Excel files.';
+const title = 'dvn: data versioning for datasets';
+const description = 'Data versioning for research data. Keep every version of your data files, see which rows and columns changed, and get any version back. For CSV, SAS, Stata, R, Parquet and Excel files.';
 const github = 'https://github.com/mgao6767/dvn';
 const questions = [
 	{ q: 'The provider sent a new file. What is different?', a: 'See the rows and columns that changed, also among millions of rows.', c: 'dvn diff', to: '/guide/see-changes/' },
@@ -43,7 +43,7 @@ const questions = [
 	<body>
 		<a class="skip" href="#main">Skip to the content</a>
 		<header class="wide">
-			<a class="logo" href="/" aria-label="dvn, front page"><img class="on-light" src={light} alt="" width="93" height="32" /><img class="on-dark" src={dark} alt="" width="93" height="32" /></a>
+			<a class="logo" href="/" aria-label="dvn, front page"><img class="on-light" src={light} alt="" width="97" height="32" /><img class="on-dark" src={dark} alt="" width="97" height="32" /></a>
 			<nav aria-label="Main">
 				<a href="/start/what-is-dvn/">Guide</a>
 				<a href="/developers/interface/">Developers</a>
@@ -55,9 +55,9 @@ const questions = [
 
 		<main id="main">
 			<section class="wide hero">
-				<h1>Know what changed in&nbsp;your&nbsp;data.</h1>
+				<h1>Data versioning, down&nbsp;to&nbsp;the&nbsp;row.</h1>
 				<div class="lead">
-					<p>dvn keeps every version of your data files. It shows you the rows and columns that changed, and gives you any version back.</p>
+					<p>dvn is version control for datasets. It keeps every version of your data files, shows you the rows and columns that changed, and gives you any version back.</p>
 					<p class="go"><a class="button" href="/start/first-project/">Try it in ten minutes</a> <a class="quiet" href="#install">Install</a></p>
 				</div>
 			</section>

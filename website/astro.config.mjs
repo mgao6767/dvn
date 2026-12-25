@@ -14,7 +14,7 @@ export default defineConfig({
 	integrations: [
 		starlight({
 			title: 'dvn',
-			description: 'Version control for datasets. Keep every version of your data files and see which rows and columns changed.',
+			description: 'Data versioning and version control for datasets. Keep every version of your data files and see which rows and columns changed.',
 			logo: { light: './src/assets/logo-light.svg', dark: './src/assets/logo-dark.svg', replacesTitle: true, alt: 'dvn' },
 			favicon: '/favicon.svg',
 			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/mgao6767/dvn' }],

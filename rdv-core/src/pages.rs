@@ -14,23 +14,26 @@ pub enum Profile {
     Gear,
 }
 impl Profile {
-    /// What the FORMAT file of a repository holds.
-    pub(crate) fn header(self, compact: bool) -> &'static [u8] {
-        match (self, compact) {
-            (Self::Fixed, true) => {
-                b"RDV 1\nrequired=raw,pages,compact-v1\nprofile=fixed-262144-v1\n"
-            }
-            (Self::Gear, true) => b"RDV 1\nrequired=raw,pages,compact-v1\nprofile=gear-262144-v1\n",
-            (Self::Fixed, false) => b"RDV 1\nrequired=raw,pages\nprofile=fixed-262144-v1\n",
-            (Self::Gear, false) => b"RDV 1\nrequired=raw,pages\nprofile=gear-262144-v1\n",
-        }
+    /// What the FORMAT file of a repository holds. `notes` says that commits may have
+    /// notes, such as who made them, which a reader from before them takes for damage.
+    pub(crate) fn header(self, compact: bool, notes: bool) -> Vec<u8> {
+        let compact = if compact { ",compact-v1" } else { "" };
+        let notes = if notes { ",notes-v1" } else { "" };
+        let profile = match self {
+            Self::Fixed => "fixed-262144-v1",
+            Self::Gear => "gear-262144-v1",
+        };
+        format!("RDV 1\nrequired=raw,pages{compact}{notes}\nprofile={profile}\n").into_bytes()
     }
-    /// The profile and whether packs are compact.
-    pub(crate) fn from_header(bytes: &[u8]) -> Result<(Self, bool)> {
-        [Self::Fixed, Self::Gear]
-            .into_iter()
-            .flat_map(|p| [(p, false), (p, true)])
-            .find(|(p, compact)| bytes == p.header(*compact))
+    /// The profile, whether packs are compact, and whether commits may have notes.
+    pub(crate) fn from_header(bytes: &[u8]) -> Result<(Self, bool, bool)> {
+        let all = [Self::Fixed, Self::Gear].into_iter().flat_map(|p| {
+            [false, true]
+                .into_iter()
+                .flat_map(move |compact| [(p, compact, false), (p, compact, true)])
+        });
+        all.into_iter()
+            .find(|(p, compact, notes)| bytes == p.header(*compact, *notes))
             .ok_or_else(|| bad("unsupported repository format or required features"))
     }
     fn number(self) -> u32 {

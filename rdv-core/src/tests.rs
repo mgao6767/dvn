@@ -584,8 +584,8 @@ fn mutated_records_never_panic() {
         for record in [&patch, &dense[..]] {
             let _ = codec::form(&mutate(record));
         }
-        let _ = Profile::from_header(&mutate(Profile::Gear.header(true)));
-        let _ = Profile::from_header(&mutate(Profile::Fixed.header(false)));
+        let _ = Profile::from_header(&mutate(&Profile::Gear.header(true, true)));
+        let _ = Profile::from_header(&mutate(&Profile::Fixed.header(false, false)));
         let key = store_raw("commits", b'C', &mutate(&commit));
         let _ = Commit::load(&repo.db.join("commits"), key);
         let (kind, payload) = &records[round % records.len()];

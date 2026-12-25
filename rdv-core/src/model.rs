@@ -106,6 +106,9 @@ pub struct Commit {
     pub tree: Id,
     pub time: i64,
     pub message: String,
+    /// What else is known of it, by name: `author` and `email`. A commit without any is
+    /// written as it was before there were notes, and has the ID that it had then.
+    pub notes: BTreeMap<String, String>,
 }
 impl Commit {
     pub fn save(&self, dir: &Path) -> Result<Id> {
@@ -114,17 +117,39 @@ impl Commit {
         v.extend(self.tree);
         v.extend(self.time.to_le_bytes());
         string(&mut v, &self.message)?;
+        if !self.notes.is_empty() {
+            v.extend((self.notes.len() as u64).to_le_bytes());
+            for (name, text) in &self.notes {
+                string(&mut v, name)?;
+                string(&mut v, text)?;
+            }
+        }
         put(dir, b'C', &v)
     }
     pub fn load(dir: &Path, id: Id) -> Result<Self> {
         let raw = get(dir, b'C', id)?;
         let mut r = Reader(&raw);
-        let c = Self {
+        let mut c = Self {
             parent: r.opt()?,
             tree: r.id()?,
             time: i64::from_le_bytes(r.take(8)?.try_into().unwrap()),
             message: r.string()?,
+            notes: BTreeMap::new(),
         };
+        // Each commit has one way to be written: no empty list, and the names in order.
+        if !r.0.is_empty() {
+            let count = r.u64()?;
+            if count == 0 {
+                return Err(bad("a commit has an empty list of notes"));
+            }
+            for _ in 0..count {
+                let name = r.string()?;
+                if c.notes.keys().next_back().is_some_and(|last| *last >= name) {
+                    return Err(bad("the notes of a commit are not in order"));
+                }
+                c.notes.insert(name, r.string()?);
+            }
+        }
         r.end()?;
         Ok(c)
     }

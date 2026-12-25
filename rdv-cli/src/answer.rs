@@ -345,6 +345,10 @@ pub struct Connected {
     pub in_git: Vec<String>,
     /// Data files that a commit of Git holds.
     pub in_history: Vec<String>,
+    /// Where a repository of rdv was started for this.
+    pub started: Option<String>,
+    /// Files that were what the lock names, and are in the history since.
+    pub taken: Vec<String>,
     pub next: Vec<(&'static str, String)>,
 }
 impl Connected {
@@ -358,6 +362,8 @@ impl Connected {
             ignored: Vec::new(),
             in_git: Vec::new(),
             in_history: Vec::new(),
+            started: None,
+            taken: Vec::new(),
             next: Vec::new(),
         }
     }
@@ -366,7 +372,8 @@ impl Connected {
     }
     fn changed(&self) -> bool {
         let settings = self.settings.iter().any(|(_, mark)| mark.changed());
-        settings || self.files.iter().any(|(_, mark)| mark.changed())
+        let files = self.files.iter().any(|(_, mark)| mark.changed());
+        settings || files || self.started.is_some() || !self.taken.is_empty()
     }
     pub fn text(&self, paint: Paint) -> String {
         let (tone, head, rest) = match (self.on, self.changed()) {
@@ -381,6 +388,14 @@ impl Connected {
         };
         let mut out = format!("{} {rest}\n", paint.head(tone, head));
         let state = |mark: &Mark| paint.tone(mark.tone(), mark.name());
+        if let Some(path) = &self.started {
+            let path = rdv_core::visible(path);
+            let _ = writeln!(
+                out,
+                "  {}  a repository of rdv in {path}",
+                state(&Mark::Written)
+            );
+        }
         for (path, mark) in self.files.iter().filter(|(_, mark)| mark.changed()) {
             let _ = writeln!(out, "  {}  {path}", state(mark));
         }
@@ -389,6 +404,14 @@ impl Connected {
             let _ = writeln!(out, "  {}  {name} {place}", state(mark));
         }
         out += &ignored(&self.ignored, paint);
+        if !self.taken.is_empty() {
+            let line = format!(
+                "taken into the history, as {} names them: {}",
+                Lock::NAME,
+                some(&self.taken)
+            );
+            let _ = writeln!(out, "  {}", paint.tone(Tone::Good, &line));
+        }
         if self.on && self.first {
             let line =
                 "whoever sees the Git repository sees the names, sizes and IDs of the data files";
@@ -468,7 +491,11 @@ impl Connected {
         let mut end = json::end();
         end.flag("on", self.on).flag("changed", self.changed());
         if self.on {
-            end.raw("ignored", &quoted(&self.ignored))
+            if let Some(path) = &self.started {
+                end.text("initialised", path);
+            }
+            end.raw("taken", &quoted(&self.taken))
+                .raw("ignored", &quoted(&self.ignored))
                 .raw("tracked_by_git", &quoted(&self.in_git))
                 .raw("in_git_history", &quoted(&self.in_history))
                 .raw("next", &steps_json(&self.next));

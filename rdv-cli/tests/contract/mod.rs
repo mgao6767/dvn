@@ -46,6 +46,8 @@ impl Record {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rdv"));
         command.args(args).current_dir(self.s.0.join(folder));
         command.env_remove("NO_COLOR").env_remove("CLICOLOR_FORCE");
+        // Not whoever runs the tests.
+        command.env("RDV_AUTHOR", "Ada Lovelace <ada@example.org>");
         if self.painted {
             command.env("CLICOLOR_FORCE", "1");
         }

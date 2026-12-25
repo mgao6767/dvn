@@ -712,7 +712,6 @@ fn on_needs_git_and_a_repository_of_each() {
     let w = World::new();
     let p = w.folder("paper");
     p.git(&["init", "-q", "-b", "main"]);
-    p.refused(&["git", "on"], "not-a-repository");
     let q = w.folder("no git");
     q.ok(&["init"]);
     q.write("a.csv", A1);
@@ -725,6 +724,138 @@ fn on_needs_git_and_a_repository_of_each() {
         assert!(!p.exists(name) && !q.exists(name), "{name}")
     }
     q.ok(&["git", "on"]);
+    // With neither, nothing is started.
+    let n = w.folder("nothing");
+    n.run(&["git", "on"]).failed();
+    assert!(!n.exists(".rdv"));
+}
+
+#[test]
+fn on_starts_what_is_missing_where_git_is_used_already() {
+    let w = World::new();
+    let p = w.folder("paper");
+    p.git(&["init", "-q", "-b", "main"]);
+    p.write("code.do", "use data\n");
+    p.git(&["add", "code.do"]);
+    p.git(&["commit", "-q", "-m", "code"]);
+    // One command, and no rdv init before it.
+    let on = p.ok(&["git", "on"]);
+    assert!(on.out.contains("a repository of rdv in"), "{}", on.all);
+    assert!(p.exists(".rdv") && p.exists("rdv.lock"));
+    p.write("data/a.csv", A1);
+    p.write("data/c.csv", A2);
+    p.ok(&["add", "data"]);
+    p.ok(&["commit", "-m", "first"]);
+    p.git(&["add", "-A"]);
+    p.git(&["commit", "-q", "-m", "data"]);
+    assert_eq!(p.states()["data/a.csv"], "same");
+    let again = p.json(&["git", "on"]);
+    let end = again.last().unwrap();
+    assert_eq!(end["changed"], false, "{end}");
+    assert!(end.get("initialised").is_none(), "{end}");
+
+    // A co-author clones, puts the data in its place, and runs the same one command.
+    w.folder(".").git(&["clone", "-q", "paper", "clone"]);
+    let c = w.folder("clone");
+    assert!(!c.exists(".rdv") && c.exists("rdv.lock"));
+    c.write("data/a.csv", A1);
+    c.write("data/b.csv", A1);
+    let on = c.within("data").json(&["git", "on"]);
+    let end = on.last().unwrap();
+    assert!(
+        end["initialised"].as_str().unwrap().ends_with("clone"),
+        "{end}"
+    );
+    assert_eq!(end["taken"], serde_json::json!(["data/a.csv"]), "{end}");
+    assert!(c.exists(".rdv") && !c.exists("data/.rdv"));
+    assert_eq!(c.states()["data/a.csv"], "same");
+    assert!(c.held("data/a.csv"));
+    assert_eq!(c.commits(), 1);
+    // The lock is as it came, and nothing is left to do for Git.
+    assert_eq!(c.lock(), p.lock());
+    let left = c.git(&["status", "--porcelain"]).out;
+    assert!(!left.contains("rdv.lock"), "{left}");
+    assert!(!c.held("data/c.csv") && !c.exists("data/c.csv"));
+    // From here on the clone is as any other: Git takes the data along.
+    p.write("data/a.csv", A2);
+    p.save("second");
+    c.git(&["pull", "-q"]);
+    assert!(!c.held("data/a.csv"));
+    assert_eq!(c.read("data/a.csv"), A1);
+}
+
+#[test]
+fn on_takes_no_file_that_is_not_what_the_lock_names() {
+    let w = World::new();
+    let p = w.folder("paper");
+    p.git(&["init", "-q", "-b", "main"]);
+    p.ok(&["git", "on"]);
+    p.write("data/a.csv", A1);
+    p.write("data/b.csv", A1);
+    p.ok(&["add", "data"]);
+    p.save("first");
+    w.folder(".").git(&["clone", "-q", "paper", "clone"]);
+    let c = w.folder("clone");
+    c.write("data/a.csv", A2);
+    let on = c.ok(&["git", "on"]);
+    assert!(on.out.contains("rdv status --lock"), "{}", on.all);
+    assert!(!on.out.contains("taken into the history"), "{}", on.all);
+    assert_eq!(c.commits(), 0);
+    assert_eq!(c.read("data/a.csv"), A2);
+    assert!(!c.exists("data/b.csv"));
+    assert_eq!(c.lock(), p.lock());
+}
+
+#[test]
+fn a_commit_says_who_made_it_and_with_which_code() {
+    let w = World::new();
+    let p = w.folder("paper");
+    p.git(&["init", "-q", "-b", "main"]);
+    p.ok(&["git", "on"]);
+    p.write("data/a.csv", A1);
+    p.ok(&["add", "data"]);
+    // No commit of Git yet: who, and no code.
+    p.ok(&["commit", "-m", "first"]);
+    let first = &p.json(&["log"])[0];
+    assert_eq!(first["author"], "Test", "{first}");
+    assert_eq!(first["email"], "test@example.com", "{first}");
+    assert!(first.get("code").is_none(), "{first}");
+    p.git(&["commit", "-q", "-m", "first"]);
+    let head = p.git(&["rev-parse", "HEAD"]).out.trim().to_string();
+    // The configuration of the clone, where no variable says it.
+    p.git(&["config", "user.name", "Grace Hopper"]);
+    p.git(&["config", "user.email", "grace@example.org"]);
+    let plain = p.with("GIT_AUTHOR_NAME", "").with("GIT_AUTHOR_EMAIL", "");
+    p.write("data/a.csv", A2);
+    plain.ok(&["commit", "-m", "second"]);
+    let second = &p.json(&["log"])[0];
+    assert_eq!(second["author"], "Grace Hopper", "{second}");
+    assert_eq!(second["email"], "grace@example.org", "{second}");
+    assert_eq!(second["code"], head.as_str(), "{second}");
+    let text = p.ok(&["log"]).out;
+    let line = format!(
+        "  author: Grace Hopper <grace@example.org>  code: {}\n",
+        &head[..12]
+    );
+    assert!(text.contains(&line), "{text}");
+    // RDV_AUTHOR wins, and empty it names nobody. A revert says it as a commit does.
+    let ada = p.with("RDV_AUTHOR", " Ada Lovelace  <ada@example.org> ");
+    ada.ok(&["revert", "HEAD"]);
+    let third = &p.json(&["log"])[0];
+    assert_eq!(third["author"], "Ada Lovelace", "{third}");
+    assert_eq!(third["email"], "ada@example.org", "{third}");
+    p.write("data/a.csv", "x\n1\n");
+    p.with("RDV_AUTHOR", "").ok(&["commit", "-m", "fourth"]);
+    let fourth = &p.json(&["log"])[0];
+    assert!(fourth.get("author").is_none() && fourth.get("email").is_none());
+    assert_eq!(fourth["code"], head.as_str(), "{fourth}");
+    // A name is one line, whatever it holds.
+    p.write("data/a.csv", "x\n2\n");
+    p.with("RDV_AUTHOR", "A\u{1b}[31m, \"B\"\tC")
+        .ok(&["commit", "-m", "fifth"]);
+    let fifth = &p.json(&["log"])[0];
+    assert_eq!(fifth["author"], "A[31m, \"B\"C", "{fifth}");
+    p.ok(&["verify"]);
 }
 
 #[test]

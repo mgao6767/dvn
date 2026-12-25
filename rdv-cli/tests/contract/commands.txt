@@ -156,31 +156,37 @@ $ rdv commit -m again --json
 
 $ rdv log
 commit COMMIT-3  TIME  1 added, 1 modified, 1 removed
+  author: Ada Lovelace <ada@example.org>
     second
 commit COMMIT-2  TIME  3 added, 0 modified, 0 removed
+  author: Ada Lovelace <ada@example.org>
     first version
 commit COMMIT-1  TIME  0 added, 0 modified, 0 removed
+  author: Ada Lovelace <ada@example.org>
     nothing
 
 $ rdv log --json
-{"type":"commit","id":"COMMIT-3","parent":"COMMIT-2","time":"TIME","added":1,"modified":1,"removed":1,"message":"second"}
-{"type":"commit","id":"COMMIT-2","parent":"COMMIT-1","time":"TIME","added":3,"modified":0,"removed":0,"message":"first version"}
-{"type":"commit","id":"COMMIT-1","parent":null,"time":"TIME","added":0,"modified":0,"removed":0,"message":"nothing"}
+{"type":"commit","id":"COMMIT-3","parent":"COMMIT-2","time":"TIME","added":1,"modified":1,"removed":1,"message":"second","author":"Ada Lovelace","email":"ada@example.org"}
+{"type":"commit","id":"COMMIT-2","parent":"COMMIT-1","time":"TIME","added":3,"modified":0,"removed":0,"message":"first version","author":"Ada Lovelace","email":"ada@example.org"}
+{"type":"commit","id":"COMMIT-1","parent":null,"time":"TIME","added":0,"modified":0,"removed":0,"message":"nothing","author":"Ada Lovelace","email":"ada@example.org"}
 {"type":"end","schema":2,"commits":3,"shown":3,"complete":true}
 
 $ rdv log --limit 1
 commit COMMIT-3  TIME  1 added, 1 modified, 1 removed
+  author: Ada Lovelace <ada@example.org>
     second
 1 of 3 commits listed. All of them: --limit 3
 
 $ rdv log --limit 1 --json
-{"type":"commit","id":"COMMIT-3","parent":"COMMIT-2","time":"TIME","added":1,"modified":1,"removed":1,"message":"second"}
+{"type":"commit","id":"COMMIT-3","parent":"COMMIT-2","time":"TIME","added":1,"modified":1,"removed":1,"message":"second","author":"Ada Lovelace","email":"ada@example.org"}
 {"type":"end","schema":2,"commits":3,"shown":1,"complete":false}
 
 $ rdv log -- sub/notes.txt
 commit COMMIT-3  TIME  1 added, 1 modified, 1 removed
+  author: Ada Lovelace <ada@example.org>
     second
 commit COMMIT-2  TIME  3 added, 0 modified, 0 removed
+  author: Ada Lovelace <ada@example.org>
     first version
 
 $ rdv log -- never.csv

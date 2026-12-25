@@ -12,7 +12,6 @@ Git keeps the code, rdv keeps the data, and a small text file named `rdv.lock` t
 In the folder of your Git project:
 
 ```sh
-rdv init
 rdv git on
 rdv add data
 rdv commit -m "Data as received"
@@ -22,7 +21,9 @@ git commit -m "Data as received"
 
 `rdv commit` puts `rdv.lock` into the next Git commit by itself. `git add -A` is for your code.
 
-You type `rdv git on` once on each computer. From then on:
+`rdv git on` sets up everything, so you need no `rdv init` before it. Each rdv commit names you as Git does, with the name and the address that Git has for you. `rdv log` shows them.
+
+You type `rdv git on` once on each computer. A co-author who cloned the project puts the data files in their places first: rdv then takes every file that is exactly what `rdv.lock` names into its history there. From then on:
 
 - **The data follows the code.** After `git switch`, the files are those of the other branch, if rdv on this computer holds them. The same goes for `git reset --hard`, `git stash`, `git cherry-pick` and `git revert`.
 - **You can name data by the code.** `rdv diff git:main` compares your files with the data that belongs to the branch `main`.

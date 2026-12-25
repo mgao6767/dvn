@@ -6,11 +6,11 @@
 use crate::answer::{self, Connected, Mark, Shared};
 use anstream::ColorChoice;
 use rdv_core::{
-    DiffOptions, Error, Limits, Lock, LockState, OpenOptions, Outcome, Paint, Repo, Result, Tone,
-    json,
+    DiffOptions, Error, Limits, Lock, LockState, OpenOptions, Outcome, Paint, Profile, Repo,
+    Result, Tone, json,
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     io::{self, IsTerminal, Write},
     path::{Component, Path, PathBuf},
@@ -392,6 +392,75 @@ pub fn keep_out(repo: &Repo) -> Result<()> {
         false => Ok(()),
     }
 }
+// ---- Who commits ----
+
+/// `Name <email>` as two parts. Without the brackets all of it is the name.
+fn named(text: &str) -> (Option<String>, Option<String>) {
+    let text = text.trim();
+    let (name, email) = match text.strip_suffix('>').and_then(|t| t.rsplit_once('<')) {
+        Some((name, email)) => (name.trim(), email.trim()),
+        None => (text, ""),
+    };
+    let some = |text: &str| (!text.is_empty()).then(|| text.to_string());
+    (some(name), some(email))
+}
+/// Who makes a commit here, so that the history of the data names the same person as the
+/// history of the code. First what `RDV_AUTHOR` says, as `Name <email>`, or nobody if it
+/// is empty. Then what Git would take: its variables, and the name and the address in its
+/// configuration, of this clone or of the user. Without any of them, nobody.
+fn author(folder: &Path) -> (Option<String>, Option<String>) {
+    if let Ok(text) = env::var("RDV_AUTHOR") {
+        return named(&text);
+    }
+    let var = |name: &str| env::var(name).ok().filter(|text| !text.trim().is_empty());
+    let (mut name, mut email) = (var("GIT_AUTHOR_NAME"), var("GIT_AUTHOR_EMAIL"));
+    if name.is_none() || email.is_none() {
+        let out = git(folder, &["config", "--get-regexp", "^user\\.(name|email)$"]);
+        // The last one counts, as for Git: that of the clone comes after that of the user.
+        let out = out.map(|out| out.stdout).unwrap_or_default();
+        let text = String::from_utf8_lossy(&out);
+        let last = |key: &str| {
+            let mut all = text.lines().filter_map(|line| line.split_once(' '));
+            let found = all.rfind(|(name, _)| name.eq_ignore_ascii_case(key));
+            found.map(|(_, text)| text.to_string())
+        };
+        name = name.or_else(|| last("user.name"));
+        email = email.or_else(|| last("user.email"));
+    }
+    // An address alone names nobody, for Git as well.
+    match name {
+        Some(name) => (Some(name), email),
+        None => (None, None),
+    }
+}
+/// What a commit made here says beside its message: who made it, and where the folder is
+/// in a repository of Git, the commit of the code that is checked out, which is the code
+/// that the data was made with if it was committed first.
+pub fn notes(folder: &Path) -> BTreeMap<String, String> {
+    let mut notes = BTreeMap::new();
+    let (name, email) = author(folder);
+    let code = git(folder, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).ok();
+    let code = code.filter(|out| out.status.success()).and_then(|out| {
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let hash = text.len() >= 40 && text.bytes().all(|b| b.is_ascii_hexdigit());
+        hash.then_some(text)
+    });
+    for (name, text) in [("author", name), ("email", email), ("code", code)] {
+        if let Some(text) = text {
+            notes.insert(name.to_string(), text);
+        }
+    }
+    notes
+}
+/// Say once that a repository from before the notes has them now.
+pub fn upgraded(repo: &Repo, json: bool) {
+    if repo.upgraded() && !json {
+        let line =
+            "this repository now says who commits. An rdv up to 0.3.0 does not open it any more";
+        crate::tell(|paint| paint.soft(line) + "\n")
+    }
+}
+
 // ---- The next commit of Git ----
 
 /// Whether a `.gitignore` differs from the one that Git has only by lines of rdv: no line
@@ -508,7 +577,9 @@ pub fn tips(root: &Path) -> Result<Vec<(String, Lock)>> {
         ],
     )?;
     let refs = String::from_utf8_lossy(&refs).into_owned();
-    let refs: Vec<(&str, &str)> = refs.lines().filter_map(|l| l.split_once(' ')).collect();
+    // `origin/HEAD` is another name for a branch that is listed anyway.
+    let refs = refs.lines().filter_map(|l| l.split_once(' '));
+    let refs: Vec<(&str, &str)> = refs.filter(|(full, _)| !full.ends_with("/HEAD")).collect();
     if refs.is_empty() {
         return Ok(Vec::new());
     }
@@ -1113,14 +1184,71 @@ fn drop_setting(place: &Place, name: &str, mark: &str) -> Result<Mark> {
 
 // ---- rdv git on and off ----
 
+/// Start a repository of rdv for `rdv git on`, where there is none: beside the nearest lock
+/// in this working tree of Git, which came with a clone, or else in this folder. Git is
+/// asked first, so that nothing is made where it cannot be connected.
+pub fn start(cwd: &Path, json: bool) -> Result<Option<PathBuf>> {
+    if cwd.ancestors().any(|dir| dir.join(".rdv").is_dir()) {
+        return Ok(None);
+    }
+    Place::find(cwd)?;
+    let up = asked(cwd, &["rev-parse", "--show-cdup"])?;
+    let up = String::from_utf8_lossy(&up).matches("..").count();
+    let mut inside = cwd.ancestors().take(up + 1);
+    let place = inside.find(|dir| dir.join(Lock::NAME).is_file());
+    let place = place.unwrap_or(cwd);
+    Repo::init_with_storage(place, Profile::Gear, true)?;
+    shelter_or_warn(place, json);
+    Ok(Some(place.to_path_buf()))
+}
+/// In a clone, the lock came with the code and the data from elsewhere. Take every file
+/// that is what the lock names into the history, in a commit, so that nothing is left to
+/// do by hand. Returns these files, and how many files are not what the lock names.
+fn adopt(repo: &mut Repo, json: bool) -> Result<(Vec<String>, u64)> {
+    let Some(lock) = lock(repo)?.cloned() else {
+        return Ok((Vec::new(), 0));
+    };
+    let named = |file: &rdv_core::LockedFile| lock.files.contains_key(&file.path);
+    let quick = repo.lock_status(false)?;
+    if quick
+        .iter()
+        .filter(|file| named(file))
+        .all(|file| file.held)
+    {
+        let apart = quick.iter().filter(|file| file.state != LockState::Same);
+        return Ok((Vec::new(), apart.count() as u64));
+    }
+    // Every byte is read: only a file with the content that the lock names is taken.
+    let all = repo.lock_status(true)?;
+    let same = |file: &&rdv_core::LockedFile| file.state == LockState::Same;
+    let taken = all.iter().filter(|file| named(file) && !file.held);
+    let taken: Vec<String> = taken.filter(same).map(|file| file.path.clone()).collect();
+    let apart = all.iter().filter(|file| !same(file)).count() as u64;
+    if !taken.is_empty() {
+        if !json {
+            let line = format!(
+                "taking over {} that {} names",
+                answer::files(taken.len() as u64),
+                Lock::NAME
+            );
+            crate::tell(|paint| paint.soft(&line) + "\n")
+        }
+        repo.track(&taken, true)?;
+        repo.set_notes(notes(repo.root()));
+        let message = format!("Take over the data that {} names", Lock::NAME);
+        repo.commit_files(&message, &taken, |_| std::ops::ControlFlow::Continue(()))?;
+        upgraded(repo, json);
+    }
+    Ok((taken, apart))
+}
+
 /// Connect the repository with the Git repository around it.
-pub fn on(repo: &mut Repo, cwd: &Path) -> Result<Connected> {
+pub fn on(repo: &mut Repo, cwd: &Path, json: bool) -> Result<Connected> {
     let root = repo.root().to_path_buf();
     let place = Place::find(&root)?;
     // What cannot be changed is found out before anything is.
     read(&root.join(".gitignore"))?;
     read(&root.join(".gitattributes"))?;
-    let old = setting(&root, SETTINGS[0].0)?;
     let first = repo.start_lock()?;
     let mark = |written| match written {
         true => Mark::Written,
@@ -1159,10 +1287,12 @@ pub fn on(repo: &mut Repo, cwd: &Path) -> Result<Connected> {
         done.next
             .push(("let Git have them", format!("git add {}", add.join(" "))))
     }
-    if !first && old.is_empty() {
+    let (taken, apart) = adopt(repo, json)?;
+    done.taken = taken;
+    if apart != 0 && !first {
         // Another clone wrote the lock.
         done.next.push((
-            "compare the files with the lock",
+            "see which files are not what the lock names",
             "rdv status --lock".into(),
         ))
     }

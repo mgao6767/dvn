@@ -139,7 +139,7 @@ A range is `[first, end]`, counted from 0, without the byte at `end`.
 | `status` | A `file` with `path` and `state` for every tracked file: `unchanged`, `added`, `modified`, `removed` or `missing` | `files`, `pending`, `clean` |
 | `add`, `rm` | A `file` with `path` and `tracked`, which is `true` or `false` now, for every file that it concerns | `files`, `already_tracked`, `skipped` |
 | `commit` | One `commit` with `id`, `new`, `added`, `modified`, `removed`, `tracked_bytes`, `stored_bytes`, `reused_bytes` and `repeated_bytes`. `new` is `false` if nothing had changed. After `commit -- PATH`, `tracked_bytes` and `reused_bytes` are about these files only | |
-| `log` | A `commit` with `id`, `parent`, `time`, `added`, `modified`, `removed` and `message`, the newest first | `commits`, `shown`, `complete` |
+| `log` | A `commit` with `id`, `parent`, `time`, `added`, `modified`, `removed` and `message`, the newest first. If the commit says them: `author` and `email` for who made it, and `code` for the ID of the Git commit that was checked out then | `commits`, `shown`, `complete` |
 | `checkout`, `revert` | A `file` with `path` and `state` for every file that changed on the disk | `from`, `commit` (the new one, or `null`), `files` |
 | `checkout --output` | | `path`, `bytes` |
 | `checkout --into` | | `path`, which is the folder, `files`, `bytes` |
@@ -150,7 +150,7 @@ A range is `[first, end]`, counted from 0, without the byte at `end`.
 | `status --lock` | A `file` with `path`, `state` and `held` for every file of the lock and every tracked file. The state is `same`, `other`, `changed` or `missing`, and without a repository `same`, `different` or `missing`. `held` says whether a commit here has the content that the lock names | `files`, `different`, `same` |
 | `checkout --lock` | As for `checkout` | The same. `from` is `rdv.lock` |
 | `tag` | A `tag` with `name`, `commit`, `time` and `message` for every tag, or for the one that was set or deleted | `tags`, or `deleted` |
-| `git on`, `git off` | A `file` with `path` and `state` for the lock, `.gitignore`, `.gitattributes` and each hook, and a `setting` with `name` and `state` for each setting of the clone. The state is `written`, `removed`, `unchanged` or `kept`. What is kept belongs to somebody else, and `add` or `remove` is the line to change in it | `on`, `changed`. For `on` also `ignored`, `tracked_by_git`, `in_git_history`, `next` |
+| `git on`, `git off` | A `file` with `path` and `state` for the lock, `.gitignore`, `.gitattributes` and each hook, and a `setting` with `name` and `state` for each setting of the clone. The state is `written`, `removed`, `unchanged` or `kept`. What is kept belongs to somebody else, and `add` or `remove` is the line to change in it | `on`, `changed`. For `on` also `ignored`, `tracked_by_git`, `in_git_history`, `next`, `taken` with the files that were what the lock names and are in the history since, and `initialised` with the folder if a repository of rdv was started |
 
 With a lock, some answers have more:
 

@@ -139,6 +139,56 @@ fn repository_fixture(records: &str) -> Sandbox {
 fn opens_portable_compacted_repository_fixture() {
     check_compacted_fixture(repository_fixture(include_str!("fixtures/format-1.hex")));
 }
+#[test]
+fn a_repository_from_before_the_notes_says_when_it_has_them() {
+    let s = repository_fixture(include_str!("fixtures/format-1.hex"));
+    let format = || s.read(".rdv/FORMAT");
+    let old = format();
+    let with = |author: &str, args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rdv"));
+        command.args(args).current_dir(&s.0);
+        let out = command.env("RDV_AUTHOR", author).output().unwrap();
+        assert!(out.status.success(), "{args:?} {out:?}");
+        String::from_utf8(out.stderr).unwrap() + &String::from_utf8(out.stdout).unwrap()
+    };
+    // Commits that name nobody leave it readable for every rdv.
+    s.write("sample", b"once more");
+    with("", &["commit", "-m", "nobody"]);
+    assert_eq!(format(), old);
+    assert!(!with("", &["log"]).contains("author:"));
+    // The first one that names somebody says so in the header, once.
+    s.write("sample", b"and again");
+    let said = with(
+        "Ada Lovelace <ada@example.org>",
+        &["commit", "-m", "somebody"],
+    );
+    assert!(said.contains("does not open it any more"), "{said}");
+    let new = String::from_utf8(format()).unwrap();
+    assert!(
+        new.contains(",notes-v1\n") && new.len() == old.len() + 9,
+        "{new}"
+    );
+    s.write("sample", b"a third time");
+    let said = with("Ada Lovelace <ada@example.org>", &["commit", "-m", "again"]);
+    assert!(!said.contains("does not open it any more"), "{said}");
+    assert_eq!(String::from_utf8(format()).unwrap(), new);
+    let log = with("", &["log"]);
+    assert_eq!(
+        log.matches("author: Ada Lovelace <ada@example.org>")
+            .count(),
+        2,
+        "{log}"
+    );
+    assert!(s.ok(&["verify"]).contains("5 commits"));
+    // A new repository has them from the start.
+    let fresh = Sandbox::new();
+    fresh.ok(&["init"]);
+    assert!(
+        String::from_utf8(fresh.read(".rdv/FORMAT"))
+            .unwrap()
+            .contains(",notes-v1\n")
+    );
+}
 fn check_compacted_fixture(s: Sandbox) {
     assert!(s.ok(&["verify"]).contains("2 commits"));
     let mut expected: Vec<u8> = (0..1024).map(|i| ((i * i + 17 * i) % 251) as u8).collect();
@@ -1856,7 +1906,7 @@ fn commits_store_only_what_insertions_and_removals_change() {
         s.ok(&["init"]);
         assert!(
             s.read(".rdv/FORMAT")
-                .starts_with(b"RDV 1\nrequired=raw,pages,compact-v1\n")
+                .starts_with(b"RDV 1\nrequired=raw,pages,compact-v1,notes-v1\n")
         );
         let mut rows = salted_rows(salt, 120_000);
         let mut versions = vec![rows.concat().into_bytes()];

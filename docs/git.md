@@ -3,7 +3,7 @@
 A Git commit says which code gave a result. With `rdv.lock` it also says which data did, byte for byte, and the data itself stays out of Git.
 
 ```sh
-rdv git on                       # once in each clone
+rdv git on                       # once in each clone. No rdv init is needed before
 rdv add data                     # the files that rdv keeps, and Git leaves out
 rdv commit -m "Add 2024"         # stores the data, writes rdv.lock and stages it for Git
 git add -A                       # your code
@@ -52,6 +52,35 @@ bytes = 81340211
 - name the file as well if you do mean to replace it.
 
 A repository with `--profile fixed` cannot have a lock.
+
+## Starting in a project that uses Git
+
+One command sets up all of it, in a project of your own and in a clone:
+
+```sh
+rdv git on
+```
+
+- **Where there is no repository of rdv yet, it starts one,** as `rdv init` does: in the folder of the `rdv.lock` that came with the clone, or else in the folder you are in.
+- **In a clone, it takes over the data that is there.** A co-author gets the code and the lock from Git and puts the data files in their places. Every file that is byte for byte what the lock names goes into the history of this computer, in one commit. From then on the data follows `git switch` and `git pull` as far as this computer has seen the versions.
+- A file that is not what the lock names is left alone, and one line says how to see which: `rdv status --lock`.
+
+## Who committed, and with which code
+
+Each rdv commit says who made it, as Git would say it for a commit of its own: `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL`, then `user.name` and `user.email` of the clone or of the user. So the history of the data and the history of the code name the same person, and nothing has to be set up. `RDV_AUTHOR="Name <email>"` says another, and `RDV_AUTHOR=` nobody.
+
+A commit also keeps the ID of the Git commit that was checked out when it was made. If you commit your code before you run it, that is the code the data was made with.
+
+```text
+$ rdv log
+commit 4be0a9d27c11  2026-03-02T10:15:00Z  0 added, 1 modified, 0 removed  git: main
+  author: Ada Lovelace <ada@example.org>  code: 9f3c2ab41d07
+    Add 2024
+```
+
+With `--json`, a commit has `author`, `email` and `code`. All three are part of the ID of the commit, so they cannot change later. They stay on this computer like the rest of the history: Git gets the lock, which names no person.
+
+A repository from rdv 0.3.0 or before says nobody until the first commit that does. From that commit on, an rdv up to 0.3.0 does not open it any more, and rdv says so once.
 
 ## What `rdv git on` sets up
 

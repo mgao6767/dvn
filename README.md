@@ -168,7 +168,7 @@ If a key does not tell all rows apart, rdv says so and names two rows with the s
 Git keeps the code, rdv keeps the data, and `rdv.lock` ties them together. It is a small text file in Git that names every data file by its content. The data itself stays out of Git.
 
 ```sh
-rdv git on                       # once in each clone
+rdv git on                       # once in each clone. It starts rdv there if needed
 rdv add data                     # rdv keeps these files, and Git leaves them out
 rdv commit -m "Add 2024"         # stores the data, writes rdv.lock and stages it for Git
 git add -A                       # your code

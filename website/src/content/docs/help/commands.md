@@ -49,7 +49,7 @@ description: One line for each command.
 
 | Command | What it does |
 |---|---|
-| `rdv git on` | Tie Git commits to their data. Once on each computer |
+| `rdv git on` | Tie Git commits to their data. Once on each computer, with no `rdv init` before |
 | `rdv git off` | Stop that |
 | `rdv status --lock` | Say whether the data is that of the code |
 | `rdv checkout --lock` | Bring the data that belongs to the code |

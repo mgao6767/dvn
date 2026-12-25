@@ -6,7 +6,7 @@ use crate::{
     report::files,
     rows::{self, group},
 };
-use std::fmt::Write;
+use std::{collections::BTreeMap, fmt::Write};
 
 /// Files in a list for a person, if nothing else is asked for.
 const LISTED: usize = 100;
@@ -275,6 +275,8 @@ pub struct Logged {
     pub tags: Vec<String>,
     /// What else has exactly the files of this commit, such as branches and tags of Git.
     pub git: Vec<String>,
+    /// What the commit says beside its message: `author`, `email` and `code`.
+    pub notes: BTreeMap<String, String>,
 }
 /// Commits, the newest first.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -316,6 +318,21 @@ impl Log {
                 paint.soft(&c.time),
                 counts(paint, c.added, c.modified, c.removed)
             );
+            let note = |name: &str| c.notes.get(name).map(|text| label(text));
+            let mut said = Vec::new();
+            match (note("author"), note("email")) {
+                (Some(name), Some(email)) => said.push(format!("author: {name} <{email}>")),
+                (Some(name), None) => said.push(format!("author: {name}")),
+                (None, Some(email)) => said.push(format!("author: <{email}>")),
+                (None, None) => {}
+            }
+            if let Some(code) = note("code") {
+                let short: String = code.chars().take(12).collect();
+                said.push(format!("code: {short}"))
+            }
+            if !said.is_empty() {
+                let _ = writeln!(out, "  {}", paint.soft(&said.join("  ")));
+            }
             for line in c.message.lines() {
                 let _ = writeln!(out, "    {}", label(line));
             }
@@ -350,6 +367,11 @@ impl Log {
             }
             if !c.git.is_empty() {
                 line.raw("git", &json::list(c.git.iter().map(|name| quote(name))));
+            }
+            for field in ["author", "email", "code"] {
+                if let Some(text) = c.notes.get(field) {
+                    line.text(field, text);
+                }
             }
             let _ = writeln!(out, "{}", line.line());
         }

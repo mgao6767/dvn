@@ -46,6 +46,11 @@ pub struct Repo {
     pub(crate) current: Current,
     /// Versions that got a name for as long as this is open.
     pub(crate) versions: BTreeMap<String, Lock>,
+    /// What the commits made from now on say beside their message, by name.
+    pub(crate) notes: BTreeMap<String, String>,
+    /// Whether FORMAT says that commits may have notes, and whether it says so since now.
+    pub(crate) noted: std::sync::atomic::AtomicBool,
+    pub(crate) upgraded: std::sync::atomic::AtomicBool,
     /// Contents that were taken out of the history on purpose.
     pub(crate) forgotten: BTreeSet<Id>,
 }
@@ -526,7 +531,7 @@ impl Repo {
         publish(&db.join("HEAD"), hex(&key).as_bytes())?;
         // Data in a folder that Git tracks is not to end up in Git through the back door.
         synced_new(&db.join(".gitignore"), b"*\n")?;
-        synced_new(&db.join("FORMAT"), profile.header(compact))?;
+        synced_new(&db.join("FORMAT"), &profile.header(compact, true))?;
         sync_dir(db)
     }
     pub fn open(cwd: &Path, writable: bool) -> Result<Self> {
@@ -605,7 +610,7 @@ impl Repo {
             lock.unlock()?;
             acquire(&lock, true, options.wait)?
         }
-        let (profile, compact) = Profile::from_header(&read_small(&db.join("FORMAT"))?)?;
+        let (profile, compact, noted) = Profile::from_header(&read_small(&db.join("FORMAT"))?)?;
         // Compact packs may hold dense chunks from the first commit.
         let dense = compact;
         limits.apply(dense);
@@ -632,6 +637,9 @@ impl Repo {
             current: Current::default(),
             versions: BTreeMap::new(),
             forgotten: BTreeSet::new(),
+            notes: BTreeMap::new(),
+            noted: std::sync::atomic::AtomicBool::new(noted),
+            upgraded: std::sync::atomic::AtomicBool::new(false),
         };
         let plan = match repo.db.join("transactions/active").try_exists()? {
             true => Plan::load(&repo.db).ok(),
@@ -947,13 +955,43 @@ impl Repo {
         found.ok_or_else(|| wrong(format!("no commit starts with {rev}")))
     }
     pub(crate) fn new_commit(&self, tree: Id, message: &str) -> Result<Id> {
+        let mut notes = BTreeMap::new();
+        for (name, text) in &self.notes {
+            // One line of at most 200 characters each, whatever was given.
+            let text: String = text.chars().filter(|c| !c.is_control()).collect();
+            let text: String = text.trim().chars().take(200).collect();
+            if !text.is_empty() {
+                notes.insert(name.clone(), text);
+            }
+        }
+        if !notes.is_empty() && !self.noted.load(std::sync::atomic::Ordering::Relaxed) {
+            // A repository from before the notes. Its header says first that it has them,
+            // so that no older reader meets a commit that it would take for damage.
+            let header = self.profile.header(self.compact, true);
+            publish(&self.db.join("FORMAT"), &header)?;
+            self.noted.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.upgraded
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         Commit {
             parent: self.state.tip,
             tree,
             time: now()?,
             message: message.to_string(),
+            notes,
         }
         .save(&self.db.join("commits"))
+    }
+    /// What the commits made from now on say beside their message: `author` and `email`
+    /// for who made them, and `code` for the commit of the code that they were made with.
+    /// Without this they say nothing.
+    pub fn set_notes(&mut self, notes: BTreeMap<String, String>) {
+        self.notes = notes
+    }
+    /// Whether this repository says since now that its commits may have notes. A reader
+    /// from before them does not open it any more.
+    pub fn upgraded(&self) -> bool {
+        self.upgraded.load(std::sync::atomic::Ordering::Relaxed)
     }
     pub fn commit(&mut self, message: &str) -> Result<Committed> {
         self.commit_with_limits(message, self.limits.threads, self.limits.memory_mib)
@@ -1552,6 +1590,7 @@ impl Repo {
                         message: c.message,
                         tags: tags.remove(&i).unwrap_or_default(),
                         git,
+                        notes: c.notes.clone(),
                     })
                 }
             }

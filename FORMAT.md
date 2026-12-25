@@ -1,10 +1,12 @@
 # rdv repository format
 
-FORMAT pins the storage capabilities and the chunk profile of a repository. Readers fail closed on any header they do not know. A repository keeps its header for life.
+FORMAT pins the storage capabilities and the chunk profile of a repository. Readers fail closed on any header they do not know. A repository keeps its profile and its storage for life. The capability `notes-v1` is added once, as described below.
 
 ## Header
 
 The following header selects the default Gear profile and compact encoding. Fixed uses `fixed-262144-v1`. Raw storage uses `required=raw,pages`. FORMAT contains exactly these ASCII bytes with LF line endings and a final LF, and the reader checks the complete value. Format 1 pins the framing, accepted codecs, identity rules and canonical chunk profiles documented here. A future incompatible change requires a distinct header.
+
+With `notes-v1` at the end of the `required` line, as in `required=raw,pages,compact-v1,notes-v1`, commits may have notes. rdv after 0.3.0 starts every repository with it. In a repository without it, the writer replaces FORMAT by the header with `notes-v1`, durably, before it writes the first commit that has notes. A reader from before the notes then fails closed on the header, and never meets a commit that it would take for damage.
 
 ```text
 RDV 1
@@ -32,12 +34,14 @@ The reader rejects trailing bytes, truncated records, unsupported headers and ID
 |---|---|
 | F, file; L and N, pages | see [Files and pages](#files-and-pages) |
 | T, tree | u64 entry count, ordered (path string, F ID) entries |
-| C, commit | optional parent C ID, T ID, i64 UTC Unix nanoseconds, message string |
+| C, commit | optional parent C ID, T ID, i64 UTC Unix nanoseconds, message string. With notes, there follow a u64 count above zero and that many (name string, text string) entries in the byte order of their names, each name once. A commit without notes ends after the message, and has no count |
 | S, state | u64 generation, optional tip C ID, u64 tracked count, tracked entries, u64 pack count, ordered I IDs |
 | I, pack index | u64 record count followed by 48-byte entries sorted by full chunk ID |
 | J, checkout journal | old S ID, intended S ID, transaction directory name string, u64 change count, ordered (path string, optional old F ID, optional new F ID) entries |
 | G, forgotten contents | u64 count, F IDs in ascending order |
 | E, seen files | u64 entry count, ordered (path string, four u64 fields of a hint, F ID) entries, 0 or 1, and after a 1 u64 count and ordered (path string, F ID) entries |
+
+The notes of a commit are part of its ID. rdv writes `author` and `email` for who made the commit, and `code` for the hexadecimal ID of the Git commit that was checked out around the data. Each text is one line of at most 200 characters without control characters. A reader shows the names it knows and keeps the others.
 
 A tracked entry consists of a path string and a 0/1 hint flag. When present, its four u64 fields give size, modification time in Unix nanoseconds, volume/device ID and file index/inode. These machine-local hints only affect status. Trees and tracked paths sort by UTF-8 bytes and use slash separators. Paths are limited to 4096 UTF-8 bytes and components to 255. Validation rejects parent components, reserved repository or device names, unsupported characters and conflicting spellings.
 

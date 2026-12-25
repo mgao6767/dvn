@@ -4,7 +4,7 @@ rdv follows [semantic versioning](https://semver.org). Before 1.0, a minor versi
 
 ## Unreleased
 
-Closer to Git. In a clone that is connected already, run `rdv git on` once more.
+Closer to Git. In a clone that is connected already, run `rdv git on` once more. A repository whose commits say who made them needs this version or a later one: rdv 0.3.0 and before do not open it.
 
 New:
 
@@ -13,12 +13,17 @@ New:
 - **A folder with the data of a version:** `rdv checkout git:v1-submitted --into package` writes every data file of that Git tag below a new folder, for a replication package. It replaces nothing.
 - **`rdv forget` knows the branches of Git.** Before it takes a version out, it lists the branches and tags whose lock still names it.
 - **`rdv log` names the branches and tags of Git** beside the commit that has their data. With `--json` the commit has them in `git`.
+- **Commits say who made them.** rdv takes the name and the address that Git would take, from `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `user.name` and `user.email`, so nothing has to be set up. `RDV_AUTHOR="Name <email>"` says another, and `RDV_AUTHOR=` nobody. `rdv log` shows them, and with `--json` a commit has `author` and `email`.
+- **Commits say which code they were made with:** the ID of the Git commit that was checked out, as `code` in `rdv log`.
+- **`rdv git on` is the one command to start with.** It starts the repository of rdv if there is none. In a clone, it takes every data file that is exactly what the lock names into the history, so a co-author has nothing to do by hand.
 - In a Git repository, `rdv init` names the next step, `rdv git on`.
 
 Changed:
 
 - After `rdv commit`, `git diff` shows nothing for the lock, because it is staged. `git diff --cached` shows the rows.
 - After `git stash --all`, the data files that a commit holds are back at once.
+- `rdv git on` in a Git repository without rdv starts one, where it answered `not-a-repository` before.
+- New repositories say in their format that commits may have notes, and an older one says so from its first commit with an author. Its data and its history stay as they are.
 
 ## 0.3.0 (2026-12-25)
 

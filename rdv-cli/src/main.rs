@@ -751,6 +751,13 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         Some(command) if e.code == 2 => e.next("compare these files", command.clone()),
         _ => e,
     };
+    // For somebody who has Git already, this one command sets up all of it.
+    let started = match &command {
+        Command::Git {
+            command: GitCommand::On,
+        } => git::start(cwd, json)?,
+        _ => None,
+    };
     let mut repo = open(cwd, writer, limits, json).map_err(hint)?;
     match command {
         Command::Init { .. } | Command::Show(_) => unreachable!("they were done before"),
@@ -809,6 +816,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                     batch_mib: 64,
                 },
             });
+            repo.set_notes(git::notes(repo.root()));
             let start = Instant::now();
             let interactive = io::stderr().is_terminal() && !json;
             let mut last = start;
@@ -825,6 +833,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 }
                 std::ops::ControlFlow::Continue(())
             })?;
+            git::upgraded(&repo, json);
             let new = git::keep_ignored(&repo, json);
             let staged = git::stage(&repo, json);
             say(
@@ -879,11 +888,14 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             })
         }
         Command::Git { .. } => {
-            let done = git::on(&mut repo, cwd)?;
+            let mut done = git::on(&mut repo, cwd, json)?;
+            done.started = started.map(|path| path.display().to_string());
             say(&|paint| done.text(paint), &|| done.json())
         }
         Command::Revert { rev } => {
+            repo.set_notes(git::notes(repo.root()));
             let done = repo.revert(&rev)?;
+            git::upgraded(&repo, json);
             let staged = git::stage(&repo, json);
             say(
                 &|paint| done.painted(paint) + &answer::staged(&staged, paint),

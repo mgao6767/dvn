@@ -97,7 +97,7 @@ A `file` line comes before the rows of that file. Files that did not change have
 | `change` | `added`, `removed` or `modified` |
 | `old_id`, `new_id` | What the contents are. Use them only to see whether contents are equal |
 | `old_bytes`, `new_bytes` | Sizes |
-| `format` | `csv`, `tsv`, `text`, `sas`, `stata`, `rds`, `parquet`, `xlsx`, `xlsb`, `xls`, or `null` if rdv does not know it |
+| `format` | `csv`, `tsv`, `text`, `sas`, `stata`, `rds`, `spss`, `parquet`, `xlsx`, `xlsb`, `xls`, or `null` if rdv does not know it |
 | `compared` | `rows`, `columns` or `bytes` if rows could not be compared, or `none` if there is only one version. A note gives the reason |
 | `old_rows`, `new_rows` | Rows in the table, or `null` where rdv did not count them, as in text |
 | `added`, `removed`, `changed` | All changed rows, whatever the options, or `null` if rows were not compared |

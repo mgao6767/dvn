@@ -37,6 +37,9 @@ fn formats() -> Vec<(&'static str, Vec<u8>)> {
         ("t.xlsx", xlsx(&table)),
         ("t.xls", include_bytes!("../excel/old.xls").to_vec()),
         ("t.xlsb", include_bytes!("../excel/old.xlsb").to_vec()),
+        ("t.sav", include_bytes!("../spss/old.sav").to_vec()),
+        ("p.sav", include_bytes!("../spss/plain.sav").to_vec()),
+        ("t.zsav", include_bytes!("../spss/new.zsav").to_vec()),
         ("t.parquet", Trades::new(900).file(300, true)),
         ("d.parquet", Trades::new(900).file(900, false)),
     ]

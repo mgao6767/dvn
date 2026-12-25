@@ -12,6 +12,7 @@ mod excel;
 mod forget;
 mod library;
 mod paired;
+mod spss;
 struct Sandbox(PathBuf);
 static SEQ: AtomicU64 = AtomicU64::new(0);
 impl Sandbox {

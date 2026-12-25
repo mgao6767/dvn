@@ -802,11 +802,12 @@ pub(crate) enum Known {
     Stata,
     Parquet,
     Rds,
+    Spss,
 }
 impl Known {
     /// Whether it can only be compared with its own kind.
     fn alone(self) -> bool {
-        matches!(self, Self::Parquet | Self::Rds)
+        matches!(self, Self::Parquet | Self::Rds | Self::Spss)
     }
 }
 /// What the first bytes of a file say it is.
@@ -817,6 +818,8 @@ pub(crate) fn known(head: &[u8]) -> Option<Known> {
         Some(Known::Stata)
     } else if head.starts_with(b"PAR1") {
         Some(Known::Parquet)
+    } else if table::spss::starts(head) {
+        Some(Known::Spss)
     } else if table::r::is_r(head) {
         Some(Known::Rds)
     } else {
@@ -862,6 +865,13 @@ fn table_of<'a>(
         // Every worker reads for itself.
         let open = |which: bool| Ok(if which { new } else { old }.side()?.pair());
         let (sizes, room) = ((size(old), size(new)), (limits, TABLE));
+        if format == Known::Spss {
+            let told = table::spss::describe(sizes, &open, room, report)?;
+            return Ok(match told {
+                Ok(()) => Table::Told,
+                Err(why) => Table::Refused(why),
+            });
+        }
         if format == Known::Rds {
             let told = table::r_table::describe(sizes, &open, room, report)?;
             return Ok(match told {

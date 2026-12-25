@@ -5,3 +5,5 @@
 *.rds binary
 *.xls binary
 *.xlsb binary
+*.sav binary
+*.zsav binary

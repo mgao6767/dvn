@@ -28,6 +28,8 @@ pub(crate) enum Format {
     /// The same of a workbook as Excel wrote it before 2007.
     Xls,
     Xlsb,
+    /// An SPSS system file, whose rows are given as its reader lays them out.
+    Spss,
 }
 impl Format {
     /// Whether rows go by the numbers of their lines.
@@ -45,6 +47,7 @@ impl Format {
             Self::Excel => "xlsx",
             Self::Xls => "xls",
             Self::Xlsb => "xlsb",
+            Self::Spss => "spss",
         }
     }
 }
@@ -260,6 +263,13 @@ impl Layout {
             Some(Value::Single(v)) => v.into(),
             Some(Value::Real(v)) => v,
         };
+        // SPSS counts seconds from 14 October 1582, also for a day.
+        let v = match (self.format, &column.kind) {
+            (Format::Spss, Kind::Date) if v % 86_400.0 == 0.0 => v / 86_400.0 - SPSS_DAYS,
+            (Format::Spss, Kind::Date) => return plain(v, v),
+            (Format::Spss, Kind::DateTime) => v - SPSS_DAYS * 86_400.0,
+            _ => v,
+        };
         match column.kind {
             Kind::Date => date(v),
             Kind::DateTime => moment(v * 1000.0),
@@ -306,7 +316,7 @@ impl Layout {
             | Format::Xls
             | Format::Xlsb => cell,
             Format::Stata => until_zero(cell),
-            Format::Sas => {
+            Format::Sas | Format::Spss => {
                 let end = cell.iter().rposition(|b| *b != b' ');
                 &cell[..end.map_or(0, |n| n + 1)]
             }
@@ -318,6 +328,7 @@ impl Layout {
             (Kind::Text | Kind::Other | Kind::Decoded, _) => None,
             (_, Format::Sas) => sas_value(self.big_endian, cell),
             (kind, Format::Stata) => stata_value(self.big_endian, kind, cell),
+            (_, Format::Spss) => spss_value(self.big_endian, cell),
             _ => None,
         }
     }
@@ -374,6 +385,16 @@ enum Value {
     Missing(Option<char>),
     Real(f64),
     Single(f32),
+}
+/// Days from 14 October 1582 to the first day of 1960.
+const SPSS_DAYS: f64 = 137_775.0;
+/// SPSS keeps the lowest number there is for a missing value.
+fn spss_value(big: bool, cell: &[u8]) -> Option<Value> {
+    let v = f64::from_bits(uint(big, cell, 0, 8)?);
+    Some(match v == -f64::MAX {
+        true => Value::Missing(None),
+        false => Value::Real(v),
+    })
 }
 fn sas_value(big: bool, cell: &[u8]) -> Option<Value> {
     if !(2..=8).contains(&cell.len()) {

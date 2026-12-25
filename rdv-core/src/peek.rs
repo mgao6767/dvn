@@ -305,6 +305,13 @@ impl Page<'_> {
                     Err(reason) => why = Some(("parquet", reason)),
                 }
             }
+            Some(Known::Spss) => {
+                let mut job = |rows: &mut dyn Rows| self.sheet(rows, None, out);
+                match crate::table::spss::single(self.size, open, &mut job)? {
+                    Ok(()) => return Ok(()),
+                    Err(reason) => why = Some(("spss", reason)),
+                }
+            }
             Some(Known::Rds) => {
                 let mut job = |rows: &mut dyn Rows| self.sheet(rows, None, out);
                 match r_table::single(self.size, open, &mut job)? {

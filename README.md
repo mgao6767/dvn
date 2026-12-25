@@ -242,6 +242,7 @@ Every file can be stored and restored exactly. For these formats rdv also knows 
 | SAS `sas7bdat` | Yes | If written without compression |
 | Stata `dta` | Yes | Versions 114 to 119 |
 | R `rds` | Yes, for data frames, except lists inside columns | If saved with `compress = FALSE` |
+| SPSS `sav` and `zsav` | Yes | No, its rows are packed already |
 | Parquet | Yes, except lists inside columns | No, its bytes are packed already |
 | Excel `xlsx`, `xlsm`, `xlsb` and `xls` | Yes, one sheet at a time: `--sheet NAME` | No, its bytes are packed already |
 

@@ -404,6 +404,7 @@ impl Page<'_> {
                 }
                 let format = match format {
                     Known::Sas => "sas",
+                    Known::Xpt => "xpt",
                     _ => "stata",
                 };
                 match laid {

@@ -16,6 +16,8 @@ pub(crate) const HEADER: u64 = 8 << 20;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Format {
     Sas,
+    /// A SAS transport file, with the numbers of IBM mainframes.
+    Xpt,
     Stata,
     Parquet,
     /// What `saveRDS` of R writes.
@@ -41,6 +43,7 @@ impl Format {
     pub fn name(self) -> &'static str {
         match self {
             Self::Sas => "sas",
+            Self::Xpt => "xpt",
             Self::Stata => "stata",
             Self::Parquet => "parquet",
             Self::Rds => "rds",
@@ -126,9 +129,12 @@ impl Layout {
         mut read: impl FnMut(&mut [u8], u64) -> Result<()>,
     ) -> std::result::Result<Self, &'static str> {
         let mut head = Head::new(size, &mut read);
-        // The first bytes tell the two apart, so at most one of them reads on.
+        // The first bytes tell them apart, so at most one of them reads on.
         let found = match super::sas::layout(&mut head) {
-            Err("not a SAS file") => super::stata::layout(&mut head),
+            Err("not a SAS file") => match super::stata::layout(&mut head) {
+                Err("not a Stata file") => super::xpt::layout(&mut head),
+                found => found,
+            },
             found => found,
         }?;
         match found.splits() {
@@ -325,7 +331,7 @@ impl Layout {
             Format::Stata => until_zero(cell),
             // Blanks fill up a text. Some programs write zeros instead, and SAS, SPSS and
             // the libraries that read their files take both for the same.
-            Format::Sas | Format::Spss => trimmed(cell),
+            Format::Sas | Format::Xpt | Format::Spss => trimmed(cell),
         }
     }
     /// A number. None for anything else.
@@ -333,6 +339,7 @@ impl Layout {
         match (&column.kind, self.format) {
             (Kind::Text | Kind::Other | Kind::Decoded, _) => None,
             (_, Format::Sas) => sas_value(self.big_endian, cell),
+            (_, Format::Xpt) => xpt_value(cell),
             (kind, Format::Stata) => stata_value(self.big_endian, kind, cell),
             (_, Format::Spss) => spss_value(self.big_endian, cell),
             _ => None,
@@ -420,6 +427,26 @@ fn sas_value(big: bool, cell: &[u8]) -> Option<Value> {
         }
     }
     Some(Value::Real(v))
+}
+/// A number of a SAS transport file: a sign, a power of 16 and a fraction of up to 56 bits,
+/// as IBM mainframes hold it. The low bytes may be left out. A missing value is its letter
+/// and nothing but zeros.
+fn xpt_value(cell: &[u8]) -> Option<Value> {
+    if !(2..=8).contains(&cell.len()) {
+        return None;
+    }
+    let (first, rest) = (cell[0], &cell[1..]);
+    if rest.iter().all(|b| *b == 0) {
+        match first {
+            b'.' => return Some(Value::Missing(None)),
+            b'_' | b'A'..=b'Z' => return Some(Value::Missing(Some(first.into()))),
+            _ => {}
+        }
+    }
+    let fraction = rest.iter().fold(0u64, |n, b| n << 8 | u64::from(*b)) << (8 * (7 - rest.len()));
+    // A double holds 53 of the 56 bits. SAS writes no number that needs more.
+    let v = fraction as f64 * 2f64.powi(4 * (i32::from(first & 0x7f) - 64) - 56);
+    Some(Value::Real(if first & 0x80 == 0 { v } else { -v }))
 }
 /// Stata keeps the 27 largest numbers of every type for missing values.
 fn stata_value(big: bool, kind: &Kind, cell: &[u8]) -> Option<Value> {

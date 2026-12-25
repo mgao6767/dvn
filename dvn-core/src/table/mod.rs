@@ -24,6 +24,7 @@ pub(crate) mod show;
 pub(crate) mod spss;
 mod stata;
 pub(crate) mod text;
+pub(crate) mod xpt;
 
 use crate::{Result, bad, buffer::Buffer, format::Reader};
 use std::{

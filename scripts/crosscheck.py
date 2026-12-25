@@ -67,7 +67,7 @@ KNOWN: dict[tuple[str, str | None], tuple[list[tuple[object, str]], str]] = {}
 # What no library here can write, or what dvn says it does not read. These never fail.
 NOT_COVERED = [
     ("sas7bdat", "no Python library writes it, so none is generated. Files that SAS wrote are checked where a package brings them or --native names them"),
-    ("SAS transport (.xpt)", "dvn does not read it: `show` says it is no table"),
+    ("SAS transport (.xpt) of version 8, or with several tables", "dvn says it does not read them"),
     ("R save() files (.RData)", "dvn says it does not read them, only saveRDS files"),
     ("R files packed with xz or bzip2", "dvn says it does not read them"),
     ("Long strings of Stata (strL)", "dvn says it does not read them: their cells count as not read"),
@@ -204,7 +204,7 @@ def dated(text, number, family):
     if moment is not None:
         near = abs(moment[0] - since * DAY_NS - number * unit) * 2 <= step
         return None if near and not moment[1] else "is another moment than the stored number"
-    if clock is not None and family == "sas":
+    if clock is not None and family in ("sas", "xpt"):
         return None if abs(clock - number * unit) * 2 <= step else "is another time than the stored number"
     return "is no number"
 
@@ -348,6 +348,10 @@ def compare(dvn, ref, rules):
             return "is no number"
         return None if Fraction(Decimal(dvn)) == ref[1] else "is another number"
     if kind == "float":
+        if rules.family == "xpt" and math.isinf(ref[1]):
+            # Rule: an IBM mainframe has no infinity. readstat writes one as the largest
+            # number there is, and reads that number as infinite. dvn shows the number.
+            return same_float(dvn, math.copysign(IBM_LARGEST, ref[1]), ref[2], rules)
         return same_float(dvn, ref[1], ref[2], rules)
     if kind == "decimal":
         if not re.match(r"-?\d+(\.\d+)?\Z", dvn):
@@ -371,7 +375,7 @@ def compare(dvn, ref, rules):
                 return "is no number of seconds"
             return None if Decimal(dvn) * 10**9 == ref[1] else "is another number of seconds"
         got = parse_moment(dvn)
-        if got is None and rules.family == "sas":
+        if got is None and rules.family in ("sas", "xpt"):
             return fine(dvn, ref[1] - days_of(dt.date(1960, 1, 1)) * DAY_NS)
         if got is None:
             return "is no date with a time"
@@ -389,7 +393,7 @@ def compare(dvn, ref, rules):
             got = parse_moment(dvn)
             at_1960 = days_of(dt.date(1960, 1, 1)) * DAY_NS + ref[1]
             return None if got == (at_1960, False) else "is another time on 1960-01-01"
-        if rules.family == "sas" and parse_time(dvn) is None:
+        if rules.family in ("sas", "xpt") and parse_time(dvn) is None:
             return fine(dvn, ref[1])
         return None if parse_time(dvn) == ref[1] else "is another time"
     raise AssertionError(kind)
@@ -1486,6 +1490,70 @@ def run_spss(ctx):
 
 
 # ---------------------------------------------------------------------------------
+# SAS transport files, with pyreadstat.
+# ---------------------------------------------------------------------------------
+
+
+# The largest number of an IBM mainframe: all bits of the fraction, times 16 to the 63rd.
+IBM_LARGEST = (1 - 16.0**-14) * 16.0**63
+
+
+def read_xport(path, **options):
+    """pyreadstat.read_xport, which has no user_missing: it gives every missing value
+    of a transport file as NaN."""
+    import pyreadstat
+
+    options.pop("user_missing", None)
+    return pyreadstat.read_xport(path, **options)
+
+
+def run_xpt(ctx):
+    import pandas as pd
+    import pyreadstat
+
+    files = []
+
+    def write(name, frame, **options):
+        pyreadstat.write_xport(frame, os.path.join(ctx.folder, name), file_format_version=5, **options)
+        files.append(name)
+
+    # readstat does not write the numbers of the highest power of 16 as they are.
+    small = stat_frame(rng("xpt small"), 60, 4e74)
+    write("plain.xpt", small)
+    edges = pd.DataFrame({
+        "real": [0.0, -0.0, 5.4e-79, 4e74, -4e74, math.inf, -math.inf, 0.1, 1e16, 1 / 3, None],
+        "whole": [-2147483648.0, 2147483647.0, 0.0, -1.0, 9007199254740992.0, -99.0, 251.0, 100.0, 7.0, 8.0, None],
+    })
+    write("edges.xpt", edges)
+    formats = pd.DataFrame({"money": [1.5, -2.25, None, 1e6], "share": [0.1, 0.25, 1.0, None], "wide": [1.0, 22.0, 333.0, None]})
+    write("formats.xpt", formats, variable_format={"money": "DOLLAR12.2", "share": "PERCENT8.1", "wide": "Z8"})
+    # Rows of nothing but blanks. Those at the end may be what fills the last record, so
+    # the last row here is none of them.
+    words = pd.DataFrame({"a": ["x", "", "", " y", "", "z"], "b": ["", "", "", "", "", "end"]})
+    write("words.xpt", words)
+    shapes = rng("xpt shapes")
+    write("one_column.xpt", pd.DataFrame({"only": holes(shapes, [float(i) for i in range(30)])}))
+    wide = pd.DataFrame({f"c{i:03}": ([float(shapes.randrange(1000)) for _ in range(12)] if i % 3 else some_words(shapes, 12)) for i in range(300)})
+    write("wide.xpt", wide)
+    write("big.xpt", stat_frame(rng("xpt big"), 6000, 4e74))
+
+    for name in files:
+        path = os.path.join(ctx.folder, name)
+        try:
+            names, rows, _ = readstat_cells(read_xport, path, tagged=False)
+        except pyreadstat.ReadstatError as error:
+            ctx.tally.notes.append(f"{name}: pyreadstat does not read it back: {error}")
+            continue
+        try:
+            head, got = dvn_show(ctx.dvn, ctx.folder, name)
+        except Broken as error:
+            ctx.broken("xpt", name, error)
+            continue
+        rules = Rules(zero_sign=True, seconds_in_double=10**6, family="xpt")
+        check_table(ctx.tally, "xpt", name, head, got, [spelled(n) for n in names], rows, rules, ctx.self_test)
+
+
+# ---------------------------------------------------------------------------------
 # R, read with pyreadr.
 # ---------------------------------------------------------------------------------
 
@@ -2211,7 +2279,7 @@ def native_files():
     found = []
     for folder in folders:
         for at, _, names in os.walk(folder):
-            found += [os.path.join(at, name) for name in names if name.lower().endswith((".dta", ".sav", ".zsav", ".sas7bdat"))]
+            found += [os.path.join(at, name) for name in names if name.lower().endswith((".dta", ".sav", ".zsav", ".sas7bdat", ".xpt"))]
     return sorted(found)
 
 
@@ -2252,10 +2320,10 @@ def run_native(ctx):
         if os.path.getsize(path) == 0:
             continue
         kind = name.lower().rsplit(".", 1)[1]
-        family = {"dta": "stata", "sas7bdat": "sas"}.get(kind, "spss")
-        read = {"stata": pyreadstat.read_dta, "sas": pyreadstat.read_sas7bdat, "spss": pyreadstat.read_sav}[family]
+        family = {"dta": "stata", "sas7bdat": "sas", "xpt": "xpt"}.get(kind, "spss")
+        read = {"dta": pyreadstat.read_dta, "sas7bdat": pyreadstat.read_sas7bdat, "xpt": read_xport}.get(kind, pyreadstat.read_sav)
         try:
-            names, rows, meta = readstat_cells(read, path, tagged=family != "spss")
+            names, rows, meta = readstat_cells(read, path, tagged=family in ("stata", "sas"))
         except Exception:
             # The library does not read the file, so there is nothing to compare with.
             unread.append(label)
@@ -2268,6 +2336,11 @@ def run_native(ctx):
             # wrong reading.
             if family == "stata" and stata_version(path) < 113 and "this is no table that dvn can read" in str(error):
                 old.append(label)
+                continue
+            # Rule: the guide says a transport file of version 8, or with more than one
+            # table, is not read. dvn says which it is.
+            if kind == "xpt" and ("version 8" in str(error) or "more than one table" in str(error)):
+                ctx.tally.notes.append(f"{label}: {str(error).rsplit(': ', 1)[-1]}")
                 continue
             ctx.broken("native", label, error)
             continue
@@ -2417,6 +2490,7 @@ FORMATS = [
     ("feather", ["pyarrow", "numpy"], run_feather),
     ("stata", ["pandas", "pyreadstat"], run_stata),
     ("spss", ["pandas", "pyreadstat"], run_spss),
+    ("xpt", ["pandas", "pyreadstat"], run_xpt),
     ("rds", ["pandas", "pyreadr"], run_r),
     ("rds by R", ["Rscript"], run_r_native),
     ("xlsx", ["openpyxl"], run_xlsx),

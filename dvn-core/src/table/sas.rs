@@ -214,7 +214,7 @@ fn room<T>(list: &[T]) -> Answer<()> {
     }
 }
 /// What a number means, from the name of its format.
-fn numeric(format: &[u8]) -> Kind {
+pub(super) fn numeric(format: &[u8]) -> Kind {
     let name = String::from_utf8_lossy(format).to_ascii_uppercase();
     let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ' ' | '\0'));
     match name {

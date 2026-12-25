@@ -308,6 +308,7 @@ Every file can be stored and restored exactly. For these formats dvn also knows 
 |---|---|---|
 | CSV and other delimited text | Yes | Yes |
 | SAS `sas7bdat` | Yes | If written without compression |
+| SAS transport `xpt` | Yes, for version 5 with one table in the file | Yes |
 | Stata `dta` | Yes | Versions 113 to 119: Stata 8 and later |
 | R `rds` | Yes, for data frames, except lists inside columns | If saved with `compress = FALSE` |
 | SPSS `sav` and `zsav` | Yes | No, its rows are packed already |

@@ -54,6 +54,11 @@ impl Laid {
     ) -> std::result::Result<Self, &'static str> {
         match Layout::open(size, &mut read) {
             Err(COMPRESSED) => sas::packed(&mut Head::new(size, &mut read)).map(Self::Packed),
+            // No header of a transport file says that it holds one table.
+            Ok(layout) if layout.format == Format::Xpt => {
+                super::xpt::alone(&layout, &mut read)?;
+                Ok(Self::Plain(layout))
+            }
             found => found.map(Self::Plain),
         }
     }

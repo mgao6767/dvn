@@ -806,6 +806,7 @@ fn size(source: &Source<'_>) -> u64 {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Known {
     Sas,
+    Xpt,
     Stata,
     Parquet,
     Rds,
@@ -822,6 +823,8 @@ impl Known {
 pub(crate) fn known(head: &[u8]) -> Option<Known> {
     if head.starts_with(b"\0\0\0\0\0\0\0\0\0\0\0\0\xc2\xea\x81\x60") {
         Some(Known::Sas)
+    } else if head.starts_with(table::xpt::LIBRARY) || head.starts_with(table::xpt::LIBRARY_8) {
+        Some(Known::Xpt)
     } else if head.starts_with(b"<stata_dta>") || matches!(head, [113..=115, 1 | 2, 1, ..]) {
         Some(Known::Stata)
     } else if head.starts_with(b"PAR1") {
@@ -2215,6 +2218,9 @@ mod tests {
         for (head, format) in [
             (&sas[..], Some(Known::Sas)),
             (b"<stata_dta><header>", Some(Known::Stata)),
+            (table::xpt::LIBRARY, Some(Known::Xpt)),
+            (table::xpt::LIBRARY_8, Some(Known::Xpt)),
+            (&table::xpt::LIBRARY[..40], None),
             (b"\x72\x02\x01\x00", Some(Known::Stata)),
             (b"PAR1\x15", Some(Known::Parquet)),
             (b"X\n\0\0\0\x03\0", Some(Known::Rds)),

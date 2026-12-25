@@ -824,6 +824,113 @@ fn an_r_file_that_is_not_packed_stores_only_what_changed() {
 fn filters_and_new_variables_are_counted_exactly_in_sas() {
     filters_and_new_variables("sas7bdat")
 }
+/// A number as an IBM mainframe holds it, which is how a SAS transport file has it.
+fn ibm(v: f64) -> [u8; 8] {
+    if v == 0.0 {
+        return [0; 8];
+    }
+    let (mut part, mut power) = (v.abs(), 64u8);
+    while part >= 1.0 {
+        part /= 16.0;
+        power += 1
+    }
+    while part < 1.0 / 16.0 {
+        part *= 16.0;
+        power -= 1
+    }
+    let mut out = ((part * 2f64.powi(56)) as u64).to_be_bytes();
+    out[0] = power | if v < 0.0 { 0x80 } else { 0 };
+    out
+}
+/// A SAS transport file of version 5: records of 80 bytes, and blanks behind the rows.
+fn xpt(table: &Numbers) -> Vec<u8> {
+    let record = |text: &str| format!("{text:<80}").into_bytes();
+    let header = |name: &str, numbers: &str| {
+        record(&format!(
+            "HEADER RECORD*******{name:<8}HEADER RECORD!!!!!!!{numbers:0<30}"
+        ))
+    };
+    let mut out = header("LIBRARY", "");
+    out.extend(record("SAS     SAS     SASLIB  9.4     X64_10PR"));
+    out.extend(record("25DEC26:10:00:00"));
+    out.extend(header("MEMBER", "000000000000000001600000000140"));
+    out.extend(header("DSCRPTR", ""));
+    out.extend(record("SAS     T       SASDATA 9.4     X64_10PR"));
+    out.extend(record("25DEC26:10:00:00"));
+    out.extend(header("NAMESTR", &format!("{:010}", table.len())));
+    for (n, (name, _)) in table.iter().enumerate() {
+        let mut d = vec![0; 140];
+        d[1] = 1;
+        d[5] = 8;
+        d[7] = n as u8 + 1;
+        d[8..16].copy_from_slice(format!("{name:<8}").as_bytes());
+        d[16..64].fill(b' ');
+        d[84..88].copy_from_slice(&(n as u32 * 8).to_be_bytes());
+        out.extend(d)
+    }
+    out.resize(out.len().div_ceil(80) * 80, b' ');
+    out.extend(header("OBS", ""));
+    for row in 0..table[0].1.len() {
+        table
+            .iter()
+            .for_each(|(_, cells)| out.extend(ibm(cells[row])))
+    }
+    out.resize(out.len().div_ceil(80) * 80, b' ');
+    out
+}
+#[test]
+fn sas_transport_files_are_stored_shown_and_compared() {
+    let first = numbers(30_000);
+    let mut edited = first.clone();
+    edited[2].1[12_345] = 61.5;
+    let mut shorter = edited.clone();
+    for (_, cells) in &mut shorter {
+        cells.remove(20_000);
+    }
+    let versions = [&first, &edited, &shorter].map(xpt).to_vec();
+    let s = Sandbox::new();
+    commit(&s, "t.xpt", &versions, &[]);
+    restores(&s, "t.xpt", &versions);
+    let shown = s.ok(&["show", "HEAD~2:t.xpt", "--rows", "12346"]);
+    assert!(shown.contains("xpt  30,000 rows, 5 columns"), "{shown}");
+    assert!(shown.contains(&first[3].1[12_345].to_string()), "{shown}");
+    let changed = s.ok(&["diff", "HEAD~2", "HEAD~1"]);
+    assert!(
+        changed.contains("  rows: 0 added, 0 removed, 1 changed; "),
+        "{changed}"
+    );
+    assert!(changed.contains("61.5"), "{changed}");
+    let removed = s.ok(&["diff", "HEAD~1", "HEAD"]);
+    assert!(
+        removed.contains("  rows: 0 added, 1 removed, 0 changed; "),
+        "{removed}"
+    );
+    // The same table as a Stata file: no row differs, and it has the same ID.
+    fs::write(s.0.join("t.dta"), stata(&shorter)).unwrap();
+    let same = s.ok(&["diff", "--files", "t.xpt", "t.dta"]);
+    assert!(
+        same.contains("  rows: 0 added, 0 removed, 0 changed; "),
+        "{same}"
+    );
+    let id = |name: &str| {
+        let said = s.ok(&["show", name, "--table-id"]);
+        said[said.find("t1:").unwrap()..].trim().to_string()
+    };
+    assert_eq!(id("t.xpt"), id("t.dta"));
+    // A file with a second table: stored like any file, and not shown as one table.
+    let mut two = xpt(&first);
+    two.extend(&xpt(&edited)[240..]);
+    fs::write(s.0.join("two.xpt"), &two).unwrap();
+    let said = s.ok(&["show", "two.xpt"]);
+    assert!(
+        said.contains("the file holds more than one table"),
+        "{said}"
+    );
+    s.ok(&["add", "two.xpt"]);
+    s.ok(&["commit", "-m", "two tables"]);
+    s.ok(&["checkout", "HEAD", "--output", "both", "--", "two.xpt"]);
+    assert_eq!(fs::read(s.0.join("both")).unwrap(), two);
+}
 /// SAS leaves a deleted row in the file and counts it in the header. dvn shows such rows,
 /// so it has to say so, to a program as well, and gives the table no ID.
 #[test]

@@ -14,6 +14,7 @@ dvn works on the files that your programs write. Close a dataset that is open fo
 | Any | CSV and other delimited text | Yes | Yes |
 | Stata | `.dta` | Yes | Yes |
 | SAS | `.sas7bdat` | Yes | Yes, if it is not compressed |
+| SAS | `.xpt` transport files, version 5 | Yes | Yes |
 | R, Python | Parquet | Yes | No |
 | Excel | `.xlsx`, `.xlsm`, `.xlsb`, `.xls` | Yes, one sheet at a time | No |
 | R | `.rds` with a data frame | Yes | Yes, if it is not compressed |

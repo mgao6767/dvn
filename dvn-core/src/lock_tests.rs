@@ -190,6 +190,15 @@ fn a_lock_keeps_the_ids_of_tables_if_it_says_so() {
         let e = Lock::parse(&bad).unwrap_err();
         assert_eq!(e.name, "bad-lock", "{bad}")
     }
+    // A lock of a later dvn is in order. No side of a merge is to be taken for it.
+    for later in [
+        text.replace("version = 2", "version = 3"),
+        text.replace("tables = \"t1\"", "tables = \"t2\""),
+    ] {
+        let e = Lock::parse(&later).unwrap_err();
+        assert!(e.message.contains("install that one"), "{}", e.message);
+        assert!(next(&e).is_empty(), "{:?}", next(&e))
+    }
 }
 #[test]
 fn a_lock_that_makes_no_sense_is_refused() {
@@ -200,7 +209,7 @@ fn a_lock_that_makes_no_sense_is_refused() {
     for text in [
         String::new(),
         good.replace("version = 1", ""),
-        good.replace("version = 1", "version = 2"),
+        good.replace("version = 1", "version = 0"),
         good.replace("version = 1", "version = \"1\""),
         good.replace("version = 1", "version = 1\nother = 3"),
         good.replace(&id, &id[1..]),

@@ -69,6 +69,13 @@ fn wrong(why: impl Display) -> Error {
         .next("take theirs", "git checkout --theirs -- dvn.lock")
         .next("take ours", "git checkout --ours -- dvn.lock")
 }
+/// The error for a lock that is in order and that this program is too old for. Taking a
+/// side of a merge would not help.
+fn later(why: &str) -> Error {
+    let name = Lock::NAME;
+    let message = format!("{name} {why}. A later version of dvn wrote it: install that one");
+    Error::invalid(message).named("bad-lock").about(name)
+}
 fn number(value: &DeValue<'_>) -> Option<u64> {
     let n = value.as_integer()?;
     u64::from_str_radix(n.as_str(), n.radix()).ok()
@@ -115,15 +122,16 @@ impl Lock {
                 return Err(wrong(format!("has the unknown entry {TABLES:?}")));
             }
             (Some(Some(2)), _) => {
-                return Err(wrong(
+                return Err(later(
                     "has IDs of tables of a kind that this dvn does not know",
                 ));
             }
-            _ => {
-                return Err(wrong(
+            (Some(Some(3..)), _) => {
+                return Err(later(
                     "has another version than 1 or 2, which this dvn does not know",
                 ));
             }
+            _ => return Err(wrong("has a version that is no number from 1 on")),
         };
         for (path, file) in &mut files {
             let file: &mut Locked = file;

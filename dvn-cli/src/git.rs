@@ -39,13 +39,16 @@ const SETTINGS: [(&str, &str, &str); 2] = [
 /// Git runs `post-index-change` whenever it has written its index, also after a reset, a
 /// stash, a cherry-pick and a revert, which run none of the others.
 const INDEX: &str = "post-index-change";
-const HOOKS: [&str; 5] = [
+const HOOKS: [&str; 6] = [
     "post-checkout",
     "post-merge",
     "post-rewrite",
     INDEX,
     "pre-commit",
+    PUSH,
 ];
+/// Git runs `pre-push` before it sends commits, and the data goes to the remotes of dvn then.
+const PUSH: &str = "pre-push";
 const HOOK_MARK: &str = "# Written by dvn git on, and removed by dvn git off";
 /// How long a hook or `git diff` waits for another program that uses the repository.
 const WAIT: Duration = Duration::from_secs(2);
@@ -1478,6 +1481,7 @@ pub fn hooked(args: &[String], limits: Limits) {
             }
         }
         "pre-commit" => look(folder, limits),
+        PUSH => Ok(send(folder, limits)),
         _ => Ok(None),
     };
     let mut tone = Tone::Strong;
@@ -1495,7 +1499,8 @@ pub fn hooked(args: &[String], limits: Limits) {
             advice(folder, what)
         ))
     });
-    if name != "pre-commit" && told(name, folder, line.as_deref().filter(|_| failed)) {
+    let follows = name != "pre-commit" && name != PUSH;
+    if follows && told(name, folder, line.as_deref().filter(|_| failed)) {
         return;
     }
     if let Some(line) = line {
@@ -1574,6 +1579,34 @@ fn follow(folder: &str, start: bool, limits: Limits) -> Result<Option<String>> {
     let files: Vec<String> = done.files.into_iter().map(|(path, _)| path).collect();
     let line = format!("{} now as {} says", are(&files), Lock::NAME);
     Ok((!files.is_empty()).then_some(line))
+}
+/// Send the commits to every remote of dvn, so that whoever pulls the lock finds its data.
+/// Git goes on whatever happens here: a folder that cannot be reached now takes the data
+/// with the next push, and until then the others are told that it is not held.
+fn send(folder: &str, limits: Limits) -> Option<String> {
+    let root = home(folder).ok()??;
+    let repo = open(&root, false, limits).ok()?;
+    let mut lines = Vec::new();
+    for name in repo.remotes().ok()?.into_keys() {
+        match repo.push(Some(&name)) {
+            Ok(sent) if sent.versions == 0 => {}
+            Ok(sent) => {
+                let versions = match sent.versions {
+                    1 => "1 version".to_string(),
+                    n => format!("{n} versions"),
+                };
+                lines.push(format!("{versions} of the data sent to {name}"))
+            }
+            Err(e) => {
+                let next = advice(folder, &format!("dvn push {}", dvn_core::word(&name)));
+                lines.push(format!(
+                    "the data did not go to {name}: {}. {next}",
+                    e.message
+                ))
+            }
+        }
+    }
+    (!lines.is_empty()).then(|| lines.join("; "))
 }
 /// Compare the data, the lock and what Git is about to commit.
 fn look(folder: &str, limits: Limits) -> Result<Option<String>> {

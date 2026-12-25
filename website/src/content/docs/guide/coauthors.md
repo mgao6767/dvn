@@ -91,7 +91,7 @@ You type `dvn git on` once on each computer. A co-author who cloned the project 
 - **The data follows the code.** After `git switch`, the files are those of the other branch, if dvn on this computer holds them. The same goes for `git reset --hard`, `git stash`, `git cherry-pick` and `git revert`.
 - **You can name data by the code.** `dvn diff git:main` compares your files with the data that belongs to the branch `main`.
 - **Save the data first, then the code:** `dvn commit`, then `git add -A` and `git commit`.
-- **Send the data first, then the code:** `dvn push`, then `git push`. With a shared folder, `git pull` on the other computer then brings the data along, with no other step.
+- **Git carries the data along.** With a shared folder, `git push` sends your data versions there before it sends the code, and `git pull` on the other computer brings them and puts the files in place. Neither of you types `dvn push` or `dvn fetch`.
 
 :::caution
 `git clean -x` deletes the data files, because Git ignores them. Their history stays, so commit with dvn first and `dvn checkout --lock` brings them back. If you connected a project with dvn 0.3.0 or older, run `dvn git on` once more, so that the data also follows a reset and a stash.

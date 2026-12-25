@@ -278,7 +278,7 @@ dvn push                                       # after dvn commit
 dvn fetch                                      # takes what the others pushed
 ```
 
-With Git connected, `git pull` fetches by itself, so the data that a co-author pushed is in place when the pull ends.
+With Git connected, `git push` sends the data to the folder and `git pull` fetches it, so you both use Git alone and the data is in place when the pull ends.
 
 Nothing in a remote is ever written a second time. A push only adds files, and the one that names the new versions comes last. So two people can push at the same time, a push that was cut off leaves a remote that still reads, and a service that copies the folder file by file does no harm. Each repository keeps its own line of commits. What arrives is added to it as commits that say who made them, when, and from which commit they come. Two lines are never merged.
 

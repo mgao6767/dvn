@@ -550,6 +550,59 @@ fn a_remote_has_a_name_and_a_folder_outside() {
     a.ok(&["verify"]);
 }
 
+/// `git push` takes the data to the remotes of dvn before Git sends the lock, so a pull
+/// elsewhere finds what the lock names. A remote that cannot be reached does not stop Git.
+#[test]
+fn a_push_of_git_sends_the_data() {
+    let w = World::new();
+    let p = project(&w);
+    w.folder(".")
+        .git(&["init", "-q", "--bare", "-b", "main", "hub.git"]);
+    p.git(&["remote", "add", "origin", "../hub.git"]);
+    p.ok(&["remote", "add", "shared", "../remote"]);
+    let pushed = p.run_git(&["push", "-q", "-u", "origin", "main"]).done();
+    assert!(pushed.err.contains("sent to shared"), "{}", pushed.all);
+    w.folder(".").git(&["clone", "-q", "hub.git", "clone"]);
+    let c = w.folder("clone");
+    c.ok(&["git", "on"]);
+    c.ok(&["remote", "add", "shared", "../remote"]);
+    c.ok(&["fetch"]);
+    c.ok(&["checkout", "--lock"]);
+    c.settled();
+    assert_eq!(c.data(), p.data());
+    // From here on, each side uses Git alone.
+    for (n, text) in [A2, A1, B2].into_iter().enumerate() {
+        let (from, to) = if n % 2 == 0 { (&p, &c) } else { (&c, &p) };
+        from.write("data/a.csv", text);
+        from.save(&format!("change {n}"));
+        from.git(&["push", "-q"]);
+        to.git(&["pull", "-q"]);
+        to.settled();
+        assert_eq!(to.data(), from.data());
+    }
+    // With nothing new, the hook says nothing.
+    p.write("code.py", "print(2)\n");
+    p.git(&["commit", "-q", "-am", "code alone"]);
+    let quiet = p.run_git(&["push", "-q"]).done();
+    assert!(!quiet.err.contains("dvn"), "{}", quiet.all);
+    // A second remote whose folder is no folder: Git pushes, and one line says what to do.
+    fs::write(w.0.join("gone"), "").unwrap();
+    fs::write(p.dir.join(".dvn/remotes"), {
+        let mut list = fs::read_to_string(p.dir.join(".dvn/remotes")).unwrap();
+        list += &format!("gone\t{}\n", w.0.join("gone").display());
+        list
+    })
+    .unwrap();
+    p.write("data/a.csv", A1);
+    p.save("with a remote that is gone");
+    let half = p.run_git(&["push", "-q"]).done();
+    assert!(half.err.contains("did not go to gone"), "{}", half.all);
+    assert!(half.err.contains("dvn push gone"), "{}", half.all);
+    c.git(&["pull", "-q"]);
+    c.settled();
+    assert_eq!(c.data(), p.data());
+}
+
 /// Every file below a folder, as its path from there.
 fn files_below(dir: &Path) -> Vec<std::path::PathBuf> {
     let mut found = Vec::new();

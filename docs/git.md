@@ -110,13 +110,14 @@ A repository from dvn 0.3.0 or before says nobody until the first commit that do
 | `.gitattributes`, and the configuration of this clone | `git diff` shows rows for `dvn.lock`, and `git merge` merges it file by file |
 | Hooks `post-checkout`, `post-merge`, `post-rewrite`, `post-index-change` | The data follows the branch, and whatever else makes Git change the files of the working tree |
 | Hook `pre-commit` | One line if the data is not what the lock says, or if data is about to get into Git |
+| Hook `pre-push` | `git push` sends the commits of dvn to its remotes first, if there are any |
 
 `dvn.lock`, `.gitignore` and `.gitattributes` belong in Git. The configuration and the hooks are not part of a clone, so everybody runs `dvn git on` once. Without it, `dvn checkout --lock` does the same by hand.
 
 - A hook that you have already is not changed. dvn prints the line to add to it.
 - The hooks never stop Git. They print one line if they did something or if there is something to do.
 - Git runs `post-index-change` each time it has written its index, so also after `git add`. The hook ends at once unless Git says that it changed working files, and dvn is started only then. On Windows, where starting the shell of a hook takes some hundredths of a second, this is what `git add` takes longer.
-- **A clone that was connected by dvn 0.3.0 or before** has four hooks. Run `dvn git on` there once more to get the fifth.
+- **A clone that was connected by dvn 0.5.0 or before** lacks the newest hooks: `post-index-change` came with 0.4.0 and `pre-push` after 0.5.0. Run `dvn git on` there once more to get them.
 - A data file that Git already tracks stays in Git until you run `git rm --cached` on it. **Older Git commits still hold it. If you switch to one, Git writes its version over yours without asking,** because the file is ignored now. dvn cannot prevent this. `dvn add` skips such a file and names it, and the hooks name it too. Commit with dvn before you switch.
 - **`git clean -x` and `git stash --all` take your data files away,** because Git ignores them. Commit with dvn first: what is not committed is lost. After the stash, dvn puts back at once every file that a commit holds. After `git clean -x`, `dvn checkout --lock` does. Without `-x` they are safe.
 - **The history in `.dvn` stays.** Git leaves a folder alone that is a repository of its own, and dvn marks `.dvn` as one: the file `.dvn/.git` points to the small folder `dvn` in Git's own, and a line in `info/exclude` makes Git ignore `.dvn`. Any command of dvn writes them if they are missing, in a new clone or after `git init`, and none asks Git where they are in place. Until one has run in a new Git repository, nothing keeps `git clean -x` from the history, so run `dvn status` once after `git init`. Git itself refuses to work inside `.dvn`. **`git clean -ff`, with the force given twice, deletes the history as well.** So does deleting the folder. Git 2.45 and 2.53 were tested.
@@ -158,11 +159,10 @@ Git carries the lock, which names the data by its content. dvn carries the conte
 dvn remote add shared D:\Dropbox\loans-data    # once in each clone
 dvn commit -m "Add 2024"                       # as before
 git commit -am "Add 2024"
-dvn push                                       # the data, into the folder
-git push                                       # the code and the lock
+git push                                       # the code and the lock, and the data into the folder
 ```
 
-On the other side `git pull` is all. After a merge, a switch or a rebase the hook looks whether the lock names content that no commit here holds. If so, and the repository has a remote, it fetches from it, and then puts the files in place as it always does. If the content is in no remote yet, for example because `git push` came before `dvn push`, nothing changes, `dvn status --lock` says that the content is not held, and `dvn fetch` followed by `dvn checkout --lock` brings it later.
+`git push` runs `dvn push` for every remote before Git sends anything, through the hook `pre-push`, and says one line if versions went. A folder that cannot be reached does not stop Git: the line names the command for later, `dvn push NAME`. On the other side `git pull` is all. After a merge, a switch or a rebase the hook looks whether the lock names content that no commit here holds. If so, and the repository has a remote, it fetches from it, and then puts the files in place as it always does. If the content is in no remote yet, for example because the folder was out of reach when it was pushed or a service has not copied it yet, nothing changes, `dvn status --lock` says that the content is not held, and `dvn fetch` followed by `dvn checkout --lock` brings it later.
 
 **Without a remote**, in a bundle:
 

@@ -58,7 +58,7 @@ dvn only adds files to the folder. It never changes one that is there. So:
 
 ## If you use Git for your code
 
-With [dvn connected to Git](/recipes/track-data-alongside-a-git-repository/), push the data first and then the code: `dvn push`, then `git push`. On the other computer `git pull` then fetches the data by itself and puts the files in place.
+With [dvn connected to Git](/recipes/track-data-alongside-a-git-repository/) you need neither command. `git push` sends the data to the folder before it sends the code, and `git pull` on the other computer fetches the data and puts the files in place. If you connected the project before you had this version of dvn, type `dvn git on` once more.
 
 ## Good to know
 

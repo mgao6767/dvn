@@ -1,6 +1,6 @@
 # dvn repository format
 
-FORMAT pins the storage capabilities and the chunk profile of a repository. Readers fail closed on any header they do not know. A repository keeps its profile and its storage for life. The capability `notes-v1` is added once, as described below.
+FORMAT pins the storage capabilities and the chunk profile of a repository. Readers fail closed on any header they do not know. A repository keeps its profile and its storage for life. The capabilities `notes-v1` and `refs-v1` are each added once, as described below.
 
 Up to 0.3.0, dvn was called rdv and kept a repository in the folder `.rdv`. The format did not change with the name, which is why its constants still carry the old one: `RDV 1` in the header, `RDV` at the start of a record, `RDVP` and `RDVEND` in a pack, and the seed `rdv-gear-v1` of the Gear table.
 
@@ -11,6 +11,8 @@ Every release of dvn reads the repositories that the releases before it wrote. A
 The following header selects the default Gear profile and compact encoding. Fixed uses `fixed-262144-v1`. Raw storage uses `required=raw,pages`. FORMAT contains exactly these ASCII bytes with LF line endings and a final LF, and the reader checks the complete value. Format 1 pins the framing, accepted codecs, identity rules and canonical chunk profiles documented here. A future incompatible change requires a distinct header.
 
 With `notes-v1` at the end of the `required` line, as in `required=raw,pages,compact-v1,notes-v1`, commits may have notes. dvn after 0.3.0 starts every repository with it. In a repository without it, the writer replaces FORMAT by the header with `notes-v1`, durably, before it writes the first commit that has notes. A reader from before the notes then fails closed on the header, and never meets a commit that it would take for damage.
+
+With `refs-v1` after `notes-v1`, as in `required=raw,pages,compact-v1,notes-v1,refs-v1`, a state may have [names](#names): branches other than `main`, and a `HEAD` that names a commit and no branch. `refs-v1` is never there without `notes-v1`. A repository starts without it, and its one branch is then `main`. The writer replaces FORMAT by the header with `refs-v1`, durably, before it writes the first state that has names. A reader from before the names then fails closed on the header, and never meets a state that it would take for damage. A repository of an earlier version opens as it is: its commits are those of the branch `main`.
 
 ```text
 RDV 1
@@ -39,7 +41,7 @@ The reader rejects trailing bytes, truncated records, unsupported headers and ID
 | F, file; L and N, pages | see [Files and pages](#files-and-pages) |
 | T, tree | u64 entry count, ordered (path string, F ID) entries |
 | C, commit | optional parent C ID, T ID, i64 UTC Unix nanoseconds, message string. With notes, there follow a u64 count above zero and that many (name string, text string) entries in the byte order of their names, each name once. A commit without notes ends after the message, and has no count |
-| S, state | u64 generation, optional tip C ID, u64 tracked count, tracked entries, u64 pack count, ordered I IDs |
+| S, state | u64 generation, optional tip C ID, u64 tracked count, tracked entries, u64 pack count, ordered I IDs. With `refs-v1`, parts may follow: see [Names](#names) |
 | I, pack index | u64 record count followed by 48-byte entries sorted by full chunk ID |
 | J, checkout journal | old S ID, intended S ID, transaction directory name string, u64 change count, ordered (path string, optional old F ID, optional new F ID) entries |
 | G, forgotten contents | u64 count, F IDs in ascending order |
@@ -50,6 +52,29 @@ The notes of a commit are part of its ID. dvn writes `author` and `email` for wh
 A tracked entry consists of a path string and a 0/1 hint flag. When present, its four u64 fields give size, modification time in Unix nanoseconds, volume/device ID and file index/inode. These machine-local hints only affect status. Trees and tracked paths sort by UTF-8 bytes and use slash separators. Paths are limited to 4096 UTF-8 bytes and components to 255. Validation rejects parent components, reserved repository or device names, unsupported characters and conflicting spellings.
 
 The checked-in hex record is a tree without entries. Its T ID is the last 32 bytes. [Record fixture](dvn-core/tests/fixtures/record.hex)
+
+## Names
+
+The tip of a state is the commit that `HEAD` stands for: the files in the working folder started from it, and the next commit has it as its parent.
+
+A state that ends after its packs is a state *without names*. `HEAD` then names the branch `main`, and `main` names the tip, or nothing before the first commit. A state must be written this way if it can be, so every state has one form and one ID.
+
+Otherwise parts follow the packs. A part is a u8 number, a u64 length N and N bytes. Parts are in the order of their numbers, each at most once. A reader rejects a part whose number it does not know.
+
+**Part 1, names.** A u8 says what `HEAD` names: 0 a commit and no branch, or 1 followed by the name of a branch as a string. Then a u64 count, and that many (name string, C ID) entries in the byte order of their names, each name once. A name is given in full:
+
+- `refs/heads/NAME` is a branch.
+- `refs/remotes/REMOTE/NAME` is where a branch of another repository was when it was last seen.
+
+The branch that `HEAD` names has the tip as its commit. Before its first commit it has no entry, and the tip is absent. Tags are not here: [they are files](#tags-seen-files-and-the-lock), as before.
+
+`NAME` consists of parts that `/` separates, at most 200 bytes together. Each part has 1 to 100 of the characters `A-Z a-z 0-9 . _ -`, starts with a letter or a digit, does not end in `.` or `.lock` in any case, and has no `..`. A name is not `HEAD` in any case, and not 8 or more hexadecimal digits and nothing else. `REMOTE` is one such part.
+
+The checked-in hex record is a state of generation 7 without tracked files or packs. `HEAD` names the commit `22…22` and no branch, `main` names `11…11` and `side` names `22…22`. [State fixture](dvn-core/tests/fixtures/state-names.hex)
+
+One replacement of the file HEAD publishes a state, so any number of names move together or not at all.
+
+Every commit that `HEAD`, a branch or a tag leads to is part of the history. A commit that none of them leads to is unused, and `dvn gc` removes it with what only it needs.
 
 ## Files and pages
 
@@ -155,6 +180,6 @@ A repository may have three things that earlier versions of dvn pass over. None 
 
 A fourth is different. `forgotten` is a G record with the F IDs whose content was taken out on purpose. Trees still name these IDs, and their F records stay, so the size is known. Their pages are gone, and so is every chunk that no other file is made of. A chunk that was stored as a difference from such a chunk stands alone since. An ID that the tree of the last commit names is not forgotten, whatever the list says: the commit holds it again. A reader that does not know the list finds these versions damaged, and reads all others.
 
-- `tags/NAME` contains exactly the hexadecimal C ID of a commit in the history. The name has 1 to 100 of the characters `A-Z a-z 0-9 . _ -`.
+- `tags/NAME` contains exactly the hexadecimal C ID of a commit. A tag keeps its commit and those before it in the history, as a branch does. The name has 1 to 100 of the characters `A-Z a-z 0-9 . _ -`.
 - `seen` is an E record. It says what working files held when they were last read, if that is not what the last commit holds, and spares reading them again. Its second list has the files of the lock that the working files last followed, by which dvn notices that Git changed the lock since. If the record is damaged or missing, nothing is known about the files, and the last commit stands for the second list.
 - `dvn.lock` lies in the working folder. It is TOML with `version = 1` and one table for each path, in the order of the paths, with the F ID as `id` and the length as `bytes`. A path `version` is written `./version`. F IDs of the Gear profile are therefore part of what must never change. A lock that keeps the IDs of tables has `version = 2` and after it the line `tables = "t1"`, which names the definition of [table IDs](#table-ids). A table of a path may then have `table`, the ID of the table in that content; it has none if the content holds no table that dvn reads, or if nobody with the content has written the lock since. A path `tables` is written `./tables` there. Nothing else differs from version 1, and a version 1 lock has no line `tables`. dvn 0.4.0 and before refuse a lock of version 2.

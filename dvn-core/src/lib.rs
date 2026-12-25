@@ -73,6 +73,7 @@ mod lock;
 mod maintenance;
 mod map;
 mod model;
+mod names;
 mod pack;
 mod pages;
 mod paint;
@@ -106,6 +107,7 @@ pub use found::{
 };
 pub use limits::{Drive, Limits};
 pub use lock::{Lock, LockState, Locked, LockedFile, check_lock};
+pub use names::{Branch, Head, Start, Switched};
 pub use pages::Profile;
 #[doc(hidden)]
 pub use paint::{Paint, Tone};

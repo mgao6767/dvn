@@ -89,17 +89,21 @@ impl Repo {
             return Ok(None);
         }
         let id = self.read_tag(name)?;
-        let mut tip = self.state.tip;
-        while let Some(commit) = tip {
-            if commit == id {
-                return Ok(Some(id));
-            }
-            tip = self.commit_obj(commit)?.parent
+        if self.commit_obj(id).is_ok() {
+            return Ok(Some(id));
         }
         Err(
             bad(format!("the tag {name} names a commit that is not here"))
                 .next("delete it", format!("dvn tag --delete {name}")),
         )
+    }
+    /// The commits that tags name, without the tags that cannot be read.
+    pub(crate) fn tag_commits(&self) -> Vec<Id> {
+        let names = self.tag_names().unwrap_or_default();
+        names
+            .iter()
+            .filter_map(|name| self.read_tag(name).ok())
+            .collect()
     }
     /// The names of every commit that has a tag.
     pub(crate) fn tags_by_commit(&self) -> Result<BTreeMap<Id, Vec<String>>> {
@@ -132,6 +136,11 @@ impl Repo {
         let mut names = self.tag_names()?.into_iter();
         if let Some(old) = names.find(|old| old.eq_ignore_ascii_case(name)) {
             return Err(exists(&old));
+        }
+        // One name for two things would have to be guessed at. With a lock the branches
+        // are those of Git, and dvn has none of its own.
+        if self.locked()?.is_none() {
+            self.free_of_branches(name)?
         }
         let tag = self.tag_of(name.to_string(), id)?;
         let dir = self.tag_dir();

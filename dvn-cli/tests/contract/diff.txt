@@ -502,13 +502,13 @@ stderr: error[file-not-found]: nothing.csv: no such file or folder
 exit: 5
 
 $ dvn diff loans.csv
-stderr: error[unknown-revision]: loans.csv is no revision. Expected HEAD, HEAD~N or at least 8 digits of a commit ID
+stderr: error[unknown-revision]: loans.csv is no revision. Expected HEAD, HEAD~N, a branch, a tag or at least 8 digits of a commit ID
 stderr:   list the commits:    dvn log
 stderr:   compare these files: dvn diff -- loans.csv
 exit: 2
 
 $ dvn diff loans.csv same.csv
-stderr: error[unknown-revision]: loans.csv is no revision. Expected HEAD, HEAD~N or at least 8 digits of a commit ID
+stderr: error[unknown-revision]: loans.csv is no revision. Expected HEAD, HEAD~N, a branch, a tag or at least 8 digits of a commit ID
 stderr:   list the commits:    dvn log
 stderr:   compare these files: dvn diff --files loans.csv same.csv
 exit: 2

@@ -445,7 +445,7 @@ fn without_a_lock_nothing_is_different() {
     }
     p.git(&["commit", "-q", "--allow-empty", "-m", "x"]);
     p.git(&["switch", "-q", "-c", "side"]);
-    p.ok(&["checkout", "HEAD~1"]);
+    p.ok(&["checkout", "HEAD~1", "--", "."]);
     assert_eq!(p.read("data/a.csv"), A1);
     // The latest commit is still what everything is compared with.
     assert_eq!(p.json(&["status"]).pop().unwrap()["pending"], 1);
@@ -2576,7 +2576,7 @@ fn a_tag_names_a_commit() {
     p.ok(&["tag", "first", "submitted~1"]);
     assert_eq!(of("first"), A1);
     p.refused(&["checkout", "submitted~2"], "unknown-revision");
-    p.ok(&["checkout", "submitted"]);
+    p.ok(&["checkout", "submitted", "--", "."]);
     assert_eq!(p.read("a.csv"), A2);
     // It stays at its commit, and nothing else minds it.
     p.write("a.csv", B1);

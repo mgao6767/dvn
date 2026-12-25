@@ -275,10 +275,10 @@ impl<'a> Story<'a> {
                 self.dvn(all[which]);
             }
             11 => {
-                self.dvn(&["checkout", "HEAD~1"]);
+                self.dvn(&["checkout", "HEAD~1", "--", "."]);
             }
             12 => {
-                self.dvn(&["checkout", "--force", "HEAD"]);
+                self.dvn(&["checkout", "--force", "HEAD", "--", "."]);
             }
             13 => {
                 self.dvn(&["checkout", "--lock"]);

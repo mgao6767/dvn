@@ -40,7 +40,7 @@ export default defineConfig({
 				{ label: 'Start here', items: ['start/what-is-dvn', 'start/install', 'start/first-project'] },
 				{
 					label: 'Everyday tasks',
-					items: ['guide/see-changes', 'guide/go-back', 'guide/compare-two-files', 'guide/papers', 'guide/coauthors', 'guide/stata-sas-r-python', 'guide/keep-it-safe'],
+					items: ['guide/see-changes', 'guide/go-back', 'guide/branches', 'guide/compare-two-files', 'guide/papers', 'guide/coauthors', 'guide/stata-sas-r-python', 'guide/keep-it-safe'],
 				},
 				{
 					label: 'Recipes',

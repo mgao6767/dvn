@@ -6,6 +6,8 @@ use std::{
 };
 static SEQ: AtomicUsize = AtomicUsize::new(0);
 
+mod branches;
+
 struct Sandbox(PathBuf);
 #[test]
 fn failed_writes_preserve_working_data_and_report_publication() {
@@ -21,7 +23,7 @@ fn failed_writes_preserve_working_data_and_report_publication() {
         assert_eq!(out.status.code(), Some(5));
         String::from_utf8(out.stderr).unwrap()
     };
-    fail("restore-write", &["checkout", "HEAD~1"]);
+    fail("restore-write", &["checkout", "HEAD~1", "--", "."]);
     assert_eq!(s.read("a"), b"updated");
     assert_eq!(s.read("b"), b"updated");
     assert!(!s.0.join(".dvn/transactions/active").exists());
@@ -298,7 +300,7 @@ fn cdc_insertion_reuses_content_and_recovers_after_gc() {
     );
     s.remove("data");
     s.ok(&["gc"]);
-    s.ok(&["checkout", "--force", "HEAD~1"]);
+    s.ok(&["checkout", "--force", "HEAD~1", "--", "."]);
     assert_eq!(s.read("data"), bytes);
     s.ok(&["checkout", "HEAD", "--output", "out", "--", "data"]);
     assert_eq!(s.read("out"), inserted);
@@ -341,11 +343,11 @@ fn interrupted_file_addition_and_removal() {
     s.write("removed by checkout", b"B");
     s.ok(&["add", "--", "removed by checkout"]);
     s.ok(&["commit", "-m", "second"]);
-    crash(&s, &["checkout", "HEAD~1"], "backup-1");
+    crash(&s, &["checkout", "HEAD~1", "--", "."], "backup-1");
     s.ok(&["recover"]);
     assert!(!s.0.join("added by checkout").exists());
     assert_eq!(s.read("removed by checkout"), b"B");
-    crash(&s, &["checkout", "HEAD~1"], "after-head");
+    crash(&s, &["checkout", "HEAD~1", "--", "."], "after-head");
     s.ok(&["recover"]);
     assert!(!s.0.join("removed by checkout").exists());
     assert_eq!(s.read("added by checkout"), b"A");
@@ -364,7 +366,9 @@ fn linked_parent_rejected_during_forced_checkout() {
     outside.write("data", b"outside");
     std::os::unix::fs::symlink(&outside.0, s.0.join("dir")).unwrap();
     assert_eq!(
-        s.run(&["checkout", "--force", "HEAD"]).status.code(),
+        s.run(&["checkout", "--force", "HEAD", "--", "."])
+            .status
+            .code(),
         Some(3)
     );
     assert_eq!(outside.read("data"), b"outside");
@@ -519,7 +523,7 @@ fn hash_workers_and_storage_codecs_preserve_file_ids() {
                 expected = Some(names)
             }
             s.remove("x");
-            s.ok(&["checkout", "--force", "HEAD"]);
+            s.ok(&["checkout", "--force", "HEAD", "--", "."]);
             assert_eq!(s.read("x"), bytes);
             s.ok(&["verify"]);
         }
@@ -590,7 +594,7 @@ fn interrupted_multifile_restore_converges_on_published_generation() {
 #[test]
 fn unexpected_external_edit_during_recovery_preserves_backups() {
     let s = two_versions();
-    crash(&s, &["checkout", "HEAD~1"], "install-0");
+    crash(&s, &["checkout", "HEAD~1", "--", "."], "install-0");
     s.write("a", b"external");
     assert_eq!(s.run(&["recover"]).status.code(), Some(3));
     assert_eq!(s.read("a"), b"external");
@@ -610,7 +614,7 @@ fn published_checkout_recovers_after_later_edits() {
     for edit in ["edit", "delete"] {
         for writer in [true, false] {
             let s = two_versions();
-            crash(&s, &["checkout", "HEAD~1"], "after-head");
+            crash(&s, &["checkout", "HEAD~1", "--", "."], "after-head");
             match edit {
                 "edit" => s.write("a", b"later edit"),
                 _ => s.remove("a"),
@@ -640,14 +644,14 @@ fn edits_before_any_rename_do_not_block_recovery() {
     for point in ["plan", "staged-0", "staged-1"] {
         let s = two_versions();
         let head = s.read(".dvn/HEAD");
-        crash(&s, &["checkout", "HEAD~1"], point);
+        crash(&s, &["checkout", "HEAD~1", "--", "."], point);
         s.write("a", b"later edit");
         s.remove("b");
         s.ok(&["recover"]);
         assert_eq!(s.read("a"), b"later edit");
         assert!(!s.0.join("b").exists());
         assert_eq!(s.read(".dvn/HEAD"), head);
-        s.ok(&["checkout", "--force", "HEAD"]);
+        s.ok(&["checkout", "--force", "HEAD", "--", "."]);
         assert_eq!(s.read("a"), b"updated");
         assert_eq!(s.read("b"), b"updated");
     }
@@ -660,7 +664,7 @@ fn edits_before_any_rename_do_not_block_recovery() {
     s.ok(&["commit", "-m", "one"]);
     s.write("dir/x", b"two");
     s.ok(&["commit", "-m", "two"]);
-    crash(&s, &["checkout", "HEAD~1"], "install-0");
+    crash(&s, &["checkout", "HEAD~1", "--", "."], "install-0");
     fs::remove_dir_all(s.0.join("dir")).unwrap();
     s.ok(&["recover"]);
     assert_eq!(s.read("dir/x"), b"two");
@@ -669,7 +673,7 @@ fn edits_before_any_rename_do_not_block_recovery() {
     s.ok(&["rm", "--cached", "--", "a"]);
     s.ok(&["commit", "-m", "untrack"]);
     s.remove("a");
-    crash(&s, &["checkout", "HEAD~1"], "staged-0");
+    crash(&s, &["checkout", "HEAD~1", "--", "."], "staged-0");
     s.write("a", b"mine");
     s.ok(&["recover"]);
     assert_eq!(s.read("a"), b"mine");
@@ -677,7 +681,7 @@ fn edits_before_any_rename_do_not_block_recovery() {
 #[test]
 fn history_stays_readable_during_recovery_conflict() {
     let s = two_versions();
-    crash(&s, &["checkout", "HEAD~1"], "install-0");
+    crash(&s, &["checkout", "HEAD~1", "--", "."], "install-0");
     s.write("a", b"external");
     for args in [
         &["log"][..],
@@ -711,14 +715,14 @@ fn read_only_files_can_be_replaced() {
     };
     let s = two_versions();
     lock(&s, true);
-    s.ok(&["checkout", "HEAD~1"]);
+    s.ok(&["checkout", "HEAD~1", "--", "."]);
     assert_eq!(s.read("a"), b"a");
-    s.ok(&["checkout", "--force", "HEAD"]);
+    s.ok(&["checkout", "--force", "HEAD", "--", "."]);
     lock(&s, true);
-    crash(&s, &["checkout", "HEAD~1"], "install-0");
+    crash(&s, &["checkout", "HEAD~1", "--", "."], "install-0");
     s.ok(&["recover"]);
     assert_eq!(s.read("a"), b"updated");
-    crash(&s, &["checkout", "HEAD~1"], "after-head");
+    crash(&s, &["checkout", "HEAD~1", "--", "."], "after-head");
     s.ok(&["recover"]);
     assert_eq!(s.read("b"), b"b");
     assert_eq!(
@@ -756,9 +760,9 @@ fn commit_killed_between_metadata_renames_can_be_retried() {
 #[test]
 fn unchanged_commit_refreshes_status_after_checkout() {
     let s = two_versions();
-    s.ok(&["checkout", "HEAD~1"]);
+    s.ok(&["checkout", "HEAD~1", "--", "."]);
     s.ok(&["commit", "-m", "back"]);
-    s.ok(&["checkout", "--force", "HEAD"]);
+    s.ok(&["checkout", "--force", "HEAD", "--", "."]);
     s.ok(&["revert", "HEAD"]);
     assert!(s.ok(&["commit", "-m", "none"]).starts_with("unchanged "));
     assert_eq!(s.ok(&["status"]), "clean: 2 files\n");
@@ -854,7 +858,7 @@ fn byte_edits_replay_to_the_new_file() {
                 assert!(edited <= *most as u64, "{edited} > {most}");
             }
             // The same comparison against working bytes gives the same edits.
-            s.ok(&["checkout", "--force", &first]);
+            s.ok(&["checkout", "--force", &first, "--", "."]);
             s.ok(&["commit", "-m", "old again"]);
             s.write("x", new);
             let mut live = vec!["diff"];
@@ -902,8 +906,8 @@ fn superseded_states_are_pruned() {
         s.write("a", format!("version {n}").as_bytes());
         s.ok(&["commit", "-m", "next"]);
     }
-    s.ok(&["checkout", "HEAD~3"]);
-    s.ok(&["checkout", "--force", "HEAD"]);
+    s.ok(&["checkout", "HEAD~3", "--", "."]);
+    s.ok(&["checkout", "--force", "HEAD", "--", "."]);
     assert!(fs::read_dir(s.0.join(".dvn/states")).unwrap().count() <= 2);
     s.ok(&["verify"]);
 }
@@ -911,7 +915,10 @@ fn superseded_states_are_pruned() {
 fn dirty_missing_and_untracked_collisions() {
     let s = two_versions();
     s.write("a", b"dirty");
-    assert_eq!(s.run(&["checkout", "HEAD~1"]).status.code(), Some(3));
+    assert_eq!(
+        s.run(&["checkout", "HEAD~1", "--", "."]).status.code(),
+        Some(3)
+    );
     assert_eq!(s.read("a"), b"dirty");
     assert_eq!(s.run(&["revert", "HEAD"]).status.code(), Some(3));
     s.remove("a");
@@ -926,7 +933,9 @@ fn dirty_missing_and_untracked_collisions() {
     s.ok(&["commit", "-m", "untrack"]);
     assert_eq!(s.read("a"), b"updated");
     assert_eq!(
-        s.run(&["checkout", "--force", "HEAD~1"]).status.code(),
+        s.run(&["checkout", "--force", "HEAD~1", "--", "."])
+            .status
+            .code(),
         Some(3)
     );
     assert_eq!(
@@ -938,7 +947,7 @@ fn dirty_missing_and_untracked_collisions() {
     s.remove("a");
     s.ok(&["checkout", "HEAD~1", "--", "a"]);
     s.ok(&["commit", "-m", "track again"]);
-    s.ok(&["checkout", "HEAD~1"]);
+    s.ok(&["checkout", "HEAD~1", "--", "."]);
     assert!(!s.0.join("a").exists());
     assert_eq!(s.read("b"), b"updated");
 }
@@ -1376,7 +1385,10 @@ fn corrupt_payload_is_reported_and_never_installed() {
     );
     assert_eq!(s.run(&["diff", "HEAD~1", "HEAD"]).status.code(), Some(4));
     assert_eq!(s.run(&["verify"]).status.code(), Some(4));
-    assert_eq!(s.run(&["checkout", "HEAD~1"]).status.code(), Some(4));
+    assert_eq!(
+        s.run(&["checkout", "HEAD~1", "--", "."]).status.code(),
+        Some(4)
+    );
     assert_eq!(s.read("a"), b"updated");
     assert_eq!(
         s.run(&["checkout", "HEAD~1", "--output", "export", "--", "a"])
@@ -1601,7 +1613,7 @@ fn many_paths_and_cross_file_reuse_after_return_to_earlier_state() {
         s.remove(path);
     }
     s.ok(&["gc"]);
-    s.ok(&["checkout", "--force", "HEAD~1"]);
+    s.ok(&["checkout", "--force", "HEAD~1", "--", "."]);
     assert_eq!(s.read("duplicate"), interval);
     assert_eq!(s.read("source"), source);
     for (index, path) in paths.iter().enumerate() {
@@ -1698,9 +1710,9 @@ fn every_command_takes_limits() {
         &["--threads", "2", "--memory", "32", "status", "--exact"][..],
         &["verify", "--memory", "1GiB", "--drive", "hdd"],
         &["diff", "--bytes", "--threads", "1", "HEAD~1", "HEAD"],
-        &["checkout", "--memory=64MiB", "HEAD"],
-        &["checkout", "--memory", "64MiB", "HEAD~1"],
-        &["--drive", "ssd", "checkout", "--force", "HEAD"],
+        &["checkout", "--memory=64MiB", "HEAD", "--", "."],
+        &["checkout", "--memory", "64MiB", "HEAD~1", "--", "."],
+        &["--drive", "ssd", "checkout", "--force", "HEAD", "--", "."],
         &["gc", "--memory", "32MiB"],
         &["log", "--threads", "256"],
     ] {
@@ -1864,9 +1876,9 @@ fn many_small_files_restore_beside_large_ones() {
             assert!(s.read(&name(n)) == content(n, version), "file {n}");
         }
     };
-    s.ok(&["checkout", "--memory", "32", "HEAD~1"]);
+    s.ok(&["checkout", "--memory", "32", "HEAD~1", "--", "."]);
     holds(1);
-    s.ok(&["checkout", "--threads", "1", "--force", "HEAD"]);
+    s.ok(&["checkout", "--threads", "1", "--force", "HEAD", "--", "."]);
     holds(2);
     for point in [
         "staged-0",
@@ -1875,16 +1887,19 @@ fn many_small_files_restore_beside_large_ones() {
         "backup-200",
         "install-296",
     ] {
-        crash(&s, &["checkout", "HEAD~1"], point);
+        crash(&s, &["checkout", "HEAD~1", "--", "."], point);
         s.ok(&["recover"]);
         holds(2);
     }
     // One changed file stops the checkout before anything is replaced.
     s.write(&name(7), b"mine");
-    assert_eq!(s.run(&["checkout", "HEAD~1"]).status.code(), Some(3));
+    assert_eq!(
+        s.run(&["checkout", "HEAD~1", "--", "."]).status.code(),
+        Some(3)
+    );
     assert_eq!(s.read(&name(7)), b"mine");
     assert!(s.ok(&["status", "--exact"]).contains("  modified  f7\n"));
-    s.ok(&["checkout", "--force", "HEAD~1"]);
+    s.ok(&["checkout", "--force", "HEAD~1", "--", "."]);
     holds(1);
 }
 
@@ -2631,7 +2646,7 @@ fn colours_mean_the_same_in_every_command() {
         assert!(status.contains(&line), "{status}")
     }
     // An error is red, and so is the advice that destroys something.
-    let out = s.run(&["checkout", "HEAD", "--color", "always"]);
+    let out = s.run(&["checkout", "HEAD", "--color", "always", "--", "."]);
     let told = String::from_utf8(out.stderr).unwrap();
     assert!(told.starts_with("\x1b[1m\x1b[31merror[pending-changes]:\x1b[0m "));
     assert!(told.contains("\x1b[1mdvn commit"), "{told}");

@@ -5,7 +5,7 @@ use anstream::AutoStream;
 use clap::{Args, ColorChoice, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use dvn_core::{
     Change, Device, DiffOptions, Drive, Error, Limits, Lock, Outcome, Paint, Profile, Repo, Result,
-    ShowOptions, Tone, check_lock, diff_files, json, show_file,
+    ShowOptions, Start, Tone, check_lock, diff_files, json, show_file,
 };
 use std::{
     env,
@@ -66,9 +66,15 @@ number does as well: --columns 'loan,\"rate, adjusted\"' or --columns 1,4.
   dvn diff HEAD~3:prices.csv HEAD:prices_v2.csv  two files in the history
   dvn diff git:main                              the data of a commit of Git";
 const CHECKOUT: &str = "\
-Checkout restores working files and what is tracked. HEAD stays at the latest commit, so
-commit the restored files to make them the newest version. A tracked file that is missing
+As in Git, `dvn checkout NAME` goes to a branch and `dvn checkout REV` to a commit on no
+branch: HEAD moves, and the files that differ between the two commits are put in place.
+
+With paths after --, checkout restores those files, or all files in a folder, and HEAD stays
+where it is. `dvn checkout REV -- .` in the top folder restores every file of the commit.
+Commit the restored files to make them the newest version. A tracked file that is missing
 needs --force to come back in place.
+
+With dvn.lock the branches of Git lead, and `dvn checkout REV` restores every file.
 
 With --lock, the files are those that dvn.lock names, which Git keeps beside the code. A file
 is replaced without --force if a commit has what it holds now.";
@@ -220,8 +226,14 @@ enum Command {
     /// List the commits, the newest first
     Log {
         /// How many commits to list [default: 20, and all with --json]
-        #[arg(long, value_name = "N")]
+        #[arg(short = 'n', long = "max-count", alias = "limit", value_name = "N")]
         limit: Option<u64>,
+        /// One line for each commit
+        #[arg(long)]
+        oneline: bool,
+        /// The commits that lead to this revision, or with A..B those that lead to B and
+        /// not to A [default: HEAD]
+        rev: Option<String>,
         /// Only commits that changed one of these files
         #[arg(last = true, value_name = "PATH")]
         paths: Vec<String>,
@@ -232,12 +244,59 @@ enum Command {
     /// Show what differs between the working files and a commit, two commits, or any two files
     #[command(after_long_help = DIFF)]
     Diff(DiffArgs),
-    /// Restore working files from a commit, or export files with --output and --into
+    /// List the branches, or make, rename or delete one
+    Branch {
+        /// Delete the branch NAME, if HEAD leads to its commits
+        #[arg(short = 'd', long, conflicts_with_all = ["rename", "force_delete"])]
+        delete: bool,
+        /// Delete the branch NAME, whatever leads to its commits
+        #[arg(short = 'D', conflicts_with = "rename")]
+        force_delete: bool,
+        /// Rename the branch OLD, or the one that HEAD names, to NEW
+        #[arg(short = 'm', long = "move")]
+        rename: bool,
+        /// List the branches of remotes as well
+        #[arg(short = 'a', long)]
+        all: bool,
+        /// NAME [REV] for a new branch at REV [default: HEAD]. Without it, the branches
+        /// are listed
+        #[arg(value_name = "NAME")]
+        names: Vec<String>,
+    },
+    /// Go to another branch, and put its files in place
+    Switch {
+        /// Make the branch NAME first, at REV [default: HEAD]
+        #[arg(short = 'c', long, value_name = "NAME", conflicts_with = "detach")]
+        create: Option<String>,
+        /// Go to the commit REV, on no branch
+        #[arg(long)]
+        detach: bool,
+        /// Make every tracked file what the commit has, and lose changes that are not
+        /// committed
+        #[arg(long)]
+        discard_changes: bool,
+        /// The branch, or with -c and --detach the revision
+        #[arg(value_name = "NAME")]
+        target: Option<String>,
+    },
+    /// Make working files what a commit has
+    Restore {
+        /// The commit to take the files from [default: HEAD]
+        #[arg(short, long, value_name = "REV")]
+        source: Option<String>,
+        /// Files and folders to restore. `.` in the top folder is every file
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<String>,
+    },
+    /// Go to a branch or a commit, restore files, or export them with --output and --into
     #[command(after_long_help = CHECKOUT)]
     Checkout {
         /// Discard pending changes to the files that are restored
-        #[arg(long)]
+        #[arg(short, long)]
         force: bool,
+        /// Make the branch NAME at REV [default: HEAD] and go to it
+        #[arg(short = 'b', value_name = "NAME", conflicts_with_all = ["output", "into", "lock"])]
+        branch: Option<String>,
         /// Write the one PATH as it was in REV to this new file, or to stdout if it is -, and
         /// change nothing else
         #[arg(long, value_name = "DEST")]
@@ -249,18 +308,20 @@ enum Command {
         /// Take the files that dvn.lock names
         #[arg(long, conflicts_with_all = ["rev", "output", "into"])]
         lock: bool,
-        /// The commit to take the files from
-        #[arg(required_unless_present = "lock")]
+        /// The branch or the commit to go to, or to take the files from [default: HEAD]
         rev: Option<String>,
-        /// Only these files [default: every tracked file]
+        /// Only restore these files, and leave HEAD where it is
         #[arg(last = true, value_name = "PATH")]
         paths: Vec<String>,
     },
     /// List the names of commits, or give one a name
     Tag {
         /// Delete this tag. The commit stays
-        #[arg(long, value_name = "NAME", conflicts_with_all = ["name", "rev"])]
+        #[arg(short = 'd', long, value_name = "NAME", conflicts_with_all = ["name", "rev"])]
         delete: Option<String>,
+        /// List the tags, as without a name
+        #[arg(short = 'l', long, conflicts_with_all = ["name", "rev", "delete"])]
+        list: bool,
         /// The new tag. Without it, all tags are listed
         name: Option<String>,
         /// The commit that it names [default: HEAD, or with dvn.lock the commit that has its files]
@@ -272,10 +333,10 @@ enum Command {
         #[command(subcommand)]
         command: GitCommand,
     },
-    /// Undo the latest commit with a new commit
+    /// Undo what a commit changed, with a new commit
     Revert {
-        /// The commit to undo. Only HEAD can be undone
-        #[arg(value_name = "HEAD")]
+        /// The commit to undo
+        #[arg(value_name = "COMMIT")]
         rev: String,
     },
     /// Check every stored byte
@@ -290,7 +351,7 @@ enum Command {
     },
     /// Take old versions of files out of the history for good
     #[command(
-        long_about = "Take out of the history every version of these files that the last commit does not hold.\n\nThis is for data that must be destroyed: a licence that ended, or a person who asked to be removed. Commit the file as it should stay, or take it out with `dvn rm --cached` and commit, and then forget the rest. The commits keep their IDs and the names and sizes of what was there. The content cannot come back.\n\nWithout --force this only lists what would be forgotten. The working files are never touched."
+        long_about = "Take out of the history every version of these files that neither the commit of HEAD nor the commit of a branch holds.\n\nThis is for data that must be destroyed: a licence that ended, or a person who asked to be removed. Commit the file as it should stay, or take it out with `dvn rm --cached` and commit, and then forget the rest. The commits keep their IDs and the names and sizes of what was there. The content cannot come back.\n\nWithout --force this only lists what would be forgotten. The working files are never touched."
     )]
     Forget {
         /// Do it. Without this, only say what would be forgotten
@@ -598,6 +659,20 @@ fn terminal() -> usize {
 fn paths(repo: &Repo, cwd: &Path, raw: &[String]) -> Result<Vec<String>> {
     raw.iter().map(|s| repo.path(cwd, s)).collect()
 }
+/// The names of files and folders, where the top folder of the repository is the empty
+/// name and stands for every file.
+fn specs(repo: &Repo, cwd: &Path, raw: &[String]) -> Result<Vec<String>> {
+    let top = |raw: &String| {
+        let rest = cwd.join(raw);
+        let rest = rest.strip_prefix(repo.root());
+        rest.is_ok_and(|rest| rest.components().next().is_none())
+    };
+    let name = |raw: &String| match top(raw) {
+        true => Ok(String::new()),
+        false => repo.path(cwd, raw),
+    };
+    raw.iter().map(name).collect()
+}
 /// The folder with the nearest lock, if no repository is nearer. A working tree of Git may
 /// lie inside another one, and then the repository above is not its own.
 fn loose(cwd: &Path) -> Option<&Path> {
@@ -758,6 +833,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         Command::Gc { dry_run, .. } => !dry_run,
         Command::Forget { force, .. } => *force,
         Command::Tag { delete, name, .. } => delete.is_some() || name.is_some(),
+        Command::Branch { names, .. } => !names.is_empty(),
         Command::Status { .. } | Command::Log { .. } | Command::Diff(_) | Command::Verify => false,
         _ => true,
     };
@@ -878,7 +954,71 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             }
             Ok(0)
         }
-        Command::Log { limit, paths: raw } => {
+        Command::Branch {
+            delete,
+            force_delete,
+            rename,
+            all,
+            names,
+        } => {
+            let usage = |why: &str| Err(Error::invalid(why));
+            let (done, branch) = match (delete || force_delete, rename, &names[..]) {
+                (false, false, []) => {
+                    let (list, head) = (repo.branches(all)?, repo.head());
+                    return say(&|paint| answer::branches(&list, &head, paint), &|| {
+                        answer::branches_json(&list, &head)
+                    });
+                }
+                (true, _, [name]) => ("deleted", repo.branch_delete(name, force_delete)?),
+                (true, ..) => return usage("name the one branch to delete: dvn branch -d NAME"),
+                (_, true, [new]) => ("renamed", repo.branch_rename(None, new)?),
+                (_, true, [old, new]) => ("renamed", repo.branch_rename(Some(old), new)?),
+                (_, true, _) => return usage("give the new name: dvn branch -m [OLD] NEW"),
+                (_, _, [name]) => ("created", repo.branch(name, None)?),
+                (_, _, [name, rev]) => ("created", repo.branch(name, Some(rev))?),
+                _ => {
+                    return usage(
+                        "a new branch takes a name and one revision: dvn branch NAME [REV]",
+                    );
+                }
+            };
+            git::upgraded(&repo, json);
+            say(&|paint| answer::branched(&branch, done, paint), &|| {
+                answer::branched_json(&branch, done)
+            })
+        }
+        Command::Switch {
+            create,
+            detach,
+            discard_changes,
+            target,
+        } => {
+            let start = match (&create, detach, &target) {
+                (Some(name), _, rev) => Start::New(name, rev.as_deref()),
+                (None, true, Some(rev)) => Start::Detached(rev),
+                (None, false, Some(name)) => Start::Branch(name),
+                (None, true, None) => Start::Detached("HEAD"),
+                (None, false, None) => {
+                    return Err(Error::invalid("name the branch to go to: dvn switch NAME")
+                        .next("list the branches", "dvn branch"));
+                }
+            };
+            let done = repo.switch_to(start, discard_changes)?;
+            git::upgraded(&repo, json);
+            say(&|paint| done.painted(paint), &|| done.json())
+        }
+        Command::Restore { source, paths: raw } => {
+            let rev = source.unwrap_or_else(|| "HEAD".into());
+            git::name(&mut repo, [&rev[..]])?;
+            let done = repo.restore_from(&rev, &specs(&repo, cwd, &raw)?, true)?;
+            say(&|paint| done.painted(paint), &|| done.json())
+        }
+        Command::Log {
+            limit,
+            oneline,
+            rev,
+            paths: raw,
+        } => {
             let limit = limit.or((!json).then_some(20));
             // Beside each commit, the branches and tags of Git that use its data. Without
             // them the log is still whole.
@@ -886,10 +1026,18 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 Some(_) => git::tips(repo.root()).unwrap_or_default(),
                 None => Vec::new(),
             };
-            let log = repo.log_beside(limit, &paths(&repo, cwd, &raw)?, &tips)?;
-            say(&|paint| log.painted(paint), &|| log.json())
+            let log = repo.log_of(rev.as_deref(), limit, &paths(&repo, cwd, &raw)?, &tips)?;
+            say(
+                &|paint| match oneline {
+                    true => log.oneline(paint),
+                    false => log.painted(paint),
+                },
+                &|| log.json(),
+            )
         }
-        Command::Tag { delete, name, rev } => {
+        Command::Tag {
+            delete, name, rev, ..
+        } => {
             if let Some(name) = delete {
                 let tag = repo.untag(&name)?;
                 return say(&|paint| answer::tagged(&tag, false, paint), &|| {
@@ -999,20 +1147,56 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         }
         Command::Checkout {
             force,
+            branch,
             output,
             into,
             lock,
             rev,
             paths: raw,
         } => {
-            let selected = paths(&repo, cwd, &raw)?;
+            // Every file is no list of files, for the lock and for an export.
+            let named = specs(&repo, cwd, &raw)?;
+            let selected = match named.iter().any(|name| name.is_empty()) {
+                true => Vec::new(),
+                false => named.clone(),
+            };
+            if output.is_some() && selected.is_empty() {
+                return Err(Error::invalid("--output takes one file after --"));
+            }
+            if let Some(name) = &branch {
+                let done = repo.switch_to(Start::New(name, rev.as_deref()), force)?;
+                git::upgraded(&repo, json);
+                return say(&|paint| done.painted(paint), &|| done.json());
+            }
+            // As in Git: without a path this goes to a branch or a commit. With dvn.lock
+            // the branches of Git lead, and it puts the files of the revision in place.
+            let moves = !lock && output.is_none() && into.is_none() && raw.is_empty();
+            if moves && repo.lock().is_none() {
+                let Some(rev) = &rev else {
+                    return Err(Error::invalid(
+                        "name the branch or the commit to go to: dvn checkout NAME",
+                    )
+                    .next("list the branches", "dvn branch"));
+                };
+                let start = match repo.branches(false)?.iter().any(|b| b.name == *rev) {
+                    true => Start::Branch(rev),
+                    false => Start::Detached(rev),
+                };
+                let done = repo.switch_to(start, force)?;
+                git::upgraded(&repo, json);
+                return say(&|paint| done.painted(paint), &|| done.json());
+            }
             if lock {
                 // Also if it is refused: the files may be here all the same.
                 git::keep_out(&repo).unwrap_or_else(|e| git::warn(&e, json));
                 let done = repo.checkout_lock(&selected, force)?;
                 return say(&|paint| done.painted(paint), &|| done.json());
             }
-            let rev = rev.unwrap_or_default();
+            let rev = match rev {
+                Some(rev) => rev,
+                None if lock || !raw.is_empty() => "HEAD".into(),
+                None => return Err(Error::invalid("name the commit to take the files from")),
+            };
             git::name(&mut repo, [&rev[..]])?;
             if let Some(dest) = into {
                 let (files, bytes) = repo.export_into(&rev, &selected, &dest)?;
@@ -1036,7 +1220,10 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 );
             }
             let Some(dest) = output else {
-                let done = repo.checkout(&rev, &selected, force)?;
+                let done = match named.is_empty() {
+                    true => repo.checkout(&rev, &[], force)?,
+                    false => repo.restore_from(&rev, &named, force)?,
+                };
                 return say(&|paint| done.painted(paint), &|| done.json());
             };
             if dest.as_os_str() == "-" {
@@ -1143,7 +1330,9 @@ fn late(mut e: Error) -> Error {
         let arg = command.get_arguments().find(|arg| {
             let short = arg.get_short().map(|c| format!("-{c}"));
             let long = arg.get_long().map(|long| format!("--{long}"));
-            short.as_deref() == Some(name) || long.as_deref() == Some(name)
+            let old = arg.get_all_aliases().unwrap_or_default();
+            let old = old.iter().any(|old| name.strip_prefix("--") == Some(old));
+            short.as_deref() == Some(name) || long.as_deref() == Some(name) || old
         })?;
         let values = arg.get_num_args().map_or(1, |n| n.max_values());
         let more = arg.get_action().takes_values() && !value;

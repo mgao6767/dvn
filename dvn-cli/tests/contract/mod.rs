@@ -239,15 +239,16 @@ fn commands(mut r: Record) {
     r.run("commit -m again --json");
     r.run("log");
     r.run("log --json");
-    r.run("log --limit 1");
+    r.run("log -n 1");
     r.run("log --limit 1 --json");
+    r.run("log --oneline");
     r.run("log -- sub/notes.txt");
     r.run("log -- never.csv");
     r.say("Back in time");
-    r.run("checkout HEAD~1");
-    r.run("checkout HEAD~1 --json");
-    r.run("checkout HEAD");
-    r.run("checkout --force HEAD --json");
+    r.run("checkout HEAD~1 -- .");
+    r.run("checkout HEAD~1 --json -- .");
+    r.run("checkout HEAD -- .");
+    r.run("checkout --force HEAD --json -- .");
     r.run("checkout HEAD~1 --output - -- loans.csv");
     r.run("checkout HEAD~1 --output old.csv -- loans.csv");
     r.run("checkout HEAD~1 --output old.csv -- loans.csv");
@@ -273,6 +274,105 @@ fn commands(mut r: Record) {
     r.run_in("sub", "checkout HEAD -- ../loans.csv");
     r.run_in("sub", "checkout HEAD --json -- ../loans.csv");
     r.check("commands")
+}
+#[test]
+fn branches_answer_the_same() {
+    branches(Record::new(false))
+}
+#[test]
+fn branches_answer_the_same_in_colour() {
+    branches(Record::new(true))
+}
+fn branches(mut r: Record) {
+    r.run("init");
+    r.run("branch");
+    r.run("branch --json");
+    r.run("branch early");
+    r.write("a.csv", b"id,x\n1,2\n");
+    r.write("b.csv", b"id,y\n1,5\n");
+    r.run("add a.csv b.csv");
+    r.run("commit -m first");
+    r.say("Branches");
+    r.run("branch");
+    r.run("branch work");
+    r.run("branch work --json");
+    r.run("branch bad..name");
+    r.run("branch HEAD");
+    r.run("branch extra nothing");
+    r.run("branch extra HEAD --json");
+    r.run("branch");
+    r.run("branch -a --json");
+    r.run("branch -m extra spare");
+    r.run("branch -m spare work");
+    r.run("branch -d spare --json");
+    r.run("branch -d main");
+    r.run("branch -d never");
+    r.say("Going to one");
+    r.run("switch work");
+    r.run("switch work --json");
+    r.run("switch never");
+    r.run("switch");
+    r.write("a.csv", b"id,x\n1,3\n");
+    r.run("commit -m second");
+    r.write("b.csv", b"id,y\n1,6\n");
+    r.run("commit -m third");
+    r.run("log --oneline");
+    r.run("log main..work");
+    r.run("log main..work --json");
+    r.run("log main --oneline");
+    r.run("switch main");
+    r.run("switch -c work");
+    r.run("branch -d work");
+    r.run("switch -c fix work~1 --json");
+    r.run("branch");
+    r.write("a.csv", b"id,x\n1,9\n");
+    r.run("status");
+    r.run("switch main");
+    r.run("switch main --json");
+    r.run("restore a.csv");
+    r.run("switch main");
+    r.run("branch -d fix");
+    r.run("branch -D fix");
+    r.say("A commit and no branch");
+    r.run("switch --detach work~1");
+    r.run("branch");
+    r.run("branch --json");
+    r.run("checkout main");
+    r.run("checkout work~2 --json");
+    r.run("checkout -b study work");
+    r.run("branch -D work");
+    r.run("branch -m paper");
+    r.say("Files of a commit");
+    r.run("restore --source HEAD~1 b.csv");
+    r.run("status");
+    r.run("restore .");
+    r.run("restore --source HEAD~2 --json .");
+    r.run("restore never.csv");
+    r.run("checkout HEAD -- .");
+    r.run("checkout --force HEAD -- .");
+    r.say("Names of commits");
+    r.run("tag v1 main");
+    r.run("tag -l");
+    r.run("log --oneline");
+    r.run("tag -d v1");
+    r.run("tag --delete v1");
+    r.say("Undoing a commit");
+    r.run("revert HEAD~1");
+    r.run("log --oneline");
+    r.run("revert paper~2");
+    r.write("a.csv", b"id,x\n1,4\n");
+    r.run("commit -m fifth");
+    r.run("revert paper~3 --json");
+    r.run("revert main");
+    r.say("A commit that is left behind");
+    r.run("switch --detach");
+    r.write("b.csv", b"id,y\n1,7\n");
+    r.run("commit -m sixth");
+    let log = r.s.ok(&["log", "--json", "-n", "1"]);
+    let sixth: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    r.run("switch main");
+    r.run(&format!("switch -c kept {}", sixth["id"].as_str().unwrap()));
+    r.check("branches")
 }
 #[test]
 fn damage_is_told_the_same() {
@@ -489,8 +589,9 @@ fn help_stays_the_same_in_colour() {
 fn help(mut r: Record) {
     r.run("--help");
     for name in [
-        "init", "add", "rm", "status", "commit", "log", "show", "diff", "checkout", "revert",
-        "verify", "recover", "gc", "tag", "git", "git on", "git off",
+        "init", "add", "rm", "status", "commit", "log", "show", "diff", "branch", "switch",
+        "restore", "checkout", "revert", "verify", "recover", "gc", "tag", "git", "git on",
+        "git off",
     ] {
         r.run(&format!("{name} --help"))
     }
@@ -538,8 +639,20 @@ fn advice_can_be_followed() {
     let nothing: Spoil = |_| {};
     let mut followed = 0;
     for (spoil, folder, args, name, count) in [
-        (edit, "", &["checkout", "HEAD~1"][..], "pending-changes", 2),
-        (edit, "sub", &["checkout", "HEAD~1"], "pending-changes", 3),
+        (
+            edit,
+            "",
+            &["checkout", "HEAD~1", "--", "."][..],
+            "pending-changes",
+            2,
+        ),
+        (
+            edit,
+            "sub",
+            &["checkout", "HEAD~1", "--", "."],
+            "pending-changes",
+            3,
+        ),
         (
             edit,
             "",
@@ -558,11 +671,11 @@ fn advice_can_be_followed() {
         (lose, "", &["commit", "-m", "x"], "file-not-found", 2),
         (lose, "sub", &["commit", "-m", "x"], "file-not-found", 3),
         (lose, "", &["revert", "HEAD"], "pending-changes", 2),
-        (nothing, "", &["revert", "HEAD~1"], "usage", 1),
+        (nothing, "", &["revert", "HEAD~1"], "unknown-revision", 1),
         (
             untrack,
             "",
-            &["checkout", "HEAD~1"],
+            &["checkout", "HEAD~1", "--", "."],
             "destination-exists",
             1,
         ),

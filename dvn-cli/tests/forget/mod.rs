@@ -119,7 +119,7 @@ fn forgotten_content_is_gone_and_the_rest_stays() {
     // What is gone is refused by its name, and nothing changes.
     for args in [
         &["checkout", "HEAD~1", "--output", "old", "--", "data/a.bin"][..],
-        &["checkout", "--force", "HEAD~2"],
+        &["checkout", "--force", "HEAD~2", "--", "."],
         &["show", "HEAD~1:data/a.bin"],
         &["revert", "HEAD"],
     ] {

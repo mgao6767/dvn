@@ -161,7 +161,7 @@ fn gc_keeps_no_chunk_that_no_file_is_made_of() {
     let mut tip = repo.commit_obj(repo.state.tip.unwrap()).unwrap();
     tip.parent = None;
     let mut state = repo.state.clone();
-    state.tip = Some(tip.save(&repo.db.join("commits")).unwrap());
+    state.set_tip(Some(tip.save(&repo.db.join("commits")).unwrap()));
     let key = repo.stage_state(&mut state).unwrap();
     repo.switch(key, state).unwrap();
     repo.gc(false).unwrap();
@@ -584,8 +584,12 @@ fn mutated_records_never_panic() {
         for record in [&patch, &dense[..]] {
             let _ = codec::form(&mutate(record));
         }
-        let _ = Profile::from_header(&mutate(&Profile::Gear.header(true, true)));
-        let _ = Profile::from_header(&mutate(&Profile::Fixed.header(false, false)));
+        let _ = Profile::from_header(&mutate(
+            &Profile::Gear.header(true, crate::pages::Level::Notes),
+        ));
+        let _ = Profile::from_header(&mutate(
+            &Profile::Fixed.header(false, crate::pages::Level::Plain),
+        ));
         let key = store_raw("commits", b'C', &mutate(&commit));
         let _ = Commit::load(&repo.db.join("commits"), key);
         let (kind, payload) = &records[round % records.len()];
@@ -690,7 +694,7 @@ fn summarises_100_gib_history_without_payload() {
         let tree = Tree::from([("data".to_owned(), file)]);
         let tree = save_tree(&repo.db.join("manifests"), &tree).unwrap();
         let mut state = repo.state.clone();
-        state.tip = Some(repo.new_commit(tree, "synthetic").unwrap());
+        state.set_tip(Some(repo.new_commit(tree, "synthetic").unwrap()));
         let key = repo.stage_state(&mut state).unwrap();
         repo.switch(key, state).unwrap();
     }
@@ -1243,4 +1247,92 @@ fn reading_ahead_changes_no_traversal() {
     assert!(walk(files[2], Some(&loaded)).is_err());
     assert!(walk(files[1], Some(&loaded)).is_ok());
     std::fs::remove_dir_all(dir).unwrap();
+}
+/// A state with names is written in one way, and one without them as it always was.
+#[test]
+fn a_state_with_names_is_pinned() {
+    use crate::model::State;
+    let (one, two) = ([0x11; 32], [0x22; 32]);
+    let mut state = State {
+        generation: 7,
+        ..State::default()
+    };
+    state.set_tip(Some(one));
+    // Before there were names: the generation, the tip, no tracked files and no packs.
+    let mut plain = 7u64.to_le_bytes().to_vec();
+    plain.push(1);
+    plain.extend(one);
+    plain.extend([0; 16]);
+    assert_eq!(state.encode().unwrap(), plain);
+    assert!(State::decode(&plain).unwrap().plain());
+    // `HEAD` names the commit and no branch, and two branches have theirs.
+    state.set_head(None, Some(two));
+    state.refs.insert("refs/heads/side".into(), two);
+    let mut names = vec![0u8];
+    names.extend(2u64.to_le_bytes());
+    for (name, id) in [("refs/heads/main", one), ("refs/heads/side", two)] {
+        names.extend((name.len() as u32).to_le_bytes());
+        names.extend(name.as_bytes());
+        names.extend(id)
+    }
+    let mut written = 7u64.to_le_bytes().to_vec();
+    written.push(1);
+    written.extend(two);
+    written.extend([0; 16]);
+    written.push(1);
+    written.extend((names.len() as u64).to_le_bytes());
+    written.extend(&names);
+    assert_eq!(state.encode().unwrap(), written);
+    let read = State::decode(&written).unwrap();
+    assert_eq!((read.head.clone(), read.tip), (None, Some(two)));
+    assert_eq!(read.refs, state.refs);
+    let framed = frame(b'S', &written).unwrap();
+    let text: String = framed.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        text,
+        include_str!("../tests/fixtures/state-names.hex").trim()
+    );
+    // A part that is not known, a part twice, and names that need not be written.
+    let mut unknown = written.clone();
+    unknown.push(9);
+    unknown.extend(0u64.to_le_bytes());
+    assert!(State::decode(&unknown).is_err());
+    let mut twice = written.clone();
+    twice.push(1);
+    twice.extend((names.len() as u64).to_le_bytes());
+    twice.extend(&names);
+    assert!(State::decode(&twice).is_err());
+    let mut needless = plain.clone();
+    let mut main = vec![1u8];
+    main.extend(4u32.to_le_bytes());
+    main.extend(b"main");
+    main.extend(1u64.to_le_bytes());
+    main.extend(15u32.to_le_bytes());
+    main.extend(b"refs/heads/main");
+    main.extend(one);
+    needless.push(1);
+    needless.extend((main.len() as u64).to_le_bytes());
+    needless.extend(&main);
+    assert!(State::decode(&needless).is_err());
+    // The branch of `HEAD` has the commit of `HEAD`, and a name is one of a known kind.
+    state.refs.insert("refs/heads/main".into(), two);
+    state.head = Some("main".into());
+    state.tip = Some(one);
+    assert!(state.encode().is_err());
+    for bad in [
+        "refs/heads/",
+        "refs/tags/v1",
+        "refs/heads/a..b",
+        "refs/remotes/x",
+        "main",
+    ] {
+        assert!(crate::names::full(bad).is_err(), "{bad}")
+    }
+    for good in [
+        "refs/heads/main",
+        "refs/heads/fix/a-1",
+        "refs/remotes/origin/main",
+    ] {
+        assert!(crate::names::full(good).is_ok(), "{good}")
+    }
 }

@@ -1,0 +1,324 @@
+$ dvn init
+initialised ROOT
+
+$ dvn branch
+* main  no commits yet
+
+$ dvn branch --json
+{"type":"end","schema":2,"branches":0,"head":"main","commit":null}
+
+$ dvn branch early
+stderr: error[unknown-revision]: there are no commits yet
+exit: 2
+
+$ dvn add a.csv b.csv
+tracking 2 files
+  a.csv
+  b.csv
+
+$ dvn commit -m first
+committed COMMIT-1  2 added, 0 modified, 0 removed; N bytes stored
+
+## Branches
+
+$ dvn branch
+* main  COMMIT-1  TIME  first
+
+$ dvn branch work
+made the branch work at COMMIT-1
+stderr: this repository now has more than the branch main. dvn 0.5.0 and before do not open it any more
+
+$ dvn branch work --json
+stderr: {"type":"error","error":"branch-exists","message":"there is a branch work already","next":[{"purpose":"list the branches","command":"dvn branch"}],"exit":3}
+exit: 3
+
+$ dvn branch bad..name
+stderr: error[bad-name]: "bad..name" cannot be a branch: use A-Z a-z 0-9 . _ - in parts that / separates, and start each part with a letter or a digit
+exit: 2
+
+$ dvn branch HEAD
+stderr: error[bad-name]: "HEAD" cannot be a branch: HEAD is where the working files are
+exit: 2
+
+$ dvn branch extra nothing
+stderr: error[unknown-revision]: nothing is no revision. Expected HEAD, HEAD~N, a branch, a tag or at least 8 digits of a commit ID
+stderr:   list the commits: dvn log
+exit: 2
+
+$ dvn branch extra HEAD --json
+{"type":"branch","name":"extra","commit":"COMMIT-1","time":"TIME","message":"first","current":false}
+{"type":"end","schema":2,"done":"created"}
+
+$ dvn branch
+  extra  COMMIT-1  TIME  first
+* main   COMMIT-1  TIME  first
+  work   COMMIT-1  TIME  first
+
+$ dvn branch -a --json
+{"type":"branch","name":"extra","commit":"COMMIT-1","time":"TIME","message":"first","current":false}
+{"type":"branch","name":"main","commit":"COMMIT-1","time":"TIME","message":"first","current":true}
+{"type":"branch","name":"work","commit":"COMMIT-1","time":"TIME","message":"first","current":false}
+{"type":"end","schema":2,"branches":3,"head":"main","commit":"COMMIT-1"}
+
+$ dvn branch -m extra spare
+renamed the branch to spare
+
+$ dvn branch -m spare work
+stderr: error[branch-exists]: there is a branch work already
+stderr:   list the branches: dvn branch
+exit: 3
+
+$ dvn branch -d spare --json
+{"type":"branch","name":"spare","commit":"COMMIT-1","time":"TIME","message":"first","current":false}
+{"type":"end","schema":2,"done":"deleted"}
+
+$ dvn branch -d main
+stderr: error[branch-in-use]: the working files are on the branch main
+stderr:   go to another one first: dvn switch NAME
+exit: 3
+
+$ dvn branch -d never
+stderr: error[unknown-revision]: there is no branch never
+stderr:   list the branches: dvn branch
+exit: 2
+
+## Going to one
+
+$ dvn switch work
+switched to the branch work at COMMIT-1
+
+$ dvn switch work --json
+{"type":"end","schema":2,"branch":"work","commit":"COMMIT-1","left":null,"created":false,"files":0}
+
+$ dvn switch never
+stderr: error[unknown-revision]: there is no branch never
+stderr:   list the branches: dvn branch
+stderr:   make it:           dvn switch -c never
+exit: 2
+
+$ dvn switch
+stderr: error[usage]: name the branch to go to: dvn switch NAME
+stderr:   list the branches: dvn branch
+exit: 2
+
+$ dvn commit -m second
+committed COMMIT-2  0 added, 1 modified, 0 removed; N bytes stored
+
+$ dvn commit -m third
+committed COMMIT-3  0 added, 1 modified, 0 removed; N bytes stored
+
+$ dvn log --oneline
+COMMIT-3 (HEAD, work) third
+COMMIT-2 second
+COMMIT-1 (main) first
+
+$ dvn log main..work
+commit COMMIT-3  TIME  0 added, 1 modified, 0 removed  on: HEAD, work
+  author: Ada Lovelace <ada@example.org>  data: ac2ce0c83cb2
+    third
+commit COMMIT-2  TIME  0 added, 1 modified, 0 removed
+  author: Ada Lovelace <ada@example.org>  data: 6f02f8d04906
+    second
+
+$ dvn log main..work --json
+{"type":"commit","id":"COMMIT-3","parent":"COMMIT-2","time":"TIME","added":0,"modified":1,"removed":0,"message":"third","head":true,"branches":["work"],"data":"ac2ce0c83cb293efcf7ff006107c31863ccfe94cdb3aa7ab76c86b2e1fa8a6d7","author":"Ada Lovelace","email":"ada@example.org"}
+{"type":"commit","id":"COMMIT-2","parent":"COMMIT-1","time":"TIME","added":0,"modified":1,"removed":0,"message":"second","data":"6f02f8d04906c6dadb4fae2aefe07fed0853c6bc566af14e1692db0689d16434","author":"Ada Lovelace","email":"ada@example.org"}
+{"type":"end","schema":2,"commits":2,"shown":2,"complete":true}
+
+$ dvn log main --oneline
+COMMIT-1 (main) first
+
+$ dvn switch main
+switched to the branch main at COMMIT-1: 2 files changed
+  modified  a.csv
+  modified  b.csv
+
+$ dvn switch -c work
+stderr: error[branch-exists]: there is a branch work already
+stderr:   list the branches: dvn branch
+exit: 3
+
+$ dvn branch -d work
+stderr: error[not-merged]: the branch work has commits that HEAD does not lead to
+stderr:   remove it all the same: dvn branch -D work
+exit: 3
+
+$ dvn switch -c fix work~1 --json
+{"type":"file","path":"a.csv","state":"modified"}
+{"type":"end","schema":2,"branch":"fix","commit":"COMMIT-2","left":null,"created":true,"files":1}
+
+$ dvn branch
+* fix   COMMIT-2  TIME  second
+  main  COMMIT-1  TIME  first
+  work  COMMIT-3  TIME  third
+
+$ dvn status
+pending: 1 of 2 files
+  modified  a.csv
+
+$ dvn switch main
+stderr: error[pending-changes]: a.csv has changes that are not committed
+stderr:   keep them:    dvn commit -m "..."
+stderr:   destroy them: dvn restore -- a.csv
+exit: 3
+
+$ dvn switch main --json
+stderr: {"type":"error","error":"pending-changes","message":"a.csv has changes that are not committed","path":"a.csv","next":[{"purpose":"keep them","command":"dvn commit -m \"...\""},{"purpose":"destroy them","command":"dvn restore -- a.csv"}],"exit":3}
+exit: 3
+
+$ dvn restore a.csv
+restored from COMMIT-2: 1 file changed
+  modified  a.csv
+
+$ dvn switch main
+switched to the branch main at COMMIT-1: 1 file changed
+  modified  a.csv
+
+$ dvn branch -d fix
+stderr: error[not-merged]: the branch fix has commits that HEAD does not lead to
+stderr:   remove it all the same: dvn branch -D fix
+exit: 3
+
+$ dvn branch -D fix
+deleted the branch fix, which was at COMMIT-2
+
+## A commit and no branch
+
+$ dvn switch --detach work~1
+switched to no branch at COMMIT-2: 1 file changed
+  modified  a.csv
+Commits made here belong to no branch. To keep them: dvn switch -c NAME
+
+$ dvn branch
+* no branch at COMMIT-2
+  main  COMMIT-1  TIME  first
+  work  COMMIT-3  TIME  third
+
+$ dvn branch --json
+{"type":"branch","name":"main","commit":"COMMIT-1","time":"TIME","message":"first","current":false}
+{"type":"branch","name":"work","commit":"COMMIT-3","time":"TIME","message":"third","current":false}
+{"type":"end","schema":2,"branches":2,"head":null,"commit":"COMMIT-2"}
+
+$ dvn checkout main
+switched to the branch main at COMMIT-1: 1 file changed
+  modified  a.csv
+
+$ dvn checkout work~2 --json
+{"type":"end","schema":2,"branch":null,"commit":"COMMIT-1","left":null,"created":false,"files":0}
+
+$ dvn checkout -b study work
+switched to the new branch study at COMMIT-3: 2 files changed
+  modified  a.csv
+  modified  b.csv
+
+$ dvn branch -D work
+deleted the branch work, which was at COMMIT-3
+
+$ dvn branch -m paper
+renamed the branch to paper
+
+## Files of a commit
+
+$ dvn restore --source HEAD~1 b.csv
+restored from COMMIT-2: 1 file changed
+  modified  b.csv
+
+$ dvn status
+pending: 1 of 2 files
+  modified  b.csv
+
+$ dvn restore .
+restored from COMMIT-3: 1 file changed
+  modified  b.csv
+
+$ dvn restore --source HEAD~2 --json .
+{"type":"file","path":"a.csv","state":"modified"}
+{"type":"file","path":"b.csv","state":"modified"}
+{"type":"end","schema":2,"from":"COMMIT-1","commit":null,"files":2}
+
+$ dvn restore never.csv
+stderr: error[unknown-path]: HEAD has no file never.csv
+stderr:   list the files: dvn status --json
+exit: 2
+
+$ dvn checkout HEAD -- .
+stderr: error[pending-changes]: a.csv has changes that are not committed
+stderr:   keep them:    dvn commit -m "..."
+stderr:   destroy them: dvn checkout --force HEAD -- a.csv
+exit: 3
+
+$ dvn checkout --force HEAD -- .
+restored from COMMIT-3: 2 files changed
+  modified  a.csv
+  modified  b.csv
+
+## Names of commits
+
+$ dvn tag v1 main
+tagged COMMIT-1 as v1
+
+$ dvn tag -l
+v1  COMMIT-1  TIME  first
+
+$ dvn log --oneline
+COMMIT-3 (HEAD, paper) third
+COMMIT-2 second
+COMMIT-1 (main, tag: v1) first
+
+$ dvn tag -d v1
+deleted the tag v1 of COMMIT-1
+
+$ dvn tag --delete v1
+stderr: error[unknown-revision]: there is no tag v1
+stderr:   list the tags: dvn tag
+exit: 2
+
+## Undoing a commit
+
+$ dvn revert HEAD~1
+reverted the commit COMMIT-2 with the new commit COMMIT-4: 1 file changed
+  modified  a.csv
+
+$ dvn log --oneline
+COMMIT-4 (HEAD, paper) Revert COMMIT-2
+COMMIT-3 third
+COMMIT-2 second
+COMMIT-1 (main) first
+
+$ dvn revert paper~2
+stderr: error[nothing-to-undo]: nothing is left to undo: every file that the commit COMMIT-2 changed is as it was before it
+stderr:   list the commits: dvn log
+exit: 2
+
+$ dvn commit -m fifth
+committed COMMIT-5  0 added, 1 modified, 0 removed; N bytes stored
+
+$ dvn revert paper~3 --json
+stderr: {"type":"error","error":"conflict","message":"a.csv was changed again after the commit COMMIT-2, so what that commit did to it cannot be undone alone","path":"a.csv","next":[{"purpose":"see the commits that changed it","command":"dvn log -- a.csv"}],"exit":3}
+exit: 3
+
+$ dvn revert main
+stderr: error[unknown-revision]: the first commit has nothing before it to go back to
+stderr:   list the commits: dvn log
+exit: 2
+
+## A commit that is left behind
+
+$ dvn switch --detach
+switched to no branch at COMMIT-5
+Commits made here belong to no branch. To keep them: dvn switch -c NAME
+
+$ dvn commit -m sixth
+committed COMMIT-6  0 added, 1 modified, 0 removed; N bytes stored
+
+$ dvn switch main
+switched to the branch main at COMMIT-1: 2 files changed
+  modified  a.csv
+  modified  b.csv
+The commit COMMIT-6 is on no branch now, and dvn gc removes it. To keep it: dvn branch NAME COMMIT-6
+
+$ dvn switch -c kept COMMIT-6
+switched to the new branch kept at COMMIT-6: 2 files changed
+  modified  a.csv
+  modified  b.csv
+

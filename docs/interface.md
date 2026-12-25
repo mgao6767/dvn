@@ -141,13 +141,15 @@ A range is `[first, end]`, counted from 0, without the byte at `end`.
 | `status` | A `file` with `path` and `state` for every tracked file: `unchanged`, `added`, `modified`, `removed` or `missing` | `files`, `pending`, `clean` |
 | `add`, `rm` | A `file` with `path` and `tracked`, which is `true` or `false` now, for every file that it concerns | `files`, `already_tracked`, `skipped` |
 | `commit` | One `commit` with `id`, `new`, `added`, `modified`, `removed`, `tracked_bytes`, `stored_bytes`, `reused_bytes` and `repeated_bytes`. `new` is `false` if nothing had changed. After `commit -- PATH`, `tracked_bytes` and `reused_bytes` are about these files only | |
-| `log` | A `commit` with `id`, `parent`, `time`, `added`, `modified`, `removed` and `message`, the newest first, and `data`, the ID of its files alone, which equal names and contents have on every computer. If the commit says them: `author` and `email` for who made it, and `code` for the ID of the Git commit that was checked out then | `commits`, `shown`, `complete` |
-| `checkout`, `revert` | A `file` with `path` and `state` for every file that changed on the disk | `from`, `commit` (the new one, or `null`), `files` |
+| `log` | A `commit` with `id`, `parent`, `time`, `added`, `modified`, `removed` and `message`, the newest first, and `data`, the ID of its files alone, which equal names and contents have on every computer. If the commit says them: `author` and `email` for who made it, and `code` for the ID of the Git commit that was checked out then. `branches` with the branches at the commit, and `head`, which is `true` at the commit of `HEAD`: both are left out where there is nothing to say, and with `dvn.lock` | `commits`, `shown`, `complete` |
+| `branch` | A `branch` with `name`, `commit`, `time`, `message` and `current` for every branch, or for the one that was made, renamed or deleted. `commit` is `null`, and `time` and `message` are left out, for a branch without commits | `branches`, `head` (the branch of `HEAD`, or `null`) and `commit` (the commit of `HEAD`, or `null`). After a change `done`: `created`, `renamed` or `deleted` |
+| `switch`, `checkout NAME`, `checkout REV`, `checkout -b` | A `file` with `path` and `state` for every file that changed on the disk | `branch` (or `null` on no branch), `commit`, `created`, `files`, and `left`: the commit where `HEAD` was if no branch and no tag leads to it any more, or `null` |
+| `checkout REV -- PATH`, `restore`, `revert` | A `file` with `path` and `state` for every file that changed on the disk | `from`, `commit` (the new one, or `null`), `files`. After a revert of a commit that is not the latest also `undone`, the commit that was undone: `from` is the commit before it, and only the files that it changed are from there |
 | `checkout --output` | | `path`, `bytes` |
 | `checkout --into` | | `path`, which is the folder, `files`, `bytes` |
 | `verify` | A `damaged` line with `path` and `commit` for every version of a file that cannot be read | `sound`, `damaged`. If all is well also `commits`, `file_versions`, `chunks` and `forgotten`, the versions that `forget` took out, otherwise `unreadable_commits` and `unreadable_from` |
 | `gc` | | `dry_run`, `files`, `bytes`, `packed_bytes`, `fewer_packs` |
-| `forget` | A `file` with `path`, `versions` and `bytes` for every file that loses versions. A `stays` line with `path` and `content_of` for a file with an older version that stays, because a file of the last commit or `dvn.lock` holds the same content. A `named` line with `path` and `by` for a file with a version that goes although the lock at a branch or a tag of Git names it, and `by` lists those | `forgotten`, which is `false` without `--force`, `versions`, `bytes`, `also` with other files that held the same content, and `freed` |
+| `forget` | A `file` with `path`, `versions` and `bytes` for every file that loses versions. A `stays` line with `path` and `content_of` for a file with an older version that stays, because a file of the commit of `HEAD`, of the commit of a branch or of `dvn.lock` holds the same content. A `named` line with `path` and `by` for a file with a version that goes although the lock at a branch or a tag of Git names it, and `by` lists those | `forgotten`, which is `false` without `--force`, `versions`, `bytes`, `also` with other files that held the same content, and `freed` |
 | `recover` | | `checkout`: `nothing`, `undone` or `finished` |
 | `status --lock` | A `file` with `path`, `state` and `held` for every file of the lock and every tracked file. The state is `same`, `other`, `changed` or `missing`, and without a repository `same`, `different` or `missing`. `held` says whether a commit here has the content that the lock names. `same_table` is `true` if a file with other content holds the same table as the lock names, `false` if it holds another, and `null` if the file is the same or missing or the lock has no [table ID](#the-table-id) for it | `files`, `different`, `same`, and `data`, the data ID of the files that the lock names |
 | `checkout --lock` | As for `checkout` | The same. `from` is `dvn.lock` |
@@ -178,7 +180,7 @@ A file that is no table, or a table with a value that dvn does not read, has no 
 ## Errors
 
 ```console
-$ dvn checkout HEAD~1
+$ dvn checkout HEAD~1 -- .
 error[pending-changes]: loans.csv has changes that are not committed
   keep them:    dvn commit -m "..."
   destroy them: dvn checkout --force HEAD~1 -- loans.csv
@@ -196,10 +198,10 @@ A warning has the type `warning` and no `exit`, and the command does its work. `
 |---|---|---|
 | 0 | Done | |
 | 1 | Something differs, only with `diff --exit-code` | |
-| 2 | Wrong usage | `usage`, `not-a-repository`, `unknown-revision`, `unknown-path`, `unknown-column`, `unknown-sheet`, `no-workbook`, `no-table-id`, `unsupported-path`, `not-a-file`, `bad-lock`, `no-lock`, `not-held`, `forgotten` |
-| 3 | A conflict with what is on the disk | `conflict`, `pending-changes`, `destination-exists`, `file-not-found`, `file-changed-during-read`, `recovery-blocked`, `repository-busy`, `tag-exists`, `behind-lock` |
+| 2 | Wrong usage | `usage`, `not-a-repository`, `unknown-revision`, `unknown-path`, `unknown-column`, `unknown-sheet`, `no-workbook`, `no-table-id`, `unsupported-path`, `not-a-file`, `bad-lock`, `no-lock`, `not-held`, `forgotten`, `bad-name`, `follows-git`, `nothing-to-undo` |
+| 3 | A conflict with what is on the disk | `conflict`, `pending-changes`, `destination-exists`, `file-not-found`, `file-changed-during-read`, `recovery-blocked`, `repository-busy`, `tag-exists`, `behind-lock`, `branch-exists`, `branch-in-use`, `not-merged` |
 | 4 | Stored data is damaged | `damaged-data` |
-| 5 | Input, output, or not supported | `input-output`, `permission-denied`, `no-space`, `cancelled`, `unsupported`, `git-not-found`, `git-failed` |
+| 5 | Input, output, or not supported | `input-output`, `permission-denied`, `no-space`, `cancelled`, `unsupported`, `newer-repository`, `git-not-found`, `git-failed` |
 
 Act on the name. It says more than the code, and for `file-not-found`, `not-a-file` and `unsupported-path` the code depends on where dvn noticed it. `repository-busy` and `cancelled` come only from the library. If a reader such as `head` closes the pipe early, dvn stops and exits with 0.
 

@@ -84,8 +84,7 @@ impl Repo {
                 live.insert(self.db.join("packs").join(format!("{}.{ext}", hex(i))));
             }
         }
-        let mut tip = self.state.tip;
-        while let Some(i) = tip {
+        for i in self.reached()? {
             let c = self.commit_obj(i)?;
             live.insert(self.db.join("commits").join(hex(&i)));
             live.insert(self.db.join("manifests").join(hex(&c.tree)));
@@ -110,7 +109,6 @@ impl Repo {
                     )?;
                 }
             }
-            tip = c.parent;
         }
         let mut garbage: Vec<PathBuf> = Vec::new();
         let mut empty_dirs = Vec::new();

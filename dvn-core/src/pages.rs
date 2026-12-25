@@ -13,28 +13,66 @@ pub enum Profile {
     Fixed,
     Gear,
 }
+/// What a repository may hold beyond what the first format had. Each level has all of the
+/// one before it, and a reader that does not know the level of a repository refuses it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum Level {
+    Plain,
+    /// Commits may have notes.
+    Notes,
+    /// There may be branches, `HEAD` may name a commit, and a commit may have two parents.
+    Names,
+}
 impl Profile {
     /// What the FORMAT file of a repository holds. `notes` says that commits may have
     /// notes, such as who made them, which a reader from before them takes for damage.
-    pub(crate) fn header(self, compact: bool, notes: bool) -> Vec<u8> {
+    pub(crate) fn header(self, compact: bool, level: Level) -> Vec<u8> {
         let compact = if compact { ",compact-v1" } else { "" };
-        let notes = if notes { ",notes-v1" } else { "" };
+        let notes = match level {
+            Level::Plain => "",
+            Level::Notes => ",notes-v1",
+            Level::Names => ",notes-v1,refs-v1",
+        };
         let profile = match self {
             Self::Fixed => "fixed-262144-v1",
             Self::Gear => "gear-262144-v1",
         };
         format!("RDV 1\nrequired=raw,pages{compact}{notes}\nprofile={profile}\n").into_bytes()
     }
-    /// The profile, whether packs are compact, and whether commits may have notes.
-    pub(crate) fn from_header(bytes: &[u8]) -> Result<(Self, bool, bool)> {
+    /// The profile, whether packs are compact, and what else the repository may hold.
+    pub(crate) fn from_header(bytes: &[u8]) -> Result<(Self, bool, Level)> {
         let all = [Self::Fixed, Self::Gear].into_iter().flat_map(|p| {
-            [false, true]
-                .into_iter()
-                .flat_map(move |compact| [(p, compact, false), (p, compact, true)])
+            [false, true].into_iter().flat_map(move |compact| {
+                [Level::Plain, Level::Notes, Level::Names].map(|level| (p, compact, level))
+            })
         });
         all.into_iter()
-            .find(|(p, compact, notes)| bytes == p.header(*compact, *notes))
-            .ok_or_else(|| bad("unsupported repository format or required features"))
+            .find(|(p, compact, level)| bytes == p.header(*compact, *level))
+            .ok_or_else(|| {
+                // A repository of a later dvn says by name what a reader has to know.
+                let known = ["raw", "pages", "compact-v1", "notes-v1", "refs-v1"];
+                let mut lines = std::str::from_utf8(bytes).unwrap_or_default().lines();
+                let needs = match (lines.next(), lines.next()) {
+                    (Some("RDV 1"), Some(line)) => line.strip_prefix("required="),
+                    _ => None,
+                };
+                let news: Vec<&str> = needs
+                    .map(|needs| needs.split(',').filter(|w| !known.contains(w)).collect())
+                    .unwrap_or_default();
+                let plain = |w: &&str| {
+                    let fine = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+                    !w.is_empty() && w.len() <= 40 && w.bytes().all(fine)
+                };
+                match !news.is_empty() && news.iter().all(plain) {
+                    true => Error::unsupported(format!(
+                        "this repository needs {}, which dvn {} does not know. A newer dvn opens it",
+                        news.join(" and "),
+                        env!("CARGO_PKG_VERSION")
+                    ))
+                    .named("newer-repository"),
+                    false => bad("unsupported repository format or required features"),
+                }
+            })
     }
     fn number(self) -> u32 {
         if self == Self::Gear { 2 } else { 1 }

@@ -476,6 +476,10 @@ pub fn upgraded(repo: &Repo, json: bool) {
             "this repository now says who commits. An dvn up to 0.3.0 does not open it any more";
         crate::tell(|paint| paint.soft(line) + "\n")
     }
+    if repo.branched() && !json {
+        let line = "this repository now has more than the branch main. dvn 0.5.0 and before do not open it any more";
+        crate::tell(|paint| paint.soft(line) + "\n")
+    }
 }
 
 // ---- The next commit of Git ----

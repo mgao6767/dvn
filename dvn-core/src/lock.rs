@@ -711,12 +711,11 @@ impl Repo {
         let mut held = BTreeSet::new();
         let mut trees = BTreeSet::new();
         wanted.retain(|file| !self.forgotten.contains(file));
-        let mut tip = self.state.tip;
-        while let Some(id) = tip
-            && !wanted.is_empty()
-        {
+        for id in self.reached()? {
+            if wanted.is_empty() {
+                break;
+            }
             let commit = self.commit_obj(id)?;
-            tip = commit.parent;
             if !trees.insert(commit.tree) {
                 continue;
             }

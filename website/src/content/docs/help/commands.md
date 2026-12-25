@@ -43,7 +43,11 @@ sidebar:
 | `dvn checkout VERSION --output NEW -- FILE` | Write an earlier version to a new file |
 | `dvn checkout VERSION --into FOLDER` | Write all files of a version into a folder |
 | `dvn checkout VERSION -- FILE` | Put an earlier version back in place |
+| `dvn restore FILE` | Throw away the changes to a file since the last commit |
 | `dvn revert HEAD` | Undo the last commit with a new one |
+| `dvn switch -c NAME` | Start a branch, to try something beside the main line |
+| `dvn switch NAME` | Go to a branch. Its files are put in place |
+| `dvn branch` | List the branches |
 | `dvn tag NAME` | Give the latest version a name |
 | `dvn tag` | List the names |
 

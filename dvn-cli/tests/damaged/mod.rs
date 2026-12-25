@@ -208,7 +208,7 @@ fn store(name: &str, whole: &[u8], cases: Range<u64>) {
     }
     s.ok(&["verify"]);
     for (rev, files) in ["HEAD~2", "HEAD~1", "HEAD"].iter().zip(&versions) {
-        s.ok(&["checkout", "--force", rev]);
+        s.ok(&["checkout", "--force", rev, "--", "."]);
         for (n, file) in files.iter().enumerate() {
             let back = fs::read(s.0.join(format!("data/{n}-{name}"))).unwrap();
             assert!(back == *file, "{name}, {rev}, file {n} came back changed");

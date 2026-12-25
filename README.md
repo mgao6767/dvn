@@ -139,10 +139,20 @@ dvn revert HEAD                                            # undo the last commi
 `checkout` does not overwrite changes that you have not committed. It stops and says what you can do:
 
 ```console
-$ dvn checkout HEAD~1
+$ dvn checkout HEAD~1 -- .
 error[pending-changes]: data/loans.csv has changes that are not committed
   keep them:    dvn commit -m "..."
   destroy them: dvn checkout --force HEAD~1 -- data/loans.csv
+```
+
+Try something on a branch, as in Git, and go back to `main` when you like. Each branch has its own commits, and `switch` puts its files in place:
+
+```sh
+dvn switch -c winsorised          # a new branch, starting here
+dvn commit -m "Winsorise at 1%"   # goes to the branch
+dvn switch main                   # the files of main are back
+dvn branch                        # list the branches
+dvn log main..winsorised          # what the branch has and main does not
 ```
 
 ## Comparing data
@@ -354,22 +364,26 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 | `dvn rm --cached PATH...` | Stop tracking files. The files and their history stay |
 | `dvn status` | Show which files changed. `--exact` reads all of them to be sure |
 | `dvn commit -m MESSAGE [-- PATH...]` | Store all tracked files as they are now, or only some |
-| `dvn log [-- PATH...]` | List the commits, or those that changed a file |
+| `dvn log [REV] [-- PATH...]` | List the commits, those that lead to a branch or a commit, or those that changed a file. `--oneline` for one line each |
 | `dvn show FILE` | Show the columns and some rows, also of `REV:PATH`. With `--table-id`, the ID of its table |
 | `dvn diff [REV [REV]]` | Show the rows and columns that changed |
 | `dvn diff --files OLD NEW` | Compare any two files |
-| `dvn checkout REV [-- PATH...]` | Put earlier versions back in place. `HEAD` stays at the last commit |
+| `dvn branch [NAME [REV]]` | List the branches, or make one. `-d` deletes and `-m` renames |
+| `dvn switch NAME` | Go to a branch and put its files in place. `-c NAME` makes it first |
+| `dvn checkout NAME`, `dvn checkout REV` | Go to a branch, or to a commit on no branch, as in Git |
+| `dvn checkout REV -- PATH...` | Put earlier versions of files back in place. `HEAD` stays where it is |
+| `dvn restore [--source REV] PATH...` | Make files what a commit has, whatever they hold now |
 | `dvn checkout REV --output DEST -- PATH` | Export an earlier version to a new file |
 | `dvn checkout REV --into FOLDER` | Export all files of a version into a folder, or the PATHs after `--` |
-| `dvn revert HEAD` | Undo the last commit with a new one |
-| `dvn tag NAME [REV]` | Name a commit |
+| `dvn revert COMMIT` | Undo what a commit changed, with a new commit |
+| `dvn tag NAME [REV]` | Name a commit. `-d` deletes the name |
 | `dvn git on`, `dvn git off` | Connect with the Git repository around the data, or stop that |
 | `dvn status --lock` | Compare the files with `dvn.lock` |
 | `dvn checkout --lock` | Bring the data that `dvn.lock` names |
 | `dvn verify` | Check every stored byte |
 | `dvn recover` | Finish or undo an interrupted checkout. The next command does this by itself |
 | `dvn gc` | Remove what is no longer needed |
-| `dvn forget [--force] PATH...` | Take all versions but the last out of the history, for data that must be destroyed |
+| `dvn forget [--force] PATH...` | Take all versions but the latest of each branch out of the history, for data that must be destroyed |
 
 A revision is `HEAD`, `HEAD~N`, a tag, the first 8 or more digits of a commit ID, `git:REV`, or `data:ID`. `--threads`, `--memory` and `--drive` limit what dvn uses. `dvn COMMAND --help` explains each command, and the [guide](docs/guide.md) covers options, limits and recovery.
 

@@ -6,7 +6,13 @@ New repositories use content-defined chunking, deduplicate across paths and revi
 
 ## Commands
 
-**Checkout keeps HEAD at the latest commit.** A whole-tree checkout restores the selected revision's tracked set. A path-limited checkout changes only those paths. Commit the restored bytes to record another revision. `revert HEAD` on a clean tree creates a new commit with the parent's tree.
+**`HEAD` names a branch, or a commit.** A new repository is on the branch `main`. A commit goes to the branch that `HEAD` names and moves it. `switch NAME` and `checkout NAME` go to another branch and put the files of its commit in place. `checkout REV` and `switch --detach REV` go to a commit on no branch: commits made there belong to none until `switch -c NAME` gives them one, and `dvn gc` removes commits that no branch and no tag leads to. A switch touches only the files that differ between the two commits, and stops if one of them has changes that are not committed. With `dvn.lock` the branches of Git lead: `switch`, `branch NAME` and `checkout NAME` answer `follows-git`, and `checkout REV` puts the files of a commit in place.
+
+**A checkout of paths leaves `HEAD` alone.** `checkout REV -- PATH...` changes only those files, and a folder stands for the files in it. `checkout REV -- .` in the top folder restores the tracked set of that commit. `restore --source REV PATH...` does the same and asks nothing: it replaces changes that are not committed. Commit the restored bytes to record them as the next version.
+
+**A revision** is `HEAD`, a branch, a tag, the start of a commit ID with 8 digits or more, or `data:` with the ID of the files. `~N` after it goes N commits back and `^` one, as in `main~2`. `A..B` in `log` is what leads to B and not to A. A tag comes before a branch of the same name.
+
+**`revert COMMIT`** makes a new commit after `HEAD` in which each file that the commit changed is what it was before the commit. A file that has changed again since then stops it with `conflict`. `revert HEAD` on a clean tree gives the parent's tree.
 
 - `add` registers files, and every file below a folder. Commit reads the bytes then present on disk. `rm --cached` schedules untracking and preserves working bytes.
 - `status` says for each file whether it changed. A file of another size did. A file of the same size with another time is read, and one with the same size, time and identity is taken as unchanged. `status --exact` and commit read every file.
@@ -52,11 +58,11 @@ dvn forget -- data/survey.csv                         # lists what would go
 dvn forget --force -- data/survey.csv                 # does it
 ```
 
-`forget` takes out every version of the file that the last commit does not hold. To leave none, take the file out first: `dvn rm --cached -- data/survey.csv`, then `dvn commit`, then `forget`. A folder stands for all files that were ever in it.
+`forget` takes out every version of the file that neither the commit of `HEAD` nor the commit of a branch holds. To leave none, take the file out first: `dvn rm --cached -- data/survey.csv`, then `dvn commit`, then `forget`. A folder stands for all files that were ever in it.
 
 - Commits keep their IDs, and they keep the name, the ID and the size of what was forgotten. `dvn log` is unchanged. Asking for the content gives the error `forgotten`, and `dvn verify` counts such versions apart.
 - What goes is the content that only these versions had. Rows that a later version still holds are part of that version and stay. Newer versions that were stored as differences from a forgotten one are stored again on their own.
-- If another file held exactly the same content in some commit, it is forgotten there too, and `forget` names that file. If a file of the last commit or `dvn.lock` still holds it, that version stays, and `forget` says so. A version that a branch or a tag of Git names in its lock goes like any other, and `forget` lists those branches and tags first.
+- If another file held exactly the same content in some commit, it is forgotten there too, and `forget` names that file. If a file of the commit of `HEAD`, of the commit of a branch or of `dvn.lock` still holds it, that version stays, and `forget` says so. A version that a branch or a tag of Git names in its lock goes like any other, and `forget` lists those branches and tags first.
 - A commit of the same content brings it back for every commit that names it.
 - The working files are never touched. If `forget` is stopped, the versions count as forgotten from then on, and `dvn gc` or the same command removes what is left.
 - dvn deletes its own files. It cannot wipe the drive, and it does not reach backups, copies or `dvn.lock` files in Git, which keep the ID and the size but no content.

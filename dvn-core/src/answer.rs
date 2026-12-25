@@ -273,6 +273,10 @@ pub struct Logged {
     pub message: String,
     /// The names of its tags.
     pub tags: Vec<String>,
+    /// The branches that name it, those of remotes as `REMOTE/BRANCH`, and whether `HEAD`
+    /// stands for it. With a lock there are none: the branches of Git lead then.
+    pub branches: Vec<String>,
+    pub head: bool,
     /// What else has exactly the files of this commit, such as branches and tags of Git.
     pub git: Vec<String>,
     /// What the commit says beside its message: `author`, `email` and `code`.
@@ -305,6 +309,14 @@ impl Log {
             let tags = match c.tags.is_empty() {
                 true => String::new(),
                 false => format!("  tags: {}", paint.strong(&c.tags.join(", "))),
+            };
+            let mut on: Vec<String> = c.branches.iter().map(|name| label(name)).collect();
+            if c.head {
+                on.insert(0, "HEAD".into())
+            }
+            let tags = match on.is_empty() {
+                true => tags,
+                false => format!("  on: {}{tags}", paint.strong(&on.join(", "))),
             };
             let mut names: Vec<String> = c.git.iter().take(4).map(|name| label(name)).collect();
             if c.git.len() > 4 {
@@ -343,10 +355,31 @@ impl Log {
         if shown < self.all {
             let (shown, all) = (group(shown), self.all);
             let line = format!(
-                "{shown} of {} commits listed. All of them: --limit {all}",
+                "{shown} of {} commits listed. All of them: -n {all}",
                 group(all)
             );
             let _ = writeln!(out, "{}", paint.soft(&line));
+        }
+        out
+    }
+    /// One line for each commit: the start of its ID, what names it, and the first line
+    /// of its message.
+    #[doc(hidden)]
+    pub fn oneline(&self, paint: Paint) -> String {
+        if self.all == 0 {
+            return "no commits yet\n".into();
+        }
+        let mut out = String::new();
+        for c in &self.commits {
+            let mut on: Vec<String> = c.head.then(|| "HEAD".to_string()).into_iter().collect();
+            on.extend(c.branches.iter().map(|name| label(name)));
+            on.extend(c.tags.iter().map(|name| format!("tag: {}", label(name))));
+            let on = match on.is_empty() {
+                true => String::new(),
+                false => format!(" ({})", paint.strong(&on.join(", "))),
+            };
+            let first = label(c.message.lines().next().unwrap_or_default());
+            let _ = writeln!(out, "{}{on} {first}", paint.id(&c.id[..12]));
         }
         out
     }
@@ -366,6 +399,13 @@ impl Log {
                 .text("message", &c.message);
             if !c.tags.is_empty() {
                 line.raw("tags", &json::list(c.tags.iter().map(|tag| quote(tag))));
+            }
+            if c.head {
+                line.raw("head", "true");
+            }
+            if !c.branches.is_empty() {
+                let names = c.branches.iter().map(|name| quote(name));
+                line.raw("branches", &json::list(names));
             }
             if !c.git.is_empty() {
                 line.raw("git", &json::list(c.git.iter().map(|name| quote(name))));
@@ -507,6 +547,9 @@ pub struct Restored {
     pub from: String,
     /// The new commit, if this was a revert.
     pub commit: Option<String>,
+    /// The commit that the revert undid, if it was not the latest. The files are then
+    /// not those of `from`: only what that commit changed went back.
+    pub undone: Option<String>,
     pub files: Vec<(String, FileState)>,
 }
 impl Restored {
@@ -522,6 +565,12 @@ impl Restored {
             false => paint.tone(Tone::Care, &self.from),
         };
         let mut out = match &self.commit {
+            Some(id) if self.undone.is_some() => format!(
+                "{} the commit {} with the new commit {}",
+                paint.head(Tone::Good, "reverted"),
+                paint.id(self.undone.as_deref().unwrap_or_default()),
+                paint.id(id)
+            ),
             Some(id) => format!(
                 "{} to {from} with the new commit {}",
                 paint.head(Tone::Good, "reverted"),
@@ -548,6 +597,9 @@ impl Restored {
             Some(id) => end.text("commit", id),
             None => end.raw("commit", "null"),
         };
+        if let Some(id) = &self.undone {
+            end.text("undone", id);
+        }
         end.number("files", all.len() as u64);
         out + &end.line() + "\n"
     }
@@ -635,5 +687,81 @@ impl Recovery {
         let mut end = json::end();
         end.raw("checkout", &quote(name));
         end.line() + "\n"
+    }
+}
+
+impl crate::Switched {
+    pub fn text(&self) -> String {
+        self.painted(Paint(false))
+    }
+    #[doc(hidden)]
+    pub fn painted(&self, paint: Paint) -> String {
+        let done = |word: &str| paint.head(Tone::Good, word);
+        let at = match &self.head.commit {
+            Some(id) => format!(" at {}", paint.id(id)),
+            None => ", which has no commit yet".into(),
+        };
+        let mut out = match (&self.head.branch, self.created) {
+            (Some(name), true) => {
+                format!(
+                    "{} to the new branch {}{at}",
+                    done("switched"),
+                    paint.strong(name)
+                )
+            }
+            (Some(name), false) => {
+                format!(
+                    "{} to the branch {}{at}",
+                    done("switched"),
+                    paint.strong(name)
+                )
+            }
+            (None, _) => format!("{} to no branch{at}", done("switched")),
+        };
+        let count = self.files.len() as u64;
+        if count != 0 {
+            let _ = write!(out, ": {} changed", files(count));
+        }
+        out.push('\n');
+        let all: Vec<_> = self.files.iter().map(|(p, s)| (&p[..], *s)).collect();
+        list(&mut out, &all, None, paint);
+        if let Some(left) = &self.left {
+            let short = &left[..12];
+            let line = format!(
+                "The commit {short} is on no branch now, and dvn gc removes it. To keep it: dvn branch NAME {short}"
+            );
+            let _ = writeln!(out, "{}", paint.tone(Tone::Care, &line));
+        }
+        if self.head.branch.is_none() {
+            let _ = writeln!(
+                out,
+                "{}",
+                paint.soft(
+                    "Commits made here belong to no branch. To keep them: dvn switch -c NAME"
+                )
+            );
+        }
+        out
+    }
+    pub fn json(&self) -> String {
+        let mut out = String::new();
+        let all: Vec<_> = self.files.iter().map(|(p, s)| (&p[..], *s)).collect();
+        lines(&mut out, &all);
+        let mut end = json::end();
+        match &self.head.branch {
+            Some(name) => end.text("branch", name),
+            None => end.raw("branch", "null"),
+        };
+        match &self.head.commit {
+            Some(id) => end.text("commit", id),
+            None => end.raw("commit", "null"),
+        };
+        match &self.left {
+            Some(id) => end.text("left", id),
+            None => end.raw("left", "null"),
+        };
+        end.flag("created", self.created)
+            .number("files", all.len() as u64);
+        out + &end.line() + "\n"
     }
 }

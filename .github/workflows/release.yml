@@ -4,10 +4,15 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      pypi:
+        description: A released tag, such as v0.4.0, whose wheels go to PyPI. Nothing is built.
+        type: string
 permissions:
   contents: read
 jobs:
   package:
+    if: ${{ !inputs.pypi }}
     strategy:
       matrix:
         include:
@@ -99,20 +104,22 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "dvn $version" --notes-file notes.md
 
   # pip install dvn. Only once the repository has the variable PYPI set to "true", and
-  # PyPI knows this workflow as a trusted publisher of the project dvn.
+  # PyPI knows this workflow as a trusted publisher of the project dvn. The wheels are those
+  # of the release, so PyPI and the release hold the same files. A release that never
+  # reached PyPI goes there by starting this workflow by hand with its tag.
   pypi:
-    if: github.ref_type == 'tag' && vars.PYPI == 'true'
+    if: ${{ always() && vars.PYPI == 'true' && (inputs.pypi || needs.publish.result == 'success') }}
     needs: publish
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
+      contents: read
       id-token: write
     steps:
-      - uses: actions/download-artifact@v8
-        with:
-          path: all
-          merge-multiple: true
-      - run: mkdir dist && mv all/*.whl dist/
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.pypi || github.ref_name }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist --pattern '*.whl'
       - uses: pypa/gh-action-pypi-publish@release/v1
 
   install:

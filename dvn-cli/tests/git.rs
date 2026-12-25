@@ -3008,14 +3008,33 @@ fn a_conflict_that_was_added_to_git_has_a_way_out() {
         p.git(&["reset", "-q", "--hard", &main]);
         p.ok(&["checkout", "--lock", "--force"]);
     }
-    // Without a commit that has a whole lock, nothing is advised that would not help.
-    let alone = w.folder("alone");
-    alone.git(&["init", "-q", "-b", "main"]);
-    alone.ok(&["init"]);
-    alone.write("dvn.lock", "<<<<<<< HEAD\n");
-    alone.record("only marks");
-    let said = alone.refused(&["status"], "bad-lock");
-    assert!(commands(&said).is_empty(), "{said}");
+    // Without a commit that has a whole lock, the lock goes and dvn writes it again from
+    // its own last commit. Git removes a lock that it lists and cleans away one that it
+    // does not.
+    for listed in [true, false] {
+        let alone = w.folder(if listed { "listed" } else { "unlisted" });
+        alone.git(&["init", "-q", "-b", "main"]);
+        alone.ok(&["init"]);
+        alone.write("data/a.csv", A2);
+        alone.ok(&["add", "data"]);
+        alone.ok(&["commit", "-m", "first"]);
+        alone.write("dvn.lock", "<<<<<<< HEAD\n");
+        let remove = match listed {
+            true => {
+                alone.record("only marks");
+                "git rm -q -f -- dvn.lock"
+            }
+            false => "git clean -q -f -x -- dvn.lock",
+        };
+        let said = alone.refused(&["status"], "bad-lock");
+        assert_eq!(commands(&said), [remove, "dvn git on"], "{said}");
+        let args: Vec<_> = remove.split(' ').skip(1).collect();
+        alone.git(&args);
+        assert!(!alone.exists("dvn.lock"));
+        alone.ok(&["git", "on"]);
+        alone.ok(&["status"]);
+        assert!(alone.read("dvn.lock").contains("data/a.csv"));
+    }
 }
 
 // What Git does to folders that it ignores.

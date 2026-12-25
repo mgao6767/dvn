@@ -456,11 +456,19 @@ fn story(seed: u64, steps: usize) -> usize {
     if status.err.contains("\"error\":\"bad-lock\"") {
         // Git left a conflict in the lock. dvn says how to take a side, and that works.
         let error: Value = serde_json::from_str(status.err.lines().last().unwrap()).unwrap();
+        story.sure(error["next"][0]["command"].is_string(), || {
+            status.all.clone()
+        });
         let advice = error["next"][0]["command"].as_str().unwrap().to_string();
         let words: Vec<&str> = advice.split(' ').collect();
         story.sure(words[0] == "git", || advice.clone());
         let taken = story.git(&words[1..]);
         story.sure(taken.code == Some(0), || taken.all.clone());
+        // Where Git has no whole lock, it only removed this one, and dvn writes it again.
+        if error["next"][1]["command"] == "dvn git on" {
+            let written = story.dvn(&["git", "on"]);
+            story.sure(written.code == Some(0), || written.all.clone());
+        }
         status = story.dvn(&["status"]);
     }
     let said = status.all.clone();

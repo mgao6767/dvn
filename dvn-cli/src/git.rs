@@ -663,7 +663,8 @@ pub fn tips(root: &Path) -> Result<Vec<(String, Lock)>> {
 /// while Git holds both sides, and also while it holds one whole lock. Once the lock was
 /// added to Git with the marks of the conflict in it, they bring back those marks. Then the
 /// commands that lead on are others: those that take the lock of a commit which has a whole
-/// one.
+/// one. Where Git has no whole lock at all, the lock goes and dvn writes it again from its
+/// own last commit, so that no such error is without a way out.
 pub fn way_out(root: &Path, e: &mut Error) {
     if let Ok(Some(next)) = whole_locks(root) {
         e.next = next
@@ -718,6 +719,22 @@ fn whole_locks(root: &Path) -> Result<Option<Vec<(&'static str, String)>>> {
         if whole(other) {
             next.push(("take the lock of the other side", take(other)))
         }
+    }
+    if next.is_empty() {
+        // Git removes what it lists, and cleans away what it does not.
+        let listed = !asked(root, &["ls-files", "--", name])?.is_empty();
+        let remove = match listed {
+            true => format!("git rm -q -f -- {name}"),
+            false => format!("git clean -q -f -x -- {name}"),
+        };
+        next.push((
+            "first remove the lock, which Git has whole in no commit",
+            remove,
+        ));
+        next.push((
+            "then write it from the last commit of dvn",
+            "dvn git on".into(),
+        ));
     }
     Ok(Some(next))
 }

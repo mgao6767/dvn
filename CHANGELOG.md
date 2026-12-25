@@ -4,6 +4,11 @@ dvn follows [semantic versioning](https://semver.org). Before 1.0, a minor versi
 
 Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: where it says `dvn` for 0.3.0 or before, the command of that release was `rdv`, its folder `.rdv`, its lock `rdv.lock` and its variables `RDV_...`.
 
+## Unreleased
+
+- **A lock with conflict marks always has a way out.** When such a lock was the only one that Git ever had, the error named no command. It now says to remove the lock with Git and to run `dvn git on`, which writes it again from the last commit of dvn.
+- The winget manifest of a release follows the 1.28.0 schema, and the wheels of a release can be sent to PyPI afterwards.
+
 ## 0.4.0 (2026-12-25)
 
 **rdv is now dvn**, for data versioning. The old name was awkward to type. The command is `dvn`, the hidden folder `.dvn`, the lock `dvn.lock`, the variables `DVN_THREADS`, `DVN_MEMORY` and so on, and the project is at <https://github.com/mgao6767/dvn>. The stored format is the same, so a project of rdv keeps its whole history. To move one over:

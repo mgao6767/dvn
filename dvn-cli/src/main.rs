@@ -1,6 +1,7 @@
 mod answer;
 mod git;
 mod synced;
+mod web;
 use anstream::AutoStream;
 use clap::{Args, ColorChoice, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use dvn_core::{
@@ -71,7 +72,10 @@ commit the restored files to make them the newest version. A tracked file that i
 needs --force to come back in place.
 
 With --lock, the files are those that dvn.lock names, which Git keeps beside the code. A file
-is replaced without --force if a commit has what it holds now.";
+is replaced without --force if a commit has what it holds now. If the data of the lock is not
+here yet, --from takes it from a bundle first, also from one at a web address:
+
+  dvn checkout --lock --from https://example.org/data.dvnb";
 const GIT: &str = "\
 Git keeps the small file dvn.lock, which names the data by its content, and dvn keeps the
 data. Then every commit of Git says which data belongs to it:
@@ -101,6 +105,7 @@ A bundle holds versions with all of their content, for a repository elsewhere:
   dvn bundle git:main --output data.dvnb        the data of a commit of Git
   dvn bundle --since git:v1 --output new.dvnb   what came after, for whoever has v1
   dvn import data.dvnb                          there: add the versions to the commits
+  dvn import https://example.org/data.dvnb      the same for a bundle on the web
 
 The versions keep their author and their time. The file is not encrypted.";
 const REMOTE: &str = "\
@@ -270,6 +275,9 @@ enum Command {
         /// Take the files that dvn.lock names
         #[arg(long, conflicts_with_all = ["rev", "output", "into"])]
         lock: bool,
+        /// With --lock: first take the versions of this bundle, a file or a web address
+        #[arg(long, value_name = "FILE|URL")]
+        from: Option<PathBuf>,
         /// The commit to take the files from
         #[arg(required_unless_present = "lock")]
         rev: Option<String>,
@@ -324,8 +332,8 @@ enum Command {
     },
     /// Add the versions of a bundle to the commits
     Import {
-        /// A file that `dvn bundle` wrote
-        #[arg(value_name = "FILE")]
+        /// A file that `dvn bundle` wrote, or the web address of one
+        #[arg(value_name = "FILE|URL")]
         file: PathBuf,
     },
     /// List the folders that versions are sent to and taken from, or name one
@@ -801,6 +809,16 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             "--output takes one path after -- and no --force",
         ));
     }
+    // A flag has a value also when it is not given, so clap cannot require it.
+    if let Command::Checkout {
+        from: Some(_),
+        lock: false,
+        ..
+    } = &command
+    {
+        return Err(Error::invalid("--from goes with --lock")
+            .next("take the bundle alone", "dvn import FILE"));
+    }
     let command = match command {
         Command::Show(args) => return show(args, json, limits, cwd),
         Command::Diff(mut args) if args.files.is_some() => {
@@ -1045,7 +1063,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         }
         Command::Import { file } => {
             git::notes_later(&mut repo);
-            let done = repo.import(&cwd.join(file))?;
+            let done = import(&mut repo, cwd, &file)?;
             git::upgraded(&repo, json);
             say(&|paint| done.painted(paint), &|| done.json())
         }
@@ -1184,10 +1202,22 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             output,
             into,
             lock,
+            from,
             rev,
             paths: raw,
         } => {
             let selected = paths(&repo, cwd, &raw)?;
+            if let Some(from) = from {
+                git::notes_later(&mut repo);
+                let mut taken = import(&mut repo, cwd, &from)?;
+                git::upgraded(&repo, json);
+                // The checkout that follows is what it would advise.
+                taken.behind = 0;
+                // A program gets one answer, that of the checkout.
+                if !json {
+                    say(&|paint| taken.painted(paint), &String::new)?;
+                }
+            }
             if lock {
                 // Also if it is refused: the files may be here all the same.
                 git::keep_out(&repo).unwrap_or_else(|e| git::warn(&e, json));
@@ -1435,4 +1465,12 @@ fn main() {
         },
     };
     std::process::exit(code)
+}
+
+/// Take the versions of a bundle, which is a file or lies at a web address.
+fn import(repo: &mut Repo, cwd: &Path, source: &Path) -> Result<dvn_core::Taken> {
+    match source.to_str().filter(|text| web::is_address(text)) {
+        Some(address) => repo.import_from(&web::name(address), web::open(address)?),
+        None => repo.import(&cwd.join(source)),
+    }
 }

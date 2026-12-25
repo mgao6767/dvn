@@ -470,6 +470,9 @@ Options:
       --lock
           Take the files that dvn.lock names
 
+      --from <FILE|URL>
+          With --lock: first take the versions of this bundle, a file or a web address
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -490,7 +493,10 @@ commit the restored files to make them the newest version. A tracked file that i
 needs --force to come back in place.
 
 With --lock, the files are those that dvn.lock names, which Git keeps beside the code. A file
-is replaced without --force if a commit has what it holds now.
+is replaced without --force if a commit has what it holds now. If the data of the lock is not
+here yet, --from takes it from a bundle first, also from one at a web address:
+
+  dvn checkout --lock --from https://example.org/data.dvnb
 
 $ dvn revert --help
 Undo the latest commit with a new commit

@@ -170,6 +170,7 @@ git push                                       # the code and the lock, and the 
 dvn bundle git:main --output data.dvnb         # the data of a commit of Git
 dvn bundle --since git:v1 --output new.dvnb    # every commit after v1, for whoever has v1
 dvn import data.dvnb                           # there, and then: dvn checkout --lock
+dvn checkout --lock --from data.dvnb           # or both in one, also from a web address
 ```
 
 What arrives becomes commits in the line of the repository that takes it. `dvn log` shows for each the author, and `from:` with the commit that it was first and the time of that one. A last commit, `Took 2 versions from shared`, has the files that the last commit had before, so `dvn status` says what it said before and no working file is touched. Your own commits that come back from a co-author are known and not added again.

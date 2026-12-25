@@ -154,7 +154,7 @@ A range is `[first, end]`, counted from 0, without the byte at `end`.
 | `remote` | A `remote` with `name` and `folder` for each | `remotes` |
 | `remote add`, `remote rm` | | `name`, and `folder` after `add` |
 | `status --lock` | A `file` with `path`, `state` and `held` for every file of the lock and every tracked file. The state is `same`, `other`, `changed` or `missing`, and without a repository `same`, `different` or `missing`. `held` says whether a commit here has the content that the lock names. `same_table` is `true` if a file with other content holds the same table as the lock names, `false` if it holds another, and `null` if the file is the same or missing or the lock has no [table ID](#the-table-id) for it | `files`, `different`, `same`, and `data`, the data ID of the files that the lock names |
-| `checkout --lock` | As for `checkout` | The same. `from` is `dvn.lock` |
+| `checkout --lock` | As for `checkout` | The same. `from` is `dvn.lock`. With `--from`, the answer is still that of the checkout alone |
 | `tag` | A `tag` with `name`, `commit`, `time` and `message` for every tag, or for the one that was set or deleted | `tags`, or `deleted` |
 | `git on`, `git off` | A `file` with `path` and `state` for the lock, `.gitignore`, `.gitattributes` and each hook, and a `setting` with `name` and `state` for each setting of the clone. The state is `written`, `removed`, `unchanged` or `kept`. What is kept belongs to somebody else, and `add` or `remove` is the line to change in it | `on`, `changed`. For `on` also `ignored`, `tracked_by_git`, `in_git_history`, `next`, `taken` with the files that were what the lock names and are in the history since, and `initialised` with the folder if a repository of dvn was started |
 
@@ -203,7 +203,7 @@ A warning has the type `warning` and no `exit`, and the command does its work. `
 | 2 | Wrong usage | `usage`, `not-a-repository`, `unknown-revision`, `unknown-path`, `unknown-column`, `unknown-sheet`, `no-workbook`, `no-table-id`, `unsupported-path`, `not-a-file`, `bad-lock`, `no-lock`, `not-held`, `forgotten`, `no-remote`, `unknown-remote`, `which-remote`, `remote-unreachable`, `bad-name`, `name-taken`, `not-a-bundle`, `no-such-file`, `nothing-to-send`, `incomplete-bundle`, `incomplete-remote` |
 | 3 | A conflict with what is on the disk | `conflict`, `pending-changes`, `destination-exists`, `file-not-found`, `file-changed-during-read`, `recovery-blocked`, `repository-busy`, `tag-exists`, `behind-lock` |
 | 4 | Stored data is damaged | `damaged-data` |
-| 5 | Input, output, or not supported | `input-output`, `permission-denied`, `no-space`, `cancelled`, `unsupported`, `other-format`, `newer-format`, `git-not-found`, `git-failed` |
+| 5 | Input, output, or not supported | `input-output`, `permission-denied`, `no-space`, `cancelled`, `unsupported`, `other-format`, `newer-format`, `download-failed`, `git-not-found`, `git-failed` |
 
 Act on the name. It says more than the code, and for `file-not-found`, `not-a-file` and `unsupported-path` the code depends on where dvn noticed it. `repository-busy` and `cancelled` come only from the library. If a reader such as `head` closes the pipe early, dvn stops and exits with 0.
 

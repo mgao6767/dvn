@@ -824,9 +824,27 @@ impl Repo {
     /// Add the versions of a bundle to the line of commits. Every chunk is read and
     /// compared with its ID before the commits are there.
     pub fn import(&mut self, file: &Path) -> Result<Taken> {
-        self.mutation()?;
         let name = file.file_name().and_then(|name| name.to_str());
         let name = name.unwrap_or("the bundle").to_string();
+        self.import_as(file, &name)
+    }
+    /// The same for a bundle that arrives as a stream, under the name that messages use.
+    /// It is written to a file first, so that nothing of it has to fit into memory.
+    pub fn import_from(&mut self, name: &str, mut bytes: impl std::io::Read) -> Result<Taken> {
+        self.mutation()?;
+        let tmp = self.db.join("tmp");
+        fs::create_dir_all(&tmp)?;
+        let file = tmp.join(format!("{}.bundle", unique()));
+        let written = File::create(&file)
+            .and_then(|mut to| std::io::copy(&mut bytes, &mut to))
+            .map_err(Error::from);
+        let done = written.and_then(|_| self.import_as(&file, name));
+        let _ = fs::remove_file(&file);
+        done
+    }
+    fn import_as(&mut self, file: &Path, name: &str) -> Result<Taken> {
+        self.mutation()?;
+        let name = name.to_string();
         let dir = self.db.join("tmp").join(unique());
         fs::create_dir_all(&dir)?;
         let done = unpack(file, &dir, &name).and_then(|()| self.take(&dir, &name, true));

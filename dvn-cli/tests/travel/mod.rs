@@ -610,6 +610,100 @@ fn a_push_of_git_sends_the_data() {
     assert_eq!(c.data(), p.data());
 }
 
+/// A web server on this computer that has these files. Of a file it sends as many bytes as
+/// the last number says, though it announces all of them.
+fn serve(files: Vec<(&'static str, Vec<u8>, usize)>) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut asked = Vec::new();
+            let mut byte = [0];
+            while !asked.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                asked.push(byte[0])
+            }
+            let asked = String::from_utf8_lossy(&asked).into_owned();
+            let path = asked.split(' ').nth(1).unwrap_or("");
+            let path = path.split('?').next().unwrap_or("");
+            let _ = match files.iter().find(|(name, ..)| *name == path) {
+                Some((_, bytes, sent)) => {
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        bytes.len()
+                    );
+                    stream
+                        .write_all(head.as_bytes())
+                        .and_then(|()| stream.write_all(&bytes[..*sent]))
+                }
+                None => stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                ),
+            };
+        }
+    });
+    address
+}
+
+/// A bundle on the web, as a replication archive would have it: whoever cloned the code
+/// gets the data of the lock with one command. What does not arrive whole changes nothing.
+#[test]
+fn a_bundle_comes_from_a_web_address() {
+    let w = World::new();
+    let p = project(&w);
+    p.write("data/a.csv", A2);
+    p.save("second");
+    p.ok(&["bundle", "--output", "../data.dvnb"]);
+    let bundle = fs::read(w.0.join("data.dvnb")).unwrap();
+    let web = serve(vec![
+        ("/files/data.dvnb", bundle.clone(), bundle.len()),
+        ("/files/half.dvnb", bundle.clone(), bundle.len() / 2),
+        ("/files/other.dvnb", b"<html>Not here</html>".to_vec(), 21),
+    ]);
+    w.folder(".").git(&["clone", "-q", "paper", "clone"]);
+    let c = w.folder("clone");
+    c.ok(&["git", "on"]);
+    let commits = c.commits();
+    // What is no bundle, is cut off or is not there leaves everything as it was.
+    for (file, name) in [
+        ("other.dvnb", "not-a-bundle"),
+        ("half.dvnb", ""),
+        ("none.dvnb", "download-failed"),
+    ] {
+        let from = format!("{web}/files/{file}?key=secret");
+        let answer = c.run(&["--json", "checkout", "--lock", "--from", &from]);
+        assert_ne!(answer.code, Some(0), "{file}: {}", answer.all);
+        let error = super::error_of(&answer);
+        if !name.is_empty() {
+            assert_eq!(error["error"], name, "{file}: {error}");
+        }
+        let said = format!("{}{}", answer.out, answer.err);
+        assert!(!said.contains("secret"), "{said}");
+        assert_eq!(c.commits(), commits, "{file}");
+        assert_eq!(c.states()["data/a.csv"], "missing", "{file}");
+        assert_eq!(fs::read_dir(c.dir.join(".dvn/tmp")).unwrap().count(), 0);
+    }
+    let gone = c.refused(
+        &["import", "http://127.0.0.1:9/data.dvnb"],
+        "download-failed",
+    );
+    assert_eq!(gone["path"], "http://127.0.0.1:9/data.dvnb", "{gone}");
+    // One command brings the versions and puts the files of the lock in place.
+    let from = format!("{web}/files/data.dvnb");
+    let done = c.ok(&["checkout", "--lock", "--from", &from]);
+    assert!(done.out.contains("from data.dvnb"), "{}", done.all);
+    c.settled();
+    assert_eq!(c.data(), p.data());
+    c.ok(&["verify"]);
+    // Once more it finds everything there, and a program gets one answer.
+    let again = c.json(&["checkout", "--lock", "--from", &from]);
+    assert_eq!(again.iter().filter(|line| line["type"] == "end").count(), 1);
+    assert_eq!(end(&c, &["import", &from])["versions"], 0);
+    // --from belongs to --lock.
+    c.refused(&["checkout", "HEAD", "--from", &from], "usage");
+}
+
 /// Every file below a folder, as its path from there.
 fn files_below(dir: &Path) -> Vec<std::path::PathBuf> {
     let mut found = Vec::new();

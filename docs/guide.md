@@ -71,6 +71,8 @@ A repository has one line of commits, and that stays so. What travels is content
 
 `--since REV` leaves out what the receiver has: the content of that version and of the commits before it, and without a named version those commits as well. A chunk that is stored as its difference from an older one then goes as that difference. If the receiver does not have the older one, `import` takes nothing and ends with `incomplete-bundle`, which names what to ask for: a bundle of every commit.
 
+**A bundle on the web.** `dvn import URL` takes a bundle from an `https` or `http` address, and `dvn checkout --lock --from URL` does that and then puts the files in place that `dvn.lock` names. So a replication archive that hosts single files can hold the data of a paper: publish the bundle of the submitted commit, `dvn bundle git:v1-submitted --output data.dvnb`, and give its address in the README of the code. This is the only place where dvn uses a network. It sends one request for one file, follows redirects, sends no data and no credentials, and what arrives is written to the repository's own temporary folder and checked like any bundle. An address that needs a login is not supported: download the file in the browser and import it. If it fails, the error is `download-failed`, and its message leaves out what follows `?` in the address.
+
 Why differences, and not whole chunks? Measured on a CSV file of 1.5 million rows with three versions: the first, one with 300 values corrected, 2,000 rows dropped and 5,000 added, and one with a new column. The repository takes 26.9 MB for all three, and 2.2 MB of that for the third.
 
 | Bundle of the third version for whoever has the second | Size |

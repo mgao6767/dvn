@@ -270,6 +270,13 @@ dvn bundle --since git:v1 --output new.dvnb    # what came after v1, for whoever
 dvn import data.dvnb                           # on the other computer
 ```
 
+A bundle can also lie on the web, for example as a file in a replication archive beside the paper. Whoever cloned the code then gets the data of that commit with one command, and dvn checks every byte against the IDs in `dvn.lock`:
+
+```sh
+dvn import https://example.org/files/data.dvnb
+dvn checkout --lock --from https://example.org/files/data.dvnb   # and put the files in place
+```
+
 **Through a folder.** A remote is a folder that all of you reach: on a university drive, or one that Dropbox or OneDrive copies between your computers.
 
 ```sh
@@ -396,7 +403,8 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 | `dvn status --lock` | Compare the files with `dvn.lock` |
 | `dvn checkout --lock` | Bring the data that `dvn.lock` names |
 | `dvn bundle [REV...] --output FILE` | Write versions into one file. `--since REV` leaves out what that version and those before it have |
-| `dvn import FILE` | Add the versions of a bundle to the commits |
+| `dvn import FILE` | Add the versions of a bundle to the commits. A web address works in place of the file |
+| `dvn checkout --lock --from FILE` | Take a bundle, then bring the data that `dvn.lock` names |
 | `dvn remote add NAME FOLDER` | Name a shared folder. `dvn remote` lists them |
 | `dvn push`, `dvn fetch` | Send the commits that the remote does not have, and take the versions that are not here |
 | `dvn verify` | Check every stored byte |

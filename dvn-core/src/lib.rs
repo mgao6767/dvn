@@ -178,6 +178,10 @@ impl Error {
     pub(crate) fn conflict(s: impl Into<String>) -> Self {
         Self::new(3, "conflict", s.into())
     }
+    /// Something outside the repository and its files did not work, such as a network.
+    pub fn outside(s: impl Into<String>) -> Self {
+        Self::new(5, "input-output", s.into())
+    }
     pub(crate) fn unsupported(s: impl Into<String>) -> Self {
         Self::new(5, "unsupported", s.into())
     }

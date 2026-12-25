@@ -1,11 +1,14 @@
-"""Build the native rdv CLI, exercise the packaged executable, and write a checksummed archive."""
+"""Build the native rdv CLI, exercise the packaged executable, and write a checksummed archive
+and a wheel for pip."""
 import argparse
+import base64
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import zipfile
@@ -89,6 +92,72 @@ def smoke(binary, work):
         output.unlink()
 
 
+# What pip calls each platform. Linux is built on a system with glibc 2.28, and macOS for 11.0.
+WHEEL_PLATFORMS = {
+    "x86_64-pc-windows-msvc": "win_amd64",
+    "x86_64-unknown-linux-gnu": "manylinux_2_28_x86_64",
+    "aarch64-unknown-linux-gnu": "manylinux_2_28_aarch64",
+    "x86_64-apple-darwin": "macosx_11_0_x86_64",
+    "aarch64-apple-darwin": "macosx_11_0_arm64",
+}
+WHEEL_NAME = "rdv_cli"
+
+
+def wheel(binary, version, host, output, scratch):
+    """A wheel with the program alone, so that `pip install rdv-cli` puts `rdv` on the PATH.
+    It has no Python in it. The same input gives the same bytes."""
+    tag = f"py3-none-{WHEEL_PLATFORMS[host]}"
+    info = f"{WHEEL_NAME}-{version}.dist-info"
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    metadata = "\n".join([
+        "Metadata-Version: 2.1",
+        "Name: rdv-cli",
+        f"Version: {version}",
+        "Summary: Version control for large data files",
+        "Home-page: https://github.com/mgao6767/rdv",
+        "Project-URL: Documentation, https://mgao6767.github.io/rdv/",
+        "License: MIT",
+        "Classifier: Programming Language :: Rust",
+        "Classifier: Topic :: Scientific/Engineering",
+        "Classifier: Topic :: Software Development :: Version Control",
+        "Requires-Python: >=3.7",
+        "Description-Content-Type: text/markdown",
+        "",
+        readme,
+    ])
+    files = [
+        (f"{WHEEL_NAME}-{version}.data/scripts/{binary.name}", binary.read_bytes(), 0o755),
+        (f"{info}/METADATA", metadata.encode("utf-8"), 0o644),
+        (f"{info}/WHEEL", f"Wheel-Version: 1.0\nGenerator: rdv package.py\nRoot-Is-Purelib: false\nTag: {tag}\n".encode(), 0o644),
+        (f"{info}/licenses/LICENSE", (ROOT / "LICENSE").read_bytes(), 0o644),
+    ]
+    record = ""
+    for name, data, _ in files:
+        digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+        record += f"{name},sha256={digest},{len(data)}\n"
+    record += f"{info}/RECORD,,\n"
+    files.append((f"{info}/RECORD", record.encode(), 0o644))
+    path = scratch / f"{WHEEL_NAME}-{version}-{tag}.whl"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zipped:
+        for name, data, mode in files:
+            entry = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            entry.create_system = 3
+            entry.external_attr = (0o100000 | mode) << 16
+            zipped.writestr(entry, data)
+    # Install it as pip would for a user, and run what it put there.
+    env = scratch / "wheel-env"
+    run(sys.executable, "-m", "venv", str(env))
+    bin = env / ("Scripts" if os.name == "nt" else "bin")
+    run(str(bin / ("python.exe" if os.name == "nt" else "python")), "-m", "pip", "install",
+        "--no-index", "--no-deps", "--disable-pip-version-check", "--quiet", str(path))
+    said = run(str(bin / binary.name), "--version").strip()
+    if said != f"rdv {version}":
+        raise RuntimeError(f"the wheel installed a program that says {said!r}")
+    path.replace(output / path.name)
+    print(output / path.name)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "dist")
@@ -141,6 +210,7 @@ def main():
         archive.replace(output / archive.name)
         digest.replace(output / digest.name)
         print(output / archive.name)
+        wheel(binary, package["version"], host, output, scratch)
 
 
 if __name__ == "__main__":

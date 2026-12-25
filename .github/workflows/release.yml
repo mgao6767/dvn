@@ -81,7 +81,26 @@ jobs:
           grep -q '[^[:space:]]' notes.md
           printf '\n[How to install](https://github.com/%s#install)\n' "$GITHUB_REPOSITORY" >> notes.md
           cp scripts/install.sh scripts/install.ps1 dist/
+          # The formula for Homebrew and the manifest for winget, with the checksums.
+          python3 scripts/manifests.py dist "$version"
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "rdv $version" --notes-file notes.md
+
+  # pip install rdv-cli. Only once the repository has the variable PYPI set to "true", and
+  # PyPI knows this workflow as a trusted publisher of the project rdv-cli.
+  pypi:
+    if: github.ref_type == 'tag' && vars.PYPI == 'true'
+    needs: publish
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: all
+          merge-multiple: true
+      - run: mkdir dist && mv all/*.whl dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
 
   install:
     needs: publish

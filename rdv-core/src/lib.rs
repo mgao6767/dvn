@@ -110,7 +110,7 @@ pub use pages::Profile;
 #[doc(hidden)]
 pub use paint::{Paint, Tone};
 pub use peek::{ShowOptions, show_file, show_file_items};
-pub use repo::{CommitProgress, Device, OpenOptions, Repo, default_workers};
+pub use repo::{CommitProgress, Device, Notes, OpenOptions, Repo, default_workers};
 #[doc(hidden)]
 pub use report::split_names;
 #[doc(hidden)]

@@ -24,6 +24,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+/// Gives the notes of a commit when it is made.
+pub type Notes = Box<dyn FnOnce() -> BTreeMap<String, String> + Send>;
 pub struct Repo {
     pub(crate) root: PathBuf,
     pub(crate) db: PathBuf,
@@ -46,8 +48,10 @@ pub struct Repo {
     pub(crate) current: Current,
     /// Versions that got a name for as long as this is open.
     pub(crate) versions: BTreeMap<String, Lock>,
-    /// What the commits made from now on say beside their message, by name.
+    /// What the commits made from now on say beside their message, by name, and who is
+    /// still finding that out.
     pub(crate) notes: BTreeMap<String, String>,
+    pub(crate) noting: std::sync::Mutex<Option<Notes>>,
     /// Whether FORMAT says that commits may have notes, and whether it says so since now.
     pub(crate) noted: std::sync::atomic::AtomicBool,
     pub(crate) upgraded: std::sync::atomic::AtomicBool,
@@ -638,6 +642,7 @@ impl Repo {
             versions: BTreeMap::new(),
             forgotten: BTreeSet::new(),
             notes: BTreeMap::new(),
+            noting: std::sync::Mutex::new(None),
             noted: std::sync::atomic::AtomicBool::new(noted),
             upgraded: std::sync::atomic::AtomicBool::new(false),
         };
@@ -988,7 +993,9 @@ impl Repo {
     }
     pub(crate) fn new_commit(&self, tree: Id, message: &str) -> Result<Id> {
         let mut notes = BTreeMap::new();
-        for (name, text) in &self.notes {
+        let waited = self.noting.lock().ok().and_then(|mut noting| noting.take());
+        let waited = waited.map(|find| find()).unwrap_or_default();
+        for (name, text) in self.notes.iter().chain(&waited) {
             // One line of at most 200 characters each, whatever was given.
             let text: String = text.chars().filter(|c| !c.is_control()).collect();
             let text: String = text.trim().chars().take(200).collect();
@@ -1019,6 +1026,11 @@ impl Repo {
     /// Without this they say nothing.
     pub fn set_notes(&mut self, notes: BTreeMap<String, String>) {
         self.notes = notes
+    }
+    /// The same, asked for only when a commit is made, so that finding it out can go on
+    /// beside the work of the commit.
+    pub fn set_notes_later(&mut self, find: Notes) {
+        self.noting = std::sync::Mutex::new(Some(find))
     }
     /// Whether this repository says since now that its commits may have notes. A reader
     /// from before them does not open it any more.

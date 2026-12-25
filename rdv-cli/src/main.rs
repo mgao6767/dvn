@@ -819,7 +819,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                     batch_mib: 64,
                 },
             });
-            repo.set_notes(git::notes(repo.root()));
+            git::notes_later(&mut repo);
             let start = Instant::now();
             let interactive = io::stderr().is_terminal() && !json;
             let mut last = start;
@@ -896,7 +896,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             say(&|paint| done.text(paint), &|| done.json())
         }
         Command::Revert { rev } => {
-            repo.set_notes(git::notes(repo.root()));
+            git::notes_later(&mut repo);
             let done = repo.revert(&rev)?;
             git::upgraded(&repo, json);
             let staged = git::stage(&repo, json);

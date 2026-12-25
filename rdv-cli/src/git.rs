@@ -442,12 +442,18 @@ fn author(folder: &Path) -> (Option<String>, Option<String>) {
 /// that the data was made with if it was committed first.
 pub fn notes(folder: &Path) -> BTreeMap<String, String> {
     let mut notes = BTreeMap::new();
-    let (name, email) = author(folder);
-    let code = git(folder, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).ok();
-    let code = code.filter(|out| out.status.success()).and_then(|out| {
-        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        let hash = text.len() >= 40 && text.bytes().all(|b| b.is_ascii_hexdigit());
-        hash.then_some(text)
+    let code = || {
+        let code = git(folder, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).ok();
+        code.filter(|out| out.status.success()).and_then(|out| {
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let hash = text.len() >= 40 && text.bytes().all(|b| b.is_ascii_hexdigit());
+            hash.then_some(text)
+        })
+    };
+    // Git is asked two things, at once.
+    let ((name, email), code) = std::thread::scope(|scope| {
+        let code = scope.spawn(code);
+        (author(folder), code.join().unwrap_or(None))
     });
     for (name, text) in [("author", name), ("email", email), ("code", code)] {
         if let Some(text) = text {
@@ -455,6 +461,13 @@ pub fn notes(folder: &Path) -> BTreeMap<String, String> {
         }
     }
     notes
+}
+/// The same, found out beside whatever comes next, and given when a commit is made: asking
+/// Git takes as long as a small commit does.
+pub fn notes_later(repo: &mut Repo) {
+    let folder = repo.root().to_path_buf();
+    let found = std::thread::spawn(move || notes(&folder));
+    repo.set_notes_later(Box::new(move || found.join().unwrap_or_default()))
 }
 /// Say once that a repository from before the notes has them now.
 pub fn upgraded(repo: &Repo, json: bool) {
@@ -1238,7 +1251,7 @@ fn adopt(repo: &mut Repo, json: bool) -> Result<(Vec<String>, u64)> {
             crate::tell(|paint| paint.soft(&line) + "\n")
         }
         repo.track(&taken, true)?;
-        repo.set_notes(notes(repo.root()));
+        notes_later(repo);
         let message = format!("Take over the data that {} names", Lock::NAME);
         repo.commit_files(&message, &taken, |_| std::ops::ControlFlow::Continue(()))?;
         upgraded(repo, json);

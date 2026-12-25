@@ -21,6 +21,7 @@ A generated table of loan payments with 2 million rows and 7 columns, 79 MB as C
 - Every version was exported again and was identical to its source.
 - Commits are from one run, `diff` is the best of three. The files had just been written, so the system still held them in memory.
 - Removing random rows and adding a column at once costs the most, because hardly any stretch of the file stays whole.
+- Measured again on 2026-12-25 with the build that says who commits: every size is the same, and no time moved by more than 0.05 s.
 
 ```sh
 cargo build --release

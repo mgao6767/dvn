@@ -38,6 +38,21 @@ fn half(hash: &blake3::Hasher) -> [u64; 2] {
 /// So 7, 007, 7.0 and 70e-1 are one, and no digit is lost however long the number is.
 /// Nothing for text that is no such number.
 fn number(text: &[u8]) -> Option<Vec<u8>> {
+    let (minus, digits, power) = parts(text)?;
+    if digits.is_empty() {
+        return Some(b"0".to_vec());
+    }
+    let mut out = Vec::with_capacity(digits.len() + 8);
+    if minus {
+        out.push(b'-')
+    }
+    out.extend(digits);
+    out.extend(format!("e{power}").bytes());
+    Some(out)
+}
+/// The parts of such a number: whether it is below zero, its digits without zeros at
+/// either end, and the power of ten of the last digit. Zero has no digits.
+pub(super) fn parts(text: &[u8]) -> Option<(bool, Vec<u8>, i64)> {
     let text = text.trim_ascii();
     let (minus, text) = match text.split_first()? {
         (b'-', rest) => (true, rest),
@@ -68,16 +83,8 @@ fn number(text: &[u8]) -> Option<Vec<u8>> {
         digits.pop();
         power = power.checked_add(1)?
     }
-    if digits.is_empty() {
-        return Some(b"0".to_vec());
-    }
-    let mut out = Vec::with_capacity(digits.len() + 8);
-    if minus {
-        out.push(b'-')
-    }
-    out.extend(digits);
-    out.extend(format!("e{power}").bytes());
-    Some(out)
+    let minus = minus && !digits.is_empty();
+    Some((minus, digits, power))
 }
 /// Keys that a version has more than once.
 #[derive(Default)]
@@ -442,6 +449,12 @@ impl Rows for Ahead<'_> {
     }
     fn written(&mut self, row: u64, column: usize, cell: &[u8]) -> Result<Option<Vec<u8>>> {
         self.rows.written(row, column, cell)
+    }
+    fn named(&self) -> bool {
+        self.rows.named()
+    }
+    fn narrow(&self, column: usize) -> bool {
+        self.rows.narrow(column)
     }
     fn amount(&self, column: usize, cell: &[u8]) -> Option<Number> {
         self.rows.amount(column, cell)

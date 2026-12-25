@@ -28,6 +28,8 @@ use std::{
     ops::Range,
 };
 
+#[path = "ident.rs"]
+pub(crate) mod ident;
 #[path = "keyed.rs"]
 mod keyed;
 
@@ -133,6 +135,16 @@ pub(crate) trait Rows {
     /// Whether a page that was compared marks rows as deleted.
     fn marked(&self) -> bool {
         false
+    }
+    /// Whether a column holds numbers of 32 bits, which are written with fewer digits than
+    /// the same numbers have in 64 bits.
+    fn narrow(&self, column: usize) -> bool {
+        self.columns()[column].kind == Kind::Float
+    }
+    /// Whether the columns have names of their own. A sheet or a text without a row of
+    /// names has only their numbers.
+    fn named(&self) -> bool {
+        true
     }
     /// What to say below the table about all that is not in it, given how many rows differ.
     /// None if it is what a table of fixed rows needs.

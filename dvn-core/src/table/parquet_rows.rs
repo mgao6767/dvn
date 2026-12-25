@@ -506,6 +506,10 @@ impl Cells {
             _ => Number::Real(f64::from_le_bytes(eight)),
         })
     }
+    /// Whether it holds numbers of 32 bits.
+    pub fn narrow(&self) -> bool {
+        self.kind == Kind::Single
+    }
     /// What kind of values it holds, for a program.
     pub fn holds(&self) -> &'static str {
         match self.kind {

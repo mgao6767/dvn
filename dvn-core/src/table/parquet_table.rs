@@ -245,6 +245,9 @@ impl<T: Text + Send> diff::Rows for Side<'_, '_, T> {
     fn holds(&self, column: usize) -> &'static str {
         self.cells[column].as_ref().map_or("nested", Cells::holds)
     }
+    fn narrow(&self, column: usize) -> bool {
+        self.cells[column].as_ref().is_some_and(Cells::narrow)
+    }
     /// Rows are not in one place of the file. They have numbers instead.
     fn offset(&mut self, _: u64) -> Result<Option<u64>> {
         Ok(None)

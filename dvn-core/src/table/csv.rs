@@ -425,6 +425,9 @@ impl<T: Text> Rows for Side<'_, T> {
             _ => unquoted(&self.field(row, column)?).into_owned(),
         }))
     }
+    fn named(&self) -> bool {
+        self.sheet.named
+    }
     /// Text has no types.
     fn holds(&self, _: usize) -> &'static str {
         ""
@@ -455,7 +458,7 @@ pub(crate) struct Workbook<'a> {
 /// Do a job with the rows of a sheet of a workbook that is written like this. The sheet is
 /// text of this size, and `wanted` are the columns that were asked for.
 pub(crate) fn single<T: Text>(
-    (size, format): (u64, Format),
+    (size, format): (u64, Option<Format>),
     open: &dyn Fn() -> Result<T>,
     wanted: &[String],
     job: &mut dyn FnMut(&mut dyn Rows) -> Result<()>,
@@ -469,7 +472,7 @@ pub(crate) fn single<T: Text>(
         Ok(sheet) => sheet,
         Err(why) => return Ok(Err(why)),
     };
-    sheet.book = Some(format);
+    sheet.book = format;
     job(&mut Side::new(&sheet, open()?)).map(Ok)
 }
 /// Report what changed between two files of these sizes, as `super::diff::describe` does.

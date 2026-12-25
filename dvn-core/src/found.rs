@@ -230,6 +230,9 @@ pub enum ShowItem {
         /// Whether a line does not have as many values as there are columns.
         irregular: bool,
     },
+    /// The ID of the table, with its scheme at the front, where that was asked for
+    /// instead of rows.
+    TableId(String),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]

@@ -13,7 +13,7 @@ use crate::{
     scan,
     table::{
         csv,
-        diff::{Rows, Sheet, not_readable},
+        diff::{Rows, Sheet, ident, not_readable},
         excel::{self, Opened},
         packed::{self, Laid},
         parquet, r_table,
@@ -44,6 +44,9 @@ pub struct ShowOptions {
     pub sheet: Option<String>,
     /// Show a line for each column, and shorten nothing.
     pub full: bool,
+    /// Show no rows but the ID of the table: of its column names and all its values,
+    /// whatever their order and whatever the format of the file.
+    pub table_id: bool,
     /// One object of JSON to a line, for programs.
     pub json: bool,
     /// Characters that a line of the table may take.
@@ -59,6 +62,7 @@ impl Default for ShowOptions {
             columns: Vec::new(),
             sheet: None,
             full: false,
+            table_id: false,
             json: false,
             width: DiffOptions::default().width,
             color: false,
@@ -81,6 +85,12 @@ impl ShowOptions {
         }
     }
     fn check(&self) -> Result<()> {
+        let part = self.rows.is_some() || self.limit.is_some() || !self.columns.is_empty();
+        if self.table_id && part {
+            return Err(Error::invalid(
+                "the ID of a table is of all its rows and columns, so it goes with no choice of them",
+            ));
+        }
         match self.rows {
             Some((from, to)) if from == 0 || to < from => Err(Error::invalid(
                 "rows are counted from 1, and a range starts with the smaller number",
@@ -90,6 +100,9 @@ impl ShowOptions {
     }
     /// The first and the last row to show of a file that shows them from `first` on.
     fn range(&self, first: u64) -> (u64, u64) {
+        if self.table_id {
+            return (first, u64::MAX);
+        }
         let (from, to) = self.rows.unwrap_or((first, u64::MAX));
         let most = match self.limit {
             Some(limit) => limit,
@@ -354,10 +367,26 @@ impl Page<'_> {
                     }
                 }
             }
+            // The ID is of a table, so text is read as one and not as lines.
+            None if why.is_none() && self.opts.table_id => {
+                let mut job = |rows: &mut dyn Rows| self.sheet(rows, None, out);
+                let size = (self.size, None);
+                match csv::single(size, &|| open(false), &[], &mut job)? {
+                    Ok(()) => return Ok(()),
+                    Err(_) => why = Some(("text", "the text is no table of delimited values")),
+                }
+            }
             None if why.is_none() && !head[..head.len().min(64 << 10)].contains(&0) => {
                 return self.lines(&mut text, &mut open(false)?, out);
             }
             None => {}
+        }
+        if self.opts.table_id {
+            let name = self.name;
+            let why = why.map_or("this is no table that dvn can read", |(_, why)| why);
+            return Err(Error::invalid(format!("{name} has no table ID: {why}"))
+                .named("no-table-id")
+                .about(name.to_string()));
         }
         let facts = Facts {
             format: why.map(|(format, _)| format),
@@ -556,6 +585,7 @@ impl Page<'_> {
         let held = excel::Held(&book.text);
         let mut job = |rows: &mut dyn Rows| self.sheet(rows, note.clone(), out);
         let size = (book.text.len() as u64, book.format);
+        let size = (size.0, Some(size.1));
         let shown = csv::single(size, &|| Ok(held), &self.opts.columns, &mut job)?;
         Ok(shown.err().map(|_| "the sheet cannot be read"))
     }
@@ -565,11 +595,12 @@ impl Page<'_> {
         note: Option<String>,
         out: &mut dyn Sink<ShowItem>,
     ) -> Result<()> {
+        let named = rows.named();
         let columns = rows.columns().iter().enumerate();
         let columns: Vec<_> = columns
             .map(|(n, c)| {
                 (
-                    Some(rows::show(c.name.as_bytes(), usize::MAX)),
+                    named.then(|| rows::show(c.name.as_bytes(), usize::MAX)),
                     Some(rows.holds(n)).filter(|kind| !kind.is_empty()),
                 )
             })
@@ -584,6 +615,28 @@ impl Page<'_> {
         let chosen = self.choose(&facts.columns)?;
         let (from, to) = self.opts.range(1);
         let to = to.min(rows.count());
+        if self.opts.table_id {
+            let id = ident::of(rows)?.map_err(|why| {
+                let name = self.name;
+                Error::invalid(format!("{name} has no table ID: {why}"))
+                    .named("no-table-id")
+                    .about(name.to_string())
+            })?;
+            self.start(&facts, &chosen, out)?;
+            if let Some(each) = out.each() {
+                return give(each, ShowItem::TableId(id));
+            }
+            if self.opts.json {
+                let mut line = json::Object::new("table_id");
+                line.text("id", &id);
+                writeln!(out, "{}", line.line())?;
+                // No row is shown, and none is left out of the ID.
+                let mut end = json::end();
+                end.number("shown", 0).flag("complete", true);
+                return Ok(writeln!(out, "{}", end.line())?);
+            }
+            return self.opts.look().note(out, &format!("table ID: {id}"));
+        }
         self.start(&facts, &chosen, out)?;
         let mut left = Left::default();
         let mut shown = None;

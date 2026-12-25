@@ -11,6 +11,7 @@ mod damaged;
 mod excel;
 mod feather;
 mod forget;
+mod ident;
 mod library;
 mod paired;
 mod spss;

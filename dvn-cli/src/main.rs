@@ -420,6 +420,10 @@ struct ShowArgs {
     /// One line for each column of a row, with nothing shortened
     #[arg(long)]
     full: bool,
+    /// No rows but the ID of the table: the same for the same columns and values, in any
+    /// order of rows and columns and in any format
+    #[arg(long, conflicts_with_all = ["rows", "limit", "columns", "full"])]
+    table_id: bool,
     /// Characters in a line of the table [default: as wide as the terminal, else 120]
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(40..=10_000))]
     width: Option<u16>,
@@ -1061,6 +1065,7 @@ fn show(args: ShowArgs, json: bool, limits: Limits, cwd: &Path) -> Result<i32> {
     opts.columns = flat(args.columns);
     opts.sheet = args.sheet;
     opts.full = args.full;
+    opts.table_id = args.table_id;
     opts.json = json;
     opts.width = args.width.map_or_else(terminal, usize::from);
     let file = Path::new(&args.file);

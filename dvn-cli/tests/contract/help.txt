@@ -275,6 +275,9 @@ Options:
       --full
           One line for each column of a row, with nothing shortened
 
+      --table-id
+          No rows but the ID of the table: the same for the same columns and values, in any order of rows and columns and in any format
+
       --width <N>
           Characters in a line of the table [default: as wide as the terminal, else 120]
 

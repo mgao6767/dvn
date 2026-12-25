@@ -347,11 +347,14 @@ fn each(array: &dyn Array, rows: Range<usize>, f: &mut dyn FnMut(Item<'_>)) -> b
 }
 
 /// A number, a date or a time as text. None for a text and for what is missing.
-fn written(kind: Kind, item: Item<'_>, exact: bool) -> Option<String> {
+/// `single` says that a number is held in 32 bits, and is written as such: 0.1 and not
+/// the many digits that tell it from its neighbours of 64 bits.
+fn written(kind: Kind, item: Item<'_>, exact: bool, single: bool) -> Option<String> {
     let number = |v: f64| match v {
         v if v.is_nan() => "NaN".into(),
         f64::INFINITY => "inf".into(),
         f64::NEG_INFINITY => "-inf".into(),
+        v if single => plain(v as f32, v),
         v => plain(v, v),
     };
     Some(match (kind, item) {
@@ -738,6 +741,7 @@ impl<T: Text> Side<T> {
         if self.fields[at.1].kind == Kind::Nested {
             return Ok(diff::SKIPPED.into());
         }
+        let single = self.fields[at.1].says == "Float32";
         let text = self.with(at, cell, |kind, item| match item {
             Item::Text(text) if exact => format!("\"{}\"", rows::spelled(text)),
             // A number of fixed places is kept as its digits.
@@ -746,7 +750,7 @@ impl<T: Text> Side<T> {
                 text if text == NULL => format!("\"{text}\""),
                 text => text,
             },
-            item => written(kind, item, exact).unwrap_or_else(|| NULL.into()),
+            item => written(kind, item, exact, single).unwrap_or_else(|| NULL.into()),
         })?;
         Ok(text.unwrap_or_else(|_| "(not readable)".into()))
     }
@@ -803,9 +807,10 @@ impl<T: Text> Rows for Side<T> {
         if self.fields[column].kind == Kind::Nested {
             return Ok(Value::NotRead("nested"));
         }
+        let single = self.fields[column].says == "Float32";
         let value = self.with((row, column), cell, |kind, item| match item {
             Item::Text(text) => Value::Text(text.to_vec()),
-            item => match written(kind, item, false) {
+            item => match written(kind, item, false, single) {
                 Some(text) => Value::Text(text.into_bytes()),
                 None => Value::Missing,
             },
@@ -814,6 +819,9 @@ impl<T: Text> Rows for Side<T> {
     }
     fn holds(&self, column: usize) -> &'static str {
         self.fields[column].kind.holds()
+    }
+    fn narrow(&self, column: usize) -> bool {
+        self.fields[column].says == "Float32"
     }
     /// A row is in as many places as there are columns.
     fn offset(&mut self, _: u64) -> Result<Option<u64>> {

@@ -71,7 +71,13 @@ Run the same line again to update.
 brew install mgao6767/dvn/dvn
 ```
 
-You can also take the program from the [latest release](https://github.com/mgao6767/dvn/releases/latest) and put it anywhere: it is a single file. Each release also has a wheel for every platform, for `pip install` of that file into a Python environment, and a winget manifest. Packages exist for Windows on x86-64, and for Linux (glibc 2.28 or later) and macOS on x86-64 and ARM.
+**With pip**, into a Python environment, where it adds the command `dvn`:
+
+```sh
+pip install dvn
+```
+
+You can also take the program from the [latest release](https://github.com/mgao6767/dvn/releases/latest) and put it anywhere: it is a single file. Each release also has a winget manifest. Packages exist for Windows on x86-64, and for Linux (glibc 2.28 or later) and macOS on x86-64 and ARM.
 
 From 0.4.0 on, every file of a release is signed by the GitHub workflow that built it. With the [GitHub CLI](https://cli.github.com), `gh attestation verify FILE --repo mgao6767/dvn` checks a downloaded file against the source it was built from.
 

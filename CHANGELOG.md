@@ -7,6 +7,7 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 ## Unreleased
 
 - **A lock with conflict marks always has a way out.** When such a lock was the only one that Git ever had, the error named no command. It now says to remove the lock with Git and to run `dvn git on`, which writes it again from the last commit of dvn.
+- **`pip install dvn` and `brew install mgao6767/dvn/dvn`.** dvn 0.4.0 is on PyPI, and a Homebrew tap has its formula.
 - The winget manifest of a release follows the 1.28.0 schema, and the wheels of a release can be sent to PyPI afterwards.
 
 ## 0.4.0 (2026-12-25)

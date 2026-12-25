@@ -2,6 +2,8 @@
 
 FORMAT pins the storage capabilities and the chunk profile of a repository. Readers fail closed on any header they do not know. A repository keeps its profile and its storage for life. The capability `notes-v1` is added once, as described below.
 
+Every release of rdv reads the repositories that the releases before it wrote. A release that stores something an older one cannot read names it in the `required` line, and the older one then refuses the repository.
+
 ## Header
 
 The following header selects the default Gear profile and compact encoding. Fixed uses `fixed-262144-v1`. Raw storage uses `required=raw,pages`. FORMAT contains exactly these ASCII bytes with LF line endings and a final LF, and the reader checks the complete value. Format 1 pins the framing, accepted codecs, identity rules and canonical chunk profiles documented here. A future incompatible change requires a distinct header.

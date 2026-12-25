@@ -17,6 +17,7 @@ This page is for scripts, programs and AI agents that run rdv. It says what they
 |---|---|
 | Commands, options, exit codes, names of errors | Removed or changed only in a major version |
 | `--json` | A new version may add fields, types of lines and values such as a new format. Any other change raises `schema`. Ignore what you do not know |
+| Stored repositories | A repository that a release of rdv wrote is read by every later release, with every version in it. What a later release adds to the format is named in the file `FORMAT` of the repository, so an older rdv refuses the repository and never misreads it. The [format](../FORMAT.md) says what is added when |
 | Text | May get clearer in a minor version, and the [change log](../CHANGELOG.md) says so. It is for reading, not for parsing |
 
 Before 1.0, a minor version may break a promise, but only with an entry in the change log. The [output of every command](../rdv-cli/tests/contract) is kept with the source and compared byte for byte on Windows, Linux and macOS, so nothing changes by accident.
@@ -195,7 +196,7 @@ Act on the name. It says more than the code, and for `file-not-found`, `not-a-fi
 It is not on crates.io. Take it from this repository with a tag, and read its documentation with `cargo doc --open -p rdv-core`:
 
 ```toml
-rdv-core = { git = "https://github.com/mgao6767/rdv", tag = "v0.3.0" }
+rdv-core = { git = "https://github.com/mgao6767/rdv", tag = "v0.4.0" }
 ```
 
 Before 1.0, a minor version may change the library, and the change log says so.

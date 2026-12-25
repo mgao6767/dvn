@@ -2,7 +2,7 @@
 
 rdv follows [semantic versioning](https://semver.org). Before 1.0, a minor version may add a repository format or change [the interface](docs/interface.md). New versions keep reading the older formats.
 
-## Unreleased
+## 0.4.0 (2026-12-25)
 
 Closer to Git. In a clone that is connected already, run `rdv git on` once more. A repository whose commits say who made them needs this version or a later one: rdv 0.3.0 and before do not open it.
 
@@ -21,6 +21,7 @@ New:
 - **Binary workbooks of Excel** (`.xlsb`) are read by `diff` and `show` as the other workbooks are.
 - **Feather files.** `diff` and `show` read Feather files of version 2 (Arrow files), packed or not, with categories, dates, times, decimals and integers of 64 bits in full.
 - **SPSS files.** `diff` and `show` read `.sav` and `.zsav` files, in each way that SPSS packs their rows, with long names, texts of any length, dates and missing values.
+- **A promise about stored repositories.** Every release reads the repositories that the releases before it wrote. [What stays stable](docs/interface.md#what-stays-stable) says so.
 - **Packages.** A release has a wheel for each platform, which `pip install` puts into a Python environment as the command `rdv`, and a Homebrew formula and a winget manifest for it.
 
 Changed:

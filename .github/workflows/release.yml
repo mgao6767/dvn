@@ -95,6 +95,7 @@ jobs:
           cp scripts/install.sh scripts/install.ps1 dist/
           # The formula for Homebrew and the manifest for winget, with the checksums.
           python3 scripts/manifests.py dist "$version"
+          ruby -c dist/rdv.rb
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "rdv $version" --notes-file notes.md
 
   # pip install rdv-cli. Only once the repository has the variable PYPI set to "true", and

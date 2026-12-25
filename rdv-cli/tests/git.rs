@@ -408,12 +408,14 @@ fn the_tests_use_their_own_git_and_the_built_rdv() {
     let p = w.folder("paper");
     p.git(&["init", "-q", "-b", "main"]);
     let config = p.git(&["config", "--list", "--show-origin"]).out;
-    assert!(
-        config
-            .lines()
-            .all(|line| line.starts_with("file:.git/config")),
-        "{config}"
-    );
+    // The Git that Apple ships reads a file of its own that nothing switches off. It names
+    // the keychain and the first branch, and no test depends on either.
+    let own = |line: &str| {
+        line.starts_with("file:.git/config")
+            || line.starts_with("file:/Library/Developer/")
+                && line.contains("/usr/share/git-core/gitconfig\t")
+    };
+    assert!(config.lines().all(own), "{config}");
     p.set_hook("pre-commit", "#!/bin/sh\nrdv --version >&2\n");
     let version = format!("rdv {}", env!("CARGO_PKG_VERSION"));
     let commit = ["commit", "-q", "--allow-empty", "-m", "x"];

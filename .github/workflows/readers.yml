@@ -35,7 +35,13 @@ jobs:
       # R writes the dates, times and missing values that pyreadr cannot write.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends r-base-core
       # A format that was skipped for want of a library fails the run.
-      - run: python scripts/crosscheck.py target/release/dvn --require-all --self-test
+      - run: python scripts/crosscheck.py target/release/dvn --require-all --self-test --keep files
+      # The files of a run that failed, to see what a library wrote here.
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: crosscheck-files
+          path: files
 
   # The fuzzing of the deep checks, for two minutes a target.
   fuzz:

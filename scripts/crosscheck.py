@@ -559,6 +559,11 @@ def check_table(tally, fmt, file, head, rows, names, table, rules, self_test, ro
             differs(n + first_row, "-", f"{len(values)} values", f"{len(want)} values", "another number of values")
             continue
         for column, (value, ref) in enumerate(zip(values, want)):
+            if ref[0] == "maybe":
+                # dvn may say that it did not read the cell. A value that it does give
+                # is compared like any other.
+                said = isinstance(value, dict) and "not_read" in value
+                ref = NESTED if said else ref[1]
             why = compare(value, ref, rules)
             label = names[column] if column < len(names) and names[column] is not None else column + 1
             if why:
@@ -818,9 +823,10 @@ def run_arrow(ctx, fmt, files):
         if "int96" not in name and "v1" not in name and repr(arrow_cells(written)) != repr((names, rows)):
             ctx.tally.notes.append(f"{name}: the library reads back another table than it was given")
         if "brotli" in name:
-            # Rule: the guide says a column that is packed with Brotli cannot be read.
-            # Every cell of it says so.
-            rows = [[NESTED] * len(row) for row in rows]
+            # Rule: the guide says a column that is packed with Brotli cannot be read,
+            # and its cells say so. A writer leaves some pages unpacked, and what dvn
+            # reads of those has to be right.
+            rows = [[("maybe", cell) for cell in row] for row in rows]
         try:
             head, got = dvn_show(ctx.dvn, ctx.folder, name)
         except Broken as error:
@@ -1939,6 +1945,34 @@ def trimmed_grid(grid):
     return [[(row[j] if j < len(row) else empty) for j in range(left, right + 1)] for row in grid[top : bottom + 1]]
 
 
+def mark_blanks(path, target=None):
+    """Excel marks a text that starts or ends with a blank with xml:space="preserve".
+    openpyxl does so with some XML libraries and not with others, so every workbook
+    gets the marks here, and the files are the same wherever they are written. With a
+    target, the marks are taken off instead and the workbook is written there."""
+    import re
+    import zipfile
+
+    edge = re.compile(rb'<t(?: xml:space="preserve")?>(\s[^<]*|[^<]*\s)</t>')
+    new = rb"<t>\1</t>" if target else rb'<t xml:space="preserve">\1</t>'
+    with zipfile.ZipFile(path) as book:
+        parts = [(info, book.read(info.filename)) for info in book.infolist()]
+    with zipfile.ZipFile(target or path, "w", zipfile.ZIP_DEFLATED) as book:
+        for info, data in parts:
+            if info.filename.startswith("xl/worksheets/"):
+                data = edge.sub(new, data)
+            book.writestr(info.filename, data)
+
+
+KNOWN[("blank_unmarked.xlsx", 2)] = (
+    [(29, short(""))],
+    "A text of one blank that the workbook does not mark with xml:space to be kept. "
+    "Excel writes that mark, and with it dvn shows the blank. Without it calamine, "
+    "which reads workbooks for dvn, drops a text of blanks alone, and dvn shows an "
+    "empty text. openpyxl keeps the blank. No file of Excel is like this."
+)
+
+
 def run_xlsx(ctx):
     import openpyxl
 
@@ -1954,6 +1988,7 @@ def run_xlsx(ctx):
             for row in rows:
                 sheet.append(row)
         book.save(os.path.join(ctx.folder, name))
+        mark_blanks(os.path.join(ctx.folder, name))
 
     files = []
     for title, rows, named in sheets:
@@ -1966,6 +2001,9 @@ def run_xlsx(ctx):
     # Texts written into the sheet instead of into the list that the workbook shares.
     save("inline.xlsx", [s for s in sheets if s[0] in ("tricky",)], write_only=True)
     files.append(("inline.xlsx", [(None, True)]))
+    # The same without the marks that keep the blanks at the ends of a text.
+    mark_blanks(os.path.join(ctx.folder, "tricky.xlsx"), os.path.join(ctx.folder, "blank_unmarked.xlsx"))
+    files.append(("blank_unmarked.xlsx", [(None, True)]))
 
     for name, wanted in files:
         book = openpyxl.load_workbook(os.path.join(ctx.folder, name))

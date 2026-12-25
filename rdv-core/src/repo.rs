@@ -1496,6 +1496,23 @@ impl Repo {
     /// The newest commits, at most `limit` of them. If there are paths, only commits that
     /// changed one of them count.
     pub fn log(&self, limit: Option<u64>, paths: &[String]) -> Result<Log> {
+        self.log_beside(limit, paths, &[])
+    }
+    /// The same, and each of these locks is named at the newest commit that has exactly
+    /// its files. They come with the name of what has them, such as a branch of Git.
+    pub fn log_beside(
+        &self,
+        limit: Option<u64>,
+        paths: &[String],
+        beside: &[(String, crate::Lock)],
+    ) -> Result<Log> {
+        let mut named: BTreeMap<Id, Vec<String>> = BTreeMap::new();
+        for (name, lock) in beside {
+            // A lock that makes no sense is the files of no commit.
+            if let Ok(tree) = lock.tree().and_then(|tree| tree_id(&tree)) {
+                named.entry(tree).or_default().push(name.clone())
+            }
+        }
         let limit = limit.unwrap_or(u64::MAX);
         let mut log = Log {
             commits: Vec::new(),
@@ -1509,6 +1526,7 @@ impl Repo {
         while let Some(i) = tip {
             let c = self.commit_obj(i)?;
             tip = c.parent;
+            let git = named.remove(&c.tree).unwrap_or_default();
             // Without paths, the rest is only counted.
             if paths.is_empty() && log.all >= limit {
                 log.all += 1;
@@ -1533,6 +1551,7 @@ impl Repo {
                         removed,
                         message: c.message,
                         tags: tags.remove(&i).unwrap_or_default(),
+                        git,
                     })
                 }
             }

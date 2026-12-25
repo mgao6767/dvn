@@ -12,6 +12,7 @@ New:
 - **`rdv commit` stages the lock.** It adds `rdv.lock` to the index of Git, so the next `git commit` has it without `git add`. `.gitignore` goes along if only lines of rdv are new in it. `rdv revert` does the same. With `--json`, a `staged` line names each file.
 - **A folder with the data of a version:** `rdv checkout git:v1-submitted --into package` writes every data file of that Git tag below a new folder, for a replication package. It replaces nothing.
 - **`rdv forget` knows the branches of Git.** Before it takes a version out, it lists the branches and tags whose lock still names it.
+- **`rdv log` names the branches and tags of Git** beside the commit that has their data. With `--json` the commit has them in `git`.
 - In a Git repository, `rdv init` names the next step, `rdv git on`.
 
 Changed:

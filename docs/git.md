@@ -113,6 +113,15 @@ rdv checkout git:v1-submitted --output old.csv -- data/loans.csv
 
 `git show` and `git log -p` show the two IDs of a file, as for any text. With `--ext-diff` they show rows, as `git diff` does: `git log -p --ext-diff -- rdv.lock`.
 
+**Which data does each branch use?** `rdv log` names the branches and tags of Git beside the commit that has their data:
+
+```text
+commit 7d8fcf19f665  2026-12-24T09:30:00Z  0 added, 1 modified, 0 removed  git: robustness
+    Winsorise returns
+commit a225c6e8e734  2026-12-20T14:02:11Z  1 added, 0 modified, 0 removed  git: main, v1-submitted
+    Add 2024
+```
+
 **Which commits of Git used this version?** The lock holds the ID of every file, so Git can search for it: `git log -S 3f9a41c2 -- rdv.lock` lists the commits where this version came in or went out. `rdv log` and `rdv status --lock` show the IDs.
 
 ## A folder with the data of a commit

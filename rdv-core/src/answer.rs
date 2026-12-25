@@ -273,6 +273,8 @@ pub struct Logged {
     pub message: String,
     /// The names of its tags.
     pub tags: Vec<String>,
+    /// What else has exactly the files of this commit, such as branches and tags of Git.
+    pub git: Vec<String>,
 }
 /// Commits, the newest first.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -299,9 +301,17 @@ impl Log {
                 true => String::new(),
                 false => format!("  tags: {}", paint.strong(&c.tags.join(", "))),
             };
+            let mut names: Vec<String> = c.git.iter().take(4).map(|name| label(name)).collect();
+            if c.git.len() > 4 {
+                names.push(format!("{} more", group(c.git.len() as u64 - 4)))
+            }
+            let git = match names.is_empty() {
+                true => String::new(),
+                false => format!("  git: {}", paint.strong(&names.join(", "))),
+            };
             let _ = writeln!(
                 out,
-                "commit {}  {}  {}{tags}",
+                "commit {}  {}  {}{tags}{git}",
                 paint.id(&c.id),
                 paint.soft(&c.time),
                 counts(paint, c.added, c.modified, c.removed)
@@ -337,6 +347,9 @@ impl Log {
                 .text("message", &c.message);
             if !c.tags.is_empty() {
                 line.raw("tags", &json::list(c.tags.iter().map(|tag| quote(tag))));
+            }
+            if !c.git.is_empty() {
+                line.raw("git", &json::list(c.git.iter().map(|name| quote(name))));
             }
             let _ = writeln!(out, "{}", line.line());
         }

@@ -154,7 +154,7 @@ A range is `[first, end]`, counted from 0, without the byte at `end`.
 
 With a lock, some answers have more:
 
-- `commit` has `lock_written` if the lock changed, and `log` has `tags` in a commit that has some.
+- `commit` has `lock_written` if the lock changed, and `log` has `tags` in a commit that has some. In a Git repository, `log` has `git` in the newest commit with exactly the files that the lock of a branch or a tag of Git names, and it lists those branches and tags.
 - `add` and `commit` begin with an `ignored` line with `path` for each file that is new in `.gitignore`.
 - `commit` and `revert` have a `staged` line with `path` for each file that they added to the index of Git: `rdv.lock`, and `.gitignore` if only lines of rdv were new in it. It comes before `end`.
 - `add` begins with a `skipped` line with `path` and `reason` for each file in a folder that belongs to Git, and with a `tracked_by_git` line for each file you named that Git tracks as well.

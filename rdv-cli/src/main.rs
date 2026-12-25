@@ -843,7 +843,13 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         }
         Command::Log { limit, paths: raw } => {
             let limit = limit.or((!json).then_some(20));
-            let log = repo.log(limit, &paths(&repo, cwd, &raw)?)?;
+            // Beside each commit, the branches and tags of Git that use its data. Without
+            // them the log is still whole.
+            let tips = match repo.lock() {
+                Some(_) => git::tips(repo.root()).unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let log = repo.log_beside(limit, &paths(&repo, cwd, &raw)?, &tips)?;
             say(&|paint| log.painted(paint), &|| log.json())
         }
         Command::Tag { delete, name, rev } => {

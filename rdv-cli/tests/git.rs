@@ -1407,6 +1407,25 @@ fn forgetting_names_what_the_branches_of_git_still_use() {
 }
 
 #[test]
+fn the_log_names_the_branches_and_tags_of_git() {
+    let w = World::new();
+    let p = two_branches(&w);
+    p.git(&["tag", "v1"]);
+    let log = p.json(&["log"]);
+    assert_eq!(log[0]["git"], serde_json::json!(["side"]));
+    assert_eq!(log[1]["git"], serde_json::json!(["main", "v1"]));
+    assert!(log[2].get("git").is_none(), "{}", log[2]);
+    let text = p.ok(&["log"]).out;
+    let line = text.lines().find(|line| line.contains("git: ")).unwrap();
+    assert!(line.ends_with("git: side"), "{text}");
+    assert!(text.contains("git: main, v1\n"), "{text}");
+    // A branch whose data no commit here holds is named nowhere, and without Git
+    // nothing is.
+    let alone = p.without_git().json(&["log"]);
+    assert!(alone.iter().all(|line| line.get("git").is_none()));
+}
+
+#[test]
 fn the_data_of_a_git_revision_is_written_into_a_folder() {
     let w = World::new();
     let p = two_branches(&w);

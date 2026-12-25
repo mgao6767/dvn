@@ -1,11 +1,27 @@
 name: Tests
-# The website has its own workflow. A change of nothing else needs no tests.
+# Only a change that can reach the program or its packages needs the tests. Whatever is
+# not named below as beside the point counts as such a change, so a new kind of file is
+# tested until somebody says otherwise. A later line overrules an earlier one.
 on:
   push:
     branches: [main]
-    paths-ignore: &website [website/**, .github/workflows/website.yml]
+    paths: &code
+      - '**'
+      # The website and the documents. The website has its own workflow.
+      - '!website/**'
+      - '!docs/**'
+      - '!**/*.md'
+      # Measurements that were taken, and the targets for fuzzing, which the deep checks build.
+      - '!benchmarks/**'
+      - '!fuzz/**'
+      # The other workflows and the forms of GitHub, but not this file.
+      - '!.github/**'
+      - '.github/workflows/test.yml'
+      - '!.gitignore'
   pull_request:
-    paths-ignore: *website
+    paths: *code
+  # By hand, for a commit that changed none of the above.
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:

@@ -171,9 +171,13 @@ fn in_history(root: &Path, files: &BTreeSet<String>) -> Result<Vec<String>> {
     Ok(found.into_iter().collect())
 }
 
-/// The two parts of `REV:PATH`. The revision may be `git:REV`, which has a colon itself.
+/// The two parts of `REV:PATH`. The revision may be `git:REV` or `data:ID`, which have a
+/// colon themselves.
 pub fn split(text: &str) -> Option<(&str, &str)> {
-    let start = if text.starts_with("git:") { 4 } else { 0 };
+    let start = ["git:", "data:"]
+        .into_iter()
+        .find(|kind| text.starts_with(kind));
+    let start = start.map_or(0, str::len);
     let at = start + text[start..].find(':')?;
     Some((&text[..at], &text[at + 1..]))
 }

@@ -277,6 +277,9 @@ pub struct Logged {
     pub git: Vec<String>,
     /// What the commit says beside its message: `author`, `email` and `code`.
     pub notes: BTreeMap<String, String>,
+    /// The ID of its files alone: equal names and contents have it on every computer, in
+    /// whatever history.
+    pub data: String,
 }
 /// Commits, the newest first.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -330,9 +333,8 @@ impl Log {
                 let short: String = code.chars().take(12).collect();
                 said.push(format!("code: {short}"))
             }
-            if !said.is_empty() {
-                let _ = writeln!(out, "  {}", paint.soft(&said.join("  ")));
-            }
+            said.push(format!("data: {}", &c.data[..12]));
+            let _ = writeln!(out, "  {}", paint.soft(&said.join("  ")));
             for line in c.message.lines() {
                 let _ = writeln!(out, "    {}", label(line));
             }
@@ -368,6 +370,7 @@ impl Log {
             if !c.git.is_empty() {
                 line.raw("git", &json::list(c.git.iter().map(|name| quote(name))));
             }
+            line.text("data", &c.data);
             for field in ["author", "email", "code"] {
                 if let Some(text) = c.notes.get(field) {
                     line.text(field, text);

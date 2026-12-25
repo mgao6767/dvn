@@ -17,6 +17,9 @@ New:
 - **Commits say which code they were made with:** the ID of the Git commit that was checked out, as `code` in `rdv log`.
 - **`rdv git on` is the one command to start with.** It starts the repository of rdv if there is none. In a clone, it takes every data file that is exactly what the lock names into the history, so a co-author has nothing to do by hand.
 - In a Git repository, `rdv init` names the next step, `rdv git on`.
+- **A data ID for citing.** Each commit has an ID of its files alone, which follows from their names and contents and from nothing else: not from when, by whom or in which history they were committed. `rdv log` and `rdv status --lock` show it, the second also without a repository, so a reader of a paper can check that their files are the cited data. `data:ID` works wherever a revision goes, as in `rdv checkout data:4f2a9c1e --into package`.
+- **Binary workbooks of Excel** (`.xlsb`) are read by `diff` and `show` as the other workbooks are.
+- **Packages.** A release has a wheel for each platform, which `pip install` puts into a Python environment as the command `rdv`, and a Homebrew formula and a winget manifest for it.
 
 Changed:
 

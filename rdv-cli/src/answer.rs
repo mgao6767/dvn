@@ -79,6 +79,13 @@ impl LockStatus {
                 files(all)
             ),
         };
+        if let Ok(data) = lock.data_id() {
+            let _ = writeln!(
+                out,
+                "  {}",
+                paint.soft(&format!("data of the lock: {data}"))
+            );
+        }
         let named = |f: &LockedFile| lock.files.contains_key(&f.path);
         let here = |f: &LockedFile| self.tracked.is_none() || f.held || !named(f);
         let wrong = || self.files.iter().filter(|f| f.state != LockState::Same);
@@ -179,7 +186,7 @@ impl LockStatus {
         }
         next
     }
-    pub fn json(&self) -> String {
+    pub fn json(&self, lock: &Lock) -> String {
         let mut out = String::new();
         for file in &self.files {
             let mut line = Object::new("file");
@@ -193,6 +200,9 @@ impl LockStatus {
         end.number("files", self.files.len() as u64)
             .number("different", different)
             .flag("same", different == 0);
+        if let Ok(data) = lock.data_id() {
+            end.text("data", &data);
+        }
         whole(out, &end)
     }
 }

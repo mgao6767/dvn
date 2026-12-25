@@ -27,7 +27,8 @@ and what can be done. Exit codes: 0 done, 1 differences (diff --exit-code), 2 wr
 
 A revision is HEAD, a tag, the first 8 or more digits of a commit ID, or HEAD~N or TAG~N for
 the Nth commit before it. After \"rdv git on\", git:REV is the data that belongs to a commit of
-Git, such as git:main.
+Git, such as git:main. data:ID is the newest commit with the data that \"rdv log\" shows this
+ID for, by its first 8 or more digits.
 Only file bytes and relative UTF-8 paths are versioned. Filesystem metadata, ACLs,
 timestamps, alternate streams, hard-link topology, sparse layout and xattrs are excluded.
 Close programs that write to tracked files before commit or checkout.
@@ -684,7 +685,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             tracked: None,
         };
         say(&|paint| status.text(&lock, *limit, paint), &|| {
-            status.json()
+            status.json(&lock)
         })?;
         return Ok(i32::from(*exit_code && status.different() != 0));
     }
@@ -796,7 +797,9 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 tracked: Some(repo.tracked()),
             };
             let lock = repo.lock().cloned().unwrap_or_default();
-            say(&|paint| status.text(&lock, limit, paint), &|| status.json())?;
+            say(&|paint| status.text(&lock, limit, paint), &|| {
+                status.json(&lock)
+            })?;
             Ok(i32::from(exit_code && status.different() != 0))
         }
         Command::Status { exact, limit, .. } => {

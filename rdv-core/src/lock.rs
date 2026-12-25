@@ -33,6 +33,13 @@ pub struct Locked {
 pub struct Lock {
     pub files: BTreeMap<String, Locked>,
 }
+impl Lock {
+    /// The ID of these files alone, as `rdv log` shows it for a commit: it follows from
+    /// their names and their contents, and from nothing else.
+    pub fn data_id(&self) -> Result<String> {
+        Ok(hex(&tree_id(&self.tree()?)?))
+    }
+}
 /// The only name of a file that would be taken for something else.
 const VERSION: &str = "version";
 

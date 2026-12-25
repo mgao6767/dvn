@@ -909,8 +909,9 @@ impl Repo {
         let Some(mut tip) = self.state.tip else {
             return Err(Error::invalid("there are no commits yet").named("unknown-revision"));
         };
-        let start = match name {
-            "HEAD" => Some(tip),
+        let start = match (name, name.strip_prefix("data:")) {
+            ("HEAD", _) => Some(tip),
+            (_, Some(data)) => Some(self.with_data(data)?),
             _ => self.tagged(name)?,
         };
         if let Some(start) = start {
@@ -953,6 +954,37 @@ impl Repo {
             next = self.commit_obj(i)?.parent;
         }
         found.ok_or_else(|| wrong(format!("no commit starts with {rev}")))
+    }
+    /// The newest commit whose files have this data ID, or one that starts with it.
+    fn with_data(&self, data: &str) -> Result<Id> {
+        let wrong = |why: String| {
+            Error::invalid(why)
+                .named("unknown-revision")
+                .next("list the commits with their data", "rdv log")
+        };
+        if !(8..=64).contains(&data.len()) || !data.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(wrong(format!(
+                "data:{data} is no revision. Expected at least 8 digits of a data ID"
+            )));
+        }
+        let prefix = data.to_ascii_lowercase();
+        let mut found: Option<(Id, Id)> = None;
+        let mut next = self.state.tip;
+        while let Some(i) = next {
+            let commit = self.commit_obj(i)?;
+            if hex(&commit.tree).starts_with(&prefix) {
+                match found {
+                    None => found = Some((i, commit.tree)),
+                    Some((_, tree)) if tree != commit.tree => {
+                        return Err(wrong(format!("more than one data ID starts with {data}")));
+                    }
+                    Some(_) => {}
+                }
+            }
+            next = commit.parent
+        }
+        let found = found.map(|(commit, _)| commit);
+        found.ok_or_else(|| wrong(format!("no commit has the data {data}")))
     }
     pub(crate) fn new_commit(&self, tree: Id, message: &str) -> Result<Id> {
         let mut notes = BTreeMap::new();
@@ -1591,6 +1623,7 @@ impl Repo {
                         tags: tags.remove(&i).unwrap_or_default(),
                         git,
                         notes: c.notes.clone(),
+                        data: hex(&c.tree),
                     })
                 }
             }

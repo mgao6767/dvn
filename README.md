@@ -61,7 +61,7 @@ irm https://github.com/mgao6767/rdv/releases/latest/download/install.ps1 | iex
 curl -LsSf https://github.com/mgao6767/rdv/releases/latest/download/install.sh | sh
 ```
 
-Run the same line again to update. You can also take the program from the [latest release](https://github.com/mgao6767/rdv/releases/latest) and put it anywhere: it is a single file. Packages exist for Windows on x86-64, and for Linux (glibc 2.28 or later) and macOS on x86-64 and ARM.
+Run the same line again to update. You can also take the program from the [latest release](https://github.com/mgao6767/rdv/releases/latest) and put it anywhere: it is a single file. Each release also has a wheel for every platform, for `pip install` of that file into a Python environment, and a Homebrew formula and a winget manifest. Packages exist for Windows on x86-64, and for Linux (glibc 2.28 or later) and macOS on x86-64 and ARM.
 
 From the next release on, every file of a release is signed by the GitHub workflow that built it. With the [GitHub CLI](https://cli.github.com), `gh attestation verify FILE --repo mgao6767/rdv` checks a downloaded file against the source it was built from.
 
@@ -201,6 +201,19 @@ The last command also works in a clone without an rdv repository, so a colleague
 
 **Without Git,** a tag names a version: `rdv tag submitted`, and later `rdv diff submitted`.
 
+## Citing a dataset
+
+Every commit has a data ID. It follows from the names and the contents of the files and from nothing else, so the same data has the same ID on every computer, whoever committed it and when.
+
+```text
+$ rdv log
+commit 4be0a9d27c11  2026-03-02T10:15:00Z  0 added, 1 modified, 0 removed
+  author: Ada Lovelace <ada@example.org>  data: 7c1d0e94a2f3
+    Add 2024
+```
+
+`rdv log --json` and `rdv status --lock` give it in full. Put it in the paper, and ship `rdv.lock` with the replication package. A reader then runs `rdv status --lock` in the folder with the data, which needs no repository: `same` and that ID mean they hold exactly the cited data. For you, `data:7c1d0e94` is a revision like any other: `rdv checkout data:7c1d0e94 --into package`.
+
 ## Scripts and AI agents
 
 With `--json`, every command writes one object to a line and ends with one of the type `end`:
@@ -230,7 +243,7 @@ Every file can be stored and restored exactly. For these formats rdv also knows 
 | Stata `dta` | Yes | Versions 114 to 119 |
 | R `rds` | Yes, for data frames, except lists inside columns | If saved with `compress = FALSE` |
 | Parquet | Yes, except lists inside columns | No, its bytes are packed already |
-| Excel `xlsx`, `xlsm` and `xls` | Yes, one sheet at a time: `--sheet NAME` | No, its bytes are packed already |
+| Excel `xlsx`, `xlsm`, `xlsb` and `xls` | Yes, one sheet at a time: `--sheet NAME` | No, its bytes are packed already |
 
 Each new version of a Parquet file, an Excel workbook, a compressed SAS or R file or a zip usually costs about as much as a full copy. [Some settings help](docs/guide.md#tables).
 
@@ -286,7 +299,7 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 | `rdv gc` | Remove what is no longer needed |
 | `rdv forget [--force] PATH...` | Take all versions but the last out of the history, for data that must be destroyed |
 
-A revision is `HEAD`, `HEAD~N`, a tag, the first 8 or more digits of a commit ID, or `git:REV`. `--threads`, `--memory` and `--drive` limit what rdv uses. `rdv COMMAND --help` explains each command, and the [guide](docs/guide.md) covers options, limits and recovery.
+A revision is `HEAD`, `HEAD~N`, a tag, the first 8 or more digits of a commit ID, `git:REV`, or `data:ID`. `--threads`, `--memory` and `--drive` limit what rdv uses. `rdv COMMAND --help` explains each command, and the [guide](docs/guide.md) covers options, limits and recovery.
 
 ## How it works
 

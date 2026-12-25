@@ -97,7 +97,7 @@ A `file` line comes before the rows of that file. Files that did not change have
 | `change` | `added`, `removed` or `modified` |
 | `old_id`, `new_id` | What the contents are. Use them only to see whether contents are equal |
 | `old_bytes`, `new_bytes` | Sizes |
-| `format` | `csv`, `tsv`, `text`, `sas`, `stata`, `rds`, `parquet`, `xlsx`, `xls`, or `null` if rdv does not know it |
+| `format` | `csv`, `tsv`, `text`, `sas`, `stata`, `rds`, `parquet`, `xlsx`, `xlsb`, `xls`, or `null` if rdv does not know it |
 | `compared` | `rows`, `columns` or `bytes` if rows could not be compared, or `none` if there is only one version. A note gives the reason |
 | `old_rows`, `new_rows` | Rows in the table, or `null` where rdv did not count them, as in text |
 | `added`, `removed`, `changed` | All changed rows, whatever the options, or `null` if rows were not compared |
@@ -139,7 +139,7 @@ A range is `[first, end]`, counted from 0, without the byte at `end`.
 | `status` | A `file` with `path` and `state` for every tracked file: `unchanged`, `added`, `modified`, `removed` or `missing` | `files`, `pending`, `clean` |
 | `add`, `rm` | A `file` with `path` and `tracked`, which is `true` or `false` now, for every file that it concerns | `files`, `already_tracked`, `skipped` |
 | `commit` | One `commit` with `id`, `new`, `added`, `modified`, `removed`, `tracked_bytes`, `stored_bytes`, `reused_bytes` and `repeated_bytes`. `new` is `false` if nothing had changed. After `commit -- PATH`, `tracked_bytes` and `reused_bytes` are about these files only | |
-| `log` | A `commit` with `id`, `parent`, `time`, `added`, `modified`, `removed` and `message`, the newest first. If the commit says them: `author` and `email` for who made it, and `code` for the ID of the Git commit that was checked out then | `commits`, `shown`, `complete` |
+| `log` | A `commit` with `id`, `parent`, `time`, `added`, `modified`, `removed` and `message`, the newest first, and `data`, the ID of its files alone, which equal names and contents have on every computer. If the commit says them: `author` and `email` for who made it, and `code` for the ID of the Git commit that was checked out then | `commits`, `shown`, `complete` |
 | `checkout`, `revert` | A `file` with `path` and `state` for every file that changed on the disk | `from`, `commit` (the new one, or `null`), `files` |
 | `checkout --output` | | `path`, `bytes` |
 | `checkout --into` | | `path`, which is the folder, `files`, `bytes` |
@@ -147,7 +147,7 @@ A range is `[first, end]`, counted from 0, without the byte at `end`.
 | `gc` | | `dry_run`, `files`, `bytes`, `packed_bytes`, `fewer_packs` |
 | `forget` | A `file` with `path`, `versions` and `bytes` for every file that loses versions. A `stays` line with `path` and `content_of` for a file with an older version that stays, because a file of the last commit or `rdv.lock` holds the same content. A `named` line with `path` and `by` for a file with a version that goes although the lock at a branch or a tag of Git names it, and `by` lists those | `forgotten`, which is `false` without `--force`, `versions`, `bytes`, `also` with other files that held the same content, and `freed` |
 | `recover` | | `checkout`: `nothing`, `undone` or `finished` |
-| `status --lock` | A `file` with `path`, `state` and `held` for every file of the lock and every tracked file. The state is `same`, `other`, `changed` or `missing`, and without a repository `same`, `different` or `missing`. `held` says whether a commit here has the content that the lock names | `files`, `different`, `same` |
+| `status --lock` | A `file` with `path`, `state` and `held` for every file of the lock and every tracked file. The state is `same`, `other`, `changed` or `missing`, and without a repository `same`, `different` or `missing`. `held` says whether a commit here has the content that the lock names | `files`, `different`, `same`, and `data`, the data ID of the files that the lock names |
 | `checkout --lock` | As for `checkout` | The same. `from` is `rdv.lock` |
 | `tag` | A `tag` with `name`, `commit`, `time` and `message` for every tag, or for the one that was set or deleted | `tags`, or `deleted` |
 | `git on`, `git off` | A `file` with `path` and `state` for the lock, `.gitignore`, `.gitattributes` and each hook, and a `setting` with `name` and `state` for each setting of the clone. The state is `written`, `removed`, `unchanged` or `kept`. What is kept belongs to somebody else, and `add` or `remove` is the line to change in it | `on`, `changed`. For `on` also `ignored`, `tracked_by_git`, `in_git_history`, `next`, `taken` with the files that were what the lock names and are in the history since, and `initialised` with the folder if a repository of rdv was started |

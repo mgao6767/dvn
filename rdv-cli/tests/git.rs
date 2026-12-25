@@ -807,6 +807,66 @@ fn on_takes_no_file_that_is_not_what_the_lock_names() {
 }
 
 #[test]
+fn equal_data_has_one_id_wherever_it_is() {
+    let w = World::new();
+    let (p, q) = (w.folder("paper"), w.folder("elsewhere"));
+    // Two histories by two people, with the same files at the end.
+    p.git(&["init", "-q", "-b", "main"]);
+    p.ok(&["git", "on"]);
+    p.write("data/a.csv", A1);
+    p.ok(&["add", "data"]);
+    p.save("first");
+    p.write("data/a.csv", A2);
+    p.save("second");
+    let q = q.with("RDV_AUTHOR", "Somebody Else");
+    q.ok(&["init"]);
+    q.write("data/a.csv", A2);
+    q.ok(&["add", "data"]);
+    q.ok(&["commit", "-m", "all at once"]);
+    let (ours, theirs) = (p.json(&["log"]), q.json(&["log"]));
+    let data = ours[0]["data"].as_str().unwrap().to_string();
+    assert_eq!(data.len(), 64);
+    assert_eq!(theirs[0]["data"], data.as_str());
+    assert_ne!(ours[0]["id"], theirs[0]["id"]);
+    assert_ne!(ours[1]["data"], data.as_str());
+    let short = &data[..12];
+    assert!(p.ok(&["log"]).out.contains(&format!("data: {short}")));
+    // The lock says it too, with or without a repository.
+    let end = p.json(&["status", "--lock"]).pop().unwrap();
+    assert_eq!(end["data"], data.as_str(), "{end}");
+    let bare = w.folder("bare");
+    bare.write("rdv.lock", &p.read("rdv.lock"));
+    bare.write("data/a.csv", A2);
+    let end = bare.json(&["status", "--lock"]).pop().unwrap();
+    assert_eq!(
+        (&end["data"], &end["same"]),
+        (&data.as_str().into(), &true.into())
+    );
+    assert!(bare.ok(&["status", "--lock"]).out.contains(&data));
+    // It names the files wherever a revision goes, in full or by its start.
+    let first = ours[1]["data"].as_str().unwrap().to_string();
+    let rev = format!("data:{}", &first[..10]);
+    p.ok(&["checkout", &rev, "--into", "old"]);
+    assert_eq!(p.read("old/data/a.csv"), A1);
+    let shown = p.ok(&["show", &format!("{rev}:data/a.csv")]).out;
+    assert!(
+        shown.contains("3.5") && shown.contains("4 lines"),
+        "{shown}"
+    );
+    p.ok(&["diff", &rev, &format!("data:{data}")]);
+    // The same data twice in a history is the newer commit, and no doubt.
+    p.write("data/a.csv", A1);
+    p.save("back");
+    let back = p.json(&["log"]);
+    assert_eq!(back[0]["data"], first.as_str());
+    p.ok(&["checkout", &rev, "--into", "again"]);
+    for wrong in ["data:", "data:12345", "data:zzzzzzzzzz", "data:0000000000"] {
+        p.refused(&["checkout", wrong, "--into", "none"], "unknown-revision");
+    }
+    q.refused(&["checkout", &rev, "--into", "none"], "unknown-revision");
+}
+
+#[test]
 fn a_commit_says_who_made_it_and_with_which_code() {
     let w = World::new();
     let p = w.folder("paper");
@@ -834,7 +894,7 @@ fn a_commit_says_who_made_it_and_with_which_code() {
     assert_eq!(second["code"], head.as_str(), "{second}");
     let text = p.ok(&["log"]).out;
     let line = format!(
-        "  author: Grace Hopper <grace@example.org>  code: {}\n",
+        "  author: Grace Hopper <grace@example.org>  code: {}  data: ",
         &head[..12]
     );
     assert!(text.contains(&line), "{text}");

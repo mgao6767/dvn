@@ -64,7 +64,8 @@ and what can be done. Exit codes: 0 done, 1 differences (diff --exit-code), 2 wr
 
 A revision is HEAD, a tag, the first 8 or more digits of a commit ID, or HEAD~N or TAG~N for
 the Nth commit before it. After "rdv git on", git:REV is the data that belongs to a commit of
-Git, such as git:main.
+Git, such as git:main. data:ID is the newest commit with the data that "rdv log" shows this
+ID for, by its first 8 or more digits.
 Only file bytes and relative UTF-8 paths are versioned. Filesystem metadata, ACLs,
 timestamps, alternate streams, hard-link topology, sparse layout and xattrs are excluded.
 Close programs that write to tracked files before commit or checkout.

@@ -824,6 +824,46 @@ fn an_r_file_that_is_not_packed_stores_only_what_changed() {
 fn filters_and_new_variables_are_counted_exactly_in_sas() {
     filters_and_new_variables("sas7bdat")
 }
+/// SAS leaves a deleted row in the file and counts it in the header. dvn shows such rows,
+/// so it has to say so, to a program as well, and gives the table no ID.
+#[test]
+fn a_sas_file_with_deleted_rows_says_so() {
+    let table = numbers(300);
+    let s = Sandbox::new();
+    for (name, write) in [("a", sas as fn(&Numbers) -> Vec<u8>), ("b", sas_char)] {
+        let name = format!("{name}.sas7bdat");
+        let mut file = write(&table);
+        let note = "some rows may be marked as deleted, and are shown as well";
+        fs::write(s.0.join(&name), &file).unwrap();
+        assert!(!s.ok(&["show", &name]).contains(note));
+        assert!(
+            s.ok(&["show", &name, "--table-id"])
+                .contains("table ID: t1:")
+        );
+        // The subheader with the size of a row: its eighth number counts deleted rows.
+        let mark = (0xf7f7_f7f7u64 << 32).to_le_bytes();
+        let at = file.windows(8).position(|w| w == mark).unwrap();
+        file[at + 56] = 2;
+        fs::write(s.0.join(&name), &file).unwrap();
+        assert!(s.ok(&["show", &name]).contains(note));
+        for limit in ["0", "1000"] {
+            let json = s.ok(&["show", &name, "--json", "--limit", limit]);
+            let first = json.lines().next().unwrap();
+            assert!(
+                first.contains(&format!("\"notes\":[\"{note}\"]")),
+                "{first}"
+            );
+        }
+        let out = Command::new(env!("CARGO_BIN_EXE_dvn"))
+            .args(["show", &name, "--table-id"])
+            .current_dir(&s.0)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("marks rows as deleted"), "{said}");
+    }
+}
 #[test]
 fn sas_and_stata_files_are_compared_with_each_other() {
     let first = numbers(20_000);

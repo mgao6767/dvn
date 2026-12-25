@@ -402,7 +402,8 @@ impl<T: Text> Rows for Version<'_, T> {
         Ok(self.layout.block(row, 1).map(|block| block.offset))
     }
     fn marked(&self) -> bool {
-        self.marked
+        // The header knows of deleted rows before a page with some is read.
+        self.marked || self.layout.deleted != 0
     }
 }
 /// One value of a changed cell, as text of any length.
@@ -2241,6 +2242,7 @@ mod tests {
             lead,
             per_page: per,
             early: Vec::new(),
+            deleted: 0,
             runs: [].into(),
         };
         (layout, Mem(bytes, 0))

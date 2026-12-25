@@ -74,6 +74,7 @@ type Text = [u16; 3];
 struct Table {
     row: u64,
     rows: u64,
+    deleted: u64,
     count: u64,
     /// All blocks of text one after another, and where each of them is.
     words: Vec<u8>,
@@ -114,6 +115,7 @@ impl Table {
             self.row = n.int(d, 5 * int)?;
             // This count includes deleted rows, which keep their place in the file.
             self.rows = n.int(d, 6 * int)?;
+            self.deleted = n.int(d, 7 * int)?;
         } else if has(0xf6f6_f6f6) {
             self.count = n.int(d, int)?;
         } else if sign == -3 {
@@ -383,6 +385,7 @@ pub(super) fn layout(file: &mut Head<'_>) -> Answer<Layout> {
         lead: lead as u32,
         per_page: per_page as u32,
         early,
+        deleted: table.deleted,
     })
 }
 /// The columns of a compressed file, and what is needed to find its rows.
@@ -474,6 +477,7 @@ pub(super) fn packed(file: &mut Head<'_>) -> Answer<Packed> {
             lead: 0,
             per_page: 0,
             early: Vec::new(),
+            deleted: table.deleted,
             runs: [].into(),
         },
         scheme: found.scheme.ok_or("compressed in an unknown way")?,

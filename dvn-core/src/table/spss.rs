@@ -545,6 +545,7 @@ impl<T: Text> Side<T> {
                 lead: 0,
                 per_page: 0,
                 early: Vec::new(),
+                deleted: 0,
                 runs: Vec::new().into(),
             },
             raw: vec![0; table.cells * 8],

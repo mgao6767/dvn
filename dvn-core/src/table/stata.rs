@@ -1,7 +1,9 @@
-//! The layout of Stata files (dta), versions 114 to 119.
+//! The layout of Stata files (dta), versions 113 to 119.
 //!
 //! Since version 117 a file is made of sections between tags, with a map of where they
-//! start. Before, its parts follow each other without either.
+//! start. Before, its parts follow each other without either. Version 113, of Stata 8 and
+//! 9, is the first with the missing values `.a` to `.z` and so the first whose numbers
+//! mean what they mean in every later one. Older files are not read.
 use super::layout::{
     Answer, COLUMNS, CUT, Column, Format, Head, Kind, Layout, named, runs, uint, until_zero,
 };
@@ -58,8 +60,8 @@ pub(super) fn layout(file: &mut Head<'_>) -> Answer<Layout> {
     };
     let parts = if tagged {
         sections(&mut walk)?
-    } else if matches!((version, order, kind), (114 | 115, 1 | 2, 1)) {
-        plain(&mut walk)?
+    } else if matches!((version, order, kind), (113..=115, 1 | 2, 1)) {
+        plain(&mut walk, version)?
     } else {
         return Err("not a Stata file");
     };
@@ -88,6 +90,7 @@ pub(super) fn layout(file: &mut Head<'_>) -> Answer<Layout> {
         lead: 0,
         per_page: 0,
         early: Vec::new(),
+        deleted: 0,
     })
 }
 fn counted(count: u64) -> Answer<usize> {
@@ -152,8 +155,9 @@ fn sections(w: &mut Walk<'_, '_>) -> Answer<Parts> {
         start: data + 6,
     })
 }
-/// Versions 114 and 115.
-fn plain(w: &mut Walk<'_, '_>) -> Answer<Parts> {
+/// Versions 113 to 115. The first has shorter display formats and is the same otherwise.
+fn plain(w: &mut Walk<'_, '_>, version: u8) -> Answer<Parts> {
+    let format = if version == 113 { 12 } else { 49 };
     w.skip(4)?;
     let count = counted(w.number(2)?)?;
     let rows = w.number(4)?;
@@ -162,7 +166,7 @@ fn plain(w: &mut Walk<'_, '_>) -> Answer<Parts> {
     let types = w.take(count)?.to_vec();
     let names = w.take(33 * count)?.to_vec();
     w.skip(2 * (count as u64 + 1))?;
-    let formats = w.take(49 * count)?.to_vec();
+    let formats = w.take(format * count)?.to_vec();
     // Names of value labels, and labels of columns.
     w.skip((33 + 81) * count as u64)?;
     // Notes and the like, each with its type and length, until one that is all zero.
@@ -286,7 +290,7 @@ mod tests {
         }
         out.extend([0; 2 * 9]);
         for c in COLUMNS {
-            out.extend(padded(c.4, 49));
+            out.extend(padded(c.4, if version == 113 { 12 } else { 49 }));
         }
         out.extend([0; (33 + 81) * 8]);
         out.push(1);
@@ -342,9 +346,9 @@ mod tests {
     fn all() -> Vec<(Vec<u8>, usize, bool)> {
         let mut files = vec![];
         for big in [false, true] {
-            for version in [114, 115, 117, 118, 119] {
+            for version in [113, 114, 115, 117, 118, 119] {
                 let (file, start) = match version {
-                    114 | 115 => old(version as u8, big),
+                    113..=115 => old(version as u8, big),
                     _ => new(version, big),
                 };
                 files.push((file, start, big));

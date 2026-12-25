@@ -303,6 +303,9 @@ impl Repo {
 }
 
 /// What is known about the file before its rows.
+/// SAS leaves a row that was deleted where it is and marks it. dvn does not tell such
+/// rows from the others.
+const MARKED: &str = "some rows may be marked as deleted, and are shown as well";
 struct Facts {
     format: Option<&'static str>,
     /// What its rows are called.
@@ -313,6 +316,8 @@ struct Facts {
     /// Those of text without names have only numbers.
     columns: Vec<(Option<String>, Option<&'static str>)>,
     note: Option<String>,
+    /// Whether the file says before its rows are read that some are marked as deleted.
+    marked: bool,
 }
 struct Page<'a> {
     name: &'a str,
@@ -445,6 +450,7 @@ impl Page<'_> {
                     "rows cannot be shown: this is no table that dvn can read, and no text".into()
                 }
             }),
+            marked: false,
         };
         self.start(&facts, &[], out)?;
         self.finish(&facts, None, Left::default(), None, out)
@@ -484,7 +490,9 @@ impl Page<'_> {
                 rows: facts.rows,
                 lines,
                 columns,
-                notes: facts.note.iter().cloned().collect(),
+                notes: (facts.note.iter().cloned())
+                    .chain(facts.marked.then(|| MARKED.to_string()))
+                    .collect(),
             };
             if let Some(each) = out.each() {
                 return give(each, ShowItem::File(file));
@@ -657,6 +665,7 @@ impl Page<'_> {
             rows: Some(rows.count()),
             columns,
             note,
+            marked: rows.marked(),
         };
         let chosen = self.choose(&facts.columns)?;
         let (from, to) = self.opts.range(1);
@@ -701,17 +710,17 @@ impl Page<'_> {
             at = end + 1
         }
         if rows.marked() && !self.opts.json {
-            self.opts.look().note(
-                out,
-                "some rows may be marked as deleted, and are shown as well",
-            )?
+            self.opts.look().note(out, MARKED)?
         }
+        // A program reads of such rows in the first line. If only a page told of them,
+        // that line is written, and the answer does not count as complete.
+        let told = facts.marked || !rows.marked() || !self.opts.json;
         if !self.opts.json {
             let look = self.opts.look();
             let unread = rows.unread().into_iter().collect();
             not_readable(unread, &mut |note| look.note(out, note))?
         }
-        self.finish(&facts, shown, left, Some(1), out)
+        self.finish(&facts, shown, left, told.then_some(1), out)
     }
     /// A file of lines.
     fn lines<T: Text>(
@@ -757,6 +766,7 @@ impl Page<'_> {
             rows: count,
             columns: columns.collect(),
             note: None,
+            marked: false,
         };
         let chosen = self.choose(&facts.columns)?;
         self.start(&facts, &chosen, out)?;

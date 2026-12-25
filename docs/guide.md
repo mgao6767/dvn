@@ -140,8 +140,8 @@ Nothing needs to be set. dvn looks at the header of a file, or at its lines, and
 | Format | Recognised | Stored by its bytes only |
 |---|---|---|
 | Delimited text: comma, tab, semicolon or bar | Lines with the same number of fields. Quoted values may hold the delimiter | Text without delimiters, JSON lines, and lines that a quoted line break splits |
-| SAS `sas7bdat` | Files written without compression, 32 and 64 bit | Files written with `COMPRESS=`. Their rows have no fixed places |
-| Stata `dta` | Versions 114 to 119 | Long strings (`strL`) |
+| SAS `sas7bdat` | Files written without compression, 32 and 64 bit. Rows that SAS marks as deleted are still in the file: dvn shows and compares them like the others, and says so | Files written with `COMPRESS=`. Their rows have no fixed places |
+| Stata `dta` | Versions 113 to 119: Stata 8 and later | Long strings (`strL`) |
 | R `rds` | Files of `saveRDS(..., compress = FALSE)`. Their columns lie one after another, so those that did not change are found as they are | Files that R packs, which it does by default |
 | Parquet, Excel workbooks, `csv.gz`, zip and other packed files | | All of them: their bytes are already packed |
 

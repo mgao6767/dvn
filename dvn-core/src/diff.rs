@@ -822,7 +822,7 @@ impl Known {
 pub(crate) fn known(head: &[u8]) -> Option<Known> {
     if head.starts_with(b"\0\0\0\0\0\0\0\0\0\0\0\0\xc2\xea\x81\x60") {
         Some(Known::Sas)
-    } else if head.starts_with(b"<stata_dta>") || matches!(head, [114 | 115, 1 | 2, 1, ..]) {
+    } else if head.starts_with(b"<stata_dta>") || matches!(head, [113..=115, 1 | 2, 1, ..]) {
         Some(Known::Stata)
     } else if head.starts_with(b"PAR1") {
         Some(Known::Parquet)

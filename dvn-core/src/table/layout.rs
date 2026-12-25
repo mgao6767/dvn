@@ -107,6 +107,9 @@ pub(crate) struct Layout {
     pub per_page: u32,
     /// Rows before `start`, as SAS has them on the page that ends its header.
     pub early: Vec<Block>,
+    /// How many of `rows` the header of a SAS file counts as deleted. They keep their
+    /// places, and a bit behind the rows of their page marks each.
+    pub deleted: u64,
     /// The columns in the order of their bytes, with a run for every gap between them.
     pub runs: Arc<[Run]>,
 }
@@ -320,10 +323,9 @@ impl Layout {
             | Format::Xlsb
             | Format::Feather => cell,
             Format::Stata => until_zero(cell),
-            Format::Sas | Format::Spss => {
-                let end = cell.iter().rposition(|b| *b != b' ');
-                &cell[..end.map_or(0, |n| n + 1)]
-            }
+            // Blanks fill up a text. Some programs write zeros instead, and SAS, SPSS and
+            // the libraries that read their files take both for the same.
+            Format::Sas | Format::Spss => trimmed(cell),
         }
     }
     /// A number. None for anything else.
@@ -752,6 +754,7 @@ pub(super) mod tests {
                 offset: 500,
                 rows: 3,
             }],
+            deleted: 0,
             runs: [Run {
                 width: 10,
                 count: 1,
@@ -933,6 +936,20 @@ pub(super) mod tests {
         let l = table(Format::Sas, false);
         let text = |cell: &[u8]| l.show(&column(0, 1, Kind::Text), cell);
         assert_eq!(text(b" ab  \0"), " ab");
+        // A program gets the same text, and zeros fill it up like blanks.
+        let whole = |l: &Layout, cell: &[u8]| match l.full(&column(0, 1, Kind::Text), cell) {
+            Full::Text(text) => text,
+            _ => panic!("no text"),
+        };
+        for format in [Format::Sas, Format::Spss] {
+            let l = table(format, false);
+            assert_eq!(whole(&l, b" ab \0 \0"), b" ab");
+            assert_eq!(whole(&l, b"\0\0\0"), b"");
+            assert_eq!(whole(&l, b"a\0b "), b"a\0b");
+            let cell = |cell: &[u8]| l.value(&column(0, 1, Kind::Text), cell);
+            assert_eq!(cell(b"ab\0\0"), cell(b"ab  "));
+            assert_ne!(cell(b"ab\0c"), cell(b"ab c"));
+        }
         assert_eq!(text(b"   "), "");
         assert_eq!(text("né ".as_bytes()), "né");
         assert_eq!(text(b"n\xe9e"), "n\\xe9e");

@@ -370,7 +370,8 @@ impl<'a, T: Text> Reader<'a, T> {
             held: 0..0,
             places: Vec::new(),
             bytes: Vec::new(),
-            marked: false,
+            // The header knows of deleted rows before a page with some is read.
+            marked: packed.layout.deleted != 0,
         }
     }
     /// Number the rows of these pages, and return how many each part has.

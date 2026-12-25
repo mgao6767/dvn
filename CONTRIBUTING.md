@@ -45,6 +45,8 @@ Continuous integration runs the same commands on Windows, Linux and macOS.
 
 For a larger change, please open an issue first. Keep a pull request to one topic, and add an entry to [CHANGELOG.md](CHANGELOG.md) if users will notice it.
 
+The workflow `Deep checks` runs both with new cases every week, on Linux and Windows, and the comparison of rows under Miri. It can also be started by hand on GitHub.
+
 ## Releases
 
 1. Set the version in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and date its section in [CHANGELOG.md](CHANGELOG.md), which becomes the release notes.

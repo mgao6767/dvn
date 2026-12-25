@@ -1,5 +1,6 @@
 mod answer;
 mod git;
+mod synced;
 use anstream::AutoStream;
 use clap::{Args, ColorChoice, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use dvn_core::{
@@ -347,6 +348,9 @@ struct DiffArgs {
     /// all rows of a version apart
     #[arg(long, value_name = "COLUMNS")]
     key: Vec<Names>,
+    /// Take values of the key for the same if they are the same number, as 7, 007 and 7.0
+    #[arg(long, requires = "key")]
+    key_numbers: bool,
     /// Compare a column with one of another name in the new version. Give each name on its
     /// own, or its number, and repeat this for more columns
     #[arg(long, num_args = 2, value_names = ["OLD", "NEW"])]
@@ -509,6 +513,7 @@ impl DiffArgs {
         opts.changed_in = flat(self.changed_in);
         opts.columns = flat(self.columns);
         opts.key = flat(self.key);
+        opts.key_numbers = self.key_numbers;
         opts.rename = (self.rename.as_chunks().0.iter())
             .map(|[old, new]| (old.clone(), new.clone()))
             .collect();
@@ -625,6 +630,13 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             let e = Error::invalid("this is a linked working tree of Git, and git worktree remove deletes it without asking, with the data and the history that dvn keeps here")
                 .named("history-at-risk")
                 .next("let Git refuse that", "git worktree lock .");
+            git::warn(&e, json)
+        }
+        let place = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+        if let Some(service) = synced::service(&place, &|path| path.exists()) {
+            let e = Error::invalid(format!("this folder is in {service}, and dvn is not tested in folders that a service copies to other computers. Such a service copies the history file by file, so another computer can hold it half written, and two computers that commit give it conflicting copies. Use the project from one computer at a time, let the copying finish in between, and keep a backup"))
+                .named("synced-folder")
+                .next("check the history after it was copied", "dvn verify");
             git::warn(&e, json)
         }
         let path = cwd.display().to_string();

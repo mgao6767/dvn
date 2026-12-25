@@ -6,6 +6,8 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 
 ## Unreleased
 
+- **`diff --key-numbers`** reads the values of a key as numbers, so that `007`, `7` and `7.0` are one key. No digit is lost, however long the number is.
+- **`init` warns in a synced folder.** In a folder of Dropbox, OneDrive, iCloud Drive, Google Drive, Box, Nextcloud, ownCloud or Syncthing, a warning named `synced-folder` says what such a service can do to a history. dvn is not tested there.
 - **A lock with conflict marks always has a way out.** When such a lock was the only one that Git ever had, the error named no command. It now says to remove the lock with Git and to run `dvn git on`, which writes it again from the last commit of dvn.
 - **`pip install dvn` and `brew install mgao6767/dvn/dvn`.** dvn 0.4.0 is on PyPI, and a Homebrew tap has its formula.
 - The winget manifest of a release follows the 1.28.0 schema, and the wheels of a release can be sent to PyPI afterwards.

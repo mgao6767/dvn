@@ -174,6 +174,7 @@ dvn show HEAD~3:loans.dta --rows 501:520 --columns loan,rate
 | The files differ in this way | Option |
 |---|---|
 | Rows are in another order | `--key loan,year` pairs them by the values in these columns |
+| An identifier is `007` in one file and `7` in the other | `--key loan --key-numbers` reads the key as numbers |
 | A column has another name now | `--rename rate int_rate` |
 | Numbers were rounded or computed again | `--tolerance 0.001` takes numbers this close for equal, and gives the largest difference in each column |
 
@@ -288,6 +289,7 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 - The history is a single line and stays on one machine.
 - A history keeps everything. For data that must be destroyed, `dvn forget` takes old versions out for good. It cannot wipe the drive or your backups.
 - Close programs that write to your files before a commit or checkout.
+- Not tested in folders that Dropbox, OneDrive, iCloud Drive or a similar service copies to other computers, and `init` warns there. Such a service copies the history file by file. Use the project from one computer at a time, let the copying finish in between, and run `dvn verify` after it.
 - Not for source code, backups, or files that change completely each time, such as compressed archives and video.
 - Planned: `diff` for columns of a fixed width and for lists inside Parquet columns.
 

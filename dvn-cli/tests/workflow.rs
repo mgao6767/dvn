@@ -1494,6 +1494,38 @@ fn a_project_of_the_earlier_name_is_named_and_works_once_renamed() {
     s.ok(&["verify"]);
 }
 
+/// A folder that a service copies to other computers is warned of when a project starts
+/// there, and the project starts all the same.
+#[test]
+fn a_project_in_a_synced_folder_starts_with_a_warning() {
+    let s = Sandbox::new();
+    let start = |folder: &str, args: &[&str]| {
+        let folder = s.0.join(folder);
+        fs::create_dir_all(&folder).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_dvn"))
+            .args(args)
+            .current_dir(&folder)
+            .output()
+            .unwrap();
+        assert!(out.status.success() && folder.join(".dvn").is_dir());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let said = start("Dropbox/paper", &["init"]);
+    assert!(said.contains("warning[synced-folder]"), "{said}");
+    assert!(said.contains("this folder is in Dropbox"), "{said}");
+    let said = start("OneDrive - A University/paper", &["--json", "init"]);
+    assert!(
+        said.contains("\"type\":\"warning\",\"warning\":\"synced-folder\""),
+        "{said}"
+    );
+    assert!(said.contains("\"command\":\"dvn verify\""), "{said}");
+    // What a service keeps at the top of its folder tells as much as a name.
+    fs::create_dir_all(s.0.join("shared/.stfolder")).unwrap();
+    let said = start("shared/paper", &["init"]);
+    assert!(said.contains("this folder is in Syncthing"), "{said}");
+    assert_eq!(start("elsewhere/paper", &["init"]), "");
+}
+
 impl Sandbox {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!(

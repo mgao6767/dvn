@@ -48,6 +48,7 @@ Every change has a number, in the column `#`. It stays the same whatever else is
 | Only rows that changed in a column | `--changed-in rate` |
 | Only some columns | `--columns loan,rate` |
 | Rows that are in another order | `--key loan,year` |
+| Keys that are the same number, written otherwise | `--key loan --key-numbers` |
 | A column that has another name now | `--rename rate int_rate` |
 | Leave out rounding | `--tolerance 0.001` |
 | Another sheet of an Excel workbook | `--sheet Notes` |
@@ -176,7 +177,7 @@ With `--json`, the same is one line on stderr:
 {"type":"error","error":"pending-changes","message":"loans.csv has changes that are not committed","path":"loans.csv","next":[{"purpose":"keep them","command":"dvn commit -m \"...\""},{"purpose":"destroy them","command":"dvn checkout --force HEAD~1 -- loans.csv"}],"exit":3}
 ```
 
-A warning has the type `warning` and no `exit`, and the command does its work. `history-at-risk` comes from `init` in a linked working tree of Git, which `git worktree remove` deletes with its history. `not-staged` comes from `commit` and `revert` if Git did not take the lock into its index. Names in suggested commands are quoted so that PowerShell and `sh` both read them as they are.
+A warning has the type `warning` and no `exit`, and the command does its work. `history-at-risk` comes from `init` in a linked working tree of Git, which `git worktree remove` deletes with its history. `synced-folder` comes from `init` in a folder that Dropbox, OneDrive, iCloud Drive, Google Drive, Box, Nextcloud, ownCloud or Syncthing copies to other computers, going by the names of the folders above it and by what those services keep there. `not-staged` comes from `commit` and `revert` if Git did not take the lock into its index. Names in suggested commands are quoted so that PowerShell and `sh` both read them as they are.
 
 | Exit code | Meaning | Names |
 |---|---|---|

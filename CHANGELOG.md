@@ -4,7 +4,9 @@ dvn follows [semantic versioning](https://semver.org). Before 1.0, a minor versi
 
 Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: where it says `dvn` for 0.3.0 or before, the command of that release was `rdv`, its folder `.rdv`, its lock `rdv.lock` and its variables `RDV_...`.
 
-## Unreleased
+## 0.5.0 (2026-12-25)
+
+SAS transport files and older Stata files are read, a table has an ID of its own, and the readers were checked against files that Stata, SAS and SPSS wrote themselves. Repositories of 0.4.0 are read as they are. A lock with table IDs is not read by 0.4.0.
 
 - **A table ID, experimental.** `dvn show FILE --table-id` gives an ID of the column names and the values of a table, and of nothing else. The same table has the same ID as a Stata, SAS, SPSS, R, Parquet or Feather file, sorted in any way and with its columns in any order. Tables with one ID are the same. The same data can get two IDs where a format writes a value another way: text files are read as text, so `6.0` in a CSV file is not the number 6. A table with values that dvn does not read gets no ID but the error `no-table-id`. [FORMAT.md](FORMAT.md#table-ids) defines the ID under the name `t1`.
 - **Table IDs in the lock, experimental.** `dvn git on --table-ids` lets `dvn.lock` keep the table ID of each file. `dvn status --lock` then says `the same table` for a file whose bytes differ from the lock while its columns and values do not, as after a sort or after Stata saved it again, also for a reader who has only the lock and the files. With `--json` each file has `same_table`. Such a lock has `version = 2`, so everybody who has it keeps the IDs, and dvn 0.4.0 and before refuse it and say so. A merge with a branch that has no table IDs gives no conflict. `--no-table-ids` writes the lock as before. Without the option nothing changes.

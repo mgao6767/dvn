@@ -416,7 +416,7 @@ checksum = "7eed2c4702fa172d1ce21078faa7c5203e69f5394d48cc436d25928394a867a2"
 
 [[package]]
 name = "dvn-bench"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "blake3",
  "clap",
@@ -429,7 +429,7 @@ dependencies = [
 
 [[package]]
 name = "dvn-cli"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anstream",
  "clap",
@@ -443,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "dvn-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anstyle",
  "arrow-array",

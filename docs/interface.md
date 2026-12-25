@@ -210,7 +210,7 @@ Act on the name. It says more than the code, and for `file-not-found`, `not-a-fi
 It is not on crates.io. Take it from this repository with a tag, and read its documentation with `cargo doc --open -p dvn-core`:
 
 ```toml
-dvn-core = { git = "https://github.com/mgao6767/dvn", tag = "v0.4.0" }
+dvn-core = { git = "https://github.com/mgao6767/dvn", tag = "v0.5.0" }
 ```
 
 Before 1.0, a minor version may change the library, and the change log says so.

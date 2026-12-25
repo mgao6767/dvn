@@ -462,7 +462,7 @@ impl Repo {
             )),
         }
     }
-    fn needed(&self) -> Result<&Lock> {
+    pub(crate) fn needed(&self) -> Result<&Lock> {
         self.locked()?.ok_or_else(|| {
             Error::invalid("there is no dvn.lock in this folder")
                 .named("no-lock")

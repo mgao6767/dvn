@@ -189,9 +189,16 @@ fn the_data_follows_a_pull_through_a_remote() {
     // With a remote, the error names it.
     let error = c.refused(&["checkout", "--lock"], "not-held");
     assert_eq!(commands(&error)[0], "dvn fetch", "{error}");
-    c.ok(&["fetch"]);
+    // The fetch says that the files of the lock can be put in place now.
+    let fetched = c.ok(&["fetch"]);
+    assert!(
+        fetched.out.contains("dvn checkout --lock"),
+        "{}",
+        fetched.all
+    );
     c.ok(&["checkout", "--lock"]);
     c.settled();
+    assert_eq!(end(&c, &["fetch"])["behind_lock"], 0);
     for (n, text) in [A2, A1, B2].into_iter().enumerate() {
         p.write("data/a.csv", text);
         p.save(&format!("change {n}"));

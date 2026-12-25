@@ -24,7 +24,7 @@
 //! same bytes. A bundle is such a folder in one file.
 
 use crate::{
-    Error, Paint, Repo, Result, bad,
+    Error, LockState, Paint, Repo, Result, bad,
     format::*,
     json,
     model::{Commit, Tree, load_tree, save_tree, tree_id},
@@ -420,6 +420,8 @@ pub struct Taken {
     /// The newest commit that was added, and whether Git says which files belong here.
     pub newest: Option<String>,
     pub locked: bool,
+    /// Files that are not what the lock names, and whose content is here now.
+    pub behind: u64,
 }
 impl Taken {
     pub fn text(&self) -> String {
@@ -442,6 +444,15 @@ impl Taken {
             out += &format!(
                 "stays forgotten: {} that dvn forget took out here\n",
                 files(self.refused)
+            )
+        }
+        if self.behind != 0 {
+            out += &format!(
+                "{} not what dvn.lock names, and can be now: dvn checkout --lock\n",
+                match self.behind {
+                    1 => "1 file is".to_string(),
+                    n => format!("{} are", files(n)),
+                }
             )
         }
         if let Some(newest) = self.newest.as_ref().filter(|_| !self.locked) {
@@ -473,6 +484,9 @@ impl Taken {
             .number("waiting", self.waiting);
         if let Some(newest) = &self.newest {
             end.text("newest", newest);
+        }
+        if self.locked {
+            end.number("behind_lock", self.behind);
         }
         end.line() + "\n"
     }
@@ -861,6 +875,7 @@ impl Repo {
             waiting: folder.broken,
             newest: None,
             locked: self.locked()?.is_some(),
+            behind: 0,
         };
         let mut new: Vec<&One> = Vec::new();
         // A version may be there twice, sent by two people.
@@ -1038,6 +1053,15 @@ impl Repo {
         taken.versions = ready.len() as u64;
         taken.files = coming.len() as u64;
         taken.chunks = chunks.len() as u64;
+        if taken.locked {
+            // What the lock names may have come just now. Sizes and times are trusted.
+            let named = self.needed()?.tree()?;
+            let behind = self.lock_status(false)?.into_iter().filter(|file| {
+                let waits = matches!(file.state, LockState::Other | LockState::Missing);
+                waits && file.held && named.contains_key(&file.path)
+            });
+            taken.behind = behind.count() as u64;
+        }
         Ok(taken)
     }
 

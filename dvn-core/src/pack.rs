@@ -1861,3 +1861,69 @@ impl Drop for Writer<'_> {
         }
     }
 }
+#[cfg(test)]
+mod deep {
+    use super::*;
+    /// Two repositories need not keep to one depth together: each stores a chunk as its
+    /// difference from one that the other has, and so on. Whoever takes the last one reads
+    /// it through all of them and stores it standing alone.
+    #[test]
+    fn a_chunk_is_read_across_stores_however_deep_it_lies() {
+        let root = std::env::temp_dir().join(format!("dvn-deep-{}", crate::format::unique()));
+        let tmp = root.join("tmp");
+        fs::create_dir_all(&tmp).unwrap();
+        let load = |dir: &Path, packs: &[Id]| {
+            fs::create_dir_all(dir).unwrap();
+            Store::load(dir, packs, crate::Profile::Fixed, true).unwrap()
+        };
+        let steps = 6u8;
+        assert!(steps > codec::MAX_DEPTH && steps <= FAR);
+        let mut raw: Vec<u8> = (0..65536u32)
+            .map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        let mut stores = Vec::new();
+        let mut last = id(b'B', &raw);
+        for n in 0..=usize::from(steps) {
+            let dir = root.join(format!("r{n}"));
+            let old = raw.clone();
+            raw[n * 100..n * 100 + 8].copy_from_slice(&[n as u8 + 1; 8]);
+            let payload: Buffer = match n {
+                0 => raw.clone().into(),
+                _ => codec::delta(&raw, &old, last, 0, raw.len()).unwrap(),
+            };
+            last = id(b'B', &raw);
+            let mut store = load(&dir, &[]);
+            let lanes = Lanes {
+                most: 1,
+                after: 5000,
+                stripe: 700,
+                scattered: false,
+                parts: 6,
+            };
+            let mut writer = Writer::new(&dir, &tmp, &mut store, (1, 64 << 20), lanes);
+            // What it builds on is in another store.
+            writer.check = false;
+            writer.append(last, raw.len() as u32, payload).unwrap();
+            writer.seal().unwrap();
+            drop(writer);
+            stores.push(store);
+        }
+        let all: Vec<&Store> = stores.iter().collect();
+        let len = raw.len() as u32;
+        assert_eq!(
+            Store::across(&all, last, Some(len), FAR).unwrap()[..],
+            raw[..]
+        );
+        assert!(Store::across(&all, last, Some(len), steps - 1).is_err());
+        let dir = root.join("here");
+        let mut here = load(&dir, &[]);
+        let (packs, got) = here.adopt(&stores, &|id| *id == last, &dir, &tmp).unwrap();
+        assert_eq!(got, [last]);
+        let alone = load(&dir, &packs);
+        assert_eq!(alone.depth(last).unwrap(), 0);
+        assert_eq!(alone.read(last, len).unwrap()[..], raw[..]);
+        drop(all);
+        drop((stores, here, alone));
+        fs::remove_dir_all(root).unwrap();
+    }
+}

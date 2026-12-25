@@ -578,7 +578,11 @@ impl Columns {
             let same = alike && a.width == b.width && a.kind == b.kind;
             found.still &= same && a.start == b.start;
             // A layout does not tell whether a Stata date of four bytes is an integer.
-            let vague = old.coding().0 == Format::Stata && a.kind == Kind::Date && a.width == 4;
+            let stata = matches!(
+                old.coding().0,
+                Format::Stata | Format::StataOld | Format::StataEarly
+            );
+            let vague = stata && a.kind == Kind::Date && a.width == 4;
             let exact = same && !vague;
             if exact {
                 let (x, y, n) = (a.start as usize, b.start as usize, a.width as usize);

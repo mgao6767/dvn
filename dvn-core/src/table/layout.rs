@@ -19,6 +19,10 @@ pub(crate) enum Format {
     /// A SAS transport file, with the numbers of IBM mainframes.
     Xpt,
     Stata,
+    /// A Stata file of a version before 113, whose missing values are other ones.
+    StataOld,
+    /// The same of a version up to 105, with yet another missing value of a double.
+    StataEarly,
     Parquet,
     /// What `saveRDS` of R writes.
     Rds,
@@ -44,7 +48,7 @@ impl Format {
         match self {
             Self::Sas => "sas",
             Self::Xpt => "xpt",
-            Self::Stata => "stata",
+            Self::Stata | Self::StataOld | Self::StataEarly => "stata",
             Self::Parquet => "parquet",
             Self::Rds => "rds",
             Self::Tsv => "tsv",
@@ -352,7 +356,7 @@ impl Layout {
             | Format::Xls
             | Format::Xlsb
             | Format::Feather => cell,
-            Format::Stata => until_zero(cell),
+            Format::Stata | Format::StataOld | Format::StataEarly => until_zero(cell),
             // Blanks fill up a text. Some programs write zeros instead, and SAS, SPSS and
             // the libraries that read their files take both for the same.
             Format::Sas | Format::Xpt | Format::Spss => trimmed(cell),
@@ -364,7 +368,9 @@ impl Layout {
             (Kind::Text | Kind::Other | Kind::Decoded, _) => None,
             (_, Format::Sas) => sas_value(self.big_endian, cell),
             (_, Format::Xpt) => xpt_value(cell),
-            (kind, Format::Stata) => stata_value(self.big_endian, kind, cell),
+            (kind, Format::Stata) => stata_value(self.big_endian, kind, cell, 0),
+            (kind, Format::StataOld) => stata_value(self.big_endian, kind, cell, 1),
+            (kind, Format::StataEarly) => stata_value(self.big_endian, kind, cell, 2),
             (_, Format::Spss) => spss_value(self.big_endian, cell),
             _ => None,
         }
@@ -473,18 +479,28 @@ fn xpt_value(cell: &[u8]) -> Option<Value> {
     Some(Value::Real(if first & 0x80 == 0 { v } else { -v }))
 }
 /// Stata keeps the 27 largest numbers of every type for missing values.
-fn stata_value(big: bool, kind: &Kind, cell: &[u8]) -> Option<Value> {
+/// `age` is 1 for the versions before 113, which have one missing value: the largest number
+/// of an integer, and of the others the same as later. It is 2 for those up to 105, where
+/// the missing value of a double is 2 to the power of 333, and no number is that large.
+fn stata_value(big: bool, kind: &Kind, cell: &[u8], age: u8) -> Option<Value> {
+    let old = age != 0;
     let bits = uint(big, cell, 0, cell.len())?;
+    if age == 2 && cell.len() == 8 && bits == 0x54c0_0000_0000_0000 {
+        return Some(Value::Missing(None));
+    }
     let (past, value) = match cell.len() {
-        1 => whole(bits as u8 as i8 as i32, 101),
-        2 => whole(bits as u16 as i16 as i32, 32_741),
+        1 => whole(bits as u8 as i8 as i32, if old { 127 } else { 101 }),
+        2 => whole(bits as u16 as i16 as i32, if old { 32_767 } else { 32_741 }),
         // Only the type tells an integer from a float, and `Date` does not have it. As
         // integers, floats of 1 and more are over a billion: no day of any calendar.
         4 if *kind == Kind::Float || *kind == Kind::Date && far(bits as u32 as i32) => (
             step(bits, 0x7f00_0000, 11),
             Value::Single(f32::from_bits(bits as u32)),
         ),
-        4 => whole(bits as u32 as i32, 2_147_483_621),
+        4 => whole(
+            bits as u32 as i32,
+            if old { i32::MAX } else { 2_147_483_621 },
+        ),
         8 => (
             step(bits, 0x7fe0_0000_0000_0000, 40),
             Value::Real(f64::from_bits(bits)),
@@ -493,7 +509,7 @@ fn stata_value(big: bool, kind: &Kind, cell: &[u8]) -> Option<Value> {
     };
     Some(match past {
         Some(0) => Value::Missing(None),
-        Some(n @ 1..=26) => Value::Missing(Some((b'a' + n as u8 - 1).into())),
+        Some(n @ 1..=26) if !old => Value::Missing(Some((b'a' + n as u8 - 1).into())),
         _ => value,
     })
 }
@@ -1070,7 +1086,44 @@ pub(super) mod tests {
                 }
             }
         }
+        // Before version 113 the largest number of a type is its one missing value, and
+        // what later versions take for `.a` to `.z` are numbers.
+        let old = table(Format::StataOld, false);
         let l = table(Format::Stata, false);
+        let int = |l: &Layout, v: i32, width: usize| {
+            l.show(
+                &column(0, width as u32, Kind::Int),
+                &v.to_le_bytes()[..width],
+            )
+        };
+        for (width, most, later) in [
+            (1, 127, 101),
+            (2, 32_767, 32_741),
+            (4, i32::MAX, 2_147_483_621),
+        ] {
+            assert_eq!(
+                (int(&old, most, width), int(&l, most, width)),
+                (".".into(), ".z".into())
+            );
+            assert_eq!(int(&old, later, width), later.to_string());
+            assert_eq!(int(&l, later, width), ".");
+            assert_eq!(int(&old, most - 1, width), (most - 1).to_string());
+        }
+        let real = |l: &Layout, bits: u64| l.show(&column(0, 8, Kind::Double), &bits.to_le_bytes());
+        let float = |l: &Layout, bits: u32| l.show(&column(0, 4, Kind::Float), &bits.to_le_bytes());
+        assert_eq!(real(&old, 0x7fe0_0000_0000_0000), ".");
+        assert_eq!(float(&old, 0x7f00_0000), ".");
+        assert_eq!(real(&l, 0x7fe0_0100_0000_0000), ".a");
+        assert_ne!(real(&old, 0x7fe0_0100_0000_0000), ".a");
+        assert_ne!(float(&old, 0x7f00_0800), ".a");
+        assert_eq!(real(&old, 1.5f64.to_bits()), "1.5");
+        let early = table(Format::StataEarly, false);
+        let missing = 2f64.powi(333).to_bits();
+        assert_eq!(real(&early, missing), ".");
+        assert_eq!(real(&early, 0x7fe0_0000_0000_0000), ".");
+        assert_eq!(real(&early, missing - 1), "1.7498005798264093e100");
+        assert_ne!(real(&old, missing), ".");
+        assert_eq!(int(&early, 127, 1), ".");
         assert_eq!(l.show(&column(0, 2, Kind::Text), b"a\0b"), "a");
         assert_eq!(l.show(&column(0, 2, Kind::Other), &[1, 0xab]), "01ab");
     }

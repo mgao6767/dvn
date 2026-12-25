@@ -67,7 +67,7 @@ KNOWN: dict[tuple[str, str | None], tuple[list[tuple[object, str]], str]] = {}
 # What no library here can write, or what dvn says it does not read. These never fail.
 NOT_COVERED = [
     ("sas7bdat", "no Python library writes it, so none is generated. Files that SAS wrote are checked where a package brings them or --native names them"),
-    ("SAS transport (.xpt) of version 8, or with several tables", "dvn says it does not read them"),
+    ("SAS transport (.xpt) with several tables", "dvn says it does not read them"),
     ("R save() files (.RData)", "dvn says it does not read them, only saveRDS files"),
     ("R files packed with xz or bzip2", "dvn says it does not read them"),
     ("Long strings of Stata (strL)", "dvn says it does not read them: their cells count as not read"),
@@ -1513,8 +1513,8 @@ def run_xpt(ctx):
 
     files = []
 
-    def write(name, frame, **options):
-        pyreadstat.write_xport(frame, os.path.join(ctx.folder, name), file_format_version=5, **options)
+    def write(name, frame, version=5, **options):
+        pyreadstat.write_xport(frame, os.path.join(ctx.folder, name), file_format_version=version, **options)
         files.append(name)
 
     # readstat does not write the numbers of the highest power of 16 as they are.
@@ -1536,6 +1536,16 @@ def run_xpt(ctx):
     wide = pd.DataFrame({f"c{i:03}": ([float(shapes.randrange(1000)) for _ in range(12)] if i % 3 else some_words(shapes, 12)) for i in range(300)})
     write("wide.xpt", wide)
     write("big.xpt", stat_frame(rng("xpt big"), 6000, 4e74))
+    # Version 8: names of up to 32 bytes, labels in a part of their own, and a count of
+    # the rows, so that rows of blanks at the end are rows.
+    write("plain_8.xpt", small, version=8)
+    write("edges_8.xpt", edges, version=8)
+    long_names = {name: f"{name}_with_a_name_of_up_to_32"[:32] for name in formats}
+    write("names_8.xpt", formats.rename(columns=long_names), version=8,
+          variable_format={long_names["money"]: "DOLLAR12.2", long_names["wide"]: "Z8"},
+          column_labels=["m" * 100, "", "a short label"])
+    write("words_8.xpt", pd.DataFrame({"a": ["x", "", "", " y", "", ""], "b": ["", "", "", "", "", ""]}), version=8)
+    write("big_8.xpt", stat_frame(rng("xpt big 8"), 6000, 4e74), version=8)
 
     for name in files:
         path = os.path.join(ctx.folder, name)
@@ -2313,7 +2323,7 @@ def run_native(ctx):
     if not files:
         ctx.tally.notes.append("files of Stata, SAS and SPSS themselves: no library that brings some is installed")
         return
-    old, unread = [], []
+    unread = []
     for path in files:
         folder, name = os.path.split(path)
         label = f"{os.path.basename(os.path.dirname(folder))}/{os.path.basename(folder)}/{name}"
@@ -2331,15 +2341,9 @@ def run_native(ctx):
         try:
             head, got = dvn_show(ctx.dvn, folder, name)
         except Broken as error:
-            # Rule: the guide says dvn reads Stata files from version 113 on. An older
-            # one is shown as no table, and nothing is said of its rows. That is no
-            # wrong reading.
-            if family == "stata" and stata_version(path) < 113 and "this is no table that dvn can read" in str(error):
-                old.append(label)
-                continue
-            # Rule: the guide says a transport file of version 8, or with more than one
-            # table, is not read. dvn says which it is.
-            if kind == "xpt" and ("version 8" in str(error) or "more than one table" in str(error)):
+            # Rule: the guide says a transport file with more than one table is not read.
+            # dvn says so.
+            if kind == "xpt" and "more than one table" in str(error):
                 ctx.tally.notes.append(f"{label}: {str(error).rsplit(': ', 1)[-1]}")
                 continue
             ctx.broken("native", label, error)
@@ -2351,6 +2355,14 @@ def run_native(ctx):
                 stored = read(path, output_format="dict", disable_datetime_conversion=True)[0][column]
                 for row, value in zip(rows, stored):
                     row[n] = c_int(int(value)) if plain(value) is not None else NULL
+        # Rule: up to version 105 of Stata the missing value of a double is 2 to the power
+        # of 333, as pandas reads it and as the files of Stata's own tests name the column
+        # that holds it. readstat gives that number. dvn shows a missing value.
+        if family == "stata" and stata_version(path) <= 105:
+            for row in rows:
+                for n, cell in enumerate(row):
+                    if cell[0] == "float" and cell[1] == 2.0 ** 333:
+                        row[n] = NULL
         # Stata files name no encoding. Since version 118 their text is UTF-8.
         modern = family == "stata" and stata_version(path) >= 118
         encoding = meta.file_encoding or ("utf-8" if modern else "latin-1")
@@ -2373,8 +2385,6 @@ def run_native(ctx):
                 ctx.tally.notes.append(f"{label}: dvn shows {len(got) - len(rows)} rows more, which the file marks as deleted, and says so")
                 head, got = dict(head, rows=len(kept)), kept
         check_table(ctx.tally, "native", label, head, got, [spelled(n) for n in names], rows, rules, ctx.self_test)
-    if old:
-        ctx.tally.notes.append(f"{len(old)} Stata files of a version before 113: dvn says that it does not read them")
     if unread:
         ctx.tally.notes.append(f"{len(unread)} files that pyreadstat does not read: nothing to compare with")
 

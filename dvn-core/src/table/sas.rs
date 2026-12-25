@@ -257,10 +257,11 @@ struct Frame {
     pages: u64,
 }
 fn frame(file: &mut Head<'_>) -> Answer<Frame> {
-    let head = file.upto(288)?;
-    if head[..16] != MAGIC {
+    // A file of another format may be shorter than the header of this one.
+    if file.size < 16 || file.upto(16)?[..16] != MAGIC {
         return Err("not a SAS file");
     }
+    let head = file.upto(288)?;
     let wide = head[32] == 0x33;
     let shift = if head[35] == 0x33 { 4 } else { 0 };
     let n = Numbers {

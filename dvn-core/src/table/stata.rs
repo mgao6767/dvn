@@ -1,9 +1,12 @@
-//! The layout of Stata files (dta), versions 113 to 119.
+//! The layout of Stata files (dta), versions 102 to 119.
 //!
 //! Since version 117 a file is made of sections between tags, with a map of where they
 //! start. Before, its parts follow each other without either. Version 113, of Stata 8 and
 //! 9, is the first with the missing values `.a` to `.z` and so the first whose numbers
-//! mean what they mean in every later one. Older files are not read.
+//! mean what they mean in every later one. The versions before it, from Stata 1 to 7, have
+//! one missing value and shorter parts in the header, and a letter for the type of a number
+//! up to version 110. They are 102 to 105, 108, 110 and 111: no file of another one is
+//! known, and none is read.
 use super::layout::{
     Answer, COLUMNS, CUT, Column, Format, Head, Kind, Layout, named, runs, uint, until_zero,
 };
@@ -47,12 +50,16 @@ struct Parts {
     formats: Vec<u8>,
     count: usize,
     start: u64,
+    /// How far before version 113: 0 for none, 1 for a version before it, 2 for one up
+    /// to 105.
+    age: u8,
 }
 
 pub(super) fn layout(file: &mut Head<'_>) -> Answer<Layout> {
     let first = file.upto(4)?;
     let (version, order, kind) = (first[0], first[1], first[2]);
     let tagged = first[..4] == *b"<sta";
+    let early = early(first);
     let mut walk = Walk {
         file,
         big: order == 1,
@@ -62,6 +69,9 @@ pub(super) fn layout(file: &mut Head<'_>) -> Answer<Layout> {
         sections(&mut walk)?
     } else if matches!((version, order, kind), (113..=115, 1 | 2, 1)) {
         plain(&mut walk, version)?
+    } else if early {
+        // Version 102 has no order of bytes and is written with the lowest one first.
+        old(&mut walk, version)?
     } else {
         return Err("not a Stata file");
     };
@@ -77,7 +87,11 @@ pub(super) fn layout(file: &mut Head<'_>) -> Answer<Layout> {
         return Err("rows do not end where they should");
     }
     Ok(Layout {
-        format: Format::Stata,
+        format: match parts.age {
+            0 => Format::Stata,
+            1 => Format::StataOld,
+            _ => Format::StataEarly,
+        },
         size: file.size,
         big_endian: big,
         runs: runs(&columns, row)?,
@@ -154,6 +168,7 @@ fn sections(w: &mut Walk<'_, '_>) -> Answer<Parts> {
         formats,
         count,
         start: data + 6,
+        age: 0,
     })
 }
 /// Versions 113 to 115. The first has shorter display formats and is the same otherwise.
@@ -185,6 +200,65 @@ fn plain(w: &mut Walk<'_, '_>, version: u8) -> Answer<Parts> {
         formats,
         count,
         start: w.at,
+        age: 0,
+    })
+}
+/// Whether a file starts like one of a version before 113: the version, the order of
+/// bytes, and a 1.
+pub(crate) fn early(head: &[u8]) -> bool {
+    matches!(
+        head,
+        [102, 0, 1, ..] | [103..=105 | 108 | 110 | 111, 1 | 2, 1, ..]
+    )
+}
+/// The versions before 113. The parts are those of 113 in the same order, and some are
+/// shorter the older the version is.
+fn old(w: &mut Walk<'_, '_>, version: u8) -> Answer<Parts> {
+    let name: usize = if version < 110 { 9 } else { 33 };
+    let label: u64 = if version < 108 { 32 } else { 81 };
+    w.skip(4)?;
+    let count = counted(w.number(2)?)?;
+    let rows = w.number(if version < 103 { 2 } else { 4 })?;
+    // A label and, from version 105 on, the time of writing.
+    w.skip(label + if version < 105 { 0 } else { 18 })?;
+    let mut types = w.take(count)?.to_vec();
+    if version < 111 {
+        // A letter for a number, and for a text its length above 127.
+        for kind in &mut types {
+            *kind = match *kind {
+                b'b' => 251,
+                b'i' => 252,
+                b'l' => 253,
+                b'f' => 254,
+                b'd' => 255,
+                128..=255 => *kind - 127,
+                _ => return Err("unknown type of a column"),
+            }
+        }
+    }
+    let names = w.take(name * count)?.to_vec();
+    w.skip(2 * (count as u64 + 1))?;
+    let formats = w.take(if version < 105 { 7 } else { 12 } * count)?.to_vec();
+    // Names of value labels, and labels of columns.
+    w.skip((name as u64 + label) * count as u64)?;
+    // Notes and the like from version 105 on, each with its type and length, until one
+    // that is all zero.
+    let mut notes = version >= 105;
+    while notes {
+        match (w.number(1)?, w.number(if version < 110 { 2 } else { 4 })?) {
+            (0, 0) => notes = false,
+            (0, _) => return Err("unknown part of the header"),
+            (_, len) => w.skip(len)?,
+        }
+    }
+    Ok(Parts {
+        rows,
+        types,
+        names,
+        formats,
+        count,
+        start: w.at,
+        age: if version <= 105 { 2 } else { 1 },
     })
 }
 /// The columns, and the bytes of a row.
@@ -281,23 +355,50 @@ mod tests {
         d
     }
     fn old(version: u8, big: bool) -> (Vec<u8>, usize) {
-        let mut out = vec![version, if big { 1 } else { 2 }, 1, 0];
+        let order = match (version, big) {
+            (102, _) => 0,
+            (_, true) => 1,
+            (_, false) => 2,
+        };
+        let mut out = vec![version, order, 1, 0];
+        // Bytes of a name, a label, a format and the length of a note.
+        let name = if version < 110 { 9 } else { 33 };
+        let label = if version < 108 { 32 } else { 81 };
+        let format = match version {
+            ..105 => 7,
+            105..114 => 12,
+            _ => 49,
+        };
+        let note = if version < 110 { 2 } else { 4 };
         out.extend(number(big, COLUMNS.len() as u64, 2));
-        out.extend(number(big, ROWS, 4));
-        out.extend([b' '; 81 + 18]);
-        out.extend(COLUMNS.map(|c| c.1));
+        out.extend(number(big, ROWS, if version < 103 { 2 } else { 4 }));
+        out.extend(vec![b' '; label + if version < 105 { 0 } else { 18 }]);
+        out.extend(COLUMNS.map(|c| match c.1 {
+            kind if version >= 111 => kind,
+            251 => b'b',
+            252 => b'i',
+            253 => b'l',
+            254 => b'f',
+            255 => b'd',
+            text => text + 127,
+        }));
         for c in COLUMNS {
-            out.extend(padded(c.0, 33));
+            out.extend(padded(c.0, name));
         }
         out.extend([0; 2 * 9]);
         for c in COLUMNS {
-            out.extend(padded(c.4, if version == 113 { 12 } else { 49 }));
+            out.extend(padded(c.4, format));
         }
-        out.extend([0; (33 + 81) * 8]);
+        out.extend(vec![0; (name + label) * 8]);
+        if version < 105 {
+            let start = out.len();
+            (0..ROWS).for_each(|n| out.extend(row(big, n)));
+            return (out, start);
+        }
         out.push(1);
-        out.extend(number(big, 7, 4));
+        out.extend(number(big, 7, note));
         out.extend([9; 7]);
-        out.extend([0; 5]);
+        out.extend(vec![0; 1 + note]);
         let start = out.len();
         (0..ROWS).for_each(|n| out.extend(row(big, n)));
         (out, start)
@@ -347,9 +448,15 @@ mod tests {
     fn all() -> Vec<(Vec<u8>, usize, bool)> {
         let mut files = vec![];
         for big in [false, true] {
-            for version in [113, 114, 115, 117, 118, 119] {
+            for version in [
+                102, 103, 104, 105, 108, 110, 111, 113, 114, 115, 117, 118, 119,
+            ] {
+                // Version 102 has one order of bytes.
+                if (version, big) == (102, true) {
+                    continue;
+                }
                 let (file, start) = match version {
-                    113..=115 => old(version as u8, big),
+                    ..=115 => old(version as u8, big),
                     _ => new(version, big),
                 };
                 files.push((file, start, big));
@@ -379,6 +486,21 @@ mod tests {
             let time = "1960-01-01 00:00:31";
             assert_eq!(shown, ["31", day, day, day, time, "15.5", "r31", "abc"]);
         }
+    }
+    #[test]
+    fn reads_a_file_of_a_few_bytes() {
+        // Shorter than the header of a SAS file, which is looked for first.
+        let mut file = vec![104, 2, 1, 0, 1, 0, 2, 0, 0, 0];
+        file.extend([0; 32]);
+        file.push(b'b');
+        file.extend(b"n\0\0\0\0\0\0\0\0\0\0\0\0");
+        file.extend(b"%8.0g\0\0");
+        file.extend([0; 9 + 32]);
+        file.extend([5, 127]);
+        let l = open(&file).unwrap();
+        assert_eq!((l.rows, l.row, l.start as usize), (2, 1, file.len() - 2));
+        assert_eq!(l.show(&l.columns[0], &file[file.len() - 2..][..1]), "5");
+        assert_eq!(l.show(&l.columns[0], &file[file.len() - 1..]), ".");
     }
     #[test]
     fn refuses_rows_that_do_not_fit() {

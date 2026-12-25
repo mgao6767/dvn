@@ -22,7 +22,7 @@ pub(crate) mod r_table;
 mod sas;
 pub(crate) mod show;
 pub(crate) mod spss;
-mod stata;
+pub(crate) mod stata;
 pub(crate) mod text;
 pub(crate) mod xpt;
 

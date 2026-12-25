@@ -825,7 +825,10 @@ pub(crate) fn known(head: &[u8]) -> Option<Known> {
         Some(Known::Sas)
     } else if head.starts_with(table::xpt::LIBRARY) || head.starts_with(table::xpt::LIBRARY_8) {
         Some(Known::Xpt)
-    } else if head.starts_with(b"<stata_dta>") || matches!(head, [113..=115, 1 | 2, 1, ..]) {
+    } else if head.starts_with(b"<stata_dta>")
+        || matches!(head, [113..=115, 1 | 2, 1, ..])
+        || table::stata::early(head)
+    {
         Some(Known::Stata)
     } else if head.starts_with(b"PAR1") {
         Some(Known::Parquet)
@@ -2222,6 +2225,10 @@ mod tests {
             (table::xpt::LIBRARY_8, Some(Known::Xpt)),
             (&table::xpt::LIBRARY[..40], None),
             (b"\x72\x02\x01\x00", Some(Known::Stata)),
+            (b"\x66\x00\x01\x00", Some(Known::Stata)),
+            (b"\x6e\x01\x01\x00", Some(Known::Stata)),
+            (b"\x70\x01\x01\x00", None),
+            (b"\x66\x01\x01\x00", None),
             (b"PAR1\x15", Some(Known::Parquet)),
             (b"X\n\0\0\0\x03\0", Some(Known::Rds)),
             (b"RDX3\nX\n", Some(Known::Rds)),

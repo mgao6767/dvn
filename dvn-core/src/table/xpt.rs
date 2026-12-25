@@ -1,13 +1,18 @@
-//! The layout of SAS transport files (xpt), version 5.
+//! The layout of SAS transport files (xpt), versions 5 and 8.
 //!
 //! A file is made of records of 80 bytes. Three of them describe the library, five the
 //! table, and then every column has 140 bytes. The rows follow a last header and lie one
 //! after another, and blanks fill up the last record. Numbers are in the floating point
 //! of IBM mainframes.
 //!
-//! Nothing in a header says how many rows there are, or whether another table follows the
-//! first one. The rows are counted from the size of the file, and `alone` reads all of it
-//! to see that it holds one table.
+//! Version 8 names its headers otherwise and has room for names of 32 bytes. Labels and
+//! names of formats that are too long for the 140 bytes stand in a part of their own
+//! before the rows, and the last header counts the rows.
+//!
+//! Nothing in a header of version 5 says how many rows there are, and none of either
+//! version whether another table follows the first one. Where they are not counted, the
+//! rows are counted from the size of the file, and `alone` reads all of it to see that
+//! it holds one table.
 use super::layout::{Answer, COLUMNS, CUT, Column, Format, Head, Kind, Layout, named, runs, uint};
 use crate::Result;
 
@@ -18,8 +23,15 @@ const MEMBER: &[u8] = b"HEADER RECORD*******MEMBER  HEADER RECORD!!!!!!!";
 const DESCRIPTOR: &[u8] = b"HEADER RECORD*******DSCRPTR HEADER RECORD!!!!!!!";
 const NAMES: &[u8] = b"HEADER RECORD*******NAMESTR HEADER RECORD!!!!!!!";
 const ROWS: &[u8] = b"HEADER RECORD*******OBS     HEADER RECORD!!!!!!!";
-/// The same of version 8, which has longer names and is not read.
+/// The same of version 8.
 pub(crate) const LIBRARY_8: &[u8] = b"HEADER RECORD*******LIBV8   HEADER RECORD!!!!!!!";
+const MEMBER_8: &[u8] = b"HEADER RECORD*******MEMBV8  HEADER RECORD!!!!!!!";
+const DESCRIPTOR_8: &[u8] = b"HEADER RECORD*******DSCPTV8 HEADER RECORD!!!!!!!";
+const NAMES_8: &[u8] = b"HEADER RECORD*******NAMSTV8 HEADER RECORD!!!!!!!";
+const ROWS_8: &[u8] = b"HEADER RECORD*******OBSV8   HEADER RECORD!!!!!!!";
+/// What opens the long labels of version 8, without and with the names of formats.
+const LABELS: &[u8] = b"HEADER RECORD*******LABELV8 HEADER RECORD!!!!!!!";
+const FORMATS: &[u8] = b"HEADER RECORD*******LABELV9 HEADER RECORD!!!!!!!";
 
 pub(super) const NOT: &str = "not a SAS transport file";
 const SEVERAL: &str = "the file holds more than one table";
@@ -34,30 +46,42 @@ fn digits(text: &[u8]) -> Answer<u64> {
         .try_fold(0, digit)
         .ok_or("a header has no number where it should")
 }
+/// A number in digits with blanks around it. None if there are only blanks.
+fn spaced(text: &[u8]) -> Answer<Option<u64>> {
+    let text = text.trim_ascii();
+    match text.is_empty() || text.len() > 15 {
+        true if text.is_empty() => Ok(None),
+        true => Err("a header has no number where it should"),
+        false => digits(text).map(Some),
+    }
+}
 pub(super) fn layout(file: &mut Head<'_>) -> Answer<Layout> {
     if file.size < RECORD {
         return Err(NOT);
     }
     let first = file.upto(RECORD)?;
-    if first.starts_with(LIBRARY_8) {
-        return Err("a transport file of version 8, which is not read");
-    }
-    if !first.starts_with(LIBRARY) {
+    let eight = first.starts_with(LIBRARY_8);
+    if !eight && !first.starts_with(LIBRARY) {
         return Err(NOT);
     }
+    let (member, descriptor, names, rows_at) = match eight {
+        true => (MEMBER_8, DESCRIPTOR_8, NAMES_8, ROWS_8),
+        false => (MEMBER, DESCRIPTOR, NAMES, ROWS),
+    };
     // The library takes three records. The table follows with its own five: one that
     // opens it, three that describe it, and one that counts its columns.
     let head = file.upto(8 * RECORD)?;
     let record = |n: usize| &head[n * 80..(n + 1) * 80];
-    if !record(3).starts_with(MEMBER) || !record(4).starts_with(DESCRIPTOR) {
+    if !record(3).starts_with(member) || !record(4).starts_with(descriptor) {
         return Err("a header is missing");
     }
-    if !record(7).starts_with(NAMES) {
+    if !record(7).starts_with(names) {
         return Err("a header is missing");
     }
     // Bytes for a column: 140, or 136 as a VAX wrote them.
     let each = match digits(&record(3)[73..78])? {
-        n @ (136 | 140) => n,
+        140 => 140,
+        136 if !eight => 136,
         _ => return Err("columns are described in an unknown way"),
     };
     let count = match digits(&record(7)[48..58])? {
@@ -66,22 +90,29 @@ pub(super) fn layout(file: &mut Head<'_>) -> Answer<Layout> {
         n => n,
     };
     let described = 8 * RECORD + count * each;
-    let rows_header = described.div_ceil(RECORD) * RECORD;
-    let start = rows_header + RECORD;
-    let head = file.upto(start)?;
-    if !head[rows_header as usize..].starts_with(ROWS) {
-        return Err("a header is missing");
-    }
+    let mut header = described.div_ceil(RECORD) * RECORD;
+    let head = file.upto(header + RECORD)?;
     let mut columns = Vec::with_capacity(count as usize);
+    // The number that the file gives every column, by which a long format finds it.
+    let mut numbers = Vec::with_capacity(count as usize);
     let mut row = 0u32;
     for d in head[8 * RECORD as usize..described as usize].chunks_exact(each as usize) {
         let number = |at, len| uint(true, d, at, len).ok_or(CUT);
-        let (kind, width, at) = (number(0, 2)?, number(4, 2)? as u32, number(84, 4)?);
-        // The columns lie in their order without a gap, so a row is as long as all of them.
-        if at != u64::from(row) {
-            return Err("columns are not where they should be");
-        }
-        let name = named(&d[8..16]);
+        let (kind, width) = (number(0, 2)?, number(4, 2)? as u32);
+        // The columns lie in their order without a gap. Every column also has a place
+        // written down, and there are files of SAS in which it is another one, with the
+        // numbers before the texts, while the rows are in the order of the columns. SAS
+        // and the other readers go by the order, and so does this.
+        let long = if eight {
+            named(&d[88..120])
+        } else {
+            String::new()
+        };
+        let name = if long.is_empty() {
+            named(&d[8..16])
+        } else {
+            long
+        };
         if name.is_empty() {
             return Err("column without a name");
         }
@@ -96,10 +127,56 @@ pub(super) fn layout(file: &mut Head<'_>) -> Answer<Layout> {
             width,
             kind,
         });
+        numbers.push(number(6, 2)?);
         // At most 65,536 columns of 65,535 bytes.
         row += width;
     }
-    let rows = count_rows(file, start, row.into())?;
+    let mut counted = None;
+    if eight {
+        // Long labels, and with them the names of formats that do not fit in 8 bytes: such
+        // a name decides whether a number is a date.
+        let opens = |head: &[u8], what: &[u8]| head[header as usize..].starts_with(what);
+        let with_formats = opens(head, FORMATS);
+        if with_formats || opens(head, LABELS) {
+            let entries = spaced(&head[header as usize + 48..(header + RECORD) as usize])?;
+            let entries = entries.ok_or("a header has no number where it should")?;
+            let fixed = if with_formats { 10 } else { 6 };
+            let mut at = header + RECORD;
+            for _ in 0..entries {
+                let head = file.upto(at + fixed)?;
+                let d = &head[at as usize..];
+                let number = |n: usize| uint(true, d, 2 * n, 2).ok_or(CUT);
+                let (column, name, label) = (number(0)?, number(1)?, number(2)?);
+                let (format, informat) = match with_formats {
+                    true => (number(3)?, number(4)?),
+                    false => (0, 0),
+                };
+                let from = at + fixed + name + label;
+                at = from + format + informat;
+                if format != 0 {
+                    let head = file.upto(from + format)?;
+                    let name = &head[from as usize..(from + format) as usize];
+                    let n = numbers.iter().position(|n| *n == column);
+                    let column = n.ok_or("a format is of no column")?;
+                    if columns[column].kind != Kind::Text {
+                        columns[column].kind = super::sas::numeric(name)
+                    }
+                }
+            }
+            header = at.div_ceil(RECORD) * RECORD;
+        }
+        let head = file.upto(header + RECORD)?;
+        counted = spaced(&head[header as usize + 48..(header + 63) as usize])?;
+    }
+    let start = header + RECORD;
+    let head = file.upto(start)?;
+    if !head[header as usize..].starts_with(rows_at) {
+        return Err("a header is missing");
+    }
+    let rows = match counted {
+        Some(rows) => told_rows(file, start, row.into(), rows)?,
+        None => count_rows(file, start, row.into())?,
+    };
     Ok(Layout {
         format: Format::Xpt,
         size: file.size,
@@ -117,6 +194,32 @@ pub(super) fn layout(file: &mut Head<'_>) -> Answer<Layout> {
         deleted: 0,
         gone: [].into(),
     })
+}
+/// See that as many rows as a header of version 8 counts are between `start` and the end
+/// of the file, with nothing but the blanks behind them that fill up the last record.
+fn told_rows(file: &mut Head<'_>, start: u64, row: u64, rows: u64) -> Answer<u64> {
+    let all = file.size - start;
+    if !all.is_multiple_of(RECORD) {
+        return Err("the file does not end with a whole record");
+    }
+    let end = rows.checked_mul(row).filter(|end| *end <= all);
+    let end = end.ok_or("rows do not end where they should")?;
+    let filled = end.div_ceil(RECORD) * RECORD;
+    if filled < all {
+        // What follows may be another table.
+        let next = file.piece(start + filled, RECORD as usize)?;
+        return Err(
+            match next.starts_with(MEMBER_8) || next.starts_with(MEMBER) {
+                true => SEVERAL,
+                false => "rows do not end where they should",
+            },
+        );
+    }
+    let tail = file.piece(start + end, (all - end) as usize)?;
+    match tail.iter().all(|b| *b == b' ') {
+        true => Ok(rows),
+        false => Err("rows do not end where they should"),
+    }
 }
 /// The rows between `start` and the end of the file. Blanks fill up the last record, so up
 /// to 79 bytes at the end are no rows. Rows of nothing but blanks that fit into those bytes
@@ -161,7 +264,7 @@ pub(super) fn alone(
         read(&mut held[..part], at).map_err(|_| "file cannot be read")?;
         if held[..part]
             .chunks(RECORD as usize)
-            .any(|r| r.starts_with(MEMBER))
+            .any(|r| r.starts_with(MEMBER) || r.starts_with(MEMBER_8))
         {
             return Err(SEVERAL);
         }
@@ -231,6 +334,137 @@ pub(crate) mod tests {
         rows.iter().for_each(|row| out.extend(row));
         out.resize(out.len().div_ceil(80) * 80, b' ');
         out
+    }
+    /// The same as version 8 writes it: with long names, with these long labels or formats
+    /// of columns, and with this count of rows or none.
+    pub fn file_8(
+        columns: &[(&str, u16, u16, &str)],
+        long: &[(u16, &str, &str)],
+        rows: &[Vec<u8>],
+        count: Option<u64>,
+    ) -> Vec<u8> {
+        let short: Vec<_> = columns
+            .iter()
+            .map(|c| (&c.0[..c.0.len().min(8)], c.1, c.2, c.3))
+            .collect();
+        let old = file(&short, &[]);
+        let mut out = old[..old.len() - 80].to_vec();
+        for (at, name) in [
+            (0, LIBRARY_8),
+            (3, MEMBER_8),
+            (4, DESCRIPTOR_8),
+            (7, NAMES_8),
+        ] {
+            out[at * 80..at * 80 + 48].copy_from_slice(name)
+        }
+        for (n, column) in columns.iter().enumerate() {
+            let d = &mut out[640 + n * 140..][..140];
+            d[88..120].copy_from_slice(format!("{:<32}", column.0).as_bytes());
+            // A place that is not where the column is.
+            d[84..88].copy_from_slice(&7777u32.to_be_bytes());
+        }
+        if !long.is_empty() {
+            let formats = long.iter().any(|l| !l.2.is_empty());
+            let opens = if formats { FORMATS } else { LABELS };
+            out.extend(record(&[opens, long.len().to_string().as_bytes()].concat()));
+            for (column, label, format) in long {
+                let name = columns.get(*column as usize - 1).map_or("none", |c| c.0);
+                let mut lens = vec![*column, name.len() as u16, label.len() as u16];
+                if formats {
+                    lens.extend([format.len() as u16, 0])
+                }
+                lens.iter().for_each(|n| out.extend(n.to_be_bytes()));
+                out.extend(name.bytes().chain(label.bytes()).chain(format.bytes()))
+            }
+            out.resize(out.len().div_ceil(80) * 80, b' ');
+        }
+        let count = count.map_or(String::new(), |n| format!("{n:>15}"));
+        out.extend(record(&[ROWS_8, count.as_bytes()].concat()));
+        rows.iter().for_each(|row| out.extend(row));
+        out.resize(out.len().div_ceil(80) * 80, b' ');
+        out
+    }
+    #[test]
+    fn reads_version_8() {
+        let columns = [
+            ("identifier_of_the_observation", 1, 8, ""),
+            ("day", 1, 4, "USERFMT"),
+            ("a_word_with_a_long_name_of_32_by", 2, 5, "$5"),
+        ];
+        let rows: Vec<_> = (0..7).map(row).collect();
+        let label = "l".repeat(300);
+        // No long labels, labels alone, and a format that makes a date of a number.
+        let none: &[(u16, &str, &str)] = &[];
+        let labels = [(3, label.as_str(), ""), (1, "one", "")];
+        let formats = [(1, label.as_str(), ""), (2, "", "E8601DA")];
+        for (long, kind) in [
+            (none, Kind::Double),
+            (&labels, Kind::Double),
+            (&formats, Kind::Date),
+        ] {
+            for count in [Some(7), None] {
+                let file = file_8(&columns, long, &rows, count);
+                let l = open(&file).unwrap();
+                assert_eq!((l.format, l.rows, l.row), (Format::Xpt, 7, 17));
+                let names: Vec<_> = l.columns.iter().map(|c| c.name.as_str()).collect();
+                assert_eq!(names, columns.map(|c| c.0));
+                let kinds: Vec<_> = l.columns.iter().map(|c| c.kind.clone()).collect();
+                assert_eq!(kinds, [Kind::Double, kind.clone(), Kind::Text]);
+                let starts: Vec<_> = l.columns.iter().map(|c| c.start).collect();
+                assert_eq!(starts, [0, 8, 12]);
+                let at = (l.start + 6 * 17) as usize;
+                assert_eq!(l.show(&l.columns[2], &file[at + 12..at + 17]), "w6");
+            }
+        }
+        // The count says which rows of blanks are rows: without it, the last ones are not.
+        let text = [("a", 2u16, 30u16, "$30")];
+        let blank = |n: usize| vec![vec![b' '; 30]; n];
+        assert_eq!(
+            open(&file_8(&text, none, &blank(5), Some(5))).unwrap().rows,
+            5
+        );
+        assert_eq!(
+            open(&file_8(&text, none, &blank(5), Some(4))).unwrap().rows,
+            4
+        );
+        assert_eq!(open(&file_8(&text, none, &blank(5), None)).unwrap().rows, 3);
+        assert_eq!(open(&file_8(&text, none, &[], Some(0))).unwrap().rows, 0);
+        // A count of more rows than there are, of fewer than a record less, and rows that
+        // are followed by something else than blanks.
+        assert!(open(&file_8(&text, none, &blank(5), Some(6))).is_none());
+        assert!(open(&file_8(&text, none, &blank(5), Some(2))).is_none());
+        let mut word = blank(5);
+        word[4][29] = b'x';
+        assert!(open(&file_8(&text, none, &word, Some(4))).is_none());
+        // A format of a column that is not there, and labels that are cut short.
+        let stray = [(9, "", "DATE")];
+        let mut file = file_8(&columns, &stray, &rows, Some(7));
+        assert!(open(&file).is_none());
+        file = file_8(&columns, &labels, &rows, Some(7));
+        let labels_at = (640 + 3 * 140usize).div_ceil(80) * 80;
+        file[labels_at + 48] = b'9';
+        assert!(open(&file).is_none());
+        // Another table behind the rows that are counted.
+        let good = file_8(&text, none, &blank(5), Some(5));
+        let mut two = good.clone();
+        two.extend(&good[240..]);
+        let mut head = |into: &mut [u8], at: u64| {
+            into.copy_from_slice(&two[at as usize..at as usize + into.len()]);
+            Ok(())
+        };
+        let mut head = Head::new(two.len() as u64, &mut head);
+        assert_eq!(layout(&mut head).unwrap_err(), SEVERAL);
+        // Every byte of the header may be anything.
+        let good = file_8(&columns, &formats, &rows, Some(7));
+        for at in 0..good.len() - 160 {
+            for bit in [1u8, 0x80] {
+                let mut damaged = good.clone();
+                damaged[at] ^= bit;
+                if let Some(l) = open(&damaged) {
+                    assert!(l.start + l.rows * u64::from(l.row) <= damaged.len() as u64)
+                }
+            }
+        }
     }
     const COLUMNS: [(&str, u16, u16, &str); 3] = [
         ("id", 1, 8, ""),
@@ -343,15 +577,12 @@ pub(crate) mod tests {
         assert_eq!(alone(&whole, &mut read), Err(SEVERAL));
         whole.size = good.len() as u64;
         assert_eq!(alone(&whole, &mut read), Ok(()));
-        // Version 8.
+        // The headers of version 8 with those of version 5.
         let mut later = good.clone();
         later[..48].copy_from_slice(LIBRARY_8);
-        assert!(laid(&later).unwrap_err().contains("version 8"));
-        // Columns with a gap between them, a type that is none, and a header cut short.
+        assert!(laid(&later).is_err());
+        // A type that is none, and a header cut short.
         let names = 8 * 80;
-        let mut gap = good.clone();
-        gap[names + 140 + 87] = 9;
-        assert!(open(&gap).is_none());
         let mut kind = good.clone();
         kind[names + 1] = 3;
         assert!(open(&kind).is_none());

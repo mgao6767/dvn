@@ -6,6 +6,10 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 
 ## Unreleased
 
+- **Stata files of versions 102 to 111.** `diff`, `show` and the table ID read the files of Stata 1 to 7, and such a file is stored by its columns. They have one missing value, the largest number of each type, where later versions have 27; up to version 105 that of a double is 2 to the power of 333. 0.5.0 took them for no table.
+- **A Stata or transport file of fewer than 288 bytes is read.** `diff` and `show` took so small a file for no table, because the header of a SAS file was looked for first and found too short.
+- **SAS transport files of version 8.** `diff`, `show` and the table ID read them like those of version 5, with their names of up to 32 bytes. Such a file counts its rows, so rows of nothing but blanks at its end are rows. A format whose name is too long for its place in the header is found where version 8 puts it, and decides whether a number is a date. 0.5.0 named such a file as one it does not read.
+- **Columns of a transport file are read in their order.** The header also gives every column a place in the row, and some files of SAS give other places than where the values are. SAS and other readers go by the order, and so does dvn now: 0.5.0 took such a file for no table.
 - **Rows that SAS marks as deleted are left out.** SAS leaves such a row in the file and sets a bit for it. `show`, `diff` and the table ID now read those bits and take the rows that are left, as SAS and other readers do: the rows have the numbers that SAS gives them, and the file has a table ID. 0.5.0 showed the deleted rows as well and said so. That still happens where the bits cannot be read: in a compressed file, or if they are not as many as the header counts.
 
 ## 0.5.0 (2026-12-25)

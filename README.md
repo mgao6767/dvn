@@ -212,7 +212,7 @@ commit 4be0a9d27c11  2026-03-02T10:15:00Z  0 added, 1 modified, 0 removed
     Add 2024
 ```
 
-`rdv log --json` and `rdv status --lock` give it in full. Put it in the paper, and ship `rdv.lock` with the replication package. A reader then runs `rdv status --lock` in the folder with the data, which needs no repository: `same` and that ID mean they hold exactly the cited data. For you, `data:7c1d0e94` is a revision like any other: `rdv checkout data:7c1d0e94 --into package`.
+`rdv log --json` and `rdv status --lock` give it in full. Put it in the paper, and ship `rdv.lock` with the replication package. The lock is written in a project that uses Git, by `rdv git on`. A reader then runs `rdv status --lock` in the folder with the data, which needs no repository and no Git: `same` and that ID mean they hold exactly the cited data. For you, `data:7c1d0e94` is a revision like any other: `rdv checkout data:7c1d0e94 --into package`.
 
 ## Scripts and AI agents
 

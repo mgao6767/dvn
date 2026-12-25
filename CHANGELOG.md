@@ -26,6 +26,8 @@ New:
 
 Changed:
 
+- **A row that went and a row that came.** In SAS, Stata, SPSS, R, Parquet, Feather and Excel files with as many rows as before, `diff` read a removed row and an added one as rows that changed in place, where that reported fewer values. A row that both versions hold in full now counts as the same row, as a line of text always did.
+- Wording: `verify` says `1 commit`, `1 version of a file` and `1 chunk`, a list says `0 of 1 change shown`, and `checkout --output` writes the number of bytes with its thousands apart, as `--into` does.
 - After `rdv commit`, `git diff` shows nothing for the lock, because it is staged. `git diff --cached` shows the rows.
 - After `git stash --all`, the data files that a commit holds are back at once.
 - `rdv git on` in a Git repository without rdv starts one, where it answered `not-a-repository` before.

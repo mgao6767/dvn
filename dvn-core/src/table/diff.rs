@@ -96,6 +96,14 @@ pub(crate) trait Rows {
     fn exact(&mut self, row: u64, column: usize, cell: &[u8]) -> Result<String>;
     /// The value for a program: all of it, exactly.
     fn full(&mut self, row: u64, column: usize, cell: &[u8]) -> Result<Value>;
+    /// The value as it is written out, without what only the format puts around it, for a
+    /// key that is read as a number. Nothing if it is missing or was not read.
+    fn written(&mut self, row: u64, column: usize, cell: &[u8]) -> Result<Option<Vec<u8>>> {
+        Ok(match self.full(row, column, cell)? {
+            Value::Text(text) => Some(text),
+            _ => None,
+        })
+    }
     /// What kind of values a column holds, for a program. Empty if nobody knows.
     fn holds(&self, column: usize) -> &'static str {
         match self.columns()[column].kind {
@@ -485,6 +493,9 @@ struct Columns {
     renamed: Vec<(usize, usize)>,
     /// How far apart equal numbers may be.
     tolerance: Option<f64>,
+    /// Whether the values of a key that are numbers are the same key however they are
+    /// written.
+    numbers: bool,
     /// Whether every shared column is where it was, in rows of the same length. Only then
     /// do equal bytes at the same place in a row hold equal values.
     still: bool,
@@ -529,6 +540,7 @@ impl Columns {
             skipped: Vec::new(),
             renamed,
             tolerance: None,
+            numbers: false,
             still: alike && old.width() == new.width(),
         };
         for n in 0..found.places.len() {
@@ -1986,6 +1998,7 @@ pub(crate) fn compare(
     if let Some(tolerance) = opts.tolerance {
         columns.loosen(tolerance, &keys, old, new)
     }
+    columns.numbers = opts.key_numbers;
     let columns = &columns;
     let row = old.width().max(new.width());
     let most = (memory / 2 / row.saturating_add(NOTES)).min(ROWS);

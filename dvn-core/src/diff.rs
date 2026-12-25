@@ -69,6 +69,9 @@ pub struct DiffOptions {
     /// Pair rows by the values of these columns, wherever they stand, and not by their
     /// order. No two rows of a version may agree in all of them.
     pub key: Vec<String>,
+    /// Take two values of a key for the same if they are the same number, however it is
+    /// written: 7, 007 and 7.0.
+    pub key_numbers: bool,
     /// Compare a column of the old version with one of the new version that has another
     /// name.
     pub rename: Vec<(String, String)>,
@@ -98,6 +101,7 @@ impl Default for DiffOptions {
             changed_in: Vec::new(),
             columns: Vec::new(),
             key: Vec::new(),
+            key_numbers: false,
             rename: Vec::new(),
             tolerance: None,
             sheet: None,
@@ -122,6 +126,9 @@ impl DiffOptions {
         if !self.key.is_empty() {
             let key = crate::report::join(&self.key);
             out.push_str(&format!(" --key {}", crate::word(&key)))
+        }
+        if self.key_numbers {
+            out.push_str(" --key-numbers")
         }
         for (old, new) in &self.rename {
             out.push_str(&format!(

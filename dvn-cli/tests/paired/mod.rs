@@ -287,6 +287,69 @@ fn a_key_works_in_every_format() {
     }
 }
 #[test]
+fn a_key_is_read_as_numbers_if_asked() {
+    // The same numbers written in other ways, and one text that is no number.
+    let old = "id,v\n007,a\n8.0,b\n+9,c\n1e1,d\nx7,e\n\"0012\",f\n-0,g\n";
+    let new = "id,v\n0,g\n12,f\nx7,e\n10,d\n9,c\n8,b\n7,a2\n";
+    let (found, error) = texts(old, new, &["--key", "id"]);
+    assert_eq!(error, "");
+    assert!(
+        found.starts_with("rows: 6 added, 6 removed, 0 changed;"),
+        "{found}"
+    );
+    let (found, error) = texts(old, new, &["--key", "id", "--key-numbers"]);
+    assert_eq!(error, "");
+    // Each of the six is the same row, written otherwise, and one has a new value too.
+    assert!(
+        found.starts_with("rows: 0 added, 0 removed, 6 changed;"),
+        "{found}"
+    );
+    assert!(found.contains("changed in: id (6), v (1)"), "{found}");
+    // Numbers that are too long for the numbers of a machine keep every digit, also where
+    // they are too long for a cell.
+    let long = "0".repeat(40);
+    let old = format!("id,v\n90071992547409930,a\n90071992547409931,b\n{long}42,c\n");
+    let new = "id,v\n42.00,c\n90071992547409931.0,b\n90071992547409930.0,a\n";
+    let (found, error) = texts(&old, new, &["--key", "id", "--key-numbers"]);
+    assert_eq!(error, "");
+    assert!(
+        found.starts_with("rows: 0 added, 0 removed, 3 changed;"),
+        "{found}"
+    );
+    assert!(found.contains("changed in: id (3)\n"), "{found}");
+    // Two writings of one number in a version are the same key twice.
+    let (found, _) = texts("id\n7\n07\n", "id\n7\n", &["--key", "id", "--key-numbers"]);
+    let told = "the key id does not tell the rows apart: lines 2 and 3 of the old version";
+    assert!(found.contains(told), "{found}");
+    // It says how a key is read, so it needs one.
+    let s = Sandbox::new();
+    fs::write(s.0.join("a.csv"), "id\n1\n").unwrap();
+    let (code, _, error) = run(&s, ["a.csv", "a.csv"], &["--key-numbers"]);
+    assert_eq!(code, Some(2), "{error}");
+    assert!(error.contains("--key"), "{error}");
+    // A format that holds numbers as numbers has one writing of each, so nothing changes.
+    let old = firms(600);
+    let mut new = mixed(&old);
+    new[3].1[5] += 1.0;
+    fs::write(s.0.join("old.dta"), stata(&old)).unwrap();
+    fs::write(s.0.join("new.dta"), stata(&new)).unwrap();
+    fs::write(s.0.join("new.sas7bdat"), sas(&new)).unwrap();
+    for other in ["new.dta", "new.sas7bdat"] {
+        let plain = run(&s, ["old.dta", other], &["--key", "firm,month"]);
+        let asked = run(
+            &s,
+            ["old.dta", other],
+            &["--key", "firm,month", "--key-numbers"],
+        );
+        assert_eq!(plain, asked, "{other}");
+        assert!(
+            plain.1.contains("0 added, 0 removed, 1 changed;"),
+            "{}",
+            plain.1
+        );
+    }
+}
+#[test]
 fn a_key_works_in_parquet_files() {
     let old = Trades::new(50_000);
     let mut new = old.clone();

@@ -346,6 +346,9 @@ Options:
       --key <COLUMNS>
           Pair rows by the values of these columns, wherever they stand. Together they must tell all rows of a version apart
 
+      --key-numbers
+          Take values of the key for the same if they are the same number, as 7, 007 and 7.0
+
       --rename <OLD> <NEW>
           Compare a column with one of another name in the new version. Give each name on its own, or its number, and repeat this for more columns
 

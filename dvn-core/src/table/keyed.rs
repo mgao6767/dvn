@@ -33,6 +33,52 @@ fn half(hash: &blake3::Hasher) -> [u64; 2] {
     };
     [part(0), part(1)]
 }
+/// A number that is written in decimal, in the one form that all its writings share: the
+/// sign, the digits without zeros at either end, and the power of ten of the last digit.
+/// So 7, 007, 7.0 and 70e-1 are one, and no digit is lost however long the number is.
+/// Nothing for text that is no such number.
+fn number(text: &[u8]) -> Option<Vec<u8>> {
+    let text = text.trim_ascii();
+    let (minus, text) = match text.split_first()? {
+        (b'-', rest) => (true, rest),
+        (b'+', rest) => (false, rest),
+        _ => (false, text),
+    };
+    let end = text.iter().position(|b| matches!(b, b'e' | b'E'));
+    let (mantissa, power) = match end {
+        Some(at) => (&text[..at], Some(&text[at + 1..])),
+        None => (text, None),
+    };
+    let mut power: i64 = match power {
+        Some(power) => str::from_utf8(power).ok()?.parse().ok()?,
+        None => 0,
+    };
+    let point = mantissa.iter().position(|&b| b == b'.');
+    let (whole, part) = match point {
+        Some(at) => (&mantissa[..at], &mantissa[at + 1..]),
+        None => (mantissa, &[][..]),
+    };
+    let digits = || whole.iter().chain(part);
+    if digits().count() == 0 || !digits().all(u8::is_ascii_digit) {
+        return None;
+    }
+    power = power.checked_sub(part.len() as i64)?;
+    let mut digits: Vec<u8> = digits().copied().skip_while(|&b| b == b'0').collect();
+    while digits.last() == Some(&b'0') {
+        digits.pop();
+        power = power.checked_add(1)?
+    }
+    if digits.is_empty() {
+        return Some(b"0".to_vec());
+    }
+    let mut out = Vec::with_capacity(digits.len() + 8);
+    if minus {
+        out.push(b'-')
+    }
+    out.extend(digits);
+    out.extend(format!("e{power}").bytes());
+    Some(out)
+}
 /// Keys that a version has more than once.
 #[derive(Default)]
 struct Twice {
@@ -73,7 +119,7 @@ impl Tables<'_> {
                 return Ok(false);
             }
             for (at, row) in next.clone().zip(window.iter()) {
-                let value = |hash: &mut blake3::Hasher, pair: &Pair| {
+                let value = |side: &dyn Rows, hash: &mut blake3::Hasher, pair: &Pair| {
                     let value = match new {
                         true => side.value(pair.new, &row[pair.now.clone()]),
                         false => side.value(pair.old, &row[pair.was.clone()]),
@@ -82,8 +128,27 @@ impl Tables<'_> {
                     hash.update(&value);
                 };
                 let mut hash = blake3::Hasher::new();
-                keys.iter()
-                    .for_each(|&k| value(&mut hash, &columns.shared[k]));
+                for &k in keys {
+                    let pair = &columns.shared[k];
+                    if !columns.numbers {
+                        value(&*side, &mut hash, pair);
+                        continue;
+                    }
+                    let (column, cell) = match new {
+                        true => (pair.new, &row[pair.now.clone()]),
+                        false => (pair.old, &row[pair.was.clone()]),
+                    };
+                    // A number in its one form, and anything else as without this. The
+                    // first byte keeps the two apart whatever their bytes are.
+                    let written = side.written(at, column, cell)?;
+                    let (kind, key) = match written.as_deref().and_then(number) {
+                        Some(number) => (1, number),
+                        None => (0, side.value(column, cell)),
+                    };
+                    hash.update(&[kind]);
+                    hash.update(&(key.len() as u64).to_le_bytes());
+                    hash.update(&key);
+                }
                 let key = half(&hash);
                 if key[0] % rounds != round {
                     continue;
@@ -94,7 +159,7 @@ impl Tables<'_> {
                     hash.update(&row[at..at + n]);
                 }
                 let loose = columns.loose.iter();
-                loose.for_each(|&k| value(&mut hash, &columns.shared[k]));
+                loose.for_each(|&k| value(&*side, &mut hash, &columns.shared[k]));
                 let values = half(&hash);
                 out.push(Row { key, at, values })
             }
@@ -374,6 +439,9 @@ impl Rows for Ahead<'_> {
     }
     fn value(&self, column: usize, cell: &[u8]) -> Vec<u8> {
         self.rows.value(column, cell)
+    }
+    fn written(&mut self, row: u64, column: usize, cell: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.rows.written(row, column, cell)
     }
     fn amount(&self, column: usize, cell: &[u8]) -> Option<Number> {
         self.rows.amount(column, cell)

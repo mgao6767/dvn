@@ -418,6 +418,13 @@ impl<T: Text> Rows for Side<'_, T> {
     fn full(&mut self, row: u64, column: usize, _: &[u8]) -> Result<Value> {
         Ok(Value::Text(self.field(row, column)?.into_owned()))
     }
+    /// Without its quotes. A short value is in the cell, and a long one is read again.
+    fn written(&mut self, row: u64, column: usize, cell: &[u8]) -> Result<Option<Vec<u8>>> {
+        Ok(Some(match cell {
+            [n, rest @ ..] if *n != FAR => rest[..usize::from(*n)].to_vec(),
+            _ => unquoted(&self.field(row, column)?).into_owned(),
+        }))
+    }
     /// Text has no types.
     fn holds(&self, _: usize) -> &'static str {
         ""

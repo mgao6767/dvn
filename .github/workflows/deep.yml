@@ -38,6 +38,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install nightly --profile minimal --component miri
-      - run: cargo +nightly miri test --locked -p rdv-core --lib -- compare::
+      - run: "cargo +nightly miri test --locked -p rdv-core --lib -- compare::"
         env:
           MIRIFLAGS: -Zmiri-disable-isolation

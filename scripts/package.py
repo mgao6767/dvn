@@ -61,7 +61,11 @@ def copy_notices(metadata, cli_id, dest):
         notices = sorted(p for p in source.iterdir() if p.is_file()
                          and p.name.upper().startswith(("LICENSE", "COPYING", "NOTICE", "UNLICENSE")))
         if not notices:
-            raise RuntimeError(f"missing license text for {package['name']}")
+            # A package that names a license and leaves out its text gets the text from here.
+            standard = ROOT / "scripts" / "licenses" / f"{package['license']}.txt"
+            if not standard.is_file():
+                raise RuntimeError(f"missing license text for {package['name']}")
+            notices = [standard]
         folder = dest / f"{package['name']}-{package['version']}"
         folder.mkdir(parents=True)
         for notice in notices:

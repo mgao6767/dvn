@@ -90,6 +90,17 @@ fn the_id_of_a_table_is_the_same_in_every_format() {
         ids.push(found)
     }
     assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
+    // The number of threads changes nothing.
+    for threads in ["1", "3", "16"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dvn"))
+            .args(["show", "a.dta", "--table-id"])
+            .env("DVN_THREADS", threads)
+            .current_dir(&s.0)
+            .output()
+            .unwrap();
+        let out = String::from_utf8(out.stdout).unwrap();
+        assert!(out.contains(&ids[0]), "{threads}: {out}")
+    }
     // The same from a commit as from the disk.
     s.ok(&["init"]);
     s.ok(&["add", "a.dta"]);

@@ -213,6 +213,7 @@ fn show_disk(
         name: &name,
         size,
         opts,
+        workers: limits.reading().both().0,
     }
     .print(&open, limits.reading().both(), out);
     // What was read then may be parts of two versions.
@@ -253,6 +254,7 @@ impl Repo {
             name: &name,
             size: manifest.size,
             opts,
+            workers: limits.0,
         }
         .print(&|_| Ok(source.side()?.pair()), limits, out)
     }
@@ -274,6 +276,8 @@ struct Page<'a> {
     name: &'a str,
     size: u64,
     opts: &'a ShowOptions,
+    /// Threads for what is worked out of all rows.
+    workers: usize,
 }
 type Opens<'a, T> = dyn Fn(bool) -> Result<T> + Sync + 'a;
 impl Page<'_> {
@@ -616,7 +620,7 @@ impl Page<'_> {
         let (from, to) = self.opts.range(1);
         let to = to.min(rows.count());
         if self.opts.table_id {
-            let id = ident::of(rows)?.map_err(|why| {
+            let id = ident::of(rows, self.workers)?.map_err(|why| {
                 let name = self.name;
                 Error::invalid(format!("{name} has no table ID: {why}"))
                     .named("no-table-id")

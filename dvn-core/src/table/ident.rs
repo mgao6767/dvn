@@ -16,6 +16,8 @@ pub(crate) const SCHEME: &str = "t1";
 /// and it counts a row that is there twice. No table has as many rows as would bring a
 /// number of 64 bits back to where it was, so equal rows never cancel.
 const WORDS: usize = 256;
+/// A thread is not started for fewer rows than this.
+const SHARE: usize = 64;
 /// Bytes of rows that are read at a time.
 const BATCH: usize = 8 << 20;
 /// A number is written out in full up to this many zeros.
@@ -63,9 +65,9 @@ fn wide(text: &[u8]) -> Option<Vec<u8>> {
         .is_finite()
         .then(|| f64::from(narrow).to_string().into_bytes())
 }
-fn sized(hash: &mut blake3::Hasher, bytes: &[u8]) {
-    hash.update(&(bytes.len() as u64).to_le_bytes());
-    hash.update(bytes);
+fn sized(into: &mut Vec<u8>, bytes: &[u8]) {
+    into.extend((bytes.len() as u64).to_le_bytes());
+    into.extend(bytes);
 }
 /// A column for the ID.
 struct Named {
@@ -81,7 +83,10 @@ struct Named {
 }
 /// The ID of all rows of a table, with the scheme at its front. Why not, if the table has
 /// values that are not read: an ID of a part of a table would stand for the whole.
-pub(crate) fn of(rows: &mut dyn Rows) -> Result<Answer<String>> {
+///
+/// Reading the values takes one thread, as a table is read in its order. Their hashes
+/// take most of the time and all `workers`, which changes nothing in a sum.
+pub(crate) fn of(rows: &mut dyn Rows, workers: usize) -> Result<Answer<String>> {
     let named = rows.named();
     let columns: Vec<Named> = rows
         .columns()
@@ -111,7 +116,8 @@ pub(crate) fn of(rows: &mut dyn Rows) -> Result<Answer<String>> {
     let most = (BATCH / width.max(1)).max(1) as u64;
     let mut bytes = Vec::new();
     let mut sum = vec![0u64; WORDS];
-    let mut spread = vec![0u8; 8 * WORDS];
+    // What the hash of each row of a batch is of, one after another, and where each ends.
+    let (mut input, mut ends) = (Vec::new(), Vec::new());
     let mut at = 0;
     while at < count {
         crate::watch::check()?;
@@ -122,9 +128,11 @@ pub(crate) fn of(rows: &mut dyn Rows) -> Result<Answer<String>> {
         {
             return Ok(Err(ASTRAY));
         }
+        input.clear();
+        ends.clear();
         for at in next.clone() {
             let row = &bytes[(at - next.start) as usize * width..][..width];
-            let mut hash = blake3::Hasher::new_derive_key("dvn table ID t1: a row");
+            let hash = &mut input;
             for &k in &order {
                 let Named {
                     name,
@@ -158,15 +166,36 @@ pub(crate) fn of(rows: &mut dyn Rows) -> Result<Answer<String>> {
                     true => value.map(|text| decimal(&text).unwrap_or(text)),
                     false => value,
                 };
-                sized(&mut hash, name);
-                hash.update(&[u8::from(value.is_some())]);
+                sized(hash, name);
+                hash.push(u8::from(value.is_some()));
                 if let Some(value) = value {
-                    sized(&mut hash, &value)
+                    sized(hash, &value)
                 }
             }
-            hash.finalize_xof().fill(&mut spread);
-            for (word, bytes) in sum.iter_mut().zip(spread.as_chunks::<8>().0) {
-                *word = word.wrapping_add(u64::from_le_bytes(*bytes))
+            ends.push(input.len())
+        }
+        let share = ends.len().div_ceil(workers.max(1)).max(SHARE);
+        let shares: Vec<Range<usize>> = (0..ends.len())
+            .step_by(share)
+            .map(|from| from..ends.len().min(from + share))
+            .collect();
+        let parts = crate::parallel::map(workers, &shares, |share| {
+            let mut part = vec![0u64; WORDS];
+            let mut spread = vec![0u8; 8 * WORDS];
+            for row in share.clone() {
+                let from = row.checked_sub(1).map_or(0, |before| ends[before]);
+                let mut hash = blake3::Hasher::new_derive_key("dvn table ID t1: a row");
+                hash.update(&input[from..ends[row]]);
+                hash.finalize_xof().fill(&mut spread);
+                for (word, bytes) in part.iter_mut().zip(spread.as_chunks::<8>().0) {
+                    *word = word.wrapping_add(u64::from_le_bytes(*bytes))
+                }
+            }
+            part
+        });
+        for part in parts {
+            for (word, more) in sum.iter_mut().zip(part) {
+                *word = word.wrapping_add(more)
             }
         }
         at = next.end
@@ -179,9 +208,11 @@ pub(crate) fn of(rows: &mut dyn Rows) -> Result<Answer<String>> {
     // Columns without names are not columns that are named by their numbers.
     hash.update(&[u8::from(named)]);
     hash.update(&(order.len() as u64).to_le_bytes());
+    let mut names = Vec::new();
     for &k in &order {
-        sized(&mut hash, &columns[k].name)
+        sized(&mut names, &columns[k].name)
     }
+    hash.update(&names);
     for word in &sum {
         hash.update(&word.to_le_bytes());
     }

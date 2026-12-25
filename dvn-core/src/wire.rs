@@ -591,7 +591,17 @@ impl Session {
                         "DVN_REMOTE_DVN names the dvn program of the other machine, with only letters, digits and . _ / ~ -",
                     ));
                 }
-                let mut command = Command::new(var("DVN_SSH").unwrap_or_else(|| "ssh".into()));
+                // As Git has GIT_SSH_COMMAND for a command with its options, and GIT_SSH
+                // for a program alone.
+                let words = match var("DVN_SSH_COMMAND") {
+                    Some(line) => shlex::split(&line).filter(|words| !words.is_empty()),
+                    None => Some(vec![var("DVN_SSH").unwrap_or_else(|| "ssh".into())]),
+                };
+                let words = words.ok_or_else(|| {
+                    Error::invalid("DVN_SSH_COMMAND is no command: a quote in it is not closed")
+                })?;
+                let mut command = Command::new(&words[0]);
+                command.args(&words[1..]);
                 if let Some(port) = to.port {
                     command.args(["-p", &port.to_string()]);
                 }
@@ -605,7 +615,7 @@ impl Session {
             .stderr(Stdio::inherit());
         let mut child = command.spawn().map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => Error::unsupported(
-                "the program ssh was not found. It reaches the other machine, and DVN_SSH can name it",
+                "the program ssh was not found. It reaches the other machine, and DVN_SSH names another program for that",
             )
             .named("ssh-not-found"),
             _ => e.into(),

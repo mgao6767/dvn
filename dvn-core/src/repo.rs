@@ -1912,6 +1912,10 @@ impl Repo {
         };
         self.log_with(self.by_time(ids)?, limit, paths, beside)
     }
+    /// The one commit that a revision names, as the log has it.
+    pub fn log_one(&self, rev: &str, beside: &[(String, crate::Lock)]) -> Result<Log> {
+        self.log_with(vec![self.resolve(rev)?], Some(1), &[], beside)
+    }
     /// The same, and each of these locks is named at the newest commit that has exactly
     /// its files. They come with the name of what has them, such as a branch of Git.
     pub fn log_beside(

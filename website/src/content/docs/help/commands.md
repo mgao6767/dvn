@@ -39,6 +39,7 @@ A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn st
 | Command | What it does |
 |---|---|
 | `dvn show FILE` | Show the columns and the first rows |
+| `dvn show VERSION` | Show a version and what it changed |
 | `dvn show HEAD~1:FILE` | The same for an earlier version |
 | `dvn diff HEAD` | Compare your files with the last version, staged or not |
 | `dvn diff HEAD~1 HEAD` | Compare two versions |

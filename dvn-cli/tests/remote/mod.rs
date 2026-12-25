@@ -800,6 +800,66 @@ fn a_small_change_to_a_large_file_travels_by(far: bool) {
     hub.ok(&["fsck"]);
 }
 
+/// `dvn branch -u` and what else Git has for the names of remotes.
+#[test]
+fn a_branch_follows_the_branch_that_it_is_told_to() {
+    let s = Sandbox::new();
+    let (_, ann, _) = shared(&s, false);
+    ann.commit("a.csv", "k\n1\n", "first");
+    ann.ok(&["push"]);
+    ann.ok(&["switch", "-c", "side"]);
+    assert_eq!(ann.end(&["status"]).get("upstream"), None);
+    assert_eq!(
+        ann.failed(&["branch", "--unset-upstream"]),
+        ("no-upstream".into(), 2)
+    );
+    let done = ann.end(&["branch", "-u", "origin/main"]);
+    assert_eq!(
+        (done["branch"].as_str(), done["upstream"].as_str()),
+        (Some("side"), Some("origin/main"))
+    );
+    assert_eq!(ann.end(&["status"])["upstream"], "origin/main");
+    assert!(
+        ann.ok(&["config", "--list"])
+            .contains("branch.side.remote=origin")
+    );
+    // Only a branch that was seen at a remote that there is.
+    assert_eq!(
+        ann.failed(&["branch", "-u", "origin/none"]),
+        ("unknown-revision".into(), 2)
+    );
+    assert_eq!(
+        ann.failed(&["branch", "-u", "nobody/main"]).0,
+        "unknown-remote"
+    );
+    assert_eq!(ann.failed(&["branch", "-u", "main"]).1, 2);
+    assert_eq!(
+        ann.failed(&["branch", "-u", "origin/main", "nothing"]).0,
+        "unknown-revision"
+    );
+    assert_eq!(ann.end(&["status"])["upstream"], "origin/main");
+    ann.ok(&["branch", "--set-upstream-to", "origin/main", "main"]);
+    let done = ann.end(&["branch", "--unset-upstream", "side"]);
+    assert!(done["upstream"].is_null());
+    assert_eq!(ann.end(&["status"]).get("upstream"), None);
+    ann.ok(&["switch", "main"]);
+    assert_eq!(ann.end(&["status"])["upstream"], "origin/main");
+    // The address of a remote, and the short name of Git for removing one.
+    ann.ok(&["remote", "add", "second", "../bob"]);
+    assert!(
+        ann.ok(&["remote", "get-url", "second"])
+            .trim()
+            .ends_with("bob")
+    );
+    assert_eq!(ann.end(&["remote", "get-url", "origin"])["name"], "origin");
+    ann.ok(&["remote", "rm", "second"]);
+    assert_eq!(
+        ann.failed(&["remote", "get-url", "second"]),
+        ("unknown-remote".into(), 2)
+    );
+    ann.ok(&["fsck"]);
+}
+
 /// Each of these holds between two folders and between two machines alike.
 macro_rules! near_and_far {
     ($($near:ident, $far:ident, $by:ident;)*) => {$(
@@ -895,6 +955,17 @@ fn another_machine_is_named_and_reached() {
         let text = String::from_utf8_lossy(&out.stderr).to_string();
         (out.status.code(), text)
     };
+    // As GIT_SSH_COMMAND: a command with its options, in the words of a shell.
+    let command = |line: &str| {
+        let mut command = ann.command(&["fetch"]);
+        command
+            .env_remove("DVN_TEST_SSH")
+            .env("DVN_SSH_COMMAND", line);
+        command.output().unwrap().status.code()
+    };
+    let dvn = env!("CARGO_BIN_EXE_dvn").replace('\\', "/");
+    assert_eq!(command(&format!("'{dvn}' --json -x")), Some(5));
+    assert_eq!(command("'ssh -x"), Some(2));
     let (code, text) = no_ssh("no-such-program-of-dvn-tests");
     assert_eq!(code, Some(5));
     assert!(text.contains("ssh-not-found"), "{text}");

@@ -21,8 +21,9 @@ ssh [-p PORT] HOST dvn receive-pack PATH      to push
 
 The two talk over the input and the output of that program. Nothing runs on the other
 machine before or after. `ssh` does the encryption and decides who may come in: dvn
-opens no port and asks for no password. The environment variable `DVN_SSH` names another
-program than `ssh`, and `DVN_REMOTE_DVN` another program than `dvn` on the other machine.
+opens no port and asks for no password. The environment variable `DVN_SSH_COMMAND` gives another
+command than `ssh`, with options, in the words of a shell, and `DVN_SSH` another program alone.
+`DVN_REMOTE_DVN` names another program than `dvn` on the other machine.
 
 The two commands have the names and the meaning of Git's `git-upload-pack` and
 `git-receive-pack`: the first sends what is asked of it and only reads the repository,

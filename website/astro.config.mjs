@@ -60,7 +60,7 @@ export default defineConfig({
 				{
 					label: 'For developers',
 					collapsed: true,
-					items: ['how-it-works', 'interface', 'git', 'reference', 'format', 'measurements', 'changes'].map((page) => `developers/${page}`),
+					items: ['how-it-works', 'interface', 'git', 'reference', 'format', 'protocol', 'measurements', 'changes'].map((page) => `developers/${page}`),
 				},
 			],
 			plugins: [
@@ -86,8 +86,8 @@ export default defineConfig({
 						{ label: 'Interface', description: 'what programs can rely on', paths: ['ai', 'developers/interface', 'developers/git'] },
 					],
 					promote: ['start/what-is-dvn', 'ai', 'start/**', 'guide/**', 'recipes/**', 'help/**'],
-					demote: ['developers/format', 'developers/measurements', 'developers/changes'],
-					exclude: ['developers/format', 'developers/measurements', 'developers/changes', 'developers/how-it-works', 'developers/reference', 'help/questions'],
+					demote: ['developers/format', 'developers/protocol', 'developers/measurements', 'developers/changes'],
+					exclude: ['developers/format', 'developers/protocol', 'developers/measurements', 'developers/changes', 'developers/how-it-works', 'developers/reference', 'help/questions'],
 					customSelectors: { all: ['.sl-anchor-link'] },
 				}),
 			],

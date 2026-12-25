@@ -626,6 +626,9 @@ impl Repo {
         if rev == crate::index::INDEX {
             return Ok(self.committed("the index".into(), self.index()?));
         }
+        if rev == crate::index::EMPTY {
+            return Ok(self.committed("nothing".into(), self.tree(None)?));
+        }
         if rev == crate::index::HEAD {
             return Ok(self.committed("HEAD".into(), self.tree(self.state.tip)?));
         }

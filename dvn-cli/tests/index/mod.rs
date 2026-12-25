@@ -515,3 +515,54 @@ fn a_lock_that_comes_while_files_are_staged_takes_over() {
         short(&s)
     );
 }
+
+/// As in Git, the files of a commit are named with or without `--` before them.
+#[test]
+fn a_commit_takes_the_names_of_files_as_git_does() {
+    let s = one_commit();
+    s.write("a", b"a, second");
+    s.write("b", b"b, second");
+    s.ok(&["commit", "-m", "a alone", "a"]);
+    assert_eq!(short(&s), [" M b"]);
+    s.ok(&["commit", "b", "-m", "b too"]);
+    assert!(short(&s).is_empty());
+    s.write("a", b"a, third");
+    s.ok(&["commit", "-m", "a again", "--", "a"]);
+    assert!(short(&s).is_empty());
+    assert_eq!(failed(&s, &["commit", "-m", "nothing", "--"]).1, 2);
+}
+
+/// `dvn show REV` is the commit and what it changed, as in Git. A file of that name on
+/// the disk comes first, as `dvn show FILE` did before.
+#[test]
+fn show_of_a_revision_is_the_commit_and_what_it_changed() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    s.write("t.csv", b"k,v\n1,2\n");
+    s.ok(&["add", "t.csv"]);
+    s.ok(&["commit", "-m", "first"]);
+    s.write("t.csv", b"k,v\n1,3\n");
+    s.ok(&["commit", "-a", "-m", "second"]);
+    let text = s.ok(&["show", "HEAD"]);
+    for part in ["commit ", "second", "modified  t.csv", "2->3"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert_eq!(s.ok(&["show", "main"]), text);
+    // The first commit is compared with no files at all.
+    let lines = json(&s, &["show", "HEAD~1"]);
+    let kinds: Vec<&str> = lines.iter().map(|l| l["type"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["commit", "file", "end"]);
+    assert_eq!(lines[0]["message"], "first");
+    assert!(lines[0]["parent"].is_null());
+    assert_eq!(
+        (&lines[1]["path"], &lines[1]["change"]),
+        (&"t.csv".into(), &"added".into())
+    );
+    assert_eq!(lines[2]["different"], true);
+    // What belongs to a file is refused for a commit, and a word that is neither is no file.
+    assert_eq!(failed(&s, &["show", "main", "--table-id"]).1, 2);
+    assert_eq!(failed(&s, &["show", "nothing"]).0, "file-not-found");
+    s.write("main", b"k\n1\n");
+    assert_eq!(json(&s, &["show", "main"])[0]["type"], "file");
+    assert_eq!(json(&s, &["show", "HEAD:t.csv"])[0]["type"], "file");
+}

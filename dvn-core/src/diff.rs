@@ -1957,7 +1957,8 @@ impl Repo {
         out: &mut dyn Sink<DiffItem>,
     ) -> Result<Outcome> {
         // Fewer than two commits means the working files or the index.
-        if revs.len() < 2 || revs.iter().any(|rev| rev.starts_with(':')) {
+        let stored = |rev: &String| !rev.starts_with(':') || rev == crate::index::EMPTY;
+        if revs.len() < 2 || !revs.iter().all(stored) {
             self.worktree()?
         }
         opts.check()?;

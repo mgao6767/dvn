@@ -100,7 +100,7 @@ Shows CSV and other text, SAS, Stata, R, Parquet and Excel files, from the disk 
 
 In files of text, rows are lines, and line 1 often holds the names of the columns.";
 
-/// Version control for large data files on one machine
+/// Version control for large data files, with the commands of Git
 #[derive(Parser)]
 #[command(name = "dvn", bin_name = "dvn", version, max_term_width = 100)]
 #[command(before_long_help = EXAMPLES, after_long_help = NOTES)]
@@ -262,7 +262,7 @@ enum Command {
         #[arg(long, value_enum, default_value = "auto")]
         device: Hasher,
         /// Only these files. The others stay as they were in the last commit
-        #[arg(last = true, value_name = "PATH")]
+        #[arg(value_name = "PATH")]
         paths: Vec<String>,
     },
     /// List the commits, the newest first
@@ -300,6 +300,13 @@ enum Command {
         /// List the branches of remotes as well
         #[arg(short = 'a', long)]
         all: bool,
+        /// Let NAME, or the branch of HEAD, follow the branch UPSTREAM, as origin/main
+        #[arg(short = 'u', long = "set-upstream-to", value_name = "UPSTREAM",
+            conflicts_with_all = ["delete", "force_delete", "rename", "all"])]
+        upstream: Option<String>,
+        /// Let it follow no branch any more
+        #[arg(long, conflicts_with_all = ["delete", "force_delete", "rename", "all", "upstream"])]
+        unset_upstream: bool,
         /// NAME [REV] for a new branch at REV [default: HEAD]. Without it, the branches
         /// are listed
         #[arg(value_name = "NAME")]
@@ -567,7 +574,13 @@ enum RemoteCommand {
         #[arg(value_name = "PATH")]
         address: String,
     },
+    /// Show the address of a remote
+    GetUrl {
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
     /// Forget a remote and what is known of its branches. The repository itself stays
+    #[command(alias = "rm")]
     Remove {
         #[arg(value_name = "NAME")]
         name: String,
@@ -583,7 +596,7 @@ enum RemoteCommand {
     SetUrl {
         #[arg(value_name = "NAME")]
         name: String,
-        /// A folder, or file:// and a path
+        /// A folder, or ssh://HOST/PATH or HOST:PATH for another machine
         #[arg(value_name = "PATH")]
         address: String,
     },
@@ -1100,7 +1113,17 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         ));
     }
     let command = match command {
-        Command::Show(args) => return show(args, json, limits, cwd),
+        Command::Show(args) => {
+            // As in Git, a revision alone is its commit and what it changed. A file of
+            // that name on the disk comes first, as it did before.
+            let commit = !cwd.join(&args.file).exists()
+                && git::split(&args.file).is_none()
+                && !args.file.starts_with("git:");
+            if commit && let Some(done) = show_commit(&args, json, limits, cwd)? {
+                return Ok(done);
+            }
+            return show(args, json, limits, cwd);
+        }
         Command::Diff(mut args) if args.files.is_some() => {
             let files = args.files.take().unwrap_or_default();
             return args.show(json, |opts, out| {
@@ -1130,8 +1153,15 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         Command::Gc { dry_run, .. } => !dry_run,
         Command::Forget { force, .. } => *force,
         Command::Tag { delete, name, .. } => delete.is_some() || name.is_some(),
-        Command::Branch { names, .. } => !names.is_empty(),
-        Command::Remote { command, .. } => command.is_some(),
+        Command::Branch {
+            names,
+            upstream,
+            unset_upstream,
+            ..
+        } => !names.is_empty() || upstream.is_some() || *unset_upstream,
+        Command::Remote { command, .. } => {
+            !matches!(command, None | Some(RemoteCommand::GetUrl { .. }))
+        }
         Command::Config { value, unset, .. } => value.is_some() || *unset,
         Command::Status { .. } | Command::Log { .. } | Command::Diff(_) | Command::Verify => false,
         _ => true,
@@ -1195,7 +1225,21 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                     },
                 );
             };
+            if let RemoteCommand::GetUrl { name } = &command {
+                let key = format!("remote.{name}.url");
+                let Some(address) = repo.config_get(&key) else {
+                    return Err(Error::invalid(format!("there is no remote {name}"))
+                        .named("unknown-remote")
+                        .next("list the remotes", "dvn remote -v"));
+                };
+                return say(&|_| format!("{address}\n"), &|| {
+                    let mut end = json::end();
+                    end.text("name", name).text("address", &address);
+                    format!("{}\n", end.line())
+                });
+            }
             let (done, name) = match &command {
+                RemoteCommand::GetUrl { .. } => unreachable!("it was answered above"),
                 RemoteCommand::Add { name, address } => {
                     repo.remote_add(name, address, cwd)?;
                     ("added", name)
@@ -1516,9 +1560,38 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             force_delete,
             rename,
             all,
+            upstream,
+            unset_upstream,
             names,
         } => {
             let usage = |why: &str| Err(Error::invalid(why));
+            if upstream.is_some() || unset_upstream {
+                let name = match &names[..] {
+                    [] => None,
+                    [name] => Some(&name[..]),
+                    _ => return usage("name one branch: dvn branch -u REMOTE/BRANCH [NAME]"),
+                };
+                let branch = repo.set_upstream(name, upstream.as_deref())?;
+                git::upgraded(&repo, json);
+                return say(
+                    &|paint| {
+                        let name = paint.strong(&branch);
+                        match &upstream {
+                            Some(upstream) => format!("{name} now follows {upstream}\n"),
+                            None => format!("{name} follows no branch any more\n"),
+                        }
+                    },
+                    &|| {
+                        let mut end = json::end();
+                        end.text("done", "follows").text("branch", &branch);
+                        match &upstream {
+                            Some(upstream) => end.text("upstream", upstream),
+                            None => end.raw("upstream", "null"),
+                        };
+                        format!("{}\n", end.line())
+                    },
+                );
+            }
             let (done, branch) = match (delete || force_delete, rename, &names[..]) {
                 (false, false, []) => {
                     let (list, head) = (repo.branches(all)?, repo.head());
@@ -1970,6 +2043,59 @@ fn open(cwd: &Path, writer: bool, limits: Limits, json: bool) -> Result<Repo> {
     }
     Ok(repo)
 }
+/// The commit that a revision names, and what it changed against the commit before it.
+/// None if there is no repository here or no such revision: then the word is a file.
+fn show_commit(args: &ShowArgs, json: bool, limits: Limits, cwd: &Path) -> Result<Option<i32>> {
+    let Ok(mut repo) = open(cwd, false, limits, json) else {
+        return Ok(None);
+    };
+    git::name(&mut repo, [&args.file[..]])?;
+    let tips = match repo.lock() {
+        Some(_) => git::tips(repo.root()).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let log = match repo.log_one(&args.file, &tips) {
+        Ok(log) => log,
+        Err(e) if e.name == "unknown-revision" => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if args.rows.is_some() || args.sheet.is_some() || args.table_id {
+        return Err(Error::invalid(format!(
+            "{} is a commit. --rows, --sheet and --table-id are for a file: dvn show {}:PATH",
+            args.file, args.file
+        )));
+    }
+    let Some(shown) = log.commits.first() else {
+        return Ok(None);
+    };
+    let before = shown.parent.clone();
+    let revs = [
+        before.unwrap_or_else(|| dvn_core::EMPTY_REV.to_string()),
+        shown.id.clone(),
+    ];
+    let mut opts = DiffOptions::default();
+    opts.json = json;
+    opts.limit = args.limit;
+    opts.columns = flat(args.columns.clone());
+    opts.full = args.full;
+    opts.width = args.width.map_or_else(terminal, usize::from);
+    answer(anstream::ColorChoice::Auto, !json, |color, out| {
+        opts.color = color;
+        let head = match json {
+            // The one last line of the answer is that of the comparison.
+            true => {
+                let lines = log.json();
+                let lines: Vec<&str> = lines.lines().collect();
+                let commits = &lines[..lines.len().saturating_sub(1)];
+                commits.iter().map(|line| format!("{line}\n")).collect()
+            }
+            false => log.painted(Paint(color)),
+        };
+        out.write_all(head.as_bytes())?;
+        repo.diff(&revs, &[], &opts, out)
+    })?;
+    Ok(Some(0))
+}
 fn show(args: ShowArgs, json: bool, limits: Limits, cwd: &Path) -> Result<i32> {
     let mut opts = ShowOptions::default();
     opts.rows = args.rows;
@@ -2096,6 +2222,20 @@ fn root(cwd: &Path) -> Option<&Path> {
     (root != cwd).then_some(root)
 }
 fn main() {
+    // The same room for the work on every system: the first thread of a program has
+    // 1 MiB on Windows and 8 MiB elsewhere.
+    let work = std::thread::Builder::new().stack_size(16 << 20).spawn(work);
+    match work.map(|work| work.join()) {
+        Ok(Ok(())) => {}
+        // A panic has said what it is.
+        Ok(Err(_)) => std::process::exit(101),
+        Err(e) => {
+            eprintln!("error: no thread could be started: {e}");
+            std::process::exit(5)
+        }
+    }
+}
+fn work() {
     if env::args_os().len() < 2 {
         let _ = Cli::command().print_long_help();
         return;

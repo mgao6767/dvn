@@ -36,14 +36,14 @@ dvn gives a folder of data files what Git gives source code: a history, and an I
 
 ### Beside Git LFS and DVC
 
-Git LFS and DVC move large files between computers and servers. dvn does not: its history stays on one disk. It does what they leave out.
+Git LFS and DVC keep large files out of Git and move them between computers and servers. dvn keeps the history of the data itself, with the branches, merges and remotes of Git, and does what they leave out.
 
 | | Git LFS | DVC | dvn |
 |---|---|---|---|
 | A changed file is stored | whole again | whole again | as the parts that changed |
 | Shows which rows and columns changed | no | no | yes |
-| Needs a server or remote storage | yes | for sharing | no |
-| Copies data to co-authors | yes | yes | no |
+| Needs a server or remote storage | yes | for sharing | no: a shared folder or an `ssh` login is enough |
+| Copies data to co-authors | yes | yes | yes, with `dvn push` and `dvn pull` |
 
 They also work together: let dvn keep the history of the data on your disk, and use the other tool, or a shared folder, to pass files on.
 
@@ -262,7 +262,7 @@ $ cd loans
 $ dvn push
 ```
 
-That machine needs dvn and your account, and nothing else: for the length of one command, `ssh` starts a second dvn there and the two talk, so no service runs and no port is opened. As with Git, a fetch starts `dvn upload-pack` there, which only reads, and a push starts `dvn receive-pack`, so the server can give a key that may fetch and not push. Everything else is the same as between two folders. If the program there is not on the path, `DVN_REMOTE_DVN` names it, and `DVN_SSH` names another program than `ssh`. [docs/protocol.md](docs/protocol.md) describes what the two sides say to each other. HTTPS is not built.
+That machine needs dvn and your account, and nothing else: for the length of one command, `ssh` starts a second dvn there and the two talk, so no service runs and no port is opened. As with Git, a fetch starts `dvn upload-pack` there, which only reads, and a push starts `dvn receive-pack`, so the server can give a key that may fetch and not push. Everything else is the same as between two folders. If the program there is not on the path, `DVN_REMOTE_DVN` names it. `DVN_SSH_COMMAND` gives the `ssh` command with its options, such as `ssh -i KEYFILE`, as `GIT_SSH_COMMAND` does for Git, and `DVN_SSH` names another program alone. [docs/protocol.md](docs/protocol.md) describes what the two sides say to each other. HTTPS is not built.
 
 ## With Git
 
@@ -393,7 +393,7 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 > [!IMPORTANT]
 > dvn is young. Keep a separate backup of data that you cannot replace. A repository on the same disk does not protect against losing the disk.
 
-- The history is a single line and stays on one machine.
+- Branches, merges and remotes are new, and remotes over `ssh` are the newest part. They are tested like the rest, and less used.
 - A history keeps everything. For data that must be destroyed, `dvn forget` takes old versions out for good. It cannot wipe the drive or your backups.
 - Close programs that write to your files before a commit or checkout.
 - Not tested in folders that Dropbox, OneDrive, iCloud Drive or a similar service copies to other computers, and `init` warns there. Such a service copies the history file by file. Use the project from one computer at a time, let the copying finish in between, and run `dvn fsck` after it.
@@ -405,21 +405,22 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 | Command | What it does |
 |---|---|
 | `dvn init [DIR]` | Start a repository in this folder, or in DIR. `--bare` makes one without working files, for others to push to |
-| `dvn clone PATH [DIR]` | Make a repository from another one, with its commits and files |
+| `dvn clone PATH [DIR]` | Make a repository from another one, with its commits and files. `HOST:PATH` or `ssh://HOST/PATH` is one on another machine |
 | `dvn fetch`, `dvn pull`, `dvn push` | Bring the commits of a remote, bring and merge them, or send yours. `push -u REMOTE BRANCH` the first time |
-| `dvn remote [-v]` | List the other repositories that this one knows. `add NAME PATH`, `remove`, `rename`, `set-url` |
+| `dvn remote [-v]` | List the other repositories that this one knows. `add NAME PATH`, `remove`, `rename`, `set-url`, `get-url` |
 | `dvn config user.name NAME` | Say who makes the commits here, also `user.email`. `--list` shows every setting |
 | `dvn add PATH...` | Stage what files hold, or all files in a folder, for the next commit. `-A` every file, `-u` only tracked ones |
 | `dvn rm PATH...` | Delete files and stage that. With `--cached` the files stay and are no longer tracked |
 | `dvn status` | Show the branch and what is staged, not staged and not tracked. `-s` for one line each, `--exact` reads every file to be sure |
-| `dvn commit -m MESSAGE` | Record what is staged. `-a` takes every tracked file as it is now, and `-- PATH...` only some |
+| `dvn commit -m MESSAGE` | Record what is staged. `-a` takes every tracked file as it is now, and `PATH...` only some |
 | `dvn restore --staged PATH...` | Take files out of the next commit. The working files stay |
 | `dvn reset [--soft\|--mixed\|--hard] [REV]` | Move the branch to a commit, with the index and the working files as far as the option says |
 | `dvn log [REV] [-- PATH...]` | List the commits, those that lead to a branch or a commit, or those that changed a file. `--oneline` for one line each |
+| `dvn show REV` | Show a commit and the rows and columns that it changed |
 | `dvn show FILE` | Show the columns and some rows, also of `REV:PATH`. With `--table-id`, the ID of its table |
 | `dvn diff [REV [REV]]` | Show the rows and columns that changed and are not staged, or between commits. `--staged` for what the next commit changes |
 | `dvn diff --no-index OLD NEW` | Compare any two files |
-| `dvn branch [NAME [REV]]` | List the branches, or make one. `-d` deletes and `-m` renames |
+| `dvn branch [NAME [REV]]` | List the branches, or make one. `-d` deletes, `-m` renames, and `-u REMOTE/BRANCH` says which branch of a remote it follows |
 | `dvn switch NAME` | Go to a branch and put its files in place. `-c NAME` makes it first |
 | `dvn merge NAME` | Bring the commits of another branch into this one. `--continue` ends a merge whose files are settled, `--abort` undoes it |
 | `dvn diff --theirs`, `--ours`, `--base` | In a merge, compare the unmerged files with one side |
@@ -439,7 +440,7 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 | `dvn gc` | Remove what is no longer needed |
 | `dvn forget [--force] PATH...` | Take all versions but the latest of each branch out of the history, for data that must be destroyed |
 
-A revision is `HEAD`, `HEAD~N`, a tag, the first 8 or more digits of a commit ID, `git:REV`, or `data:ID`. `--threads`, `--memory` and `--drive` limit what dvn uses. `dvn COMMAND --help` explains each command, and the [guide](docs/guide.md) covers options, limits and recovery.
+A revision is `HEAD`, `HEAD~N`, a branch, `REMOTE/BRANCH`, a tag, the first 8 or more digits of a commit ID, `git:REV`, or `data:ID`. `--threads`, `--memory` and `--drive` limit what dvn uses. `dvn COMMAND --help` explains each command, and the [guide](docs/guide.md) covers options, limits and recovery.
 
 ## How it works
 

@@ -506,6 +506,7 @@ dependencies = [
  "memchr",
  "num-bigint",
  "parquet",
+ "shlex",
  "snap",
  "tempfile",
  "toml",

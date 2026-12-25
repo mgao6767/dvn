@@ -25,7 +25,7 @@ In a project with Git, `git clean -x` deletes your data files, because Git ignor
 
 ## Sensitive data
 
-- Everything stays on your computer. dvn has no account and sends nothing.
+- Everything stays on your computer unless you send it somewhere with `dvn push`. dvn has no account and sends nothing by itself.
 - The history is not encrypted. Keep the project on a disk that meets the rules for your data.
 - **Deleting a file doesn't delete its earlier versions.** They stay in the history, and that is the point of one. When data must be destroyed, use `dvn forget`, described below.
 

@@ -6,7 +6,7 @@ Examples:
   dvn diff --changes 101:200               part of a long list of changes
   dvn diff HEAD~1 HEAD --json              every change, for a program
 
-Version control for large data files on one machine
+Version control for large data files, with the commands of Git
 
 Usage: dvn [OPTIONS] <COMMAND>
 
@@ -202,7 +202,7 @@ Limits:
 $ dvn commit --help
 Record what is staged, or with -a every tracked file as it is
 
-Usage: dvn commit [OPTIONS] --message <MESSAGE> [-- <PATH>...]
+Usage: dvn commit [OPTIONS] --message <MESSAGE> [PATH]...
 
 Arguments:
   [PATH]...
@@ -483,13 +483,15 @@ Arguments:
   [NAME]...  NAME [REV] for a new branch at REV [default: HEAD]. Without it, the branches are listed
 
 Options:
-  -d, --delete        Delete the branch NAME, if HEAD leads to its commits
-      --json          One object of JSON to a line, for programs. The last one has the type "end"
-      --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
-  -D                  Delete the branch NAME, whatever leads to its commits
-  -m, --move          Rename the branch OLD, or the one that HEAD names, to NEW
-  -a, --all           List the branches of remotes as well
-  -h, --help          Print help
+  -d, --delete                      Delete the branch NAME, if HEAD leads to its commits
+      --json                        One object of JSON to a line, for programs. The last one has the type "end"
+      --color <WHEN>                When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+  -D                                Delete the branch NAME, whatever leads to its commits
+  -m, --move                        Rename the branch OLD, or the one that HEAD names, to NEW
+  -a, --all                         List the branches of remotes as well
+  -u, --set-upstream-to <UPSTREAM>  Let NAME, or the branch of HEAD, follow the branch UPSTREAM, as origin/main
+      --unset-upstream              Let it follow no branch any more
+  -h, --help                        Print help
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
@@ -790,7 +792,7 @@ $ dvn commit
 stderr: error[usage]: the following required arguments were not provided:
 stderr:   --message <MESSAGE>
 stderr: 
-stderr: Usage: dvn commit --message <MESSAGE> [-- <PATH>...]
+stderr: Usage: dvn commit --message <MESSAGE> [PATH]...
 stderr: 
 stderr: For more information, try '--help'.
 exit: 2

@@ -21,6 +21,8 @@ use std::{
 
 /// The revision that stands for the index, where a commit can stand.
 pub const INDEX: &str = ":index";
+/// No files at all: what the first commit is compared with.
+pub const EMPTY: &str = ":empty";
 /// The revision that stands for the commit of `HEAD`, and for no files before the first one.
 pub const HEAD: &str = ":head";
 /// The file with the names that `status` and `add` pass over, in the syntax of `.gitignore`.

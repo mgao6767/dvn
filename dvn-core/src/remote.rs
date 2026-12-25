@@ -956,6 +956,55 @@ impl Repo {
         }
         all
     }
+    /// Let a branch, or the one that `HEAD` names, follow `REMOTE/BRANCH`, as
+    /// `git branch -u` does, or with no upstream follow nothing any more. Returns the
+    /// branch.
+    pub fn set_upstream(&mut self, branch: Option<&str>, upstream: Option<&str>) -> Result<String> {
+        self.mutation()?;
+        self.leads()?;
+        let branch = match branch {
+            Some(branch) => branch.to_string(),
+            None => self.state.head.clone().ok_or_else(|| {
+                Error::invalid("HEAD is on no branch: name the branch that is to follow")
+                    .named("no-upstream")
+            })?,
+        };
+        if self.state.branch(&branch).is_none() {
+            return Err(self.no_branch(&branch));
+        }
+        let Some(upstream) = upstream else {
+            if !self.state.settings.upstreams.contains_key(&branch) {
+                return Err(
+                    Error::invalid(format!("the branch {branch} follows no branch"))
+                        .named("no-upstream"),
+                );
+            }
+            self.set(|state| _ = state.settings.upstreams.remove(&branch))?;
+            return Ok(branch);
+        };
+        let (remote, theirs) = upstream.split_once('/').ok_or_else(|| {
+            Error::invalid(format!(
+                "{upstream} names no branch of a remote. Expected REMOTE/BRANCH, such as origin/main"
+            ))
+        })?;
+        self.remote(Some(remote))?;
+        // As in Git: only a branch that was seen there.
+        if !self
+            .state
+            .refs
+            .contains_key(&format!("{REMOTES}{upstream}"))
+        {
+            return Err(Error::invalid(format!(
+                "{upstream} is not known here: no fetch or push has seen the branch {theirs} of {remote}"
+            ))
+            .named("unknown-revision")
+            .next("see what the remote has", format!("dvn fetch {}", crate::word(remote)))
+            .next("list its branches", "dvn branch -a"));
+        }
+        let follows = (remote.to_string(), theirs.to_string());
+        self.set(|state| _ = state.settings.upstreams.insert(branch.clone(), follows))?;
+        Ok(branch)
+    }
     /// The value of a setting, if it is set.
     pub fn config_get(&self, key: &str) -> Option<String> {
         let all = self.config_list().into_iter();

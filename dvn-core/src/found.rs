@@ -55,6 +55,12 @@ impl Value {
 pub enum DiffItem {
     File(FileDiff),
     Row(RowDiff),
+    /// A file that both sides of an open merge changed and that is not settled. It comes
+    /// before the files, when the working files or the index are compared.
+    Unmerged {
+        path: String,
+        how: crate::Unmerged,
+    },
 }
 /// Two versions of a file, or two files, that differ.
 #[derive(Clone, Debug, PartialEq, Eq)]

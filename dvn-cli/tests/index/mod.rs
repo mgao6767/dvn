@@ -1,6 +1,7 @@
 //! The index: the same commands in Git and in dvn leave the same files staged, changed,
 //! untracked, the same branch, and the same history.
 use super::{Sandbox, crash};
+pub(crate) use Step::*;
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -9,14 +10,14 @@ use std::{
     process::{Command, Output},
 };
 
-fn json(s: &Sandbox, args: &[&str]) -> Vec<Value> {
+pub(crate) fn json(s: &Sandbox, args: &[&str]) -> Vec<Value> {
     let out = s.ok(&[&["--json"], args].concat());
     out.lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
 }
 /// The name of the error and the exit code.
-fn failed(s: &Sandbox, args: &[&str]) -> (String, i64) {
+pub(crate) fn failed(s: &Sandbox, args: &[&str]) -> (String, i64) {
     let out = s.run(&[&["--json"], args].concat());
     assert!(!out.status.success(), "{args:?}");
     let error: Value = serde_json::from_slice(&out.stderr).unwrap();
@@ -24,7 +25,7 @@ fn failed(s: &Sandbox, args: &[&str]) -> (String, i64) {
     (name, error["exit"].as_i64().unwrap())
 }
 /// The lines of `status -s`, in order.
-fn short(s: &Sandbox) -> Vec<String> {
+pub(crate) fn short(s: &Sandbox) -> Vec<String> {
     let mut lines: Vec<String> = s.ok(&["status", "-s"]).lines().map(String::from).collect();
     lines.sort();
     lines
@@ -39,6 +40,8 @@ fn git(dir: &Path, args: &[&str]) -> Output {
             "-c",
             "advice.detachedHead=false",
         ])
+        .args(["-c", "merge.renames=false", "-c", "diff.renames=false"])
+        .args(["-c", "core.editor=true"])
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", dir.join(".git").join("none"))
@@ -59,8 +62,10 @@ struct Seen {
     history: BTreeMap<String, Vec<String>>,
     /// Whether the working files differ from the index, and the index from `HEAD`.
     differs: (bool, bool),
+    /// How many parents the commit of `HEAD` has.
+    parents: usize,
 }
-fn of_git(dir: &Path) -> Seen {
+fn of_git(dir: &Path, exact: bool) -> Seen {
     let mut status: Vec<String> = text(git(dir, &["status", "--porcelain"]))
         .lines()
         .map(String::from)
@@ -71,10 +76,16 @@ fn of_git(dir: &Path) -> Seen {
     let mut history = BTreeMap::new();
     for name in names.lines().filter(|name| !name.starts_with('(')) {
         let log = text(git(dir, &["log", "--format=%s", name]));
-        history.insert(name.to_string(), log.lines().map(String::from).collect());
+        let mut messages: Vec<String> = log.lines().map(String::from).collect();
+        if !exact {
+            messages.sort()
+        }
+        history.insert(name.to_string(), messages);
     }
     let differs = |args: &[&str]| git(dir, args).status.code() == Some(1);
+    let parents = text(git(dir, &["rev-list", "--parents", "-n", "1", "HEAD"]));
     Seen {
+        parents: parents.split_whitespace().count().saturating_sub(1),
         status,
         branch: branch.trim().to_string(),
         history,
@@ -84,7 +95,7 @@ fn of_git(dir: &Path) -> Seen {
         ),
     }
 }
-fn of_dvn(s: &Sandbox) -> Seen {
+fn of_dvn(s: &Sandbox, exact: bool) -> Seen {
     let branches = json(s, &["branch"]);
     let branch = branches.last().unwrap()["head"].as_str().unwrap_or("");
     let mut history = BTreeMap::new();
@@ -95,10 +106,24 @@ fn of_dvn(s: &Sandbox) -> Seen {
         }
         let log = json(s, &["log", name]);
         let messages = log.iter().filter_map(|c| c["message"].as_str());
-        history.insert(name.to_string(), messages.map(String::from).collect());
+        let mut messages: Vec<String> = messages.map(String::from).collect();
+        if !exact {
+            messages.sort()
+        }
+        history.insert(name.to_string(), messages);
     }
     let differs = |args: &[&str]| s.run(args).status.code() == Some(1);
+    let tip = s.run(&["--json", "log", "-n", "1"]);
+    let tip = String::from_utf8(tip.stdout).unwrap();
+    let tip: Option<Value> = tip
+        .lines()
+        .next()
+        .and_then(|line| serde_json::from_str(line).ok());
+    let parents = tip.filter(|tip| tip["type"] == "commit").map_or(0, |tip| {
+        usize::from(tip["parent"].is_string()) + tip["merged"].as_array().map_or(0, Vec::len)
+    });
     Seen {
+        parents,
         status: short(s),
         branch: branch.to_string(),
         history,
@@ -109,7 +134,7 @@ fn of_dvn(s: &Sandbox) -> Seen {
     }
 }
 /// One step of the script: something done to the files of both, or a command for both.
-enum Step {
+pub(crate) enum Step {
     Write(&'static str, &'static str),
     /// The same rules for both, each in its own file. Both have both files.
     Ignore(&'static str),
@@ -119,14 +144,10 @@ enum Step {
     /// Other words for Git, where it spells the same act differently.
     Each(&'static [&'static str], &'static [&'static str]),
 }
-use Step::*;
 
 /// The second of the acceptance tests of the design: the parity of the index with Git.
 #[test]
 fn the_index_does_what_the_index_of_git_does() {
-    let s = Sandbox::new();
-    let g = Sandbox::new();
-    let (dvn, repo) = (s.0.as_path(), g.0.as_path());
     let script = [
         Both(&["init"]),
         Write("a.csv", "id,v\n1,a\n2,b\n"),
@@ -206,6 +227,15 @@ fn the_index_does_what_the_index_of_git_does() {
         Both(&["rm", "-r", "data"]),
         Both(&["commit", "-m", "twelve"]),
     ];
+    parity(&script, true)
+}
+/// Do the same in Git and in dvn, and compare what both say after every step. With
+/// `exact` the commits of a branch are in the same order as well, which for two lines
+/// that were merged depends on the second in which each commit was made.
+pub(crate) fn parity(script: &[Step], exact: bool) {
+    let s = Sandbox::new();
+    let g = Sandbox::new();
+    let (dvn, repo) = (s.0.as_path(), g.0.as_path());
     for (n, step) in script.iter().enumerate() {
         let said = match step {
             Write(path, content) => {
@@ -245,7 +275,11 @@ fn the_index_does_what_the_index_of_git_does() {
                 format!("{args:?}")
             }
         };
-        assert_eq!(of_dvn(&s), of_git(repo), "after step {n}: {said}");
+        assert_eq!(
+            of_dvn(&s, exact),
+            of_git(repo, exact),
+            "after step {n}: {said}"
+        );
     }
     s.ok(&["fsck"]);
 }

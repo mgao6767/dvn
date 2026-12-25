@@ -284,6 +284,7 @@ impl Repo {
     pub fn switch_to(&mut self, start: Start<'_>, force: bool) -> Result<Switched> {
         self.mutation()?;
         self.leads()?;
+        self.not_merging()?;
         let (head, tip, created) = match start {
             Start::Branch(name) => match self.state.branch(name) {
                 Some(id) => (Some(name.to_string()), Some(id), false),
@@ -324,8 +325,8 @@ impl Repo {
             left,
         })
     }
-    /// These commits and every one before them, each once. A commit comes before its
-    /// parents, and the first parent and all before it before the second.
+    /// These commits and every one before them, each once: a commit, then its first
+    /// parent and all before it, then what only its other parents lead to.
     pub(crate) fn before(&self, starts: &[Id]) -> Result<Vec<Id>> {
         let (mut all, mut seen) = (Vec::new(), BTreeSet::new());
         let mut open: Vec<Id> = starts.iter().rev().copied().collect();
@@ -340,10 +341,48 @@ impl Repo {
         }
         Ok(all)
     }
+    /// These commits as a log has them: each before its parents, and of those that can
+    /// come next the newest first. With equal times they stay in the order given.
+    pub(crate) fn by_time(&self, ids: Vec<Id>) -> Result<Vec<Id>> {
+        use std::{cmp::Reverse, collections::BinaryHeap};
+        let place: std::collections::BTreeMap<Id, usize> =
+            ids.iter().enumerate().map(|(n, id)| (*id, n)).collect();
+        let mut commits = Vec::with_capacity(ids.len());
+        // The children of each that are not listed yet.
+        let mut waiting = vec![0usize; ids.len()];
+        for id in &ids {
+            let commit = self.commit_obj(*id)?;
+            let parents: Vec<usize> = commit
+                .parents()
+                .filter_map(|parent| place.get(&parent).copied())
+                .collect();
+            for parent in &parents {
+                waiting[*parent] += 1
+            }
+            commits.push((commit.time, parents))
+        }
+        let mut ready: BinaryHeap<(i64, Reverse<usize>)> = (0..ids.len())
+            .filter(|n| waiting[*n] == 0)
+            .map(|n| (commits[n].0, Reverse(n)))
+            .collect();
+        let mut ordered = Vec::with_capacity(ids.len());
+        while let Some((_, Reverse(n))) = ready.pop() {
+            ordered.push(ids[n]);
+            for parent in &commits[n].1 {
+                waiting[*parent] -= 1;
+                if waiting[*parent] == 0 {
+                    ready.push((commits[*parent].0, Reverse(*parent)))
+                }
+            }
+        }
+        Ok(ordered)
+    }
     /// The commits that names start from: `HEAD`, every branch, and every tag that can be
     /// read and whose commit is here.
     pub(crate) fn starts(&self) -> Vec<Id> {
         let mut starts: Vec<Id> = self.state.tip.into_iter().collect();
+        // The other side of a merge that is open may have lost its name since.
+        starts.extend(self.state.merge.as_ref().map(|merge| merge.theirs));
         starts.extend(self.state.refs.values());
         let tags = self.tag_commits().into_iter();
         starts.extend(tags.filter(|id| self.commit_obj(*id).is_ok()));

@@ -16,6 +16,21 @@ pub const REMOTES: &str = "refs/remotes/";
 const NAMES: u8 = 1;
 /// The part of a state with what is staged.
 const INDEX: u8 = 2;
+/// The part of a state with a merge that is not ended.
+const MERGE: u8 = 3;
+/// A merge that has begun and has no commit yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Merging {
+    /// The commit that is merged into the one of `HEAD`.
+    pub theirs: Id,
+    /// The message that the commit of the merge gets if none is given.
+    pub message: String,
+    /// The files that both sides changed and that are not settled yet, each with its
+    /// content in the base, in the commit of `HEAD` and in the other one. None is a side
+    /// without the file. With several bases that differ, the base is the first of them
+    /// that has the file. The index has such a file as the commit of `HEAD` has it.
+    pub conflicts: BTreeMap<String, [Option<Id>; 3]>,
+}
 #[derive(Clone)]
 pub struct State {
     pub generation: u64,
@@ -33,6 +48,8 @@ pub struct State {
     /// or none yet if the commit does not have the file. A file of the commit that is not
     /// tracked is staged as removed.
     pub staged: Tree,
+    /// The merge that is under way.
+    pub merge: Option<Merging>,
 }
 impl Default for State {
     fn default() -> Self {
@@ -44,6 +61,7 @@ impl Default for State {
             head: Some(MAIN.into()),
             refs: BTreeMap::new(),
             staged: Tree::new(),
+            merge: None,
         }
     }
 }
@@ -71,7 +89,7 @@ impl State {
     /// Whether this is a state as it was before there were names: `HEAD` names `main`, and
     /// nothing else has a name. Such a state is written as it was then.
     pub fn plain(&self) -> bool {
-        self.unnamed() && self.staged.is_empty()
+        self.unnamed() && self.staged.is_empty() && self.merge.is_none()
     }
     /// Whether `HEAD` names `main`, and nothing else has a name.
     pub fn unnamed(&self) -> bool {
@@ -167,6 +185,26 @@ impl State {
             v.extend((index.len() as u64).to_le_bytes());
             v.extend(index)
         }
+        if let Some(merge) = &self.merge {
+            if self.tip.is_none() || self.tip == Some(merge.theirs) {
+                return Err(bad("a merge needs two commits"));
+            }
+            let mut part = merge.theirs.to_vec();
+            string(&mut part, &merge.message)?;
+            part.extend((merge.conflicts.len() as u64).to_le_bytes());
+            for (p, sides) in &merge.conflicts {
+                if sides[1] == sides[2] {
+                    return Err(bad("a conflict needs two sides that differ"));
+                }
+                string(&mut part, p)?;
+                for side in sides {
+                    opt(&mut part, *side)
+                }
+            }
+            v.push(MERGE);
+            v.extend((part.len() as u64).to_le_bytes());
+            v.extend(part)
+        }
         Ok(v)
     }
     pub fn decode(bytes: &[u8]) -> Result<Self> {
@@ -254,6 +292,29 @@ impl State {
                         return Err(bad("the index of a state is not as it is written"));
                     }
                 }
+                MERGE => {
+                    let mut merge = Merging {
+                        theirs: r.id()?,
+                        message: r.string()?,
+                        conflicts: BTreeMap::new(),
+                    };
+                    if state.tip.is_none() || state.tip == Some(merge.theirs) {
+                        return Err(bad("a merge needs two commits"));
+                    }
+                    for _ in 0..r.u64()? {
+                        let p = r.string()?;
+                        if merge.conflicts.keys().next_back().is_some_and(|k| *k >= p) {
+                            return Err(bad("the conflicts of a state are not in order"));
+                        }
+                        let sides = [r.opt()?, r.opt()?, r.opt()?];
+                        if sides[1] == sides[2] {
+                            return Err(bad("a conflict needs two sides that differ"));
+                        }
+                        merge.conflicts.insert(p, sides);
+                    }
+                    paths::names(merge.conflicts.keys()).map_err(|e| bad(e.to_string()))?;
+                    state.merge = Some(merge)
+                }
                 _ => return Err(bad("unsupported part of a state")),
             }
             r.end()?
@@ -292,7 +353,11 @@ pub fn load_tree(dir: &Path, i: Id) -> Result<Tree> {
     Ok(t)
 }
 pub struct Commit {
+    /// The commit that `HEAD` was at. None for the first commit of a line.
     pub parent: Option<Id>,
+    /// The commits that a merge brought in, after `parent`. Empty for any other commit,
+    /// which is then written as it was before there were merges.
+    pub merged: Vec<Id>,
     pub tree: Id,
     pub time: i64,
     pub message: String,
@@ -303,11 +368,29 @@ pub struct Commit {
 impl Commit {
     /// The commits that it follows: none for the first one, and two for a merge.
     pub fn parents(&self) -> impl Iterator<Item = Id> + use<> {
-        self.parent.into_iter()
+        self.parent.into_iter().chain(self.merged.clone())
     }
     pub fn save(&self, dir: &Path) -> Result<Id> {
         let mut v = Vec::new();
-        opt(&mut v, self.parent);
+        let kind = match (self.parent, self.merged.is_empty()) {
+            (_, true) => {
+                opt(&mut v, self.parent);
+                b'C'
+            }
+            (Some(first), false) => {
+                let all: BTreeSet<Id> = self.parents().collect();
+                if all.len() != 1 + self.merged.len() {
+                    return Err(bad("a commit has a parent twice"));
+                }
+                v.extend((all.len() as u64).to_le_bytes());
+                v.extend(first);
+                for parent in &self.merged {
+                    v.extend(parent)
+                }
+                b'M'
+            }
+            (None, false) => return Err(bad("a merge has no first parent")),
+        };
         v.extend(self.tree);
         v.extend(self.time.to_le_bytes());
         string(&mut v, &self.message)?;
@@ -318,13 +401,40 @@ impl Commit {
                 string(&mut v, text)?;
             }
         }
-        put(dir, b'C', &v)
+        put(dir, kind, &v)
     }
     pub fn load(dir: &Path, id: Id) -> Result<Self> {
-        let raw = get(dir, b'C', id)?;
+        // A commit is one of two kinds of record, and its ID says which it can be.
+        let (raw, merge) = match get(dir, b'C', id) {
+            Ok(raw) => (raw, false),
+            Err(first) => match get(dir, b'M', id) {
+                Ok(raw) => (raw, true),
+                Err(_) => return Err(first),
+            },
+        };
         let mut r = Reader(&raw);
+        let (parent, merged) = match merge {
+            false => (r.opt()?, Vec::new()),
+            true => {
+                let count = r.u64()?;
+                if !(2..=64).contains(&count) {
+                    return Err(bad("a merge has fewer than two parents, or too many"));
+                }
+                let first = r.id()?;
+                let mut merged = Vec::new();
+                for _ in 1..count {
+                    let parent = r.id()?;
+                    if parent == first || merged.contains(&parent) {
+                        return Err(bad("a commit has a parent twice"));
+                    }
+                    merged.push(parent)
+                }
+                (Some(first), merged)
+            }
+        };
         let mut c = Self {
-            parent: r.opt()?,
+            parent,
+            merged,
             tree: r.id()?,
             time: i64::from_le_bytes(r.take(8)?.try_into().unwrap()),
             message: r.string()?,

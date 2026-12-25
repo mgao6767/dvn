@@ -58,6 +58,11 @@ A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn st
 | `dvn revert HEAD` | Undo the last commit with a new one |
 | `dvn switch -c NAME` | Start a branch, to try something beside the main line |
 | `dvn switch NAME` | Go to a branch. Its files are put in place |
+| `dvn merge NAME` | Bring the versions of another branch into this one |
+| `dvn diff --theirs` | In a merge, compare a file that both branches changed with the other branch's version |
+| `dvn restore --theirs PATH` | In a merge, take the other branch's version of such a file. `--ours` takes this branch's |
+| `dvn merge --continue` | End a merge once each such file is settled with `dvn add PATH` |
+| `dvn merge --abort` | Undo a merge that is not ended |
 | `dvn branch` | List the branches |
 | `dvn tag NAME` | Give the latest version a name |
 | `dvn tag` | List the names |

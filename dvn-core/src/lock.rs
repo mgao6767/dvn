@@ -628,6 +628,10 @@ impl Repo {
         if rev == crate::index::HEAD {
             return Ok(self.committed("HEAD".into(), self.tree(self.state.tip)?));
         }
+        if let Some(side) = crate::merge::SIDES.iter().position(|side| *side == rev) {
+            let from = ["the base", "ours", "theirs"][side];
+            return Ok(self.committed(from.into(), self.side(side)?));
+        }
         let id = self.resolve(rev)?;
         Ok(self.committed(hex(&id), self.tree(Some(id))?))
     }

@@ -754,6 +754,10 @@ impl Repo {
         if self.lock().is_some() {
             state.staged.clear()
         }
+        // A merge is over once `HEAD` is at another commit, and with a lock there is none.
+        if state.tip != self.state.tip || self.lock().is_some() {
+            state.merge = None
+        }
         let tracked = &state.tracked;
         state.staged.retain(|p, _| tracked.contains_key(p));
         if !state.plain() {
@@ -940,7 +944,7 @@ impl Repo {
         .limited(self.limits))
     }
     /// The commit that a branch names, of here or of a remote, by its short or full name.
-    fn named(&self, name: &str) -> Option<Id> {
+    pub(crate) fn named(&self, name: &str) -> Option<Id> {
         let refs = &self.state.refs;
         let full = name.starts_with("refs/").then(|| refs.get(name)).flatten();
         let found = full
@@ -963,28 +967,26 @@ impl Repo {
         if self.state.tip.is_none() && self.state.refs.is_empty() {
             return Err(Error::invalid("there are no commits yet").named("unknown-revision"));
         }
-        let (name, mut steps) = rev.split_at(rev.find(['~', '^']).unwrap_or(rev.len()));
-        let mut depth: Option<u64> = None;
-        while let Some(sign) = steps.chars().next() {
-            steps = &steps[1..];
-            let digits = steps.trim_start_matches(|c: char| c.is_ascii_digit());
-            let (number, rest) = steps.split_at(steps.len() - digits.len());
-            steps = rest;
-            let more = match (sign, number) {
-                ('~' | '^', "") | ('^', "1") => 1,
-                ('~', number) => number
+        let (name, mut rest) = rev.split_at(rev.find(['~', '^']).unwrap_or(rev.len()));
+        let stepped = !rest.is_empty();
+        // Each step goes to a parent: `~N` N times to the first one, and `^N` to the Nth.
+        let mut steps: Vec<(u64, u64)> = Vec::new();
+        while let Some(sign) = rest.chars().next() {
+            rest = &rest[1..];
+            let digits = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+            let (number, after) = rest.split_at(rest.len() - digits.len());
+            rest = after;
+            let number = match number {
+                "" => 1,
+                number => number
                     .parse::<u64>()
-                    .map_err(|_| wrong(format!("{rev}: expected a number after {name}~")))?,
-                ('^', _) => {
-                    return Err(wrong(format!(
-                        "{rev}: a commit has no parent with that number"
-                    )));
-                }
-                _ => return Err(wrong(format!("{rev} is no revision"))),
+                    .map_err(|_| wrong(format!("{rev}: expected a number after {name}{sign}")))?,
             };
-            depth = depth.unwrap_or(0).checked_add(more);
-            if depth.is_none() {
-                return Err(wrong(format!("{rev} does not exist")));
+            match sign {
+                '~' => steps.push((number, 1)),
+                '^' if number == 0 => {}
+                '^' => steps.push((1, number)),
+                _ => return Err(wrong(format!("{rev} is no revision"))),
             }
         }
         let first = |n: u64| match n {
@@ -1003,19 +1005,29 @@ impl Repo {
             },
         };
         if let Some(mut tip) = start {
-            for n in 0..depth.unwrap_or(0) {
-                tip = self.commit_obj(tip)?.parent.ok_or_else(|| {
-                    wrong(format!(
-                        "{rev} does not exist. The first commit is {}",
-                        first(n)
-                    ))
-                })?
+            let (mut back, mut straight) = (0u64, true);
+            for (times, which) in steps {
+                for _ in 0..times {
+                    let commit = self.commit_obj(tip)?;
+                    let parent = match which {
+                        1 => commit.parent,
+                        n => commit.merged.get(n as usize - 2).copied(),
+                    };
+                    tip = parent.ok_or_else(|| match (which, straight) {
+                        (1, true) => wrong(format!(
+                            "{rev} does not exist. The first commit is {}",
+                            first(back)
+                        )),
+                        (1, false) => wrong(format!("{rev} does not exist")),
+                        _ => wrong(format!("{rev}: a commit has no parent with that number")),
+                    })?;
+                    back += 1;
+                }
+                straight &= which == 1;
             }
             return Ok(tip);
         }
-        if depth.is_some()
-            || !(8..=64).contains(&rev.len())
-            || !rev.bytes().all(|b| b.is_ascii_hexdigit())
+        if stepped || !(8..=64).contains(&rev.len()) || !rev.bytes().all(|b| b.is_ascii_hexdigit())
         {
             let e = wrong(format!(
                 "{rev} is no revision. Expected HEAD, HEAD~N, a branch, a tag or at least 8 digits of a commit ID"
@@ -1118,7 +1130,16 @@ impl Repo {
             }
         }
     }
+    /// A commit after `HEAD`. While a merge is open, it is the commit of the merge.
     pub(crate) fn new_commit(&self, tree: Id, message: &str) -> Result<Id> {
+        let merged: Vec<Id> = self.state.merge.iter().map(|merge| merge.theirs).collect();
+        self.commit_with(tree, message, &merged)
+    }
+    /// A commit after `HEAD`, which a merge brought these other commits into.
+    pub(crate) fn commit_with(&self, tree: Id, message: &str, merged: &[Id]) -> Result<Id> {
+        if !merged.is_empty() {
+            self.raise(Level::Merges)?
+        }
         let mut notes = BTreeMap::new();
         let waited = self.noting.lock().ok().and_then(|mut noting| noting.take());
         let waited = waited.map(|find| find()).unwrap_or_default();
@@ -1135,6 +1156,7 @@ impl Repo {
         }
         Commit {
             parent: self.state.tip,
+            merged: merged.to_vec(),
             tree,
             time: now()?,
             message: message.to_string(),
@@ -1231,6 +1253,18 @@ impl Repo {
     ) -> Result<Committed> {
         self.mutation()?;
         let locked = self.locked()?.is_some();
+        if !locked && let Take::Commit(_) = take {
+            // No markers are in an unmerged file, so it is settled by name and not in passing.
+            self.settled()?;
+            if self.state.merge.is_some() && !files.is_empty() {
+                return Err(Error::conflict(
+                    "a merge is under way, and its commit takes every file",
+                )
+                .named("merge-in-progress")
+                .next("end the merge", "dvn merge --continue")
+                .next("or go back to before it", "dvn merge --abort"));
+            }
+        }
         let base = self.base()?;
         let previous = &base.tree;
         // What the last commit holds, which with a lock can be something else.
@@ -1626,10 +1660,11 @@ impl Repo {
         }
         let mut named = tree.clone();
         named.extend(elsewhere.iter().map(|(p, id)| (p.clone(), *id)));
+        let merging = self.state.merge.as_ref().filter(|_| !locked);
         // With the files of the lock, an earlier commit may be the one that has them. After a
         // merge in Git there may be none, though each file is in one.
         let same = match state.tip {
-            Some(tip) if self.commit_obj(tip)?.tree == tree_id => Some(tip),
+            Some(tip) if merging.is_none() && self.commit_obj(tip)?.tree == tree_id => Some(tip),
             Some(_) if locked && named == *previous => self.newest_with(tree_id)?,
             _ => None,
         };
@@ -1802,7 +1837,7 @@ impl Repo {
             }
             Some((rev, None)) => self.before(&[self.resolve(rev)?])?,
         };
-        self.log_with(ids, limit, paths, beside)
+        self.log_with(self.by_time(ids)?, limit, paths, beside)
     }
     /// The same, and each of these locks is named at the newest commit that has exactly
     /// its files. They come with the name of what has them, such as a branch of Git.
@@ -1865,6 +1900,7 @@ impl Repo {
                     log.commits.push(Logged {
                         id: hex(&i),
                         parent: c.parent.map(|p| hex(&p)),
+                        merged: c.merged.iter().map(hex).collect(),
                         time: utc(c.time),
                         added,
                         modified,
@@ -1905,12 +1941,25 @@ impl Repo {
                     .filter_map(|row| Some((row.0.clone(), pick(row)?)));
                 some.collect::<Vec<_>>()
             };
+            // An unmerged file is listed as that, and nowhere else.
+            let unmerged = self.unmerged();
+            let open: BTreeSet<&String> = unmerged.iter().map(|(p, _)| p).collect();
+            let part = |staged: bool| {
+                let mut rows = part(staged);
+                rows.retain(|(p, _)| !open.contains(p));
+                rows
+            };
+            let (staged, unstaged) = (part(true), part(false));
+            let mut untracked = self.untracked()?;
+            untracked.retain(|p| !open.contains(p));
             return Ok(Status {
-                staged: part(true),
-                unstaged: part(false),
-                untracked: self.untracked()?,
+                staged,
+                unstaged,
+                untracked,
                 head: Some(self.head()),
                 files: rows.into_iter().map(|row| (row.0, row.1)).collect(),
+                merging: self.state.merge.as_ref().map(|merge| hex(&merge.theirs)),
+                unmerged,
             });
         }
         let known = self.known()?;
@@ -1982,6 +2031,8 @@ impl Repo {
             unstaged: Vec::new(),
             untracked: Vec::new(),
             head: None,
+            merging: None,
+            unmerged: Vec::new(),
         })
     }
     /// Hash a working file. Its committed version only speeds up finding the same chunks.

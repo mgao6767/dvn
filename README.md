@@ -167,7 +167,10 @@ dvn commit -a -m "Winsorise at 1%"   # goes to the branch
 dvn switch main                   # the files of main are back
 dvn branch                        # list the branches
 dvn log main..winsorised          # what the branch has and main does not
+dvn merge winsorised              # bring its commits into main
 ```
+
+A merge takes each file from the side that changed it. If both sides changed the same file, dvn writes nothing into it: the file stays as it is here, `dvn status` lists it as unmerged, and `dvn diff --theirs` shows the rows that the other side has differently. Make the file what it should be, or take a side whole with `dvn restore --theirs PATH`, then `dvn add PATH` and `dvn merge --continue`. `dvn merge --abort` goes back.
 
 ## Comparing data
 
@@ -386,6 +389,9 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 | `dvn diff --no-index OLD NEW` | Compare any two files |
 | `dvn branch [NAME [REV]]` | List the branches, or make one. `-d` deletes and `-m` renames |
 | `dvn switch NAME` | Go to a branch and put its files in place. `-c NAME` makes it first |
+| `dvn merge NAME` | Bring the commits of another branch into this one. `--continue` ends a merge whose files are settled, `--abort` undoes it |
+| `dvn diff --theirs`, `--ours`, `--base` | In a merge, compare the unmerged files with one side |
+| `dvn restore --theirs PATH...`, `--ours` | In a merge, make an unmerged file what one side has |
 | `dvn checkout NAME`, `dvn checkout REV` | Go to a branch, or to a commit on no branch, as in Git |
 | `dvn checkout REV -- PATH...` | Put earlier versions of files back in place. `HEAD` stays where it is |
 | `dvn restore [--source REV] PATH...` | Make working files what is staged, or what a commit has, whatever they hold now |

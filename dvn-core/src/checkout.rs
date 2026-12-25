@@ -30,7 +30,7 @@ pub(crate) struct Change {
 }
 /// What a checkout is for.
 #[derive(Clone, Copy)]
-enum Goal<'a> {
+pub(crate) enum Goal<'a> {
     /// The files of this revision.
     Revision(&'a str),
     /// Those that the lock names.
@@ -41,6 +41,11 @@ enum Goal<'a> {
     Switch(&'a Option<String>, Option<Id>),
     /// The working files alone, from this revision. The index stays as it is.
     Worktree(&'a str),
+    /// The files that a merge changes. With a tree, a commit of it with two parents ends
+    /// the merge. Without one the merge stays open, and what it changed is staged.
+    Merge(&'a crate::model::Merging, Option<Id>),
+    /// The files and the index as the last commit has them, and no merge any more.
+    Abort,
 }
 pub(crate) struct Plan {
     old: Id,
@@ -326,6 +331,7 @@ impl Repo {
     /// it has them.
     pub fn restore_worktree(&mut self, rev: Option<&str>, specs: &[String]) -> Result<Restored> {
         self.mutation()?;
+        let from_index = rev.is_none();
         let rev = rev.unwrap_or(crate::index::INDEX);
         let target = self.version(rev)?;
         let selected = match specs.iter().any(|spec| spec.is_empty()) {
@@ -338,7 +344,26 @@ impl Repo {
         // A file that is tracked while nothing of it is stored has no content to go back to.
         let index = self.index()?;
         let mut chosen = Vec::new();
+        let open = self.state.merge.as_ref().map(|merge| &merge.conflicts);
         for p in selected {
+            // The index has no one content for an unmerged file.
+            if from_index && open.is_some_and(|open| open.contains_key(&p)) {
+                if !specs.contains(&p) {
+                    continue;
+                }
+                let word = crate::word(&p);
+                return Err(Error::conflict(format!("{p} is unmerged"))
+                    .named("unmerged")
+                    .about(p.clone())
+                    .next(
+                        "take it as it is here",
+                        format!("dvn restore --ours -- {word}"),
+                    )
+                    .next(
+                        "take it as the other side has it",
+                        format!("dvn restore --theirs -- {word}"),
+                    ));
+            }
             match target.tree.contains_key(&p) || index.contains_key(&p) {
                 true => chosen.push(p),
                 false if specs.contains(&p) => return Err(self.no_file(rev, &p)),
@@ -402,8 +427,16 @@ impl Repo {
     /// changed must still be as the commit left it.
     pub fn revert(&mut self, rev: &str) -> Result<Restored> {
         self.mutation()?;
+        self.not_merging()?;
         let id = self.resolve(rev)?;
         let c = self.commit_obj(id)?;
+        if !c.merged.is_empty() {
+            return Err(Error::invalid(format!(
+                "{rev} is a merge, and a revert undoes a commit with one parent"
+            ))
+            .named("unsupported")
+            .next("go back to a commit before it", "dvn reset --hard REV"));
+        }
         let parent = c.parent.ok_or_else(|| {
             Error::invalid("the first commit has nothing before it to go back to")
                 .named("unknown-revision")
@@ -480,7 +513,7 @@ impl Repo {
         let rev = match goal {
             Goal::Revision(rev) | Goal::Worktree(rev) => Some(rev),
             Goal::Lock => Some("--lock"),
-            Goal::Revert(..) | Goal::Switch(..) => None,
+            Goal::Revert(..) | Goal::Switch(..) | Goal::Merge(..) | Goal::Abort => None,
         };
         let word = crate::word(p);
         let force = |rev| format!("dvn checkout --force {rev} -- {word}");
@@ -508,11 +541,13 @@ impl Repo {
         );
         match (rev, goal) {
             (Some(rev), _) => e.next("destroy them", force(rev)),
-            (None, Goal::Switch(..)) => e.next("destroy them", format!("dvn restore -- {word}")),
+            (None, Goal::Switch(..) | Goal::Merge(..)) => {
+                e.next("destroy them", format!("dvn restore -- {word}"))
+            }
             (None, _) => e,
         }
     }
-    fn install(
+    pub(crate) fn install(
         &mut self,
         target: &Version,
         selected: &[String],
@@ -667,11 +702,18 @@ impl Repo {
             if !locked && !only_worktree {
                 // The index has the file as the target does. Where `HEAD` stays, that is
                 // staged, and where it moves to the target, nothing is.
-                let moves = matches!(goal, Goal::Switch(..) | Goal::Revert(..));
+                let moves = matches!(
+                    goal,
+                    Goal::Switch(..) | Goal::Revert(..) | Goal::Merge(_, Some(_))
+                );
                 match new.filter(|new| !moves && head.get(&p) != Some(new)) {
                     Some(new) => state.staged.insert(p.clone(), new),
                     None => state.staged.remove(&p),
                 };
+                // A file that is taken whole from a commit is settled by that.
+                if let Some(merge) = &mut state.merge {
+                    merge.conflicts.remove(&p);
+                }
             }
             seen.note(&p, hint, new.filter(|_| actual == new));
             if actual != new && (tracked || new.is_some()) {
@@ -719,11 +761,23 @@ impl Repo {
         }
         if let Goal::Switch(head, tip) = goal {
             state.set_head(head.clone(), tip);
-            if changes.is_empty() {
-                let key = self.stage_state(&mut state)?;
-                self.switch(key, state)?;
-                return Ok(Vec::new());
+            // Only `reset --hard` comes here while a merge is open, and ends it.
+            state.merge = None
+        }
+        match goal {
+            Goal::Merge(merge, Some(tree)) => {
+                let commit = self.commit_with(tree, &merge.message, &[merge.theirs])?;
+                state.set_tip(Some(commit))
             }
+            Goal::Merge(merge, None) => state.merge = Some(merge.clone()),
+            Goal::Abort => state.merge = None,
+            _ => {}
+        }
+        let whole = matches!(goal, Goal::Switch(..) | Goal::Merge(..) | Goal::Abort);
+        if whole && changes.is_empty() {
+            let key = self.stage_state(&mut state)?;
+            self.switch(key, state)?;
+            return Ok(Vec::new());
         }
         let store = self.store()?;
         let name = format!("txn-{}", unique());

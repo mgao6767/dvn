@@ -311,9 +311,39 @@ enum Command {
         /// Restore the working files. With --staged, both
         #[arg(short = 'W', long)]
         worktree: bool,
+        /// In a merge, make an unmerged file what this branch has
+        #[arg(long, conflicts_with_all = ["source", "staged", "worktree", "theirs"])]
+        ours: bool,
+        /// In a merge, make an unmerged file what the other side has
+        #[arg(long, conflicts_with_all = ["source", "staged", "worktree"])]
+        theirs: bool,
         /// Files and folders to restore. `.` in the top folder is every file
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<String>,
+    },
+    /// Bring the commits of another branch into this one
+    #[command(
+        long_about = "Bring the commits of another branch, a tag or a commit into the branch of HEAD.\n\nThe branch moves forward if it can. Otherwise each file that only one side changed is taken from that side, and a commit with two parents is made. Files are compared as a whole, by their IDs, and no content is read.\n\nA file that both sides changed is unmerged. dvn writes nothing into it: it stays as this branch has it. `dvn status` lists such files, and `dvn diff --theirs` shows what the other side has. Make each file right, or take a side whole with `dvn restore --ours PATH` or `--theirs`, then `dvn add PATH` and `dvn merge --continue`. `dvn merge --abort` goes back to before the merge."
+    )]
+    Merge {
+        /// Only move the branch forward, and refuse if that takes a new commit
+        #[arg(long, conflicts_with_all = ["no_ff", "proceed", "abort"])]
+        ff_only: bool,
+        /// Make a commit with two parents also where the branch could move forward
+        #[arg(long, conflicts_with_all = ["proceed", "abort"])]
+        no_ff: bool,
+        /// End a merge whose files are all settled
+        #[arg(long = "continue", conflicts_with_all = ["abort", "name", "message"])]
+        proceed: bool,
+        /// Go back to before the merge
+        #[arg(long, conflicts_with_all = ["name", "message"])]
+        abort: bool,
+        /// The message of the commit [default: as Git writes it, Merge branch 'NAME']
+        #[arg(short, long, value_name = "TEXT")]
+        message: Option<String>,
+        /// The branch, tag or commit to merge
+        #[arg(value_name = "NAME", required_unless_present_any = ["proceed", "abort"])]
+        name: Option<String>,
     },
     /// Move the branch to a commit, or take files out of the next commit
     Reset {
@@ -499,6 +529,15 @@ struct DiffArgs {
     /// Compare what is staged with the last commit, or with the one commit given
     #[arg(long, visible_alias = "cached", conflicts_with_all = ["files", "lock"])]
     staged: bool,
+    /// In a merge, compare the unmerged working files with what this branch has
+    #[arg(long, conflicts_with_all = ["files", "lock", "staged", "revs", "theirs", "base"])]
+    ours: bool,
+    /// In a merge, compare them with what the other side has
+    #[arg(long, conflicts_with_all = ["files", "lock", "staged", "revs", "base"])]
+    theirs: bool,
+    /// In a merge, compare them with what both sides started from
+    #[arg(long, conflicts_with_all = ["files", "lock", "staged", "revs"])]
+    base: bool,
     /// Compare these two files on the disk instead. This needs no repository
     #[arg(long = "no-index", alias = "files", num_args = 2, value_names = ["OLD", "NEW"], conflicts_with_all = ["revs", "paths"])]
     files: Option<Vec<PathBuf>>,
@@ -1129,9 +1168,19 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             source,
             staged,
             worktree,
+            ours,
+            theirs,
             paths: raw,
         } => {
             let names = specs(&repo, cwd, &raw)?;
+            if ours || theirs {
+                let side = match ours {
+                    true => dvn_core::OURS_REV,
+                    false => dvn_core::THEIRS_REV,
+                };
+                let done = repo.restore_side(side, &names)?;
+                return say(&|paint| done.painted(paint), &|| done.json());
+            }
             if let Some(rev) = &source {
                 git::name(&mut repo, [&rev[..]])?;
             }
@@ -1158,6 +1207,42 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             };
             git::upgraded(&repo, json);
             say(&|paint| done.painted(paint), &|| done.json())
+        }
+        Command::Merge {
+            ff_only,
+            no_ff,
+            proceed,
+            abort,
+            message,
+            name,
+        } => {
+            if !repo.indexing()? {
+                return Err(follows_git(
+                    "git merge merges the branches of the project, and dvn.lock with them",
+                ));
+            }
+            if proceed {
+                git::notes_later(&mut repo);
+                let done = repo.merge_continue()?;
+                git::upgraded(&repo, json);
+                return say(&|paint| done.painted(paint), &|| done.json());
+            }
+            let done = match (abort, &name) {
+                (true, _) => repo.merge_abort()?,
+                (false, Some(name)) => {
+                    git::notes_later(&mut repo);
+                    let options = dvn_core::MergeOptions::new(ff_only, no_ff);
+                    repo.merge(name, options, message.as_deref())?
+                }
+                (false, None) => return Err(Error::invalid("name what to merge")),
+            };
+            git::upgraded(&repo, json);
+            say(&|paint| done.painted(paint), &|| done.json())?;
+            // As in Git: a merge that waits for the person is no success yet.
+            Ok(match done.end {
+                dvn_core::MergeEnd::Conflicts => 1,
+                _ => 0,
+            })
         }
         Command::Reset {
             soft,
@@ -1297,13 +1382,28 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             say(&|paint| done.painted(paint), &|| done.json())
         }
         Command::Diff(args) => {
-            let paths = paths(&repo, cwd, &args.paths)?;
+            let mut paths = paths(&repo, cwd, &args.paths)?;
+            let side = match (args.ours, args.theirs, args.base) {
+                (true, ..) => Some(dvn_core::OURS_REV),
+                (_, true, _) => Some(dvn_core::THEIRS_REV),
+                (.., true) => Some(dvn_core::BASE_REV),
+                _ => None,
+            };
+            if let Some(side) = side {
+                paths = repo.unmerged_paths(side, &paths)?;
+                if paths.is_empty() {
+                    return Err(Error::invalid(
+                        "that side has none of the unmerged files, and they are not here either",
+                    ));
+                }
+            }
             let named = |text: &str| match git::split(text) {
                 Some((rev, path)) => Ok((rev.to_string(), repo.path(cwd, path)?)),
                 None => Err(Error::invalid(format!("expected REV:PATH, not {text}"))),
             };
             // A..B is the two commits A and B.
             let mut revs = match &args.revs[..] {
+                [] if side.is_some() => vec![side.unwrap_or_default().to_string()],
                 [range] if range.contains("..") && !range.contains("...") => {
                     let (a, b) = range.split_once("..").unwrap_or_default();
                     let side = |rev: &str| match rev {

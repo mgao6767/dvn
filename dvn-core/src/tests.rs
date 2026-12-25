@@ -1408,3 +1408,214 @@ fn a_state_with_names_is_pinned() {
         assert!(crate::names::full(good).is_ok(), "{good}")
     }
 }
+
+/// Every row of the table by which files are merged, and the same with the sides swapped.
+#[test]
+fn merging_by_file_follows_the_table() {
+    use crate::merge::three_way;
+    let (a, b, c) = ([0xaa; 32], [0xbb; 32], [0xcc; 32]);
+    let tree =
+        |id: Option<Id>| -> Tree { id.map(|id| ("f.csv".to_string(), id)).into_iter().collect() };
+    // Base, ours, theirs, and the result: Ok with what the file is, or Err for a conflict.
+    type Row = (
+        Option<Id>,
+        Option<Id>,
+        Option<Id>,
+        std::result::Result<Option<Id>, ()>,
+    );
+    let rows: [Row; 14] = [
+        (Some(a), Some(a), Some(b), Ok(Some(b))),
+        (Some(a), Some(b), Some(a), Ok(Some(b))),
+        (Some(a), Some(b), Some(b), Ok(Some(b))),
+        (Some(a), Some(b), Some(c), Err(())),
+        (None, Some(b), None, Ok(Some(b))),
+        (None, None, Some(b), Ok(Some(b))),
+        (None, Some(b), Some(c), Err(())),
+        (None, Some(b), Some(b), Ok(Some(b))),
+        (Some(a), None, Some(a), Ok(None)),
+        (Some(a), Some(a), None, Ok(None)),
+        (Some(a), None, Some(c), Err(())),
+        (Some(a), Some(c), None, Err(())),
+        (Some(a), None, None, Ok(None)),
+        (Some(a), Some(a), Some(a), Ok(Some(a))),
+    ];
+    for (base, ours, theirs, expected) in rows {
+        let (result, conflicts) = three_way(&[tree(base)], &tree(ours), &tree(theirs));
+        match expected {
+            Ok(file) => {
+                assert!(conflicts.is_empty(), "{base:?} {ours:?} {theirs:?}");
+                assert_eq!(result, tree(file), "{base:?} {ours:?} {theirs:?}")
+            }
+            Err(()) => {
+                // The file stays as ours has it, and the three sides are kept.
+                assert_eq!(result, tree(ours));
+                assert_eq!(conflicts["f.csv"], [base, ours, theirs])
+            }
+        }
+    }
+    // With several bases, a side is unchanged only if all of them have what it has.
+    let (result, conflicts) = three_way(
+        &[tree(Some(a)), tree(Some(a))],
+        &tree(Some(a)),
+        &tree(Some(b)),
+    );
+    assert!(conflicts.is_empty());
+    assert_eq!(result, tree(Some(b)));
+    let (result, conflicts) = three_way(
+        &[tree(Some(a)), tree(Some(b))],
+        &tree(Some(a)),
+        &tree(Some(b)),
+    );
+    assert_eq!(result, tree(Some(a)));
+    assert_eq!(conflicts["f.csv"], [Some(a), Some(a), Some(b)]);
+    let (_, conflicts) = three_way(&[tree(None), tree(Some(c))], &tree(Some(a)), &tree(Some(b)));
+    assert_eq!(conflicts["f.csv"], [Some(c), Some(a), Some(b)]);
+    // Other files go their own way.
+    let mut ours = tree(Some(b));
+    ours.insert("mine.csv".into(), c);
+    let mut theirs = tree(Some(a));
+    theirs.insert("yours.csv".into(), c);
+    let (result, conflicts) = three_way(&[tree(Some(a))], &ours, &theirs);
+    assert!(conflicts.is_empty());
+    let names: Vec<&str> = result.keys().map(|p| &p[..]).collect();
+    assert_eq!(names, ["f.csv", "mine.csv", "yours.csv"]);
+    assert_eq!(result["f.csv"], b);
+}
+/// A commit with two parents is a record of its own kind, written in one way. A commit
+/// with one parent is written as it always was.
+#[test]
+fn a_commit_of_a_merge_is_pinned() {
+    use crate::model::Commit;
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two, tree) = ([0x11; 32], [0x22; 32], [0x33; 32]);
+    let mut commit = Commit {
+        parent: Some(one),
+        merged: vec![two],
+        tree,
+        time: 1_800_000_000,
+        message: "Merge branch 'topic'".into(),
+        notes: std::collections::BTreeMap::new(),
+    };
+    let mut written = 2u64.to_le_bytes().to_vec();
+    written.extend(one);
+    written.extend(two);
+    written.extend(tree);
+    written.extend(1_800_000_000i64.to_le_bytes());
+    written.extend(20u32.to_le_bytes());
+    written.extend(b"Merge branch 'topic'");
+    let id = commit.save(dir.path()).unwrap();
+    assert_eq!(id, crate::format::id(b'M', &written));
+    assert_eq!(get(dir.path(), b'M', id).unwrap(), written);
+    let framed = frame(b'M', &written).unwrap();
+    let text: String = framed.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        text,
+        include_str!("../tests/fixtures/commit-merge.hex").trim()
+    );
+    let read = Commit::load(dir.path(), id).unwrap();
+    assert_eq!((read.parent, &read.merged), (Some(one), &vec![two]));
+    assert_eq!(read.parents().collect::<Vec<_>>(), [one, two]);
+    // Notes follow as in any commit.
+    commit.notes.insert("author".into(), "Ann".into());
+    let noted = Commit::load(dir.path(), commit.save(dir.path()).unwrap()).unwrap();
+    assert_eq!(noted.notes["author"], "Ann");
+    // One parent: the record of before, with the ID of before.
+    commit.merged.clear();
+    commit.notes.clear();
+    let plain = commit.save(dir.path()).unwrap();
+    let mut old = vec![1];
+    old.extend(one);
+    old.extend(&written[72..]);
+    assert_eq!(plain, crate::format::id(b'C', &old));
+    assert!(Commit::load(dir.path(), plain).unwrap().merged.is_empty());
+    // A parent is there once, and a merge has a first parent.
+    commit.merged = vec![one];
+    assert!(commit.save(dir.path()).is_err());
+    commit.merged = vec![two, two];
+    assert!(commit.save(dir.path()).is_err());
+    commit.merged = vec![two];
+    commit.parent = None;
+    assert!(commit.save(dir.path()).is_err());
+    let mut twice = 2u64.to_le_bytes().to_vec();
+    twice.extend(one);
+    twice.extend(one);
+    twice.extend(&written[72..]);
+    let key = put(dir.path(), b'M', &twice).unwrap();
+    assert!(Commit::load(dir.path(), key).is_err());
+    let mut single = 1u64.to_le_bytes().to_vec();
+    single.extend(one);
+    single.extend(&written[72..]);
+    let key = put(dir.path(), b'M', &single).unwrap();
+    assert!(Commit::load(dir.path(), key).is_err());
+}
+/// A state with a merge that is open is written in one way.
+#[test]
+fn a_state_with_a_merge_is_pinned() {
+    use crate::model::{Merging, State};
+    let (one, two) = ([0x11; 32], [0x22; 32]);
+    let (base, ours, theirs) = ([0x33; 32], [0x44; 32], [0x55; 32]);
+    let mut state = State {
+        generation: 9,
+        ..State::default()
+    };
+    state.set_tip(Some(one));
+    state.tracked.insert("a.csv".into(), None);
+    let plain = state.encode().unwrap();
+    let mut conflicts = std::collections::BTreeMap::new();
+    conflicts.insert("a.csv".to_string(), [Some(base), Some(ours), Some(theirs)]);
+    conflicts.insert("b.csv".to_string(), [None, None, Some(theirs)]);
+    state.merge = Some(Merging {
+        theirs: two,
+        message: "Merge branch 'topic'".into(),
+        conflicts,
+    });
+    assert!(!state.plain());
+    let mut part = two.to_vec();
+    part.extend(20u32.to_le_bytes());
+    part.extend(b"Merge branch 'topic'");
+    part.extend(2u64.to_le_bytes());
+    part.extend(5u32.to_le_bytes());
+    part.extend(b"a.csv");
+    for side in [base, ours, theirs] {
+        part.push(1);
+        part.extend(side)
+    }
+    part.extend(5u32.to_le_bytes());
+    part.extend(b"b.csv");
+    part.extend([0, 0, 1]);
+    part.extend(theirs);
+    let mut written = plain.clone();
+    written.push(3);
+    written.extend((part.len() as u64).to_le_bytes());
+    written.extend(&part);
+    assert_eq!(state.encode().unwrap(), written);
+    let read = State::decode(&written).unwrap();
+    assert_eq!(read.merge, state.merge);
+    let framed = frame(b'S', &written).unwrap();
+    let text: String = framed.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        text,
+        include_str!("../tests/fixtures/state-merge.hex").trim()
+    );
+    // It comes after the index.
+    state.staged.insert("a.csv".into(), theirs);
+    let both = state.encode().unwrap();
+    assert!(both.ends_with(&written[plain.len()..]));
+    assert_eq!(State::decode(&both).unwrap().merge, state.merge);
+    // A merge is of two commits, and the two sides of a conflict differ.
+    let mut wrong = state.clone();
+    wrong.merge.as_mut().unwrap().theirs = one;
+    assert!(wrong.encode().is_err());
+    let mut wrong = state.clone();
+    let sides = [Some(base), Some(ours), Some(ours)];
+    wrong
+        .merge
+        .as_mut()
+        .unwrap()
+        .conflicts
+        .insert("a.csv".into(), sides);
+    assert!(wrong.encode().is_err());
+    let mut wrong = state.clone();
+    wrong.set_tip(None);
+    assert!(wrong.encode().is_err());
+}

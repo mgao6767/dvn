@@ -60,6 +60,15 @@ dvn log main..winsorised
 dvn diff main winsorised
 ```
 
+## Bring a branch back into the main line
+
+```sh
+dvn switch main
+dvn merge winsorised
+```
+
+`main` now has the versions of both. [Merge two branches](/guide/merging/) says what happens if both changed the same file.
+
 ## Tidy up
 
 ```sh

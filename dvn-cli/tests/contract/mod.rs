@@ -471,6 +471,132 @@ fn index(mut r: Record) {
     r.check("index")
 }
 #[test]
+fn merging_answers_the_same() {
+    merging(Record::new(false))
+}
+#[test]
+fn merging_answers_the_same_in_colour() {
+    merging(Record::new(true))
+}
+/// The other line is always committed before this one, so that the log has one order
+/// whatever second each commit falls into.
+fn merging(mut r: Record) {
+    r.run("init");
+    r.write("a.csv", b"id,x\n1,2\n2,3\n");
+    r.write("b.csv", b"id,y\n1,5\n");
+    r.write("c.csv", b"id,z\n1,7\n");
+    r.run("add .");
+    r.run("commit -m base");
+    r.run("switch -c topic");
+    r.write("a.csv", b"id,x\n1,2\n2,4\n");
+    r.write("new.csv", b"id\n1\n");
+    r.run("add .");
+    r.run("commit -m topic");
+    r.run("switch main");
+    r.say("Moving forward");
+    r.run("merge");
+    r.run("merge --ff-only --no-ff topic");
+    r.run("merge --continue topic");
+    r.run("merge nowhere");
+    r.run("merge --continue");
+    r.run("merge --abort");
+    r.run("merge --ff-only topic");
+    r.run("merge topic");
+    r.run("merge topic --json");
+    r.say("Two lines of commits");
+    r.run("switch -c side");
+    r.write("a.csv", b"id,x\n1,2\n2,5\n");
+    r.run("commit -a -m side");
+    r.run("switch main");
+    r.write("b.csv", b"id,y\n1,6\n");
+    r.run("commit -a -m main");
+    r.run("merge --ff-only side");
+    r.run("merge side");
+    r.run("log -n 2");
+    r.run("log -n 1 --json");
+    r.run("log --oneline HEAD^2");
+    r.run("log --oneline HEAD^3");
+    r.run("revert HEAD");
+    r.say("Both sides changed a file");
+    r.run("switch -c left");
+    r.write("a.csv", b"id,x\n1,2\n2,6\n");
+    r.write("left.csv", b"id\n1\n");
+    r.run("add .");
+    r.run("rm c.csv");
+    r.run("commit -m left");
+    r.run("switch main");
+    r.write("a.csv", b"id,x\n1,9\n2,5\n");
+    r.write("c.csv", b"id,z\n1,8\n");
+    r.run("add c.csv");
+    r.run("merge left");
+    r.run("commit -a -m right");
+    r.write("a.csv", b"not saved\n");
+    r.run("merge left");
+    r.run("restore a.csv");
+    r.write("b.csv", b"id,y\n1,0\n");
+    r.run("add b.csv");
+    r.run("merge left");
+    r.run("restore --staged --worktree b.csv");
+    r.run("merge left");
+    r.run("merge left --json");
+    r.run("status");
+    r.run("status -s");
+    r.run("status --json");
+    r.run("diff");
+    r.run("diff --stat --json");
+    r.run("diff --staged");
+    r.run("diff --exit-code -- b.csv");
+    r.run("diff --theirs");
+    r.run("diff --ours");
+    r.run("diff --base --json -- a.csv");
+    r.run("diff --theirs -- b.csv");
+    r.run("diff --theirs --ours");
+    r.run("commit -m early");
+    r.run("commit -a -m early --json");
+    r.run("merge --continue");
+    r.run("switch left");
+    r.run("reset --soft HEAD");
+    r.run("restore a.csv");
+    r.run("restore --staged a.csv");
+    r.run("restore --theirs a.csv");
+    r.run("restore --ours a.csv --json");
+    r.run("restore --theirs c.csv");
+    r.run("restore --ours --theirs a.csv");
+    r.say("Settling it");
+    r.run("add .");
+    r.run("status -s");
+    r.write("a.csv", b"id,x\n1,9\n2,6\n");
+    r.run("add a.csv");
+    r.run("add c.csv --json");
+    r.run("status");
+    r.run("merge --continue");
+    r.run("log -n 1");
+    r.run("status");
+    r.say("Giving one up");
+    r.run("switch -c up");
+    r.write("a.csv", b"id,x\n1,0\n");
+    r.run("commit -a -m up");
+    r.run("switch main");
+    r.write("a.csv", b"id,x\n1,1\n");
+    r.run("commit -a -m again");
+    r.run("merge up -m \"both of them\"");
+    r.write("a.csv", b"half done\n");
+    r.run("merge --abort");
+    r.run("merge --abort --json");
+    r.run("status");
+    r.run("merge up -m \"both of them\"");
+    r.run("merge --abort --json");
+    r.run("merge up -m \"both of them\"");
+    r.run("reset --hard");
+    r.run("merge up -m \"both of them\"");
+    r.run("restore --theirs a.csv");
+    r.run("add a.csv");
+    r.run("commit -m \"theirs it is\"");
+    r.run("log --oneline");
+    r.run("fsck");
+    r.check("merge")
+}
+#[test]
 fn damage_is_told_the_same() {
     damage(Record::new(false))
 }

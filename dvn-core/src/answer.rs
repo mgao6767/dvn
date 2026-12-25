@@ -56,7 +56,7 @@ fn counts(paint: Paint, added: u64, modified: u64, removed: u64) -> String {
         one(removed, FileState::Removed)
     )
 }
-fn label(path: &str) -> String {
+pub(crate) fn label(path: &str) -> String {
     rows::show(path.as_bytes(), usize::MAX)
 }
 /// Lines with a state and a path, at most `limit` of them.
@@ -101,6 +101,11 @@ pub struct Status {
     pub untracked: Vec<String>,
     /// Where `HEAD` is. None with a lock, where the branches of Git lead.
     pub head: Option<crate::Head>,
+    /// The commit that is being merged, while a merge is open.
+    pub merging: Option<String>,
+    /// The files that both sides of the merge changed and that are not settled yet. They
+    /// are in neither `staged` nor `unstaged`.
+    pub unmerged: Vec<(String, crate::Unmerged)>,
 }
 impl Status {
     fn pending(&self) -> Vec<(&str, FileState)> {
@@ -128,7 +133,7 @@ impl Status {
             self.staged.iter().map(|(p, s)| (&p[..], s)).collect();
         let unstaged: BTreeMap<&str, &FileState> =
             self.unstaged.iter().map(|(p, s)| (&p[..], s)).collect();
-        let mut out = String::new();
+        let mut rows: BTreeMap<&str, String> = BTreeMap::new();
         for (path, state) in &self.files {
             let (x, y) = match self.head {
                 Some(_) => (
@@ -141,8 +146,15 @@ impl Status {
                 ),
             };
             if (x, y) != (' ', ' ') {
-                let _ = writeln!(out, "{x}{y} {}", label(path));
+                rows.insert(path, format!("{x}{y}"));
             }
+        }
+        for (path, how) in &self.unmerged {
+            rows.insert(path, how.letters().into());
+        }
+        let mut out = String::new();
+        for (path, letters) in rows {
+            let _ = writeln!(out, "{letters} {}", label(path));
         }
         for path in &self.untracked {
             let _ = writeln!(out, "?? {}", label(path));
@@ -157,6 +169,7 @@ impl Status {
             .chain(&self.unstaged)
             .map(|(p, _)| &p[..])
             .collect();
+        all.extend(self.unmerged.iter().map(|(p, _)| &p[..]));
         all.sort_unstable();
         all.dedup();
         all.len() as u64
@@ -170,8 +183,51 @@ impl Status {
             (None, Some(id)) => format!("at {}, on no branch\n", paint.id(id)),
             (None, None) => "no commit yet\n".to_string(),
         };
+        if let Some(theirs) = &self.merging {
+            let short = &theirs[..theirs.len().min(12)];
+            let _ = writeln!(
+                out,
+                "{} {}",
+                paint.head(Tone::Care, "merging:"),
+                paint.id(short)
+            );
+            if self.unmerged.is_empty() {
+                let line = "Every file is settled. To end the merge: dvn merge --continue";
+                let _ = writeln!(out, "  {}", paint.soft(line));
+            }
+        }
+        if !self.unmerged.is_empty() {
+            let _ = writeln!(
+                out,
+                "{} {}",
+                paint.head(Tone::Bad, "unmerged:"),
+                files(self.unmerged.len() as u64)
+            );
+            let width = self.unmerged.iter().map(|(_, how)| how.words().len());
+            let width = width.max().unwrap_or(0);
+            let shown = limit.map_or(LISTED, |n| usize::try_from(n).unwrap_or(usize::MAX));
+            for (path, how) in self.unmerged.iter().take(shown) {
+                let how = paint.tone(Tone::Bad, &format!("{:width$}", how.words()));
+                let _ = writeln!(out, "  {how}  {}", label(path));
+            }
+            if self.unmerged.len() > shown {
+                let line = format!(
+                    "{} of {} files listed. All of them: --json",
+                    group(shown as u64),
+                    group(self.unmerged.len() as u64)
+                );
+                let _ = writeln!(out, "  {}", paint.soft(&line));
+            }
+            for line in [
+                "Each is here as this branch has it. The other side: dvn diff --theirs",
+                "Make the file right, or take a side whole: dvn restore --theirs PATH",
+                "Then: dvn add PATH, and dvn merge --continue. To go back: dvn merge --abort",
+            ] {
+                let _ = writeln!(out, "  {}", paint.soft(line));
+            }
+        }
         let all = self.files.len() as u64;
-        if self.open() == 0 {
+        if self.open() == 0 && self.merging.is_none() {
             let clean = paint.head(Tone::Good, "clean:");
             let _ = match all {
                 0 => writeln!(
@@ -277,6 +333,11 @@ impl Status {
             }
             let _ = writeln!(out, "{}", line.line());
         }
+        for (path, how) in &self.unmerged {
+            let mut line = Object::new("unmerged");
+            line.text("path", path).text("how", how.name());
+            let _ = writeln!(out, "{}", line.line());
+        }
         for path in &self.untracked {
             let mut line = Object::new("untracked");
             line.text("path", path);
@@ -294,8 +355,12 @@ impl Status {
             .number("pending", pending)
             .number("staged", self.staged.len() as u64)
             .number("unstaged", self.unstaged.len() as u64)
-            .number("untracked", self.untracked.len() as u64)
-            .flag("clean", pending == 0);
+            .number("untracked", self.untracked.len() as u64);
+        if let Some(theirs) = &self.merging {
+            end.text("merging", theirs)
+                .number("unmerged", self.unmerged.len() as u64);
+        }
+        end.flag("clean", pending == 0 && self.merging.is_none());
         out + &end.line() + "\n"
     }
 }
@@ -322,6 +387,14 @@ impl crate::Staged {
             let line = format!("in the index as they are: {}", files(self.unchanged));
             let _ = writeln!(out, "  {}", paint.soft(&line));
         }
+        for path in &self.settled {
+            let _ = writeln!(
+                out,
+                "  {}  {}",
+                paint.tone(Tone::Good, "settled"),
+                label(path)
+            );
+        }
         if self.skipped != 0 {
             let n = group(self.skipped);
             let line = format!("skipped: {n} links or folders with a repository");
@@ -338,6 +411,9 @@ impl crate::Staged {
             .number("unchanged", self.unchanged)
             .number("skipped", self.skipped)
             .number("stored_bytes", self.stored_bytes);
+        if !self.settled.is_empty() {
+            end.number("settled", self.settled.len() as u64);
+        }
         out + &end.line() + "\n"
     }
 }
@@ -540,6 +616,9 @@ impl Committed {
 pub struct Logged {
     pub id: String,
     pub parent: Option<String>,
+    /// The commits that this one merged into the line of `parent`. Empty unless it is a
+    /// merge. The counts of files are those against `parent`.
+    pub merged: Vec<String>,
     /// In UTC, as 2026-12-24T09:30:00Z.
     pub time: String,
     pub added: u64,
@@ -622,6 +701,13 @@ impl Log {
             }
             said.push(format!("data: {}", &c.data[..12]));
             let _ = writeln!(out, "  {}", paint.soft(&said.join("  ")));
+            if let Some(parent) = c.parent.as_ref().filter(|_| !c.merged.is_empty()) {
+                let short = |id: &String| id[..id.len().min(12)].to_string();
+                let mut ids = vec![short(parent)];
+                ids.extend(c.merged.iter().map(short));
+                let line = format!("merge of: {}", ids.join(" and "));
+                let _ = writeln!(out, "  {}", paint.soft(&line));
+            }
             for line in c.message.lines() {
                 let _ = writeln!(out, "    {}", label(line));
             }
@@ -667,6 +753,10 @@ impl Log {
                 Some(parent) => line.text("parent", parent),
                 None => line.raw("parent", "null"),
             };
+            if !c.merged.is_empty() {
+                let ids: Vec<String> = c.merged.iter().map(|id| format!("\"{id}\"")).collect();
+                line.raw("merged", &format!("[{}]", ids.join(",")));
+            }
             line.text("time", &c.time)
                 .number("added", c.added)
                 .number("modified", c.modified)
@@ -965,6 +1055,112 @@ impl Recovery {
     }
 }
 
+impl crate::Merged {
+    pub fn text(&self) -> String {
+        self.painted(Paint(false))
+    }
+    #[doc(hidden)]
+    pub fn painted(&self, paint: Paint) -> String {
+        use crate::MergeEnd;
+        let from = paint.id(&self.from);
+        let at = match &self.head.commit {
+            Some(id) => paint.id(id),
+            None => "no commit".into(),
+        };
+        let on = match &self.head.branch {
+            Some(branch) => paint.strong(branch),
+            None => "HEAD".into(),
+        };
+        let count = self.files.len() as u64;
+        let changed = match count {
+            0 => String::new(),
+            n => format!(": {} changed", files(n)),
+        };
+        let mut out = match self.end {
+            MergeEnd::UpToDate => {
+                format!("{} {on} has {from} already\n", paint.strong("up to date:"))
+            }
+            MergeEnd::Forward => format!(
+                "{} {on} forward to {at}{changed}\n",
+                paint.head(Tone::Good, "moved")
+            ),
+            MergeEnd::Merged => format!(
+                "{} {from} into {on} with the commit {at}{changed}\n",
+                paint.head(Tone::Good, "merged")
+            ),
+            MergeEnd::Conflicts => format!(
+                "{} {} that both sides changed. The merge of {from} into {on} is open\n",
+                paint.head(Tone::Bad, "unmerged:"),
+                files(self.unmerged.len() as u64)
+            ),
+            MergeEnd::Aborted => format!(
+                "{} the merge of {from}. {on} is at {at}{changed}\n",
+                paint.head(Tone::Good, "undid")
+            ),
+        };
+        if self.end == MergeEnd::Conflicts {
+            let width = self.unmerged.iter().map(|(_, how)| how.words().len());
+            let width = width.max().unwrap_or(0);
+            for (path, how) in &self.unmerged {
+                let how = paint.tone(Tone::Bad, &format!("{:width$}", how.words()));
+                let _ = writeln!(out, "  {how}  {}", label(path));
+            }
+            for line in [
+                "Each is here as this branch has it. The other side: dvn diff --theirs",
+                "Make the file right, or take a side whole: dvn restore --theirs PATH",
+                "Then: dvn add PATH, and dvn merge --continue. To go back: dvn merge --abort",
+            ] {
+                let _ = writeln!(out, "  {}", paint.soft(line));
+            }
+            if count != 0 {
+                let _ = writeln!(
+                    out,
+                    "{} {}",
+                    paint.strong("taken from the other side:"),
+                    files(count)
+                );
+            }
+        }
+        let all: Vec<_> = self.files.iter().map(|(p, s)| (&p[..], *s)).collect();
+        list(&mut out, &all, None, paint);
+        out
+    }
+    pub fn json(&self) -> String {
+        use crate::MergeEnd;
+        let mut out = String::new();
+        let rows: Vec<(&str, FileState)> = self.files.iter().map(|(p, s)| (&p[..], *s)).collect();
+        lines(&mut out, &rows);
+        for (path, how) in &self.unmerged {
+            let mut line = Object::new("unmerged");
+            line.text("path", path).text("how", how.name());
+            let _ = writeln!(out, "{}", line.line());
+        }
+        let mut end = json::end();
+        end.text(
+            "merge",
+            match self.end {
+                MergeEnd::UpToDate => "up-to-date",
+                MergeEnd::Forward => "forward",
+                MergeEnd::Merged => "merged",
+                MergeEnd::Conflicts => "conflicts",
+                MergeEnd::Aborted => "aborted",
+            },
+        );
+        if let Some(branch) = &self.head.branch {
+            end.text("branch", branch);
+        }
+        if let Some(commit) = &self.head.commit {
+            end.text("head", commit);
+        }
+        end.text("from", &self.from);
+        if let Some(commit) = &self.commit {
+            end.text("commit", commit);
+        }
+        end.number("files", self.files.len() as u64)
+            .number("unmerged", self.unmerged.len() as u64);
+        out + &end.line() + "\n"
+    }
+}
 impl crate::Switched {
     pub fn text(&self) -> String {
         self.painted(Paint(false))

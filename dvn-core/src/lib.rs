@@ -73,6 +73,7 @@ mod list;
 mod lock;
 mod maintenance;
 mod map;
+mod merge;
 mod model;
 mod names;
 mod pack;
@@ -112,6 +113,9 @@ pub use index::{AddOptions, IGNORE, Moved, Reset, Staged};
 pub use index::{HEAD as HEAD_REV, INDEX as INDEX_REV};
 pub use limits::{Drive, Limits};
 pub use lock::{Lock, LockState, Locked, LockedFile, check_lock};
+#[doc(hidden)]
+pub use merge::{BASE as BASE_REV, OURS as OURS_REV, THEIRS as THEIRS_REV};
+pub use merge::{MergeEnd, MergeOptions, Merged, Unmerged};
 pub use names::{Branch, Head, Start, Switched};
 pub use pages::Profile;
 #[doc(hidden)]

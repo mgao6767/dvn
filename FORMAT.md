@@ -14,6 +14,8 @@ With `notes-v1` at the end of the `required` line, as in `required=raw,pages,com
 
 With `refs-v1` after `notes-v1`, as in `required=raw,pages,compact-v1,notes-v1,refs-v1`, a state may have [names](#names) and an [index](#the-index): branches other than `main`, a `HEAD` that names a commit and no branch, and files whose staged content is not that of the last commit. `refs-v1` is never there without `notes-v1`. A repository starts without it, and its one branch is then `main`. The writer replaces FORMAT by the header with `refs-v1`, durably, before it writes the first state that has names or an index. A reader from before the names then fails closed on the header, and never meets a state that it would take for damage. Once the writer has published a state that has neither names nor an index, it replaces FORMAT by the header without `refs-v1` again, and such a reader opens the repository as before. If that replacement is lost, the header asks for more than the state needs. That harms nothing, and the next such state makes up for it. A repository of an earlier version opens as it is: its commits are those of the branch `main`.
 
+With `merge-v1` after `refs-v1`, as in `required=raw,pages,compact-v1,notes-v1,refs-v1,merge-v1`, a commit may have [more than one parent](#merges). `merge-v1` is never there without `refs-v1`. The writer replaces FORMAT by the header with `merge-v1`, durably, before it writes the first such commit, and the header keeps it from then on: a commit is never unwritten. A reader from before the merges then fails closed on the header, and never looks for a commit under a kind that it does not know.
+
 ```text
 RDV 1
 required=raw,pages,compact-v1
@@ -40,8 +42,9 @@ The reader rejects trailing bytes, truncated records, unsupported headers and ID
 |---|---|
 | F, file; L and N, pages | see [Files and pages](#files-and-pages) |
 | T, tree | u64 entry count, ordered (path string, F ID) entries |
-| C, commit | optional parent C ID, T ID, i64 UTC Unix nanoseconds, message string. With notes, there follow a u64 count above zero and that many (name string, text string) entries in the byte order of their names, each name once. A commit without notes ends after the message, and has no count |
-| S, state | u64 generation, optional tip C ID, u64 tracked count, tracked entries, u64 pack count, ordered I IDs. With `refs-v1`, parts may follow: see [Names](#names) |
+| C, commit | optional parent commit ID, T ID, i64 UTC Unix nanoseconds, message string. With notes, there follow a u64 count above zero and that many (name string, text string) entries in the byte order of their names, each name once. A commit without notes ends after the message, and has no count |
+| M, commit of a merge | u64 count of parents, from 2 to 64, and that many commit IDs, each once. Then as in C from the T ID on. See [Merges](#merges) |
+| S, state | u64 generation, optional tip commit ID, u64 tracked count, tracked entries, u64 pack count, ordered I IDs. With `refs-v1`, parts may follow: see [Names](#names) |
 | I, pack index | u64 record count followed by 48-byte entries sorted by full chunk ID |
 | J, checkout journal | old S ID, intended S ID, transaction directory name string, u64 change count, ordered (path string, optional old F ID, optional new F ID) entries |
 | G, forgotten contents | u64 count, F IDs in ascending order |
@@ -97,6 +100,22 @@ The hint of a tracked file is the size, the time and the place of the working fi
 Staged content is kept like committed content: `dvn gc` does not remove it, and `dvn fsck` reads it.
 
 The checked-in hex record is a state of generation 7 with the tip `11…11` and no packs. It tracks `a.csv` without a hint and `b.csv` with the hint 9, 8, 7, 6, and `b.csv` is staged with the content `33…33`. [Index fixture](dvn-core/tests/fixtures/state-index.hex)
+
+## Merges
+
+A commit with one parent, or with none, is a C record, as it always was, with the bytes and the ID that it always had. A commit with two parents or more is an M record. Both are files of the same folder, each under its own ID, and wherever this document says the ID of a commit, it is the ID of either. A commit has one form: one parent is never written as M, and a parent is never there twice.
+
+The first parent of an M record is the commit that `HEAD` stood for when the merge was made, and the others are the commits that were merged into it. dvn writes two parents. A reader accepts up to 64.
+
+**Part 3 of the state, a merge that is open.** It is there from the moment a merge has stopped at files that both sides changed until the merge is ended or undone. It holds the ID of the commit that is merged, which is not the tip, then the message of the commit to come as a string, then a u64 count and that many entries in the byte order of their paths, each path once. An entry is a path string and three optional F IDs: what the file is in the base, in the tip and in the merged commit. The second and the third differ. An absent ID is a side without the file. If the two commits have several best common ancestors that do not agree on the file, the base is that of the first of them that has it.
+
+The entries are the files that are unmerged: both sides changed them, and nobody has said yet what they are to be. The index holds an unmerged file as the tip has it. An entry leaves part 3 when the file is staged again by its name, and the part stays, without entries, until the commit with two parents is made. That commit has the tip as its first parent and the merged commit as its second, and the state after it has no part 3. Because the part is in the state, the files of a merge, its index and the fact that it is open are published together by the one replacement of HEAD, or not at all.
+
+Part 3 needs `refs-v1`, like every part, and not `merge-v1`: only the commit with two parents does.
+
+The checked-in hex records are a commit with the parents `11…11` and `22…22`, the tree `33…33`, the time 1 800 000 000 and the message `Merge branch 'topic'`, and a state of generation 9 with the tip `11…11` that tracks `a.csv` and merges `22…22`. In it `a.csv` is unmerged with the sides `33…33`, `44…44` and `55…55`, and `b.csv` with nothing in the base and in the tip and `55…55` in the merged commit. [Commit fixture](dvn-core/tests/fixtures/commit-merge.hex), [state fixture](dvn-core/tests/fixtures/state-merge.hex)
+
+The merged commit of an open merge is part of the history like the tip, whether a name still leads to it or not.
 
 Every commit that `HEAD`, a branch or a tag leads to is part of the history. A commit that none of them leads to is unused, and `dvn gc` removes it with what only it needs.
 

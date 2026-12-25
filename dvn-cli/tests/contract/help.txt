@@ -22,6 +22,7 @@ Commands:
   branch    List the branches, or make, rename or delete one
   switch    Go to another branch, and put its files in place
   restore   Make working files what the index has, or the index what a commit has
+  merge     Bring the commits of another branch into this one
   reset     Move the branch to a commit, or take files out of the next commit
   checkout  Go to a branch or a commit, restore files, or export them with --output and --into
   tag       List the names of commits, or give one a name
@@ -399,6 +400,15 @@ Options:
           
           [alias: --cached]
 
+      --ours
+          In a merge, compare the unmerged working files with what this branch has
+
+      --theirs
+          In a merge, compare them with what the other side has
+
+      --base
+          In a merge, compare them with what both sides started from
+
       --no-index <OLD> <NEW>
           Compare these two files on the disk instead. This needs no repository
 
@@ -508,6 +518,8 @@ Options:
       --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
   -S, --staged        Restore the index, and leave the working files
   -W, --worktree      Restore the working files. With --staged, both
+      --ours          In a merge, make an unmerged file what this branch has
+      --theirs        In a merge, make an unmerged file what the other side has
   -h, --help          Print help
 
 Limits:

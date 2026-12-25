@@ -20,8 +20,11 @@ pub(crate) enum Level {
     Plain,
     /// Commits may have notes.
     Notes,
-    /// There may be branches, `HEAD` may name a commit, and a commit may have two parents.
+    /// There may be branches, `HEAD` may name a commit, files may be staged, and a merge
+    /// may be under way.
     Names,
+    /// A commit may have two parents.
+    Merges,
 }
 impl Profile {
     /// What the FORMAT file of a repository holds. `notes` says that commits may have
@@ -32,6 +35,7 @@ impl Profile {
             Level::Plain => "",
             Level::Notes => ",notes-v1",
             Level::Names => ",notes-v1,refs-v1",
+            Level::Merges => ",notes-v1,refs-v1,merge-v1",
         };
         let profile = match self {
             Self::Fixed => "fixed-262144-v1",
@@ -43,14 +47,22 @@ impl Profile {
     pub(crate) fn from_header(bytes: &[u8]) -> Result<(Self, bool, Level)> {
         let all = [Self::Fixed, Self::Gear].into_iter().flat_map(|p| {
             [false, true].into_iter().flat_map(move |compact| {
-                [Level::Plain, Level::Notes, Level::Names].map(|level| (p, compact, level))
+                [Level::Plain, Level::Notes, Level::Names, Level::Merges]
+                    .map(|level| (p, compact, level))
             })
         });
         all.into_iter()
             .find(|(p, compact, level)| bytes == p.header(*compact, *level))
             .ok_or_else(|| {
                 // A repository of a later dvn says by name what a reader has to know.
-                let known = ["raw", "pages", "compact-v1", "notes-v1", "refs-v1"];
+                let known = [
+                    "raw",
+                    "pages",
+                    "compact-v1",
+                    "notes-v1",
+                    "refs-v1",
+                    "merge-v1",
+                ];
                 let mut lines = std::str::from_utf8(bytes).unwrap_or_default().lines();
                 let needs = match (lines.next(), lines.next()) {
                     (Some("RDV 1"), Some(line)) => line.strip_prefix("required="),

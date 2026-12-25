@@ -27,6 +27,14 @@ error[nothing-staged]: nothing is staged, and data/loans.csv changed since the l
 
 `dvn commit -m "..."` saves only what you chose with `dvn add`, and you chose nothing. To save every tracked file as it is now, run `dvn commit -a -m "..."`. [Choose what to save](/guide/staging/) explains the other way.
 
+### `unmerged`
+
+A merge found a file that both branches changed, and you have not yet said what it should be. dvn wrote nothing into the file: it is as your branch has it. Look at the other version with `dvn diff --theirs`, make the file right or take a side with `dvn restore --theirs PATH`, then `dvn add PATH` and `dvn merge --continue`. [Merge two branches](/guide/merging/) walks through it.
+
+### `merge-in-progress`
+
+A merge is not ended yet, and the command would get in its way. `dvn status` shows what is left. End it with `dvn merge --continue`, or undo it with `dvn merge --abort`.
+
 ### `file-not-found`
 
 A file that you named is not on the disk. Check the name, and the folder that the terminal is in.

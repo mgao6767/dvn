@@ -55,6 +55,8 @@ pub struct Staged {
     pub skipped: u64,
     /// Bytes that were added to the packs.
     pub stored_bytes: u64,
+    /// Unmerged files that are settled by this.
+    pub settled: Vec<String>,
 }
 /// How far `reset` goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +154,7 @@ impl Repo {
     /// Refuse if the index holds content that is in no commit yet: with a lock there is no
     /// index of dvn any more.
     pub fn nothing_staged(&self) -> Result<()> {
+        self.not_merging()?;
         match self.state.staged.is_empty() {
             true => Ok(()),
             false => Err(Error::conflict(
@@ -189,6 +192,13 @@ impl Repo {
         let mut present = BTreeSet::new();
         let mut gone = BTreeSet::new();
         let mut skipped = 0;
+        // An unmerged file is settled by its own name, and not by its folder: nothing in
+        // the file shows that it is unmerged.
+        let mut settled = BTreeSet::new();
+        let open = |p: &str| {
+            let merge = self.state.merge.as_ref();
+            merge.is_some_and(|merge| merge.conflicts.contains_key(p))
+        };
         let top = [".".to_string()];
         let (inputs, cwd) = match options.all || options.update && inputs.is_empty() {
             true => (&top[..], self.root.as_path()),
@@ -206,6 +216,9 @@ impl Repo {
                 }
                 false => self.path(cwd, input)?,
             };
+            if !folder && !options.all && open(&spec) {
+                settled.insert(spec.clone());
+            }
             let tracked = Self::below(self.state.tracked.keys(), &spec);
             for p in &tracked {
                 match paths::inspect(&self.root, p)? {
@@ -214,7 +227,7 @@ impl Repo {
                 };
             }
             if options.update {
-                if tracked.is_empty() {
+                if tracked.is_empty() && !settled.contains(&spec) {
                     return Err(Error::invalid(format!("{input} is not tracked"))
                         .named("unknown-path")
                         .about(spec)
@@ -238,7 +251,7 @@ impl Repo {
                         ));
                 }
                 present.insert(spec);
-            } else if tracked.is_empty() {
+            } else if tracked.is_empty() && !settled.contains(&spec) {
                 return Err(scan::missing(&spec));
             }
         }
@@ -268,10 +281,22 @@ impl Repo {
         for p in &files {
             self.state.tracked.entry(p.clone()).or_insert(None);
         }
+        if let Some(merge) = &mut self.state.merge {
+            merge.conflicts.retain(|p, _| !settled.contains(p))
+        }
         let named = paths::names(self.state.tracked.keys());
         let done = named.and_then(|()| match files.is_empty() {
             false => self.commit_now(Take::Stage(&gone), &files, &mut progress),
             true => self.stage_removals(&was, &head, &gone),
+        });
+        // A file that is settled as it is in the index changes nothing else.
+        let done = done.and_then(|done| {
+            if self.state.generation == before.generation && self.state.merge != before.merge {
+                let mut state = self.state.clone();
+                let key = self.stage_state(&mut state)?;
+                self.switch(key, state)?;
+            }
+            Ok(done)
         });
         let done = match done {
             Ok(done) => done,
@@ -299,6 +324,7 @@ impl Repo {
             unchanged,
             skipped,
             stored_bytes: done.stored_bytes,
+            settled: settled.into_iter().collect(),
         })
     }
     /// Stage tracked files that are gone as removed, when nothing else is staged with them.
@@ -332,6 +358,8 @@ impl Repo {
     pub fn commit_staged(&mut self, message: &str) -> Result<Committed> {
         self.mutation()?;
         self.no_index()?;
+        self.settled()?;
+        let merging = self.state.merge.is_some();
         let head = self.tree(self.state.tip)?;
         let index = self.state.index(&head);
         let mut bytes = 0u64;
@@ -351,7 +379,7 @@ impl Repo {
             lock_written: false,
             base_bytes: 0,
         };
-        if index == head {
+        if index == head && !merging {
             // Nothing is staged. If files changed, the person means them, and has to say so.
             let status = self.status(false)?;
             let changed = status.unstaged.first().map(|(p, _)| p.clone());
@@ -423,6 +451,22 @@ impl Repo {
                 .next("list the files", "dvn status"));
             }
             for p in names {
+                if self
+                    .state
+                    .merge
+                    .as_ref()
+                    .is_some_and(|merge| merge.conflicts.contains_key(&p))
+                {
+                    if p != *spec {
+                        continue;
+                    }
+                    return Err(Error::conflict(format!(
+                        "{p} is unmerged, so nothing of it is staged"
+                    ))
+                    .named("unmerged")
+                    .about(p.clone())
+                    .next("go back to before the merge", "dvn merge --abort"));
+                }
                 match source.get(&p) {
                     Some(id) => index.insert(p, *id),
                     None => index.remove(&p),
@@ -468,9 +512,16 @@ impl Repo {
         self.mutation()?;
         let indexing = self.indexing()?;
         let mut names = BTreeSet::new();
+        // An unmerged file that is not here is settled as removed.
+        let mut settled = Vec::new();
         for spec in specs {
             let found = Self::below(self.state.tracked.keys(), spec);
             let folder = found.iter().any(|p| p != spec);
+            let merge = self.state.merge.as_ref();
+            if found.is_empty() && merge.is_some_and(|merge| merge.conflicts.contains_key(spec)) {
+                settled.push(spec.clone());
+                continue;
+            }
             if found.is_empty() {
                 return Err(Error::invalid(format!("{spec} is not tracked"))
                     .named("unknown-path")
@@ -524,6 +575,11 @@ impl Repo {
             state.tracked.remove(p);
             state.staged.remove(p);
         }
+        if let Some(merge) = &mut state.merge {
+            merge
+                .conflicts
+                .retain(|p, _| !names.contains(p) && !settled.contains(p))
+        }
         let key = self.stage_state(&mut state)?;
         self.switch(key, state)?;
         if !cached {
@@ -546,6 +602,9 @@ impl Repo {
     pub fn reset(&mut self, mode: Reset, rev: Option<&str>) -> Result<Moved> {
         self.mutation()?;
         self.leads()?;
+        if mode == Reset::Soft {
+            self.not_merging()?
+        }
         let to = self.resolve(rev.unwrap_or("HEAD"))?;
         let was_tip = self.state.tip;
         let mut files = Vec::new();
@@ -557,6 +616,7 @@ impl Repo {
             let was = self.state.index(&head);
             let mut state = self.state.clone();
             state.set_tip(Some(to));
+            state.merge = None;
             match mode {
                 Reset::Soft => state.set_index(&was, &target, &was),
                 _ => state.set_index(&was, &target, &target),

@@ -575,6 +575,7 @@ impl Report<'_> {
                 say(format!("{span} of {rows}{next}"))?
             }
             Some(_) if !next.is_empty() => say(format!("{} of them shown{next}", group(shown)))?,
+            None if more != 0 && rows == 1 => say(format!("0 of 1 change shown{next}"))?,
             None if more != 0 => say(format!("0 of {} changes shown{next}", group(rows)))?,
             None if matching != 0 && opts.changes.is_some() => say(format!(
                 "no change in this range; there are {}",

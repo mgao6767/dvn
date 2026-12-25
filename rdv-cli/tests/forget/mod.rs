@@ -104,7 +104,7 @@ fn forgotten_content_is_gone_and_the_rest_stays() {
     // The history is whole, with the same commits, and says what is not there.
     let verified = s.ok(&["verify"]);
     assert!(
-        verified.contains("3 commits, 1 versions of files"),
+        verified.contains("3 commits, 1 version of a file"),
         "{verified}"
     );
     assert!(

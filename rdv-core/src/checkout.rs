@@ -152,6 +152,8 @@ fn file_size(dir: &Path, profile: Profile, key: Id, loaded: Option<&Loaded>) -> 
     Ok(Cursor::open_loaded(dir, profile, key, loaded)?.size)
 }
 fn exists(dest: &Path) -> Error {
+    // With the separators of this system throughout.
+    let dest = dest.components().collect::<std::path::PathBuf>();
     let dest = dest.display().to_string();
     Error::conflict(format!(
         "{dest} exists already, and rdv does not replace it"

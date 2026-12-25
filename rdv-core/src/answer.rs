@@ -407,12 +407,17 @@ impl Verified {
             0 => String::new(),
             n => format!("; {} forgotten on purpose", group(n)),
         };
+        // One of a kind is not "1 commits".
+        let some = |n: u64, one: &str, many: &str| match n {
+            1 => format!("1 {one}"),
+            n => format!("{} {many}", group(n)),
+        };
         format!(
-            "{} {} commits, {} versions of files, {} chunks{forgotten}\n",
+            "{} {}, {}, {}{forgotten}\n",
             paint.head(Tone::Good, "verified:"),
-            group(self.commits),
-            group(self.files),
-            group(self.chunks)
+            some(self.commits, "commit", "commits"),
+            some(self.files, "version of a file", "versions of files"),
+            some(self.chunks, "chunk", "chunks")
         )
     }
     pub fn json(&self) -> String {

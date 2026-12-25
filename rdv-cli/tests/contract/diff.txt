@@ -87,7 +87,7 @@ modified  loans.csv  rows: 1 added, 1 removed, 3 changed; columns: start added; 
   0 of 5 changes shown. Next: --changes 1:5
 modified  long.csv  rows: 0 added, 0 removed, 1 changed (82 -> 82 bytes)
   changed in: text (1)
-  0 of 1 changes shown. Next: --changes 1
+  0 of 1 change shown. Next: --changes 1
 added  new.csv  4 bytes
 modified  words.txt  rows: 2 added, 2 removed, 0 changed (14 -> 11 bytes)
   the last line of the new version has no line break

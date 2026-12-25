@@ -1017,8 +1017,9 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             say(
                 &|paint| {
                     format!(
-                        "{} {size} bytes to {dest}\n",
-                        paint.head(Tone::Good, "wrote")
+                        "{} {} bytes to {dest}\n",
+                        paint.head(Tone::Good, "wrote"),
+                        answer::group(size)
                     )
                 },
                 &|| {

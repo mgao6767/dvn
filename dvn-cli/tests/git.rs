@@ -1183,7 +1183,7 @@ fn a_lock_that_makes_no_sense_is_refused() {
     let q = w.folder("no repository");
     let version = "version = 1";
     for bad in [
-        good.replace(version, "version = 2"),
+        good.replace(version, "version = 0"),
         good.replace(version, "version = 1\nsize = 3"),
         good.replace(id, "12ab"),
         good.replace(id, &"z".repeat(64)),

@@ -128,7 +128,7 @@ Every commit that `HEAD`, a branch or a tag leads to is part of the history. A c
 - a u64 count and that many (remote string, address string) entries in the byte order of the remotes, each once,
 - a u64 count and that many (branch string, remote string, branch string) entries in the byte order of the first branch, each once: the branch here, and the remote and its branch that it follows.
 
-The name and the address are each one line of at most 200 characters without control characters. A remote is named as `REMOTE` is in a [name](#names). Its address has 1 to 4096 bytes and no control character: it is the path of a folder, or `file://` and a path. A branch follows only a remote that has an entry. Part 4 is not written if nothing is set, and it needs `refs-v1`, like every part.
+The name and the address are each one line of at most 200 characters without control characters. A remote is named as `REMOTE` is in a [name](#names). Its address has 1 to 4096 bytes and no control character: it is the path of a folder, or `file://` and a path, or `ssh://[USER@]HOST[:PORT]/PATH` or `[USER@]HOST:PATH` for a repository on another machine, which [docs/protocol.md](docs/protocol.md) is about. A branch follows only a remote that has an entry. Part 4 is not written if nothing is set, and it needs `refs-v1`, like every part.
 
 **A bare repository** is the folder that `.dvn` is elsewhere, under any name and by itself, with the u8 set. It has no working folder, so its state tracks no file, has no part 2 and no part 3, and it has no `seen` and no `dvn.lock`. Its header has `refs-v1` from the start. Its `HEAD` names the branch that a clone starts on. A folder `.dvn` in a working folder never has the u8 set.
 

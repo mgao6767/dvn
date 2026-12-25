@@ -65,7 +65,7 @@ stderr: error[not-a-repository]: ROOT/nowhere holds no repository of dvn
 exit: 2
 
 $ dvn clone https://example.org/loans.dvn
-stderr: error[unsupported]: https://example.org/loans.dvn is on another machine, and for now dvn reaches only repositories in folders of this one
+stderr: error[unsupported]: https://example.org/loans.dvn is no address that dvn reaches. A repository is in a folder, given by its path or by file:// and the path, or on another machine, given as ssh://HOST/PATH or HOST:PATH
 exit: 5
 
 ## Both change the same row
@@ -297,8 +297,8 @@ stderr: error[remote-exists]: there is a remote second already
 stderr:   change its address: dvn remote set-url second PATH
 exit: 3
 
-bob $ dvn remote add far ssh://example.org/loans.dvn
-stderr: error[unsupported]: ssh://example.org/loans.dvn is on another machine, and for now dvn reaches only repositories in folders of this one
+bob $ dvn remote add far https://example.org/loans.dvn
+stderr: error[unsupported]: https://example.org/loans.dvn is no address that dvn reaches. A repository is in a folder, given by its path or by file:// and the path, or on another machine, given as ssh://HOST/PATH or HOST:PATH
 exit: 5
 
 bob $ dvn remote add a/b ../ann

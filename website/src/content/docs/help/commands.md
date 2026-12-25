@@ -65,7 +65,7 @@ A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn st
 | `dvn merge --abort` | Undo a merge that is not ended |
 | `dvn branch` | List the branches |
 | `dvn init --bare FOLDER` | Make a shared repository without files of its own, for a group to send versions to |
-| `dvn clone FOLDER` | Make your own copy of a repository, with its versions and files |
+| `dvn clone FOLDER` | Make your own copy of a repository, with its versions and files. `HOST:FOLDER` names one on a server that you reach with `ssh` |
 | `dvn push` | Send your versions to the repository that you cloned |
 | `dvn pull` | Bring the versions of the others and merge them into yours |
 | `dvn fetch` | Bring them without changing your files |

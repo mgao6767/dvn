@@ -55,6 +55,14 @@ From `dvn push`: the repository that you push to has its files on that branch, a
 
 The two repositories were made with different `--profile` or `--storage` options, so they store the same file differently and cannot exchange versions. Make the new one with `dvn clone`, which takes the options of its source.
 
+### `remote-failed`
+
+dvn could not talk to the repository on the other machine. Read the lines above the error: `ssh` says there if the login failed or the machine was not found. If `ssh` works by itself, check that dvn is installed on that machine: `ssh HOST dvn --version`. Nothing was changed, so run the command again when it works.
+
+### `ssh-not-found`
+
+The address of the repository names another machine, and this computer has no `ssh` program. Install OpenSSH, which Windows, macOS and Linux all offer, and run the command again.
+
 ### `file-not-found`
 
 A file that you named is not on the disk. Check the name, and the folder that the terminal is in.

@@ -981,6 +981,200 @@ impl Store {
         }
         Ok((packs, depths.len() as u64, bytes))
     }
+    /// What the records of these chunks build on, without the chunks themselves.
+    pub(crate) fn bases_outside(&self, wanted: &[Id]) -> Result<Vec<Id>> {
+        let inside: std::collections::HashSet<Id> = wanted.iter().copied().collect();
+        let mut outside = std::collections::BTreeSet::new();
+        for key in wanted {
+            let e = self
+                .find(key)?
+                .ok_or_else(|| bad(format!("missing chunk {}", hex(key))))?;
+            let form = self.form(e)?;
+            let bases: &[Id] = match &form {
+                Form::Alone => &[],
+                Form::Delta(base) => std::slice::from_ref(base),
+                Form::Dense(bases) => bases,
+            };
+            outside.extend(bases.iter().filter(|base| !inside.contains(*base)))
+        }
+        Ok(outside.into_iter().collect())
+    }
+    /// How deep each of these chunks is here: how many others lie between it and one that
+    /// stands alone. None for a chunk that is not here.
+    pub(crate) fn depths(&self, ids: &[Id]) -> Result<Vec<Option<u8>>> {
+        let depth = |id: &Id| match self.contains(id)? {
+            true => self.depth(*id).map(Some),
+            false => Ok(None),
+        };
+        ids.iter().map(depth).collect()
+    }
+    /// Give the records of these chunks to a store that is elsewhere, in an order and a
+    /// form in which it can append each as it comes. `known` says how deep the chunks are
+    /// there that these build on and that are not among them.
+    ///
+    /// This is the half of `adopt` that reads. A record goes as it is if all that it
+    /// builds on is there, or went before it, within the depth that a reader allows.
+    /// Otherwise the chunk is read here, compared with its ID, and goes standing alone.
+    pub(crate) fn offer(
+        &self,
+        wanted: &[Id],
+        known: &std::collections::HashMap<Id, u8>,
+        mut emit: impl FnMut(Id, u32, &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let mut todo: Vec<Foreign> = Vec::new();
+        let mut listed = std::collections::HashSet::new();
+        for key in wanted {
+            if !listed.insert(*key) {
+                continue;
+            }
+            let e = self
+                .find(key)?
+                .ok_or_else(|| bad(format!("missing chunk {}", hex(key))))?;
+            todo.push((e.segment, e.offset, e.pack, *key, e.stored, e.len))
+        }
+        drop(listed);
+        todo.sort_unstable();
+        let mut depths: std::collections::HashMap<Id, u8> = std::collections::HashMap::new();
+        while !todo.is_empty() {
+            let coming: std::collections::HashSet<Id> = todo.iter().map(|item| item.3).collect();
+            let before = todo.len();
+            let mut later = Vec::new();
+            for item in std::mem::take(&mut todo) {
+                let (_, offset, pack, key, stored, len) = item;
+                let mut record = Buffer::new(36 + stored as usize);
+                read_at(&*self.pack_file(pack)?, &mut record, offset)?;
+                if record[..32] != key || record[32..36] != len.to_le_bytes() {
+                    return Err(bad("pack and index disagree on a chunk"));
+                }
+                record.skip(36);
+                let form = match stored == len {
+                    true => Form::Alone,
+                    false => codec::form(&record[..record.len().min(codec::START)])?,
+                };
+                let bases: &[Id] = match &form {
+                    Form::Alone => &[],
+                    Form::Delta(base) => std::slice::from_ref(base),
+                    Form::Dense(bases) => bases,
+                };
+                if bases
+                    .iter()
+                    .any(|base| coming.contains(base) && !depths.contains_key(base))
+                {
+                    later.push(item);
+                    continue;
+                }
+                let depth = |base: &Id| depths.get(base).or_else(|| known.get(base)).copied();
+                let fits = match &form {
+                    Form::Alone => Some(0),
+                    Form::Delta(base) => depth(base)
+                        .map(|depth| depth + 1)
+                        .filter(|depth| *depth <= codec::MAX_DEPTH),
+                    Form::Dense(bases) => {
+                        bases.iter().all(|base| depth(base) == Some(0)).then_some(1)
+                    }
+                };
+                match fits {
+                    Some(depth) => {
+                        depths.insert(key, depth);
+                        emit(key, len, &record)?
+                    }
+                    None => {
+                        let raw = self.read(key, len)?;
+                        let alone = match self.compact {
+                            true => codec::independent(&raw).unwrap_or(raw),
+                            false => raw,
+                        };
+                        depths.insert(key, 0);
+                        emit(key, len, &alone)?
+                    }
+                }
+            }
+            if later.len() == before {
+                return Err(bad("chunks build on each other in a circle"));
+            }
+            todo = later
+        }
+        Ok(())
+    }
+    /// Take the records that `feed` hands over into new packs in `dir`: the half of
+    /// `adopt` that writes. Returns the packs, and how many chunks and stored bytes they
+    /// got.
+    ///
+    /// Nothing is believed. A record that builds on what is not here, or too deeply, is
+    /// refused, and sealing reads every new chunk back and compares it with its ID. After
+    /// an error the new packs are removed.
+    pub(crate) fn accept(
+        &mut self,
+        dir: &Path,
+        tmp: &Path,
+        feed: impl FnOnce(&mut dyn FnMut(Id, u32, Buffer) -> Result<()>) -> Result<()>,
+    ) -> Result<(Vec<Id>, u64, u64)> {
+        let shares = self.limits.writing(dir);
+        let lanes = Lanes::from(shares).in_order();
+        let limits = (shares.workers, shares.room);
+        let longest = self.max_chunk();
+        let mut writer = Writer::new(dir, tmp, self, limits, lanes);
+        let mut depths: std::collections::HashMap<Id, u8> = std::collections::HashMap::new();
+        let mut bytes = 0u64;
+        let mut done = {
+            let mut take = |key: Id, len: u32, payload: Buffer| -> Result<()> {
+                if len as usize > longest || payload.len() > len as usize {
+                    return Err(bad("a chunk came longer than a chunk can be"));
+                }
+                // No chunk is stored twice.
+                if depths.contains_key(&key) || writer.store.contains(&key)? {
+                    return Ok(());
+                }
+                let form = match payload.len() == len as usize {
+                    true => Form::Alone,
+                    false => codec::form(&payload[..payload.len().min(codec::START)])?,
+                };
+                let depth = |base: &Id| -> Result<Option<u8>> {
+                    match depths.get(base) {
+                        Some(depth) => Ok(Some(*depth)),
+                        None if writer.store.contains(base)? => writer.store.depth(*base).map(Some),
+                        None => Ok(None),
+                    }
+                };
+                let fits = match &form {
+                    Form::Alone => Some(0),
+                    Form::Delta(base) => depth(base)?
+                        .map(|depth| depth + 1)
+                        .filter(|depth| *depth <= codec::MAX_DEPTH),
+                    Form::Dense(bases) => {
+                        let mut alone = true;
+                        for base in bases.iter() {
+                            alone &= depth(base)? == Some(0)
+                        }
+                        alone.then_some(1)
+                    }
+                };
+                let Some(depth) = fits else {
+                    return Err(bad(
+                        "a chunk came in a form that builds on what is not here",
+                    ));
+                };
+                depths.insert(key, depth);
+                bytes += payload.len() as u64;
+                writer.append(key, len, payload)
+            };
+            feed(&mut take)
+        };
+        if done.is_ok() {
+            done = writer.seal()
+        }
+        let packs = std::mem::take(&mut writer.packs);
+        drop(writer);
+        if let Err(e) = done {
+            for pack in packs {
+                for ext in ["pack", "idx"] {
+                    let _ = fs::remove_file(dir.join(format!("{}.{ext}", hex(&pack))));
+                }
+            }
+            return Err(e);
+        }
+        Ok((packs, depths.len() as u64, bytes))
+    }
     /// How a record is stored, from its first bytes.
     fn form(&self, e: Entry) -> Result<Form> {
         if e.stored == e.len {

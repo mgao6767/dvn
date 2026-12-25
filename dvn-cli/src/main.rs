@@ -189,13 +189,13 @@ enum Command {
     },
     /// Make a repository from another one, with its commits and its files
     #[command(
-        long_about = "Make a repository from another one.\n\nThe new repository gets every commit that the branches of the other lead to, and the files of the branch that the other is on. It knows the other as the remote `origin`, and its branch follows the branch there, so `dvn pull` and `dvn push` need no names.\n\nPATH is the folder of a repository, bare or with working files, or `file://` and its path. Without DIR the clone goes into a folder of the same name below the current one."
+        long_about = "Make a repository from another one.\n\nThe new repository gets every commit that the branches of the other lead to, and the files of the branch that the other is on. It knows the other as the remote `origin`, and its branch follows the branch there, so `dvn pull` and `dvn push` need no names.\n\nPATH is the folder of a repository, bare or with working files, or `file://` and its path. A repository on another machine is `ssh://HOST/PATH` or `HOST:PATH`: dvn reaches it through `ssh`, and dvn has to be installed there. Without DIR the clone goes into a folder of the same name below the current one."
     )]
     Clone {
         /// Make a clone without working files, which has the branches of the other as its own
         #[arg(long)]
         bare: bool,
-        /// The repository to clone: a folder, or file:// and a path
+        /// The repository to clone: a folder, or ssh://HOST/PATH or HOST:PATH
         #[arg(value_name = "PATH")]
         source: String,
         /// The folder for the clone, which is new or empty
@@ -436,6 +436,13 @@ enum Command {
         #[arg(value_name = "COMMIT")]
         rev: String,
     },
+    /// Answer a fetch or a push from another machine. ssh starts this, not people
+    #[command(hide = true)]
+    Serve {
+        /// The folder of the repository, with %XX for what a shell would change
+        #[arg(value_name = "PATH")]
+        path: String,
+    },
     /// List the repositories that this one exchanges commits with, or name one
     Remote {
         /// Show the address of each
@@ -549,7 +556,7 @@ enum RemoteCommand {
     Add {
         #[arg(value_name = "NAME")]
         name: String,
-        /// A folder, or file:// and a path
+        /// A folder, or ssh://HOST/PATH or HOST:PATH for another machine
         #[arg(value_name = "PATH")]
         address: String,
     },
@@ -1005,6 +1012,12 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             },
         );
     }
+    if let Command::Serve { path } = &command {
+        // The answers are bytes for the program at the other end, and nothing else is
+        // written to them.
+        dvn_core::serve(path, io::stdin(), io::stdout(), limits)?;
+        return Ok(0);
+    }
     if let Command::Clone { bare, source, dir } = command {
         let (repo, done) = Repo::clone_from(&source, cwd, dir.as_deref(), bare, limits)?;
         let place = Path::new(&done.path);
@@ -1136,7 +1149,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
     };
     let mut repo = open(cwd, writer, limits, json).map_err(hint)?;
     match command {
-        Command::Init { .. } | Command::Clone { .. } | Command::Show(_) => {
+        Command::Init { .. } | Command::Clone { .. } | Command::Serve { .. } | Command::Show(_) => {
             unreachable!("they were done before")
         }
         Command::Remote { verbose, command } => {

@@ -98,6 +98,7 @@ mod tags;
 mod tests;
 mod tree;
 mod watch;
+mod wire;
 
 pub use answer::{
     Committed, Damage, Damaged, FileState, Log, Logged, Reclaimed, Recovery, Restored, Status,
@@ -135,6 +136,7 @@ pub use scan::{boundaries, gear_boundaries};
 pub use space::available as available_bytes;
 pub use tags::Tag;
 pub use watch::Watch;
+pub use wire::serve;
 
 /// What went wrong, for a person and for a program.
 #[derive(Debug)]

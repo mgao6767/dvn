@@ -19,7 +19,9 @@ impl Desk {
         command
             .args(args)
             .current_dir(&self.dir)
-            .env("DVN_AUTHOR", self.who);
+            .env("DVN_AUTHOR", self.who)
+            // An address of another machine starts dvn serve here, without ssh.
+            .env("DVN_TEST_SSH", "1");
         command
     }
     fn run(&self, args: &[&str]) -> Output {
@@ -59,6 +61,11 @@ impl Desk {
         (name, error["exit"].as_i64().unwrap())
     }
     fn crash(&self, args: &[&str], point: &str) {
+        self.stopped(args, point, 86)
+    }
+    /// Run a command in which this program, or the one that it talks to, ends at a
+    /// point. 86 is the exit code of the one that ended there.
+    fn stopped(&self, args: &[&str], point: &str, code: i32) {
         let out = self
             .command(args)
             .env("DVN_TEST_STOP", point)
@@ -66,7 +73,7 @@ impl Desk {
             .unwrap();
         assert_eq!(
             out.status.code(),
-            Some(86),
+            Some(code),
             "{point}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
@@ -97,12 +104,24 @@ fn desk(s: &Sandbox, name: &str, who: &'static str) -> Desk {
 }
 const ANN: &str = "Ann <ann@example.org>";
 const BOB: &str = "Bob <bob@example.org>";
+/// How a command names a repository of the sandbox: by its folder, or as one on another
+/// machine.
+fn at(s: &Sandbox, name: &str, far: bool) -> String {
+    if !far {
+        return name.to_string();
+    }
+    let path = s.0.join(name);
+    let path = path.to_str().unwrap().replace('\\', "/");
+    let path = path.replace('%', "%25").replace(' ', "%20");
+    format!("ssh://elsewhere/{}", path.trim_start_matches('/'))
+}
 /// A bare repository and the clones of two people.
-fn shared(s: &Sandbox) -> (Desk, Desk, Desk) {
+fn shared(s: &Sandbox, far: bool) -> (Desk, Desk, Desk) {
     let root = desk(s, "", ANN);
     root.ok(&["init", "--bare", "shared.dvn"]);
-    root.ok(&["clone", "shared.dvn", "ann"]);
-    root.ok(&["clone", "shared.dvn", "bob"]);
+    let hub = at(s, "shared.dvn", far);
+    root.ok(&["clone", &hub, "ann"]);
+    root.ok(&["clone", &hub, "bob"]);
     (
         desk(s, "shared.dvn", ANN),
         desk(s, "ann", ANN),
@@ -123,10 +142,9 @@ fn big(seed: u64) -> String {
 }
 
 /// The acceptance test of the fourth step of the design.
-#[test]
-fn two_people_share_a_repository() {
+fn two_people_share_a_repository_by(far: bool) {
     let s = Sandbox::new();
-    let (hub, ann, bob) = shared(&s);
+    let (hub, ann, bob) = shared(&s, far);
     ann.commit("loans.csv", "id,amount\n1,100\n2,200\n", "first");
     let pushed = ann.end(&["push"]);
     assert_eq!(
@@ -203,8 +221,7 @@ fn two_people_share_a_repository() {
 
 /// A fetch, a push and a clone that stop at any point leave both repositories whole, and
 /// the same command again completes them.
-#[test]
-fn a_copy_that_is_interrupted_harms_nothing() {
+fn a_copy_that_is_interrupted_harms_nothing_by(far: bool) {
     let fetch = [
         "receive-chunks",
         "receive-records",
@@ -214,7 +231,7 @@ fn a_copy_that_is_interrupted_harms_nothing() {
     ];
     for point in fetch {
         let s = Sandbox::new();
-        let (hub, ann, bob) = shared(&s);
+        let (hub, ann, bob) = shared(&s, far);
         ann.commit("big.csv", &big(1), "first");
         ann.ok(&["push"]);
         bob.ok(&["pull"]);
@@ -246,13 +263,15 @@ fn a_copy_that_is_interrupted_harms_nothing() {
     ];
     for point in push {
         let s = Sandbox::new();
-        let (hub, ann, bob) = shared(&s);
+        let (hub, ann, bob) = shared(&s, far);
         ann.commit("big.csv", &big(1), "first");
         ann.ok(&["push"]);
         ann.commit("big.csv", &big(2), "second");
         ann.ok(&["tag", "v2"]);
         let before = hub.ids();
-        ann.crash(&["push", "--tags"], point);
+        // On another machine it is the program there that receives, and ends.
+        let there = far && point != "push-noted";
+        ann.stopped(&["push", "--tags"], point, if there { 5 } else { 86 });
         let moved = !matches!(point, "receive-chunks" | "receive-records" | "before-head");
         assert_eq!(hub.ids() != before, moved, "{point}");
         hub.ok(&["fsck"]);
@@ -281,11 +300,11 @@ fn a_copy_that_is_interrupted_harms_nothing() {
         "clone-fetched",
     ] {
         let s = Sandbox::new();
-        let (hub, ann, _) = shared(&s);
+        let (hub, ann, _) = shared(&s, far);
         ann.commit("big.csv", &big(1), "first");
         ann.ok(&["push"]);
         let root = desk(&s, "", BOB);
-        root.crash(&["clone", "shared.dvn", "late"], point);
+        root.crash(&["clone", &at(&s, "shared.dvn", far), "late"], point);
         hub.ok(&["fsck"]);
         // What is there is a repository that knows where it comes from.
         let late = desk(&s, "late", BOB);
@@ -303,7 +322,7 @@ fn a_copy_that_is_interrupted_harms_nothing() {
 #[test]
 fn a_bare_repository_has_no_working_files() {
     let s = Sandbox::new();
-    let (hub, ann, _) = shared(&s);
+    let (hub, ann, _) = shared(&s, false);
     ann.commit("a.csv", "k\n1\n", "first");
     ann.ok(&["tag", "v1"]);
     ann.ok(&["push", "--tags"]);
@@ -367,10 +386,6 @@ fn a_bare_repository_has_no_working_files() {
         root.failed(&["clone", "https://example.org/data.dvn"]),
         ("unsupported".into(), 5)
     );
-    assert_eq!(
-        root.failed(&["clone", "ann@example.org:data.dvn"]),
-        ("unsupported".into(), 5)
-    );
     assert!(!s.0.join("data").exists() && !s.0.join("nowhere").exists());
     // An address may be a path or file:// and a path.
     let address = format!(
@@ -387,16 +402,15 @@ fn a_bare_repository_has_no_working_files() {
 }
 
 /// What a push is refused for, and what moves a branch all the same.
-#[test]
-fn a_push_moves_a_branch_only_forward() {
+fn a_push_moves_a_branch_only_forward_by(far: bool) {
     let s = Sandbox::new();
-    let (hub, ann, bob) = shared(&s);
+    let (hub, ann, bob) = shared(&s, far);
     ann.commit("a.csv", "k\n1\n", "first");
     ann.ok(&["push"]);
     bob.ok(&["pull"]);
     // A branch that working files are on does not move under them.
     let root = desk(&s, "", BOB);
-    root.ok(&["clone", "ann", "carol"]);
+    root.ok(&["clone", &at(&s, "ann", far), "carol"]);
     let carol = desk(&s, "carol", BOB);
     carol.commit("a.csv", "k\n2\n", "carol");
     assert_eq!(carol.failed(&["push"]), ("branch-in-use".into(), 3));
@@ -472,10 +486,9 @@ fn a_push_moves_a_branch_only_forward() {
 
 /// Repositories that cut or store files differently hold other records for the same
 /// file, so they exchange nothing. A clone is made like its source.
-#[test]
-fn only_repositories_of_one_kind_exchange_commits() {
+fn only_repositories_of_one_kind_exchange_commits_by(far: bool) {
     let s = Sandbox::new();
-    let (_, ann, _) = shared(&s);
+    let (_, ann, _) = shared(&s, far);
     ann.commit("a.csv", "k\n1\n", "first");
     ann.ok(&["push"]);
     let root = desk(&s, "", BOB);
@@ -485,7 +498,11 @@ fn only_repositories_of_one_kind_exchange_commits() {
     ] {
         root.ok(&[&["init"], options, &[name]].concat());
         let other = desk(&s, name, BOB);
-        other.ok(&["remote", "add", "origin", "../shared.dvn"]);
+        let hub = match far {
+            true => at(&s, "shared.dvn", far),
+            false => "../shared.dvn".to_string(),
+        };
+        other.ok(&["remote", "add", "origin", &hub]);
         assert_eq!(other.failed(&["fetch"]), ("other-format".into(), 2));
         assert_eq!(
             other.failed(&["pull", "origin", "main"]),
@@ -499,7 +516,7 @@ fn only_repositories_of_one_kind_exchange_commits() {
         other.ok(&["fsck"]);
         // A clone of it is of its kind.
         let copy = format!("{name}-copy");
-        root.ok(&["clone", name, &copy]);
+        root.ok(&["clone", &at(&s, name, far), &copy]);
         let lines = |dir: &str| -> Vec<String> {
             let header = fs::read_to_string(s.0.join(dir).join(".dvn/FORMAT")).unwrap();
             let kind = |line: &str| line.replace(",notes-v1", "").replace(",refs-v1", "");
@@ -512,10 +529,9 @@ fn only_repositories_of_one_kind_exchange_commits() {
 
 /// Content that `dvn forget` took out does not come back, and what one repository has
 /// forgotten, a clone of it never gets.
-#[test]
-fn forgotten_content_stays_forgotten() {
+fn forgotten_content_stays_forgotten_by(far: bool) {
     let s = Sandbox::new();
-    let (hub, ann, bob) = shared(&s);
+    let (hub, ann, bob) = shared(&s, far);
     ann.commit("big.csv", &big(1), "first");
     ann.commit("big.csv", &big(2), "second");
     ann.ok(&["push"]);
@@ -560,7 +576,7 @@ fn forgotten_content_stays_forgotten() {
     ann.commit("big.csv", &big(3), "third");
     ann.ok(&["forget", "--force", "big.csv"]);
     let root = desk(&s, "", BOB);
-    let cloned = root.end(&["clone", "ann", "dan"]);
+    let cloned = root.end(&["clone", &at(&s, "ann", far), "dan"]);
     assert!(cloned["forgotten"].as_u64() >= Some(1));
     let dan = desk(&s, "dan", BOB);
     assert_eq!(dan.read("big.csv"), big(3));
@@ -578,7 +594,7 @@ fn forgotten_content_stays_forgotten() {
     ann.commit("big.csv", &big(2), "the second again");
     ann.ok(&["push"]);
     hub.ok(&["fsck"]);
-    root.ok(&["clone", "shared.dvn", "eve"]);
+    root.ok(&["clone", &at(&s, "shared.dvn", far), "eve"]);
     let eve = desk(&s, "eve", BOB);
     assert_eq!(eve.read("big.csv"), big(2));
     assert_eq!(
@@ -592,7 +608,7 @@ fn forgotten_content_stays_forgotten() {
 #[test]
 fn remotes_and_settings_are_kept_with_the_names() {
     let s = Sandbox::new();
-    let (_, ann, bob) = shared(&s);
+    let (_, ann, bob) = shared(&s, false);
     ann.commit("a.csv", "k\n1\n", "first");
     ann.ok(&["push"]);
     ann.ok(&["switch", "-c", "side"]);
@@ -616,7 +632,7 @@ fn remotes_and_settings_are_kept_with_the_names() {
         "bad-name"
     );
     assert_eq!(
-        bob.failed(&["remote", "add", "far", "ssh://example.org/x"]),
+        bob.failed(&["remote", "add", "far", "https://example.org/x"]),
         ("unsupported".into(), 5)
     );
     assert_eq!(
@@ -708,7 +724,7 @@ fn remotes_and_settings_are_kept_with_the_names() {
 #[test]
 fn with_git_on_the_remotes_are_those_of_git() {
     let s = Sandbox::new();
-    let (_, ann, _) = shared(&s);
+    let (_, ann, _) = shared(&s, false);
     ann.commit("a.csv", "k\n1\n", "first");
     ann.ok(&["push"]);
     let root = desk(&s, "", BOB);
@@ -745,10 +761,9 @@ fn with_git_on_the_remotes_are_those_of_git() {
 
 /// A version that is stored as a difference from the one before arrives whole, whether
 /// the receiver has what it builds on, gets it in the same copy, or never gets it.
-#[test]
-fn a_small_change_to_a_large_file_travels() {
+fn a_small_change_to_a_large_file_travels_by(far: bool) {
     let s = Sandbox::new();
-    let (hub, ann, bob) = shared(&s);
+    let (hub, ann, bob) = shared(&s, far);
     let first = big(1);
     let second = first.replace("\n30000,", "\n30000,0");
     let third = second.replace("\n100,", "\n100,0");
@@ -766,7 +781,7 @@ fn a_small_change_to_a_large_file_travels() {
     bob.ok(&["fsck"]);
     // A clone gets all three in one copy.
     let root = desk(&s, "", BOB);
-    root.ok(&["clone", "shared.dvn", "carol"]);
+    root.ok(&["clone", &at(&s, "shared.dvn", far), "carol"]);
     let carol = desk(&s, "carol", BOB);
     assert_eq!(carol.read("big.csv"), third);
     carol.ok(&["checkout", "HEAD~2", "--", "big.csv"]);
@@ -774,7 +789,7 @@ fn a_small_change_to_a_large_file_travels() {
     carol.ok(&["fsck"]);
     // Ann forgets the two older ones, and a clone of hers has the third alone.
     ann.ok(&["forget", "--force", "big.csv"]);
-    root.ok(&["clone", "ann", "dan"]);
+    root.ok(&["clone", &at(&s, "ann", far), "dan"]);
     let dan = desk(&s, "dan", BOB);
     assert_eq!(dan.read("big.csv"), third);
     assert_eq!(
@@ -783,4 +798,126 @@ fn a_small_change_to_a_large_file_travels() {
     );
     dan.ok(&["fsck"]);
     hub.ok(&["fsck"]);
+}
+
+/// Each of these holds between two folders and between two machines alike.
+macro_rules! near_and_far {
+    ($($near:ident, $far:ident, $by:ident;)*) => {$(
+        #[test]
+        fn $near() {
+            $by(false)
+        }
+        #[test]
+        fn $far() {
+            $by(true)
+        }
+    )*};
+}
+near_and_far! {
+    two_people_share_a_repository, two_people_share_a_repository_on_another_machine,
+        two_people_share_a_repository_by;
+    a_copy_that_is_interrupted_harms_nothing, a_copy_from_another_machine_that_is_interrupted_harms_nothing,
+        a_copy_that_is_interrupted_harms_nothing_by;
+    a_push_moves_a_branch_only_forward, a_push_to_another_machine_moves_a_branch_only_forward,
+        a_push_moves_a_branch_only_forward_by;
+    only_repositories_of_one_kind_exchange_commits, only_repositories_of_one_kind_exchange_commits_between_machines,
+        only_repositories_of_one_kind_exchange_commits_by;
+    forgotten_content_stays_forgotten, forgotten_content_stays_forgotten_on_another_machine,
+        forgotten_content_stays_forgotten_by;
+    a_small_change_to_a_large_file_travels, a_small_change_to_a_large_file_travels_between_machines,
+        a_small_change_to_a_large_file_travels_by;
+}
+
+/// What is particular to another machine: how it is named, and what happens when the
+/// other end is not there or is not dvn.
+#[test]
+fn another_machine_is_named_and_reached() {
+    let s = Sandbox::new();
+    let root = desk(&s, "", ANN);
+    root.ok(&["init", "--bare", "my data.dvn"]);
+    let hub = desk(&s, "my data.dvn", ANN);
+    // The folder of a clone is named like the last part of the path.
+    let address = at(&s, "my data.dvn", true);
+    assert!(address.contains("my%20data.dvn"));
+    root.ok(&["clone", &address]);
+    let ann = desk(&s, "my data", ANN);
+    assert!(ann.ok(&["remote", "-v"]).contains(&address));
+    ann.commit("a.csv", "k\n1\n", "first");
+    ann.ok(&["push"]);
+    // HOST:PATH is the same place, with the path as it is.
+    let path = s.0.join("my data.dvn");
+    let short = format!(
+        "ann@elsewhere:{}",
+        path.to_str().unwrap().replace('\\', "/")
+    );
+    root.ok(&["clone", &short, "bob"]);
+    let bob = desk(&s, "bob", BOB);
+    assert_eq!(bob.read("a.csv"), "k\n1\n");
+    assert!(bob.ok(&["remote", "-v"]).contains(&short));
+    bob.commit("a.csv", "k\n2\n", "second");
+    assert_eq!(bob.end(&["push"])["change"], "forward");
+    assert_eq!(ann.end(&["pull"])["merge"], "forward");
+    assert_eq!(ann.ids(), hub.ids());
+    hub.ok(&["fsck"]);
+    // What the other machine refuses comes back as its own error.
+    let nothing = at(&s, "nothing", true);
+    assert_eq!(
+        root.failed(&["clone", &nothing, "late"]),
+        ("not-a-repository".into(), 2)
+    );
+    assert!(!s.0.join("late").exists());
+    ann.ok(&["remote", "add", "gone", &nothing]);
+    assert_eq!(ann.failed(&["fetch", "gone"]).0, "not-a-repository");
+    assert_eq!(ann.failed(&["push", "gone", "main"]).0, "not-a-repository");
+    // An address that would be an option of ssh, or leads nowhere, is none.
+    for wrong in [
+        "ssh://-oProxyCommand=x/srv/data",
+        "ssh://elsewhere",
+        "elsewhere:",
+    ] {
+        assert_eq!(root.failed(&["clone", wrong, "late"]).1, 2, "{wrong}");
+        assert_eq!(
+            ann.failed(&["remote", "add", "wrong", wrong]).1,
+            2,
+            "{wrong}"
+        );
+    }
+    assert_eq!(
+        root.failed(&["clone", "https://example.org/data.dvn", "late"])
+            .1,
+        5
+    );
+    // Without ssh there is one error that says so.
+    let no_ssh = |program: &str| {
+        let mut command = ann.command(&["--json", "fetch"]);
+        command.env_remove("DVN_TEST_SSH").env("DVN_SSH", program);
+        let out = command.output().unwrap();
+        let text = String::from_utf8_lossy(&out.stderr).to_string();
+        (out.status.code(), text)
+    };
+    let (code, text) = no_ssh("no-such-program-of-dvn-tests");
+    assert_eq!(code, Some(5));
+    assert!(text.contains("ssh-not-found"), "{text}");
+    // A program at the other end that is not dvn serve: here dvn itself, which reads
+    // the arguments of ssh as a command that it does not have.
+    let (code, text) = no_ssh(env!("CARGO_BIN_EXE_dvn"));
+    assert_eq!(code, Some(5));
+    assert!(text.contains("remote-failed"), "{text}");
+    assert_eq!(ann.end(&["status"])["clean"], true);
+    // dvn serve answers a program, and says nothing to anything else.
+    use std::{io::Write, process::Stdio};
+    let mut serve = hub.command(&["serve", "."]);
+    serve.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = serve.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"hello, is this a shell?\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert_eq!(out.stdout, b"DVNP1\n");
+    hub.ok(&["fsck"]);
+    ann.ok(&["fsck"]);
 }

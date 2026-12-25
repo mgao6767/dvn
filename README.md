@@ -251,7 +251,18 @@ $ dvn pull                                    # bring and merge those of the oth
 
 `dvn push` moves the branch there only forward. If a coauthor pushed first, yours is refused, and `dvn pull` merges their commits into your branch. A file that both of you changed is [unmerged](docs/guide.md#commands) and stays as you have it until you say what it should be. `dvn status` says whether your branch is ahead of the shared one or behind it.
 
-Every chunk is checked against its ID when it arrives, and a push or a fetch that is interrupted leaves both repositories as they were. Put the shared repository on a real disk or a network drive, not in a folder that Dropbox, OneDrive or a similar service copies. Other machines over SSH or HTTPS are not built yet.
+Every chunk is checked against its ID when it arrives, and a push or a fetch that is interrupted leaves both repositories as they were. Put the shared repository on a real disk or a network drive, not in a folder that Dropbox, OneDrive or a similar service copies.
+
+The shared repository can also be on another machine that you reach with `ssh`. Name it as Git does:
+
+```console
+$ ssh ann@server.example.org dvn init --bare data/loans.dvn    # once, on the server
+$ dvn clone ann@server.example.org:data/loans.dvn loans        # or ssh://ann@server.example.org/~/data/loans.dvn
+$ cd loans
+$ dvn push
+```
+
+That machine needs dvn and your account, and nothing else: dvn starts `dvn serve` there through `ssh` for the length of one command, so no service runs and no port is opened. Everything else is the same as between two folders. If the program there is not on the path, `DVN_REMOTE_DVN` names it, and `DVN_SSH` names another program than `ssh`. [docs/protocol.md](docs/protocol.md) describes what the two sides say to each other. HTTPS is not built.
 
 ## With Git
 
@@ -464,7 +475,7 @@ flowchart LR
 
 ## Learn more
 
-[Website](https://mgao6767.github.io/dvn/) · [Guide](docs/guide.md) · [Interface](docs/interface.md) · [Measurements](benchmarks/README.md) · [Repository formats](FORMAT.md) · [Changes](CHANGELOG.md)
+[Website](https://mgao6767.github.io/dvn/) · [Guide](docs/guide.md) · [Interface](docs/interface.md) · [Measurements](benchmarks/README.md) · [Repository formats](FORMAT.md) · [Protocol](docs/protocol.md) · [Changes](CHANGELOG.md)
 
 ## Contribute
 

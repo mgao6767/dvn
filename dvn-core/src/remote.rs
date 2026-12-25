@@ -14,10 +14,12 @@ use crate::{
     json::{self, Object},
     model::*,
     names,
+    pack::Store,
     pages::{self, Level, Profile},
     paint::{Paint, Tone},
     repo::OpenOptions,
     rows::group,
+    wire::{Far, Session},
 };
 use std::{
     collections::BTreeSet,
@@ -30,17 +32,17 @@ use std::{
 /// The remote that a clone comes from.
 pub const ORIGIN: &str = "origin";
 /// How long to wait for another repository while a program uses it.
-const WAIT: Duration = Duration::from_secs(30);
+pub(crate) const WAIT: Duration = Duration::from_secs(30);
 /// Chunks whose IDs are held in memory at a time while they are taken over.
 const BATCH: usize = 1 << 20;
 
-fn far(address: &str) -> Error {
+fn elsewhere(address: &str) -> Error {
     Error::unsupported(format!(
-        "{address} is on another machine, and for now dvn reaches only repositories in folders of this one"
+        "{address} is no address that dvn reaches. A repository is in a folder, given by its path or by file:// and the path, or on another machine, given as ssh://HOST/PATH or HOST:PATH"
     ))
 }
-/// `%20` and the like in an address that starts with `file://`.
-fn unescaped(text: &str) -> Result<String> {
+/// `%20` and the like in an address.
+pub(crate) fn unescaped(text: &str) -> Result<String> {
     let wrong = || {
         Error::invalid(format!(
             "{text} is no address: it has a % without two digits"
@@ -59,33 +61,92 @@ fn unescaped(text: &str) -> Result<String> {
     }
     String::from_utf8(out).map_err(|_| wrong())
 }
-/// The folder that an address names. An address is a path, or `file://` and a path.
-fn folder(address: &str) -> Result<PathBuf> {
+/// A repository on another machine: who and where for `ssh`, and the path there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Ssh {
+    /// `HOST` or `USER@HOST`.
+    pub host: String,
+    pub port: Option<u16>,
+    /// From the root, from `~/`, or from where `ssh` arrives, which is the home.
+    pub path: String,
+}
+/// Where an address leads.
+pub(crate) enum Where {
+    Folder(PathBuf),
+    Ssh(Ssh),
+}
+/// The machine of an address, which `ssh` gets as one argument: never an option.
+fn machine(name: &str, address: &str) -> Result<String> {
+    let fine = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '@');
+    if name.is_empty() || name.starts_with('-') || !name.chars().all(fine) {
+        return Err(Error::invalid(format!(
+            "{address} does not name a machine: HOST or USER@HOST, of letters, digits and . - _"
+        )));
+    }
+    Ok(name.to_string())
+}
+/// What an address names: a folder, by a path or `file://` and a path, or a repository
+/// on another machine, as `ssh://[USER@]HOST[:PORT]/PATH` or `[USER@]HOST:PATH`.
+pub(crate) fn place(address: &str) -> Result<Where> {
     if let Some(rest) = address.strip_prefix("file://") {
         let rest = rest.strip_prefix("localhost").unwrap_or(rest);
         if !rest.starts_with('/') {
-            return Err(far(address));
+            return Err(elsewhere(address));
         }
         let rest = unescaped(rest)?;
         // On Windows the drive follows the slash: file:///C:/data.
         let drive = rest.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic)
             && rest.as_bytes().get(2) == Some(&b':');
-        return Ok(PathBuf::from(match cfg!(windows) && drive {
+        return Ok(Where::Folder(PathBuf::from(match cfg!(windows) && drive {
             true => &rest[1..],
             false => &rest[..],
+        })));
+    }
+    let no_path = || Error::invalid(format!("{address} names no path on the other machine"));
+    if let Some(rest) = address.strip_prefix("ssh://") {
+        let (at, path) = rest.split_once('/').ok_or_else(no_path)?;
+        let (name, port) = match at.rsplit_once(':') {
+            Some((name, port)) => {
+                let port = port.parse::<u16>().map_err(|_| {
+                    Error::invalid(format!("{address} has a port that is no number"))
+                })?;
+                (name, Some(port))
+            }
+            None => (at, None),
+        };
+        let path = unescaped(path)?;
+        if path.is_empty() {
+            return Err(no_path());
+        }
+        // ssh://HOST/~/data is below the home, and everything else starts at the root.
+        let path = match path.starts_with('~') {
+            true => path,
+            false => format!("/{path}"),
+        };
+        return Ok(Where::Ssh(Ssh {
+            host: machine(name, address)?,
+            port,
+            path,
         }));
     }
     if address.contains("://") {
-        return Err(far(address));
+        return Err(elsewhere(address));
     }
-    // `host:path` and `name@host:path`, and not `C:\path`.
-    if let Some((before, _)) = address.split_once(':')
+    // `HOST:PATH` and `USER@HOST:PATH`, and not `C:\PATH`.
+    if let Some((before, path)) = address.split_once(':')
         && before.len() > 1
         && !before.contains(['/', '\\'])
     {
-        return Err(far(address));
+        if path.is_empty() {
+            return Err(no_path());
+        }
+        return Ok(Where::Ssh(Ssh {
+            host: machine(before, address)?,
+            port: None,
+            path: path.to_string(),
+        }));
     }
-    Ok(PathBuf::from(address))
+    Ok(Where::Folder(PathBuf::from(address)))
 }
 /// A path without `.` and `..`, by its text alone: no link is followed.
 fn tidy(path: &Path) -> PathBuf {
@@ -109,33 +170,191 @@ fn tidy(path: &Path) -> PathBuf {
 /// An address as it is kept: a path in full, so that it means the same in every folder.
 fn kept(address: &str, cwd: &Path) -> Result<String> {
     names::address(address)?;
-    let path = folder(address)?;
-    if address.starts_with("file://") {
-        return Ok(address.to_string());
-    }
+    let path = match place(address)? {
+        Where::Folder(path) if !address.starts_with("file://") => path,
+        _ => return Ok(address.to_string()),
+    };
     let full = tidy(&std::path::absolute(cwd.join(path))?);
     let text = full.to_str().map(String::from);
     text.ok_or_else(|| Error::invalid("the path of a remote has to be Unicode"))
 }
-/// The working folder and the folder of the repository that an address names, and whether
-/// the repository is a folder by itself.
-fn locate(address: &str) -> Result<(PathBuf, PathBuf, bool)> {
-    let path = folder(address)?;
-    let inner = path.join(".dvn");
+/// The working folder and the folder of the repository at a path, and whether the
+/// repository is a folder by itself.
+pub(crate) fn locate(path: &str) -> Result<(PathBuf, PathBuf, bool)> {
+    let folder = PathBuf::from(path);
+    let inner = folder.join(".dvn");
     if inner.is_dir() {
-        return Ok((path, inner, false));
+        return Ok((folder, inner, false));
     }
-    if path.join("FORMAT").is_file() {
-        return Ok(match (path.file_name(), path.parent()) {
-            (Some(name), Some(parent)) if name == ".dvn" => (parent.to_path_buf(), path, false),
-            _ => (path.clone(), path, true),
+    if folder.join("FORMAT").is_file() {
+        return Ok(match (folder.file_name(), folder.parent()) {
+            (Some(name), Some(parent)) if name == ".dvn" => (parent.to_path_buf(), folder, false),
+            _ => (folder.clone(), folder, true),
         });
     }
-    Err(
-        Error::invalid(format!("{address} holds no repository of dvn"))
-            .named("not-a-repository")
-            .about(address),
-    )
+    Err(Error::invalid(format!("{path} holds no repository of dvn"))
+        .named("not-a-repository")
+        .about(path))
+}
+/// What a repository says of itself to one that exchanges commits with it.
+#[derive(Clone, Debug)]
+pub(crate) struct Info {
+    pub profile: Profile,
+    pub compact: bool,
+    pub bare: bool,
+    /// Whether Git says which data is in place there.
+    pub follows_git: bool,
+    /// The branch that `HEAD` names.
+    pub head: Option<String>,
+    pub heads: Vec<(String, Id)>,
+    pub tags: Vec<(String, Id)>,
+}
+impl Default for Info {
+    fn default() -> Self {
+        Self {
+            profile: Profile::Gear,
+            compact: true,
+            bare: false,
+            follows_git: false,
+            head: None,
+            heads: Vec::new(),
+            tags: Vec::new(),
+        }
+    }
+}
+/// A repository that commits are read from, wherever it is. What the receiving side
+/// asks for is then in two folders, as records under their IDs.
+pub(crate) trait Source {
+    /// The folder of the commits.
+    fn commits(&self) -> &Path;
+    /// The folder of the trees, the files and their pages.
+    fn manifests(&self) -> &Path;
+    /// Have the commits that lead to `tips` there, as far as none of `stops` is passed.
+    fn history(&mut self, tips: &[Id], stops: &[Id]) -> Result<()>;
+    fn trees(&mut self, ids: &[Id]) -> Result<()>;
+    /// Have the record of each file there, and with true its pages as well.
+    fn files(&mut self, ids: &[(Id, bool)]) -> Result<()>;
+    /// Whether the content of a file that was asked for is forgotten at the source.
+    fn forgotten(&self, id: &Id) -> bool;
+    /// Bring these chunks, none of which is in `store`, into new packs of it.
+    fn chunks(
+        &mut self,
+        store: &mut Store,
+        wanted: &[Id],
+        dir: &Path,
+        tmp: &Path,
+    ) -> Result<(Vec<Id>, u64, u64)>;
+}
+/// A repository in a folder of this machine: all of it is there already.
+pub(crate) struct Local<'a> {
+    repo: &'a Repo,
+    commits: PathBuf,
+    manifests: PathBuf,
+    store: Store,
+}
+impl<'a> Local<'a> {
+    pub(crate) fn new(repo: &'a Repo) -> Result<Self> {
+        Ok(Self {
+            repo,
+            commits: repo.db.join("commits"),
+            manifests: repo.db.join("manifests"),
+            store: repo.store()?,
+        })
+    }
+}
+impl Source for Local<'_> {
+    fn commits(&self) -> &Path {
+        &self.commits
+    }
+    fn manifests(&self) -> &Path {
+        &self.manifests
+    }
+    fn history(&mut self, _: &[Id], _: &[Id]) -> Result<()> {
+        Ok(())
+    }
+    fn trees(&mut self, _: &[Id]) -> Result<()> {
+        Ok(())
+    }
+    fn files(&mut self, _: &[(Id, bool)]) -> Result<()> {
+        Ok(())
+    }
+    fn forgotten(&self, id: &Id) -> bool {
+        self.repo.forgotten.contains(id)
+    }
+    fn chunks(
+        &mut self,
+        store: &mut Store,
+        wanted: &[Id],
+        dir: &Path,
+        tmp: &Path,
+    ) -> Result<(Vec<Id>, u64, u64)> {
+        store.adopt(&self.store, wanted, dir, tmp)
+    }
+}
+/// The other repository of a fetch or a push.
+enum Other {
+    Near(Box<Repo>),
+    Far(Box<Session>),
+}
+impl Other {
+    fn reach(address: &str, writable: bool, limits: crate::Limits) -> Result<Self> {
+        let path = match place(address)? {
+            Where::Ssh(ssh) => return Ok(Self::Far(Box::new(Session::open(&ssh, writable)?))),
+            Where::Folder(path) => path,
+        };
+        let path = path.to_str().ok_or_else(|| elsewhere(address))?;
+        let (root, db, alone) = locate(path)?;
+        let options = OpenOptions {
+            writable,
+            limits,
+            wait: Some(WAIT),
+            ..OpenOptions::default()
+        };
+        let repo = Repo::open_at(root, db, false, alone, &options).map_err(|e| {
+            match e.name == "repository-busy" {
+                true => {
+                    Error::conflict(format!("another program uses the repository at {address}"))
+                        .named("repository-busy")
+                }
+                false => e,
+            }
+        })?;
+        Ok(Self::Near(Box::new(repo)))
+    }
+    fn info(&self) -> Info {
+        match self {
+            Self::Near(repo) => repo.info(),
+            Self::Far(session) => session.info.clone(),
+        }
+    }
+    fn source(&mut self) -> Result<Box<dyn Source + '_>> {
+        Ok(match self {
+            Self::Near(repo) => Box::new(Local::new(repo)?),
+            Self::Far(session) => Box::new(Far::new(&mut session.pipe)?),
+        })
+    }
+    /// Let go of it in good order.
+    fn end(self) {
+        if let Self::Far(session) = self {
+            session.end()
+        }
+    }
+}
+/// What a push asks of the repository that it goes to.
+#[derive(Clone, Debug)]
+pub(crate) struct PushAsk {
+    pub branch: String,
+    /// The commit that the branch is to name. None removes the branch.
+    pub tip: Option<Id>,
+    pub force: bool,
+    pub tags: Vec<(String, Id)>,
+}
+/// What the repository that was pushed to did.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Accepted {
+    pub copied: Copied,
+    /// The tags that it wrote.
+    pub tags: Vec<String>,
 }
 fn plural(n: u64, one: &str) -> String {
     match n {
@@ -196,6 +415,23 @@ pub struct Copied {
     packs: Vec<Id>,
 }
 impl Copied {
+    /// What was copied, without the names of the packs that it went into.
+    pub(crate) fn counts(&self) -> Self {
+        Self {
+            packs: Vec::new(),
+            ..self.clone()
+        }
+    }
+    pub(crate) fn counted([commits, chunks, bytes, forgotten, kept_out]: [u64; 5]) -> Self {
+        Self {
+            commits,
+            chunks,
+            bytes,
+            forgotten,
+            kept_out,
+            packs: Vec::new(),
+        }
+    }
     fn told(&self) -> String {
         format!(
             "{}, {}, {} bytes",
@@ -800,30 +1036,36 @@ impl Repo {
             behind: behind as u64,
         }))
     }
-    /// Open the repository that an address names.
-    fn open_other(&self, address: &str, writable: bool) -> Result<Repo> {
-        let (root, db, alone) = locate(address)?;
-        if db.canonicalize()? == self.db.canonicalize()? {
+    /// What this repository says of itself to another one.
+    pub(crate) fn info(&self) -> Info {
+        let heads = self.state.refs.iter();
+        let heads =
+            heads.filter_map(|(name, id)| Some((name.strip_prefix(HEADS)?.to_string(), *id)));
+        Info {
+            profile: self.profile,
+            compact: self.compact,
+            bare: self.bare(),
+            follows_git: self.leads().is_err(),
+            head: self.state.head.clone(),
+            heads: heads.collect(),
+            tags: self.tag_list(),
+        }
+    }
+    /// Reach the repository that an address names, to exchange commits with it.
+    fn reach(&self, address: &str, writable: bool) -> Result<Other> {
+        // Before it is opened: this program holds the lock of its own repository.
+        if let Where::Folder(path) = place(address)?
+            && let Some(path) = path.to_str()
+            && let Ok((_, db, _)) = locate(path)
+            && db.canonicalize()? == self.db.canonicalize()?
+        {
             return Err(Error::invalid(format!(
                 "{address} is this repository itself"
             )));
         }
-        let options = OpenOptions {
-            writable,
-            limits: self.limits,
-            wait: Some(WAIT),
-            ..OpenOptions::default()
-        };
-        let other = Repo::open_at(root, db, false, alone, &options).map_err(|e| {
-            match e.name == "repository-busy" {
-                true => {
-                    Error::conflict(format!("another program uses the repository at {address}"))
-                        .named("repository-busy")
-                }
-                false => e,
-            }
-        })?;
-        if (other.profile, other.compact) != (self.profile, self.compact) {
+        let other = Other::reach(address, writable, self.limits)?;
+        let info = other.info();
+        if (info.profile, info.compact) != (self.profile, self.compact) {
             return Err(Error::invalid(format!(
                 "the repository at {address} was made with another --profile or --storage than this one, and the two cannot exchange commits"
             ))
@@ -832,7 +1074,7 @@ impl Repo {
         Ok(other)
     }
     /// Whether the content of a file is here in full.
-    fn whole(&self, store: &crate::pack::Store, file: Id) -> bool {
+    fn whole(&self, store: &Store, file: Id) -> bool {
         let dir = self.db.join("manifests");
         let here = |chunk: Id, _| match store.contains(&chunk)? {
             true => Ok(()),
@@ -840,17 +1082,22 @@ impl Repo {
         };
         pages::visit(&dir, self.profile, file, None, |_| {}, here).is_ok()
     }
-    /// Copy into this repository what the commits `tips` of `from` need and what is not
-    /// here. Nothing of it has a name here afterwards: the caller adds the new packs to
-    /// the state and moves the names, in one step.
+    /// Copy into this repository what the commits `tips` of a source need and what is
+    /// not here. Nothing of it has a name here afterwards: the caller adds the new packs
+    /// to the state and moves the names, in one step.
     ///
-    /// Content that was forgotten here stays out, unless a file of `hold` has it: those
-    /// are the files of a commit that a branch here is about to name, and what a branch
-    /// names is never forgotten. Content that `from` has forgotten is forgotten here
+    /// Content that was forgotten here stays out, unless a commit of `whole` has it:
+    /// those are the commits that a branch here is about to name, and what a branch
+    /// names is never forgotten. Content that the source has forgotten is forgotten here
     /// from now on, if it is not here.
-    fn receive(&mut self, from: &Repo, tips: &[Id], hold: &BTreeSet<Id>) -> Result<Copied> {
+    fn receive(&mut self, source: &mut dyn Source, tips: &[Id], whole: &[Id]) -> Result<Copied> {
         self.mutation()?;
         let have: BTreeSet<Id> = self.reached()?.into_iter().collect();
+        source.history(tips, &self.starts())?;
+        let (theirs, their_commits) = (
+            source.manifests().to_path_buf(),
+            source.commits().to_path_buf(),
+        );
         // The commits that are not here, each before those that it follows.
         let (mut new, mut seen, mut edge) = (Vec::new(), BTreeSet::new(), BTreeSet::new());
         let mut open: Vec<Id> = tips.to_vec();
@@ -863,7 +1110,7 @@ impl Repo {
             if !seen.insert(id) {
                 continue;
             }
-            let commit = from.commit_obj(id)?;
+            let commit = Commit::load(&their_commits, id)?;
             merges |= !commit.merged.is_empty();
             notes |= !commit.notes.is_empty();
             open.extend(commit.parents());
@@ -875,54 +1122,71 @@ impl Repo {
         for id in edge {
             held.extend(self.tree(Some(id))?.into_values())
         }
-        let theirs = from.db.join("manifests");
-        // The files of the oldest commits first: later ones build on their chunks.
-        let (mut trees, mut listed, mut files) = (Vec::new(), BTreeSet::new(), Vec::new());
+        let mut trees = Vec::new();
+        let mut listed = BTreeSet::new();
         for (_, commit) in new.iter().rev() {
-            if !listed.insert(commit.tree) {
-                continue;
+            if listed.insert(commit.tree) {
+                trees.push(commit.tree)
             }
-            trees.push(commit.tree);
-            for file in load_tree(&theirs, commit.tree)?.into_values() {
+        }
+        source.trees(&trees)?;
+        // The files of the oldest commits first: later ones build on their chunks.
+        let mut files = Vec::new();
+        for tree in &trees {
+            for file in load_tree(&theirs, *tree)?.into_values() {
                 if listed.insert(file) {
                     files.push(file)
                 }
             }
         }
+        let mut hold = BTreeSet::new();
+        for id in whole {
+            hold.extend(match have.contains(id) {
+                true => self.tree(Some(*id))?.into_values(),
+                false => load_tree(&theirs, Commit::load(&their_commits, *id)?.tree)?.into_values(),
+            })
+        }
         files.extend(hold.iter().filter(|file| listed.insert(**file)));
         drop(listed);
+        // What is needed of each file: nothing, its record, or all of it.
+        let mut asked = Vec::new();
+        for file in &files {
+            let must = hold.contains(file);
+            if self.forgotten.contains(file) && !must {
+                asked.push((*file, false))
+            } else if !held.contains(file) || self.forgotten.contains(file) {
+                asked.push((*file, true))
+            }
+        }
+        source.files(&asked)?;
         let mut copied = Copied::default();
         let mut kept_out = 0;
         let (packs, tmp) = (self.db.join("packs"), self.db.join("tmp"));
         let records = Records::new(&self.db.join("manifests"));
-        let source = from.store()?;
         let mut store = self.store()?;
         let mut newly = BTreeSet::new();
         let mut wanted: Vec<Id> = Vec::new();
-        let mut take = |store: &mut crate::pack::Store, wanted: &mut Vec<Id>| -> Result<()> {
-            if wanted.is_empty() {
-                return Ok(());
-            }
-            let (new, chunks, bytes) = store.adopt(&source, wanted, &packs, &tmp)?;
-            copied.packs.extend(new);
-            copied.chunks += chunks;
-            copied.bytes += bytes;
-            wanted.clear();
-            Ok(())
-        };
-        for file in files {
-            let must = hold.contains(&file);
-            if self.forgotten.contains(&file) && !must {
+        let mut take =
+            |source: &mut dyn Source, store: &mut Store, wanted: &mut Vec<Id>| -> Result<()> {
+                if wanted.is_empty() {
+                    return Ok(());
+                }
+                let (new, chunks, bytes) = source.chunks(store, wanted, &packs, &tmp)?;
+                copied.packs.extend(new);
+                copied.chunks += chunks;
+                copied.bytes += bytes;
+                wanted.clear();
+                Ok(())
+            };
+        for (file, all) in asked {
+            if !all {
                 // Its record says how long it was, and that stays known.
                 carry(&theirs, &records, file, b"F")?;
                 kept_out += 1;
                 continue;
             }
-            if held.contains(&file) && !self.forgotten.contains(&file) {
-                continue;
-            }
-            if from.forgotten.contains(&file) {
-                if must {
+            if source.forgotten(&file) {
+                if hold.contains(&file) {
                     return Err(bad(
                         "the last commit of a branch names content that was forgotten",
                     ));
@@ -934,14 +1198,15 @@ impl Repo {
                 continue;
             }
             let mut lists = Vec::new();
+            let mut seen = std::collections::HashSet::new();
             pages::visit(
                 &theirs,
-                from.profile,
+                self.profile,
                 file,
                 None,
                 |page| lists.push(page),
                 |chunk, _| {
-                    if !store.contains(&chunk)? {
+                    if seen.insert(chunk) && !store.contains(&chunk)? {
                         wanted.push(chunk)
                     }
                     Ok(())
@@ -952,11 +1217,11 @@ impl Repo {
             }
             carry(&theirs, &records, file, b"F")?;
             if wanted.len() >= BATCH {
-                take(&mut store, &mut wanted)?
+                take(source, &mut store, &mut wanted)?
             }
         }
-        take(&mut store, &mut wanted)?;
-        drop((store, source));
+        take(source, &mut store, &mut wanted)?;
+        drop(store);
         stop("receive-chunks");
         for tree in trees {
             carry(&theirs, &records, tree, b"T")?
@@ -970,7 +1235,7 @@ impl Repo {
         }
         let commits = Records::new(&self.db.join("commits"));
         for (id, _) in &new {
-            carry(&from.db.join("commits"), &commits, *id, b"CM")?
+            carry(&their_commits, &commits, *id, b"CM")?
         }
         commits.flush()?;
         stop("receive-records");
@@ -990,18 +1255,14 @@ impl Repo {
         &mut self,
         remote: &str,
         address: &str,
-        other: &Repo,
+        info: &Info,
+        source: &mut dyn Source,
         prune: bool,
         mirror: bool,
     ) -> Result<Fetched> {
-        let heads: Vec<(String, Id)> = other
-            .state
-            .refs
-            .iter()
-            .filter_map(|(name, id)| Some((name.strip_prefix(HEADS)?.to_string(), *id)))
-            .collect();
+        let heads = &info.heads;
         let tips: Vec<Id> = heads.iter().map(|(_, id)| *id).collect();
-        let copied = self.receive(other, &tips, &BTreeSet::new())?;
+        let copied = self.receive(source, &tips, &[])?;
         let prefix = match mirror {
             true => HEADS.to_string(),
             false => format!("{REMOTES}{remote}/"),
@@ -1013,7 +1274,8 @@ impl Repo {
         let mut state = self.state.clone();
         state.packs.extend(&copied.packs);
         let mut branches = Vec::new();
-        for (branch, id) in &heads {
+        for (branch, id) in heads {
+            names::branch(branch)?;
             let old = state.refs.insert(format!("{prefix}{branch}"), *id);
             let how = match old {
                 None => NameChange::New,
@@ -1061,14 +1323,14 @@ impl Repo {
         // As in Git: the tags of the commits that came, or that are here already.
         let reach: BTreeSet<Id> = self.before(&tips)?.into_iter().collect();
         let mut tags = Vec::new();
-        for (name, id) in other.tag_list() {
+        for (name, id) in &info.tags {
             let taken = self
                 .tag_names()?
                 .iter()
-                .any(|old| old.eq_ignore_ascii_case(&name));
-            if reach.contains(&id) && !taken && self.free_of_branches(&name).is_ok() {
-                self.write_tag(&name, id)?;
-                tags.push(name)
+                .any(|old| old.eq_ignore_ascii_case(name));
+            if reach.contains(id) && !taken && self.free_of_branches(name).is_ok() {
+                self.write_tag(name, *id)?;
+                tags.push(name.clone())
             }
         }
         Ok(Fetched {
@@ -1085,8 +1347,14 @@ impl Repo {
         self.mutation()?;
         self.leads()?;
         let (remote, address) = self.remote(remote)?;
-        let other = self.open_other(&address, false)?;
-        self.take(&remote, &address, &other, prune, false)
+        let mut other = self.reach(&address, false)?;
+        let info = other.info();
+        let fetched = {
+            let mut source = other.source()?;
+            self.take(&remote, &address, &info, &mut *source, prune, false)?
+        };
+        other.end();
+        Ok(fetched)
     }
     /// The remote and its branch that a push or a pull without names means: what the
     /// branch of `HEAD` follows.
@@ -1115,6 +1383,107 @@ impl Repo {
                 )
             }
         }
+    }
+    /// Take a branch that another repository pushes: copy what its commit needs, and
+    /// move the branch here to it. This is the receiving half of a push, and it runs in
+    /// the repository that is pushed to, on whichever machine that is.
+    ///
+    /// The one who pushes has looked at what is here and refuses most of this first, in
+    /// better words. Nothing here relies on that.
+    pub(crate) fn accept_push(
+        &mut self,
+        source: &mut dyn Source,
+        ask: &PushAsk,
+    ) -> Result<Accepted> {
+        self.mutation()?;
+        if self.leads().is_err() {
+            return Err(Error::invalid(
+                "this repository follows Git, whose branches say which data is in place here",
+            )
+            .named("follows-git"));
+        }
+        let branch = &ask.branch;
+        names::branch(branch)?;
+        let full = format!("{HEADS}{branch}");
+        let old = self.state.branch(branch);
+        let on_it = self.state.head.as_deref() == Some(&branch[..]);
+        let in_use = || {
+            Error::conflict(format!("{branch} is the branch that this repository is on"))
+                .named("branch-in-use")
+        };
+        let Some(tip) = ask.tip else {
+            if old.is_none() {
+                return Err(Error::invalid(format!("there is no branch {branch} here"))
+                    .named("unknown-revision"));
+            }
+            if on_it {
+                return Err(in_use());
+            }
+            self.set(|state| {
+                state.refs.remove(&full);
+                state.settings.upstreams.remove(branch);
+            })?;
+            return Ok(Accepted::default());
+        };
+        if on_it && !self.bare() {
+            return Err(in_use());
+        }
+        // The tags that come along, and those that they replace.
+        let here = self.tag_list();
+        let mut tags: Vec<(&String, Id, Option<String>)> = Vec::new();
+        for (name, id) in &ask.tags {
+            match here.iter().find(|(old, _)| old.eq_ignore_ascii_case(name)) {
+                Some((_, old)) if old == id => continue,
+                Some((old, _)) if !ask.force => {
+                    return Err(Error::conflict(format!(
+                        "there is a tag {old} here already, at another commit"
+                    ))
+                    .named("tag-exists"));
+                }
+                Some((old, _)) => tags.push((name, *id, Some(old.clone()))),
+                None => {
+                    self.free_of_branches(name)?;
+                    tags.push((name, *id, None))
+                }
+            }
+        }
+        let mut tips = vec![tip];
+        tips.extend(tags.iter().map(|(_, id, _)| *id));
+        // What a branch names is whole, also where it was forgotten once.
+        let copied = self.receive(source, &tips, &[tip])?;
+        if let Some(old) = old
+            && !ask.force
+            && old != tip
+            && !self.before(&[tip])?.contains(&old)
+        {
+            return Err(Error::conflict(format!(
+                "the branch {branch} has commits here that the push would drop"
+            ))
+            .named("not-fast-forward"));
+        }
+        let mut state = self.state.clone();
+        state.packs.extend(&copied.packs);
+        match on_it {
+            true => state.set_tip(Some(tip)),
+            false => _ = state.refs.insert(full, tip),
+        }
+        if state.packs != self.state.packs || state.refs != self.state.refs {
+            let key = self.stage_state(&mut state)?;
+            self.switch(key, state)?
+        }
+        stop("push-tags");
+        let mut written = Vec::new();
+        for (name, id, replaced) in tags {
+            if let Some(old) = replaced {
+                self.untag(&old)?;
+            }
+            self.write_tag(name, id)?;
+            written.push(name.clone())
+        }
+        Ok(Accepted {
+            copied: copied.counts(),
+            tags: written,
+        })
     }
     /// Send a branch to a remote: every commit that it leads to and that is not there,
     /// and then the branch there is moved to the commit that it has here.
@@ -1166,17 +1535,17 @@ impl Repo {
                     .ok_or_else(|| self.no_branch(&branch))?,
             ),
         };
-        let mut other = self.open_other(&address, true)?;
-        other.mutation()?;
-        if other.leads().is_err() {
+        let mut other = self.reach(&address, true)?;
+        let info = other.info();
+        if info.follows_git {
             return Err(Error::invalid(format!(
                 "the repository at {address} follows Git, whose branches say which data is in place there"
             ))
             .named("follows-git"));
         }
-        let old = other.state.branch(&branch);
-        let on_it = other.state.head.as_deref() == Some(&branch[..]);
-        let full = format!("{HEADS}{branch}");
+        let old = info.heads.iter().find(|(name, _)| *name == branch);
+        let old = old.map(|(_, id)| *id);
+        let on_it = info.head.as_deref() == Some(&branch[..]);
         let tracking = format!("{REMOTES}{remote}/{branch}");
         let mut pushed = Pushed {
             remote: remote.clone(),
@@ -1189,6 +1558,18 @@ impl Repo {
             copied: Copied::default(),
             follows: false,
         };
+        let mut ask = PushAsk {
+            branch: branch.clone(),
+            tip: local,
+            force: options.force,
+            tags: Vec::new(),
+        };
+        let send = |this: &Repo, other: &mut Other, ask: &PushAsk| -> Result<Accepted> {
+            match other {
+                Other::Near(repo) => repo.accept_push(&mut Local::new(this)?, ask),
+                Other::Far(session) => session.push(this, ask),
+            }
+        };
         let Some(local) = local else {
             if old.is_none() {
                 return Err(Error::invalid(format!("{remote} has no branch {branch}"))
@@ -1200,11 +1581,8 @@ impl Repo {
                 ))
                 .named("branch-in-use"));
             }
-            other.set(|state| {
-                state.refs.remove(&full);
-                state.settings.upstreams.remove(&branch);
-            })?;
-            drop(other);
+            send(self, &mut other, &ask)?;
+            other.end();
             self.set(|state| {
                 state.refs.remove(&tracking);
                 let follows =
@@ -1213,7 +1591,7 @@ impl Repo {
             })?;
             return Ok(pushed);
         };
-        if on_it && !other.bare() {
+        if on_it && !info.bare {
             return Err(Error::conflict(format!(
                 "the repository at {address} has its working files on {branch}, and a push would move the branch away from under them"
             ))
@@ -1241,12 +1619,10 @@ impl Repo {
                 }
             }
         };
-        // The tags that go along, and those that they replace there.
-        let theirs: Vec<(String, Id)> = other.tag_list();
-        let mut tags: Vec<(String, Id, Option<String>)> = Vec::new();
         if options.tags {
             for (name, id) in self.tag_list() {
-                let there = theirs
+                let there = info
+                    .tags
                     .iter()
                     .find(|(old, _)| old.eq_ignore_ascii_case(&name));
                 match there {
@@ -1265,38 +1641,14 @@ impl Repo {
                             ),
                         ));
                     }
-                    Some((old, _)) => tags.push((name, id, Some(old.clone()))),
-                    None => {
-                        other.free_of_branches(&name)?;
-                        tags.push((name, id, None))
-                    }
+                    _ => ask.tags.push((name, id)),
                 }
             }
         }
-        let mut tips = vec![local];
-        tips.extend(tags.iter().map(|(_, id, _)| *id));
-        // What a branch names is whole, also where it was forgotten once.
-        let hold: BTreeSet<Id> = self.tree(Some(local))?.into_values().collect();
-        pushed.copied = other.receive(self, &tips, &hold)?;
-        let mut state = other.state.clone();
-        state.packs.extend(&pushed.copied.packs);
-        match on_it {
-            true => state.set_tip(Some(local)),
-            false => _ = state.refs.insert(full, local),
-        }
-        if state.packs != other.state.packs || state.refs != other.state.refs {
-            let key = other.stage_state(&mut state)?;
-            other.switch(key, state)?
-        }
-        stop("push-tags");
-        for (name, id, replaced) in tags {
-            if let Some(old) = replaced {
-                other.untag(&old)?;
-            }
-            other.write_tag(&name, id)?;
-            pushed.tags.push(name)
-        }
-        drop(other);
+        let done = send(self, &mut other, &ask)?;
+        other.end();
+        pushed.copied = done.copied;
+        pushed.tags = done.tags;
         stop("push-noted");
         let follow = options.upstream;
         pushed.follows = follow
@@ -1359,9 +1711,12 @@ impl Repo {
         limits: crate::Limits,
     ) -> Result<(Repo, Cloned)> {
         let address = kept(source, cwd)?;
-        let (root, db, alone) = locate(&address)?;
+        let last = match place(&address)? {
+            Where::Folder(path) => locate(path.to_str().ok_or_else(|| elsewhere(source))?)?.0,
+            Where::Ssh(ssh) => PathBuf::from(ssh.path.trim_end_matches('/')),
+        };
         let named = || {
-            let name = root.file_name()?.to_str()?;
+            let name = last.file_name()?.to_str()?;
             let name = name
                 .strip_suffix(".dvn")
                 .filter(|rest| !rest.is_empty())
@@ -1390,9 +1745,9 @@ impl Repo {
             Ok(m) if m.is_dir() && fs::read_dir(&target)?.next().is_none() => false,
             Ok(_) => return Err(exists()),
         };
-        let (profile, compact, _): (Profile, bool, Level) =
-            Profile::from_header(&read_small(&db.join("FORMAT"))?)?;
-        let work = || -> Result<(Repo, Cloned)> {
+        let mut other = Other::reach(&address, false, limits)?;
+        let info = other.info();
+        let mut work = || -> Result<(Repo, Cloned)> {
             let options = OpenOptions {
                 writable: true,
                 limits,
@@ -1400,18 +1755,16 @@ impl Repo {
             };
             let mut repo = match bare {
                 true => {
-                    Repo::init_bare(&target, profile, compact)?;
+                    Repo::init_bare(&target, info.profile, info.compact)?;
                     Repo::open_at(target.clone(), target.clone(), false, true, &options)?
                 }
                 false => {
                     fs::create_dir_all(&target)?;
-                    Repo::init_with_storage(&target, profile, compact)?;
+                    Repo::init_with_storage(&target, info.profile, info.compact)?;
                     Repo::open_by(&target, &options)?
                 }
             };
-            let other = repo.open_other(&address, false)?;
-            let _ = (&root, alone);
-            let head = other.state.head.clone().unwrap_or_else(|| MAIN.to_string());
+            let head = info.head.clone().unwrap_or_else(|| MAIN.to_string());
             // First what makes a clone that was stopped one that `dvn pull` completes.
             repo.set(|state| {
                 state
@@ -1425,8 +1778,10 @@ impl Repo {
                 }
             })?;
             stop("clone-named");
-            let fetched = repo.take(ORIGIN, &address, &other, false, bare)?;
-            drop(other);
+            let fetched = {
+                let mut source = other.source()?;
+                repo.take(ORIGIN, &address, &info, &mut *source, false, bare)?
+            };
             stop("clone-fetched");
             let from = format!("{ORIGIN}/{head}");
             let files = match !bare && repo.state.refs.contains_key(&format!("{REMOTES}{from}")) {
@@ -1445,7 +1800,7 @@ impl Repo {
             };
             Ok((repo, cloned))
         };
-        work().inspect_err(|_| {
+        let done = work().inspect_err(|_| {
             // Nothing was here before, so all of it is what the clone left.
             match made {
                 true => _ = fs::remove_dir_all(&target),
@@ -1459,7 +1814,11 @@ impl Repo {
                     }
                 }
             }
-        })
+        });
+        if done.is_ok() {
+            other.end()
+        }
+        done
     }
 }
 /// Put a record that was read and checked in another repository into this one.

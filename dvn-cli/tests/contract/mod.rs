@@ -711,7 +711,7 @@ fn remotes(mut r: Record) {
     r.run_in("bob", "remote --json");
     r.run_in("bob", "remote add second ../ann");
     r.run_in("bob", "remote add second ../ann");
-    r.run_in("bob", "remote add far ssh://example.org/loans.dvn");
+    r.run_in("bob", "remote add far https://example.org/loans.dvn");
     r.run_in("bob", "remote add a/b ../ann");
     r.run_in("bob", "fetch --all");
     r.run_in("bob", "switch -c second/mine");

@@ -67,7 +67,21 @@ dvn push
 Keep the shared repository on a real disk or a network drive. Do not put it into a folder that Dropbox, OneDrive, iCloud Drive or a similar program copies: such a program copies the history file by file, and two people who push at the same time leave conflicting copies. On a real drive, dvn lets one person write at a time and the other waits.
 :::
 
-For now a remote is a folder that your computer reaches. Sending versions to another machine over the internet is not built yet.
+## A shared repository on a server
+
+If your group has a server that you log in to with `ssh`, the shared repository can be there. Install dvn on the server, and make the repository once:
+
+```sh
+ssh ann@server.example.org dvn init --bare data/loans.dvn
+```
+
+Each person then clones it with the same name that `ssh` uses, a colon and the folder:
+
+```sh
+dvn clone ann@server.example.org:data/loans.dvn loans
+```
+
+`dvn push` and `dvn pull` work as before. dvn uses your `ssh` login and starts its own program on the server for the length of one command. Nothing keeps running there, and nobody gets in who could not log in already.
 
 ## If you use Git for your code
 

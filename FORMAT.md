@@ -119,6 +119,40 @@ The merged commit of an open merge is part of the history like the tip, whether 
 
 Every commit that `HEAD`, a branch or a tag leads to is part of the history. A commit that none of them leads to is unused, and `dvn gc` removes it with what only it needs.
 
+## Commits that are applied again, the stash and the reflog
+
+A cherry-pick and a rebase make new commits that do what other commits did: each has one parent, its own time, and the message and the notes of the commit it stands for. They are C records like any other. What is new is in the state, and in one file beside it.
+
+**Part 5 of the state, a sequence that is under way.** It is there from the moment a cherry-pick or a rebase has begun until it is ended or undone, so each step of it is one state. It holds, in this order:
+
+- a u8 that is 1 for a cherry-pick and 2 for a rebase,
+- for a rebase only: a u8 that is 1 if `HEAD` named a branch when it began and 0 otherwise, then that branch as a string if it did, then the ID of the commit that the new commits are put after,
+- the ID of the commit that `HEAD` stood for when it began,
+- a u64 that counts the commits that were applied or passed over so far,
+- a u64 count and that many IDs: the commits that are still to be applied, in their order.
+
+A state with part 5 has a tip. During a rebase `HEAD` names no branch, and the branch of the part still names the commit it named before: only the end of the rebase moves it, in the one state that also takes part 5 away. Undoing puts `HEAD` back on the branch, or on the commit that the part names.
+
+If a commit of the sequence changed a file that was changed here as well, the sequence stops with part 3 beside part 5. Part 3 is then that commit, with its message, and the base of each of its unmerged files is the file as the parent of that commit has it. The commit that ends it has one parent and is no M record. A commit that is in part 3 is not in the list of part 5, and it is counted there once it is applied or passed over.
+
+**Part 6 of the state, the stash.** A u64 count that is not zero, and that many IDs of commits, the newest first, each once. Each is an M record as `git stash` makes it: its tree has the working files as they were put aside, its first parent is the commit that `HEAD` stood for, its second parent is a commit whose tree is the index of that moment, and a third parent, if there is one, is a commit whose tree has only the files that were not tracked. The second and the third have that same first commit as their parent, or the third has none. A stash therefore needs `merge-v1`.
+
+Parts 5 and 6 need `refs-v1`, like every part. A bare repository has neither.
+
+The commits that part 5 and part 6 name are part of the history like the tip: `dvn gc` keeps them with all they need, and `dvn fsck` reads them.
+
+The checked-in hex records are a state of generation 12 at the commit `11…11` on no branch, with the branch `topic` at `22…22`, that rebases `topic` onto `44…44`: one commit is done and `33…33` and `22…22` are to come. And a state of generation 13 with the tip `11…11` that has `33…33` and then `22…22` stashed. [Sequence fixture](dvn-core/tests/fixtures/state-sequence.hex), [stash fixture](dvn-core/tests/fixtures/state-stash.hex)
+
+**The reflog** is the file `logs/HEAD`. Earlier versions pass it over, and nothing of the history needs it. It is text, one line for each state in which `HEAD` came to name another branch or another commit, the oldest first:
+
+```
+OLD NEW TIME<tab>WHAT<newline>
+```
+
+`OLD` and `NEW` are the commits before and after as 64 hexadecimal digits each, and 64 zeros where there was none. `TIME` is in nanoseconds since 1970 in UTC, as decimal digits. `WHAT` is one line of at most 200 characters without control characters, such as `commit: Add the 2024 wave`. The line is added after the state is published. So a line may be missing after a crash, and then `OLD` of the next one is not `NEW` of the last: a reader takes each line by itself. A last line without its end is no entry. [Reflog fixture](dvn-core/tests/fixtures/reflog.txt)
+
+A commit that a line of the reflog names, and that is still in the repository, is kept with all it needs, like a commit that a name leads to: this is what makes an amended, reset or rebased commit come back. `dvn gc` first removes the lines that are older than 90 days, or than 30 days if the commit of `HEAD` does not come from their `NEW`, as Git does. A version of dvn that passes the file over removes such commits when its `gc` runs, and afterwards the lines name commits that are gone, which a reader accepts. If the file has a line that is not as above, `dvn gc` and `dvn forget` remove nothing and say so, because what the file keeps cannot be told, and every other command goes on without it. A repository that follows Git, and a bare one, has no reflog.
+
 ## Settings and other repositories
 
 **Part 4 of the state, the settings.** What is set for this one repository is in its state, so a remote, the names of its branches and what follows it change together or not at all. The part holds, in this order:

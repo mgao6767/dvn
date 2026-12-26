@@ -231,9 +231,12 @@ fn head_can_name_a_commit_and_what_is_left_behind_is_told() {
     assert_eq!(s.read("a"), b"a alone");
     let end = json(&s, &["switch", "main"]).pop().unwrap();
     assert!(end["left"].is_null());
-    // Without a name, gc removes it, and what the branches lead to stays.
+    // Without a name the reflog still keeps it. Once that lets it go, gc removes it,
+    // and what the branches lead to stays.
     s.ok(&["branch", "-D", "kept"]);
+    s.ok(&["gc"]);
     s.ok(&["log", &alone]);
+    s.ok(&["reflog", "expire", "--expire=now", "--all"]);
     s.ok(&["gc"]);
     assert_eq!(failed(&s, &["log", &alone]).0, "unknown-revision");
     s.ok(&["verify"]);

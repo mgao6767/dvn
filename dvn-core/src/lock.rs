@@ -729,7 +729,7 @@ impl Repo {
         let mut held = BTreeSet::new();
         let mut trees = BTreeSet::new();
         wanted.retain(|file| !self.forgotten.contains(file));
-        for id in self.reached()? {
+        for id in self.kept(false)? {
             if wanted.is_empty() {
                 break;
             }

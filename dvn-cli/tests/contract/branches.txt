@@ -319,7 +319,7 @@ $ dvn switch main
 switched to the branch main at COMMIT-1: 2 files changed
   modified  a.csv
   modified  b.csv
-The commit COMMIT-6 is on no branch now, and dvn gc removes it. To keep it: dvn branch NAME COMMIT-6
+The commit COMMIT-6 is on no branch now, and dvn gc removes it once the reflog lets it go. To keep it: dvn branch NAME COMMIT-6
 
 $ dvn switch -c kept COMMIT-6
 switched to the new branch kept at COMMIT-6: 2 files changed

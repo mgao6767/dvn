@@ -164,6 +164,8 @@ fn gc_keeps_no_chunk_that_no_file_is_made_of() {
     state.set_tip(Some(tip.save(&repo.db.join("commits")).unwrap()));
     let key = repo.stage_state(&mut state).unwrap();
     repo.switch(key, state).unwrap();
+    // The reflog would keep what was before.
+    repo.reflog_expire(crate::Expire::Now).unwrap();
     repo.gc(false).unwrap();
     assert_eq!(repo.state.packs.len(), 1);
     assert!(!repo.store().unwrap().contains(&id(b'B', &b)).unwrap());
@@ -1691,4 +1693,140 @@ fn a_state_with_a_merge_is_pinned() {
     let mut wrong = state.clone();
     wrong.set_tip(None);
     assert!(wrong.encode().is_err());
+}
+/// A state with a rebase that is under way, and one with a stash, are written in one way.
+#[test]
+fn a_state_with_a_sequence_and_one_with_a_stash_are_pinned() {
+    use crate::model::{Sequence, State};
+    let (one, two, three, four) = ([0x11; 32], [0x22; 32], [0x33; 32], [0x44; 32]);
+    let hexed = |state: &State| -> String {
+        let framed = frame(b'S', &state.encode().unwrap()).unwrap();
+        framed.iter().map(|b| format!("{b:02x}")).collect()
+    };
+    let mut state = State {
+        generation: 12,
+        head: None,
+        ..State::default()
+    };
+    state.set_tip(Some(one));
+    state.refs.insert("refs/heads/topic".into(), two);
+    state.tracked.insert("a.csv".into(), None);
+    let before = state.encode().unwrap();
+    state.sequence = Some(Sequence {
+        from: two,
+        rebase: Some((Some("topic".into()), four)),
+        done: 1,
+        todo: vec![three, two],
+    });
+    assert!(!state.plain());
+    let mut part = vec![2, 1];
+    part.extend(5u32.to_le_bytes());
+    part.extend(b"topic");
+    part.extend(four);
+    part.extend(two);
+    part.extend(1u64.to_le_bytes());
+    part.extend(2u64.to_le_bytes());
+    part.extend(three);
+    part.extend(two);
+    let mut written = before.clone();
+    written.push(5);
+    written.extend((part.len() as u64).to_le_bytes());
+    written.extend(&part);
+    assert_eq!(state.encode().unwrap(), written);
+    assert_eq!(State::decode(&written).unwrap().sequence, state.sequence);
+    assert_eq!(
+        hexed(&state),
+        include_str!("../tests/fixtures/state-sequence.hex").trim()
+    );
+    // A cherry-pick says only where it began and what is left of it.
+    let mut pick = state.clone();
+    pick.sequence = None;
+    pick.head = Some("topic".into());
+    pick.set_tip(Some(two));
+    let before = pick.encode().unwrap();
+    pick.sequence = Some(Sequence {
+        from: two,
+        rebase: None,
+        done: 0,
+        todo: vec![three],
+    });
+    let mut part = vec![1];
+    part.extend(two);
+    part.extend(0u64.to_le_bytes());
+    part.extend(1u64.to_le_bytes());
+    part.extend(three);
+    let mut written = before.clone();
+    written.push(5);
+    written.extend((part.len() as u64).to_le_bytes());
+    written.extend(&part);
+    assert_eq!(pick.encode().unwrap(), written);
+    assert_eq!(State::decode(&written).unwrap().sequence, pick.sequence);
+    // A rebase goes on with HEAD on no branch, and a sequence needs a commit.
+    let mut wrong = state.clone();
+    wrong.head = Some("topic".into());
+    wrong.set_tip(Some(two));
+    assert!(wrong.encode().is_err());
+    let mut wrong = written.clone();
+    let kind = written.len() - part.len();
+    wrong[kind] = 3;
+    assert!(State::decode(&wrong).is_err());
+    // The stash: the commits of what was put aside, the newest first.
+    let mut state = State {
+        generation: 13,
+        ..State::default()
+    };
+    state.set_tip(Some(one));
+    state.tracked.insert("a.csv".into(), None);
+    let before = state.encode().unwrap();
+    state.stash = vec![three, two];
+    assert!(!state.plain());
+    let mut written = before.clone();
+    written.push(6);
+    written.extend(72u64.to_le_bytes());
+    written.extend(2u64.to_le_bytes());
+    written.extend(three);
+    written.extend(two);
+    assert_eq!(state.encode().unwrap(), written);
+    assert_eq!(State::decode(&written).unwrap().stash, state.stash);
+    assert_eq!(
+        hexed(&state),
+        include_str!("../tests/fixtures/state-stash.hex").trim()
+    );
+    // Each commit once, and a part that is there names one at least.
+    let mut wrong = state.clone();
+    wrong.stash = vec![two, two];
+    assert!(wrong.encode().is_err());
+    let mut wrong = before.clone();
+    wrong.push(6);
+    wrong.extend(8u64.to_le_bytes());
+    wrong.extend(0u64.to_le_bytes());
+    assert!(State::decode(&wrong).is_err());
+    // A bare repository has no working files to put aside.
+    let mut wrong = state.clone();
+    wrong.settings.bare = true;
+    wrong.tracked.clear();
+    assert!(wrong.encode().is_err());
+}
+/// A line of the reflog is written in one way.
+#[test]
+fn a_line_of_the_reflog_is_pinned() {
+    use crate::reflog::Entry;
+    let entry = Entry {
+        old: None,
+        new: Some([0x11; 32]),
+        time: 1_800_000_000_000_000_000,
+        what: "commit (initial): First version".into(),
+    };
+    let line = entry.line();
+    assert_eq!(line, include_str!("../tests/fixtures/reflog.txt"));
+    assert_eq!(Entry::read(line.trim_end_matches('\n')), Some(entry));
+    for wrong in [
+        "",
+        "11 22 1\tx",
+        &line.trim_end().replace('\t', " "),
+        &line.trim_end().replace("1800", "+1800"),
+        &format!("{}\ttwo", line.trim_end()).replace("First", "Fir\u{7}st"),
+    ] {
+        assert_eq!(Entry::read(wrong), None, "{wrong}");
+    }
 }

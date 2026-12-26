@@ -157,16 +157,39 @@ fn none() -> Error {
         .next("see where things are", "dvn status")
 }
 impl Repo {
-    /// Refuse while a merge is open.
-    pub(crate) fn not_merging(&self) -> Result<()> {
-        match &self.state.merge {
-            None => Ok(()),
-            Some(_) => Err(Error::conflict("a merge is under way")
-                .named("merge-in-progress")
-                .next("see what is left of it", "dvn status")
-                .next("end it", "dvn merge --continue")
-                .next("or go back to before it", "dvn merge --abort")),
+    /// What is under way: its name, its command, and the name of the error that says so.
+    pub(crate) fn under_way(&self) -> Option<(&'static str, &'static str, &'static str)> {
+        match (&self.state.sequence, &self.state.merge) {
+            (Some(sequence), _) if sequence.rebase.is_some() => {
+                Some(("rebase", "dvn rebase", "rebase-in-progress"))
+            }
+            (Some(_), _) => Some(("cherry-pick", "dvn cherry-pick", "cherry-pick-in-progress")),
+            (None, Some(_)) => Some(("merge", "dvn merge", "merge-in-progress")),
+            (None, None) => None,
         }
+    }
+    /// Refuse while a merge, a cherry-pick or a rebase is open.
+    pub(crate) fn not_merging(&self) -> Result<()> {
+        let Some((what, command, name)) = self.under_way() else {
+            return Ok(());
+        };
+        Err(Error::conflict(format!("a {what} is under way"))
+            .named(name)
+            .next("see what is left of it", "dvn status")
+            .next("end it", format!("{command} --continue"))
+            .next("or go back to before it", format!("{command} --abort")))
+    }
+    /// The commits that an open merge has as its base: for a merge the best common
+    /// ancestors of both sides, and for a commit that is applied alone the one before it.
+    fn open_bases(&self, ours: Id, theirs: Id) -> Result<Vec<Tree>> {
+        if self.state.sequence.is_some() {
+            return Ok(vec![self.tree(self.commit_obj(theirs)?.parent)?]);
+        }
+        let mut trees = Vec::new();
+        for base in self.bases(ours, theirs)? {
+            trees.push(self.tree(Some(base))?)
+        }
+        Ok(trees)
     }
     /// Refuse while a file of the merge is unmerged.
     pub(crate) fn settled(&self) -> Result<()> {
@@ -192,7 +215,16 @@ impl Repo {
                 format!("dvn diff --theirs -- {word}"),
             )
             .next("once the file is right", format!("dvn add -- {word}"))
-            .next("or go back to before the merge", "dvn merge --abort"))
+            .next(
+                match self.state.sequence {
+                    None => "or go back to before the merge",
+                    Some(_) => "or go back to before it",
+                },
+                format!(
+                    "{} --abort",
+                    self.under_way().map_or("dvn merge", |way| way.1)
+                ),
+            ))
     }
     /// The unmerged files, each with how both sides changed it.
     pub fn unmerged(&self) -> Vec<(String, Unmerged)> {
@@ -312,6 +344,7 @@ impl Repo {
         self.not_merging()?;
         let theirs = self.resolve(name)?;
         let forward = |repo: &mut Self| -> Result<Merged> {
+            repo.doing(|| format!("merge {name}: Fast-forward"));
             let files = repo.move_head(repo.state.head.clone(), Some(theirs), false)?;
             Ok(repo.merged(MergeEnd::Forward, theirs, files))
         };
@@ -411,6 +444,9 @@ impl Repo {
     pub fn merge_continue(&mut self) -> Result<Committed> {
         self.worktree()?;
         self.mutation()?;
+        if self.state.sequence.is_some() {
+            self.not_merging()?
+        }
         let merge = self.state.merge.as_ref().ok_or_else(none)?;
         let message = merge.message.clone();
         self.commit_staged(&message)
@@ -421,14 +457,24 @@ impl Repo {
     pub fn merge_abort(&mut self) -> Result<Merged> {
         self.worktree()?;
         self.mutation()?;
+        if self.state.sequence.is_some() {
+            self.not_merging()?
+        }
+        let merge = self.state.merge.clone().ok_or_else(none)?;
+        let files = self.undo_open(&|_| {})?;
+        Ok(self.merged(MergeEnd::Aborted, merge.theirs, files))
+    }
+    /// Undo what an open merge, or an open commit of a sequence, did to the files and to
+    /// the index. `more` says what else the state after it holds.
+    pub(crate) fn undo_open(
+        &mut self,
+        more: &dyn Fn(&mut crate::model::State),
+    ) -> Result<Vec<(String, FileState)>> {
         let merge = self.state.merge.clone().ok_or_else(none)?;
         let ours = self.state.tip.ok_or_else(none)?;
         let head = self.tree(Some(ours))?;
         // What the merge did is what merging these two commits does.
-        let mut trees = Vec::new();
-        for base in self.bases(ours, merge.theirs)? {
-            trees.push(self.tree(Some(base))?)
-        }
+        let trees = self.open_bases(ours, merge.theirs)?;
         let (result, conflicts) = three_way(&trees, &head, &self.tree(Some(merge.theirs))?);
         let all: BTreeSet<&String> = head.keys().chain(result.keys()).collect();
         let mut selected: BTreeSet<String> = all
@@ -440,20 +486,20 @@ impl Repo {
         // A file that the merge brought and that was taken out since has nothing to undo.
         selected.retain(|p| head.contains_key(p) || self.state.tracked.contains_key(p));
         let selected: Vec<String> = selected.into_iter().collect();
-        let files = match selected.is_empty() {
+        match selected.is_empty() {
             false => {
                 let target = self.committed("HEAD".into(), head);
-                self.install(&target, &selected, true, Goal::Abort)?
+                self.install(&target, &selected, true, Goal::With(&Goal::Abort, more))
             }
             true => {
                 let mut state = self.state.clone();
                 state.merge = None;
+                more(&mut state);
                 let key = self.stage_state(&mut state)?;
                 self.switch(key, state)?;
-                Vec::new()
+                Ok(Vec::new())
             }
-        };
-        Ok(self.merged(MergeEnd::Aborted, merge.theirs, files))
+        }
     }
     /// Make unmerged working files what one side has: `:ours` or `:theirs`. They stay
     /// unmerged until `add` settles them.

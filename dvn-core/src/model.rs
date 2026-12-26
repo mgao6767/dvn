@@ -20,6 +20,10 @@ const INDEX: u8 = 2;
 const MERGE: u8 = 3;
 /// The part of a state with what is set for the repository.
 const SETTINGS: u8 = 4;
+/// The part of a state with a cherry-pick or a rebase that is not ended.
+const SEQUENCE: u8 = 5;
+/// The part of a state with what is stashed.
+const STASH: u8 = 6;
 /// What is set for one repository: who commits, the other repositories that it knows, and
 /// whether it has working files at all.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -124,6 +128,22 @@ pub struct Merging {
     /// that has the file. The index has such a file as the commit of `HEAD` has it.
     pub conflicts: BTreeMap<String, [Option<Id>; 3]>,
 }
+/// A cherry-pick or a rebase that has begun and is not ended: commits are applied one
+/// after the other, each as a new commit after `HEAD`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sequence {
+    /// The commit that `HEAD` stood for when it began.
+    pub from: Id,
+    /// For a rebase, the branch that `HEAD` named when it began, which gets the new
+    /// commits at the end, and the commit that they are put after. None for a cherry-pick.
+    pub rebase: Option<(Option<String>, Id)>,
+    /// How many commits are applied or passed over so far.
+    pub done: u64,
+    /// The commits that are still to be applied, in their order. The one that is being
+    /// applied, if it stopped at files that both sides changed, is not here: it is the
+    /// commit of the open merge.
+    pub todo: Vec<Id>,
+}
 #[derive(Clone)]
 pub struct State {
     pub generation: u64,
@@ -144,6 +164,11 @@ pub struct State {
     /// The merge that is under way.
     pub merge: Option<Merging>,
     pub settings: Settings,
+    /// The cherry-pick or the rebase that is under way. An open merge is then a commit
+    /// of it that stopped, and ends in a commit with one parent.
+    pub sequence: Option<Sequence>,
+    /// The commits that hold what was stashed, the newest first.
+    pub stash: Vec<Id>,
 }
 impl Default for State {
     fn default() -> Self {
@@ -157,6 +182,8 @@ impl Default for State {
             staged: Tree::new(),
             merge: None,
             settings: Settings::default(),
+            sequence: None,
+            stash: Vec::new(),
         }
     }
 }
@@ -188,6 +215,8 @@ impl State {
             && self.staged.is_empty()
             && self.merge.is_none()
             && self.settings == Settings::default()
+            && self.sequence.is_none()
+            && self.stash.is_empty()
     }
     /// Whether `HEAD` names `main`, and nothing else has a name.
     pub fn unnamed(&self) -> bool {
@@ -231,6 +260,21 @@ impl State {
             Some(branch) => self.branch(branch) == self.tip,
             None => true,
         }
+    }
+    /// A sequence goes on from a commit, and a rebase with `HEAD` on no branch.
+    fn sequenced(&self, sequence: &Sequence) -> Result<()> {
+        if self.tip.is_none() {
+            return Err(bad("a sequence needs a commit"));
+        }
+        if let Some((branch, _)) = &sequence.rebase {
+            if self.head.is_some() {
+                return Err(bad("a rebase goes on with HEAD on no branch"));
+            }
+            if let Some(branch) = branch {
+                crate::names::branch(branch).map_err(|e| bad(e.to_string()))?
+            }
+        }
+        Ok(())
     }
     pub fn encode(&self) -> Result<Vec<u8>> {
         if !self.holds() {
@@ -309,6 +353,49 @@ impl State {
             }
             let part = self.settings.encode()?;
             v.push(SETTINGS);
+            v.extend((part.len() as u64).to_le_bytes());
+            v.extend(part)
+        }
+        if self.settings.bare && (self.sequence.is_some() || !self.stash.is_empty()) {
+            return Err(bad("a bare repository has no working files"));
+        }
+        if let Some(sequence) = &self.sequence {
+            self.sequenced(sequence)?;
+            let mut part = Vec::new();
+            match &sequence.rebase {
+                None => part.push(1),
+                Some((branch, onto)) => {
+                    part.push(2);
+                    match branch {
+                        Some(branch) => {
+                            part.push(1);
+                            string(&mut part, branch)?
+                        }
+                        None => part.push(0),
+                    }
+                    part.extend(onto)
+                }
+            }
+            part.extend(sequence.from);
+            part.extend(sequence.done.to_le_bytes());
+            part.extend((sequence.todo.len() as u64).to_le_bytes());
+            for commit in &sequence.todo {
+                part.extend(commit)
+            }
+            v.push(SEQUENCE);
+            v.extend((part.len() as u64).to_le_bytes());
+            v.extend(part)
+        }
+        if !self.stash.is_empty() {
+            let once: BTreeSet<&Id> = self.stash.iter().collect();
+            if once.len() != self.stash.len() {
+                return Err(bad("a commit is stashed twice"));
+            }
+            let mut part = (self.stash.len() as u64).to_le_bytes().to_vec();
+            for commit in &self.stash {
+                part.extend(commit)
+            }
+            v.push(STASH);
             v.extend((part.len() as u64).to_le_bytes());
             v.extend(part)
         }
@@ -429,6 +516,49 @@ impl State {
                     }
                     if state.settings.bare && !(state.tracked.is_empty() && state.merge.is_none()) {
                         return Err(bad("a bare repository has no index"));
+                    }
+                }
+                SEQUENCE => {
+                    let rebase = match r.take(1)?[0] {
+                        1 => None,
+                        2 => {
+                            let branch = match r.take(1)?[0] {
+                                0 => None,
+                                1 => Some(r.string()?),
+                                _ => return Err(bad("bad branch in a sequence")),
+                            };
+                            Some((branch, r.id()?))
+                        }
+                        _ => return Err(bad("unsupported kind of sequence")),
+                    };
+                    let (from, done) = (r.id()?, r.u64()?);
+                    let mut todo = Vec::new();
+                    for _ in 0..r.u64()? {
+                        todo.push(r.id()?)
+                    }
+                    let sequence = Sequence {
+                        from,
+                        rebase,
+                        done,
+                        todo,
+                    };
+                    state.sequenced(&sequence)?;
+                    if state.settings.bare {
+                        return Err(bad("a bare repository has no working files"));
+                    }
+                    state.sequence = Some(sequence)
+                }
+                STASH => {
+                    let mut once = BTreeSet::new();
+                    for _ in 0..r.u64()? {
+                        let commit = r.id()?;
+                        if !once.insert(commit) {
+                            return Err(bad("a commit is stashed twice"));
+                        }
+                        state.stash.push(commit)
+                    }
+                    if state.stash.is_empty() || state.settings.bare {
+                        return Err(bad("the stash of a state is not as it is written"));
                     }
                 }
                 _ => return Err(bad("unsupported part of a state")),

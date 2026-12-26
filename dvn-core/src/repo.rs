@@ -58,6 +58,10 @@ pub struct Repo {
     pub(crate) branched: std::sync::atomic::AtomicBool,
     /// Contents that were taken out of the history on purpose.
     pub(crate) forgotten: BTreeSet<Id>,
+    /// What moves `HEAD` next, as the reflog is to say it.
+    pub(crate) doing: std::sync::Mutex<Option<String>>,
+    /// The commit that the next commit replaces: it gets the parents of this one.
+    pub(crate) amend: Option<Id>,
 }
 // Walks the previous manifest beside a new scan to find the old chunk at the same offset.
 // One of another length helps where content was inserted or removed after its start.
@@ -379,7 +383,7 @@ pub enum Device {
 pub fn default_workers() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get().min(64))
 }
-fn now() -> Result<i64> {
+pub(crate) fn now() -> Result<i64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -714,6 +718,8 @@ impl Repo {
             forgotten: BTreeSet::new(),
             notes: BTreeMap::new(),
             noting: std::sync::Mutex::new(None),
+            doing: std::sync::Mutex::new(None),
+            amend: None,
             level: std::sync::Mutex::new(level),
             upgraded: std::sync::atomic::AtomicBool::new(false),
             branched: std::sync::atomic::AtomicBool::new(false),
@@ -829,6 +835,18 @@ impl Repo {
         if state.tip != self.state.tip || self.lock().is_some() {
             state.merge = None
         }
+        // A cherry-pick whose last commit is made or let go is over with it. A rebase has
+        // its branch to move yet. With a lock there is neither.
+        let last = |sequence: &crate::model::Sequence| {
+            sequence.rebase.is_none() && sequence.todo.is_empty()
+        };
+        if self.lock().is_some()
+            || self.state.merge.is_some()
+                && state.merge.is_none()
+                && state.sequence.as_ref().is_some_and(last)
+        {
+            state.sequence = None
+        }
         let tracked = &state.tracked;
         state.staged.retain(|p, _| tracked.contains_key(p));
         if !state.plain() {
@@ -855,8 +873,11 @@ impl Repo {
             return Err(error);
         }
         let previous = std::mem::replace(&mut self.state_id, key);
+        let was = (self.state.tip, self.state.head.clone());
         self.state = state;
+        self.amend = None;
         stop("after-head");
+        self.moved(was);
         self.lower();
         self.prune_states(previous);
         self.reconcile()
@@ -1065,8 +1086,30 @@ impl Repo {
             0 => name.to_string(),
             n => format!("{name}~{n}"),
         };
+        // `NAME@{N}`: where `HEAD` was N moves ago, or what was stashed N stashes ago.
+        let numbered = |before: &str| -> Option<Result<u64>> {
+            let digits = name
+                .strip_prefix(before)?
+                .strip_prefix("@{")?
+                .strip_suffix('}')?;
+            let n = digits
+                .parse::<u64>()
+                .ok()
+                .filter(|_| !digits.starts_with('+'));
+            Some(n.ok_or_else(|| wrong(format!("{rev}: expected a number between the braces"))))
+        };
+        let counted = if let Some(n) = numbered("HEAD").or_else(|| numbered("")) {
+            Some(self.reflogged(n?)?)
+        } else if let Some(n) = numbered("stash") {
+            Some(self.stashed(n?)?)
+        } else if name == "stash" && !self.state.stash.is_empty() {
+            Some(self.stashed(0)?)
+        } else {
+            None
+        };
         let start = match (name, name.strip_prefix("data:")) {
-            ("HEAD", _) => Some(self.state.tip.ok_or_else(|| {
+            _ if counted.is_some() => counted,
+            ("HEAD" | "@", _) => Some(self.state.tip.ok_or_else(|| {
                 Error::invalid("there are no commits yet").named("unknown-revision")
             })?),
             (_, Some(data)) => Some(self.with_data(data)?),
@@ -1111,7 +1154,7 @@ impl Repo {
         }
         let prefix = rev.to_ascii_lowercase();
         let mut found = None;
-        for i in self.reached()? {
+        for i in self.kept(false)? {
             if hex(&i).starts_with(&prefix) {
                 if found.is_some() {
                     return Err(wrong(format!("more than one commit starts with {rev}")));
@@ -1155,7 +1198,7 @@ impl Repo {
         }
         let prefix = data.to_ascii_lowercase();
         let mut found: Option<(Id, Id)> = None;
-        for i in self.reached()? {
+        for i in self.kept(false)? {
             let commit = self.commit_obj(i)?;
             if hex(&commit.tree).starts_with(&prefix) {
                 match found {
@@ -1205,13 +1248,32 @@ impl Repo {
     /// A commit after `HEAD`. While a merge is open, it is the commit of the merge.
     pub(crate) fn new_commit(&self, tree: Id, message: &str) -> Result<Id> {
         let merged: Vec<Id> = self.state.merge.iter().map(|merge| merge.theirs).collect();
+        // The open commit of a cherry-pick or a rebase is no merge: it has one parent.
+        if let (Some(_), [from]) = (&self.state.sequence, &merged[..]) {
+            return self.picked(tree, message, *from);
+        }
         self.commit_with(tree, message, &merged)
     }
-    /// A commit after `HEAD`, which a merge brought these other commits into.
-    pub(crate) fn commit_with(&self, tree: Id, message: &str, merged: &[Id]) -> Result<Id> {
-        if !merged.is_empty() {
-            self.raise(Level::Merges)?
+    /// A commit after `HEAD` that does what the commit `from` did: it has one parent, and
+    /// says who made `from`, as in Git.
+    pub(crate) fn picked(&self, tree: Id, message: &str, from: Id) -> Result<Id> {
+        let notes = self.commit_obj(from)?.notes;
+        if !notes.is_empty() {
+            self.raise(Level::Notes)?
         }
+        self.doing(|| format!("cherry-pick: {}", crate::reflog::subject(message)));
+        Commit {
+            parent: self.state.tip,
+            merged: Vec::new(),
+            tree,
+            time: now()?,
+            message: message.to_string(),
+            notes,
+        }
+        .save(&self.db.join("commits"))
+    }
+    /// What a commit that is made now says beside its message.
+    pub(crate) fn notes_now(&self) -> BTreeMap<String, String> {
         let mut notes = BTreeMap::new();
         let waited = self.noting.lock().ok().and_then(|mut noting| noting.take());
         let waited = waited.map(|find| find()).unwrap_or_default();
@@ -1223,18 +1285,72 @@ impl Repo {
                 notes.insert(name.clone(), text);
             }
         }
+        notes
+    }
+    /// A commit after `HEAD`, which a merge brought these other commits into.
+    pub(crate) fn commit_with(&self, tree: Id, message: &str, merged: &[Id]) -> Result<Id> {
+        if !merged.is_empty() {
+            self.raise(Level::Merges)?
+        }
+        let mut notes = self.notes_now();
+        let (parent, merged) = match self.amend {
+            Some(old) => {
+                // As in Git, the commit keeps who made it.
+                let old = self.commit_obj(old)?;
+                for name in ["author", "email"] {
+                    match old.notes.get(name) {
+                        Some(text) => notes.insert(name.to_string(), text.clone()),
+                        None => notes.remove(name),
+                    };
+                }
+                (old.parent, old.merged)
+            }
+            None => (self.state.tip, merged.to_vec()),
+        };
         if !notes.is_empty() {
             self.raise(Level::Notes)?
         }
+        self.doing(|| {
+            let kind = match (self.amend, parent, merged.is_empty()) {
+                (Some(_), ..) => " (amend)",
+                (None, None, _) => " (initial)",
+                (None, _, false) => " (merge)",
+                _ => "",
+            };
+            format!("commit{kind}: {}", crate::reflog::subject(message))
+        });
         Commit {
-            parent: self.state.tip,
-            merged: merged.to_vec(),
+            parent,
+            merged,
             tree,
             time: now()?,
             message: message.to_string(),
             notes,
         }
         .save(&self.db.join("commits"))
+    }
+    /// Let the next commit replace the commit of `HEAD`: it gets the parents of that one,
+    /// and with them its place in the history. Returns the ID and the message of the
+    /// commit that is replaced.
+    pub fn amend(&mut self) -> Result<(String, String)> {
+        self.worktree()?;
+        self.mutation()?;
+        if self.locked()?.is_some() {
+            return Err(Error::invalid(
+                "with dvn.lock a commit of the data belongs to a commit of Git, and is not replaced",
+            )
+            .named("follows-git")
+            .next("commit the data as it is now", "dvn commit -m \"...\"")
+            .next("then replace the commit of Git", "git commit --amend"));
+        }
+        self.not_merging()?;
+        let tip = self.state.tip.ok_or_else(|| {
+            Error::invalid("there is no commit yet that could be replaced")
+                .named("unknown-revision")
+        })?;
+        let old = self.commit_obj(tip)?;
+        self.amend = Some(tip);
+        Ok((hex(&tip), old.message))
     }
     /// What the commits made from now on say beside their message: `author` and `email`
     /// for who made them, and `code` for the commit of the code that they were made with.
@@ -1330,12 +1446,19 @@ impl Repo {
             // No markers are in an unmerged file, so it is settled by name and not in passing.
             self.settled()?;
             if self.state.merge.is_some() && !files.is_empty() {
-                return Err(Error::conflict(
-                    "a merge is under way, and its commit takes every file",
+                let (what, command, name) = self.under_way().unwrap_or_default();
+                return Err(Error::conflict(format!(
+                    "a {what} is under way, and its commit takes every file"
+                ))
+                .named(name)
+                .next(
+                    match what {
+                        "merge" => "end the merge",
+                        _ => "end it",
+                    },
+                    format!("{command} --continue"),
                 )
-                .named("merge-in-progress")
-                .next("end the merge", "dvn merge --continue")
-                .next("or go back to before it", "dvn merge --abort"));
+                .next("or go back to before it", format!("{command} --abort")));
             }
         }
         let base = self.base()?;
@@ -1710,6 +1833,7 @@ impl Repo {
                     repeated_bytes: pending,
                     lock_written: false,
                     base_bytes,
+                    amended: None,
                 });
             }
         };
@@ -1737,6 +1861,7 @@ impl Repo {
         // With the files of the lock, an earlier commit may be the one that has them. After a
         // merge in Git there may be none, though each file is in one.
         let same = match state.tip {
+            Some(_) if self.amend.is_some() => None,
             Some(tip) if merging.is_none() && self.commit_obj(tip)?.tree == tree_id => Some(tip),
             Some(_) if locked && named == *previous => self.newest_with(tree_id)?,
             _ => None,
@@ -1765,6 +1890,7 @@ impl Repo {
                 repeated_bytes: 0,
                 lock_written,
                 base_bytes,
+                amended: None,
             });
         }
         let tip = self.new_commit(tree_id, message)?;
@@ -1790,6 +1916,7 @@ impl Repo {
             repeated_bytes: pending,
             lock_written,
             base_bytes,
+            amended: None,
         })
     }
     fn check_lock_before(&self) -> Result<()> {
@@ -2036,7 +2163,11 @@ impl Repo {
                 untracked,
                 head: Some(self.head()),
                 files: rows.into_iter().map(|row| (row.0, row.1)).collect(),
-                merging: self.state.merge.as_ref().map(|merge| hex(&merge.theirs)),
+                merging: match self.state.sequence {
+                    None => self.state.merge.as_ref().map(|merge| hex(&merge.theirs)),
+                    Some(_) => None,
+                },
+                sequence: self.sequencing(),
                 unmerged,
                 upstream: self.upstream()?,
             });
@@ -2111,6 +2242,7 @@ impl Repo {
             untracked: Vec::new(),
             head: None,
             merging: None,
+            sequence: None,
             unmerged: Vec::new(),
             upstream: None,
         })
@@ -2192,7 +2324,7 @@ impl Repo {
         let mut files: BTreeMap<Id, bool> = BTreeMap::new();
         let mut chunks: BTreeMap<Id, bool> = BTreeMap::new();
         let mut known = BTreeSet::new();
-        let (mut open, mut met) = (self.starts(), BTreeSet::new());
+        let (mut open, mut met) = (self.kept_starts(false)?, BTreeSet::new());
         open.reverse();
         while let Some(id) = open.pop() {
             if !met.insert(id) {
@@ -2265,7 +2397,7 @@ impl Repo {
         let direct = std::cell::RefCell::new(store.verification_map());
         let mut forgotten = BTreeSet::new();
         // After the commits, what the index holds and no commit has yet.
-        let rounds = self.reached()?.into_iter().map(Some).chain([None]);
+        let rounds = self.kept(true)?.into_iter().map(Some).chain([None]);
         for round in rounds {
             let manifests = self.db.join("manifests");
             let all: Vec<Id> = match round {

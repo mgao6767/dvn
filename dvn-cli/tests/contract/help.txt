@@ -11,34 +11,38 @@ Version control for large data files, with the commands of Git
 Usage: dvn [OPTIONS] <COMMAND>
 
 Commands:
-  init      Start a repository in the current folder, or in DIR
-  clone     Make a repository from another one, with its commits and its files
-  add       Stage what files hold for the next commit. With dvn git on, only track them
-  rm        Delete files and stage that, or with --cached only stop tracking them
-  status    Show what is staged, what changed and what is not tracked
-  commit    Record what is staged, or with -a every tracked file as it is
-  log       List the commits, the newest first
-  show      Show the columns and some rows of a file, from the disk or from a commit
-  diff      Show what differs between the working files and a commit, two commits, or any two files
-  branch    List the branches, or make, rename or delete one
-  switch    Go to another branch, and put its files in place
-  restore   Make working files what the index has, or the index what a commit has
-  merge     Bring the commits of another branch into this one
-  reset     Move the branch to a commit, or take files out of the next commit
-  checkout  Go to a branch or a commit, restore files, or export them with --output and --into
-  tag       List the names of commits, or give one a name
-  git       Connect with the Git repository around this one, so that code and data stay together
-  revert    Undo what a commit changed, with a new commit
-  remote    List the repositories that this one exchanges commits with, or name one
-  fetch     Bring the commits of a remote, and note where its branches are
-  pull      Fetch from a remote and merge its branch into this one
-  push      Send the commits of a branch to a remote, and move the branch there
-  config    Show or set who makes the commits of this repository
-  fsck      Check every stored byte
-  recover   Finish or undo a checkout that was interrupted
-  gc        Remove what is no longer needed
-  forget    Take old versions of files out of the history for good
-  help      Print this message or the help of the given subcommand(s)
+  init         Start a repository in the current folder, or in DIR
+  clone        Make a repository from another one, with its commits and its files
+  add          Stage what files hold for the next commit. With dvn git on, only track them
+  rm           Delete files and stage that, or with --cached only stop tracking them
+  status       Show what is staged, what changed and what is not tracked
+  commit       Record what is staged, or with -a every tracked file as it is
+  log          List the commits, the newest first
+  show         Show the columns and some rows of a file, from the disk or from a commit
+  diff         Show what differs between the working files and a commit, two commits, or any two files
+  branch       List the branches, or make, rename or delete one
+  switch       Go to another branch, and put its files in place
+  restore      Make working files what the index has, or the index what a commit has
+  merge        Bring the commits of another branch into this one
+  reset        Move the branch to a commit, or take files out of the next commit
+  checkout     Go to a branch or a commit, restore files, or export them with --output and --into
+  tag          List the names of commits, or give one a name
+  git          Connect with the Git repository around this one, so that code and data stay together
+  revert       Undo what a commit changed, with a new commit
+  cherry-pick  Apply what commits changed, each as a new commit here
+  rebase       Put the commits of this branch after another commit
+  stash        Put aside what is not committed, and bring it back later
+  reflog       List where HEAD was, the newest first
+  remote       List the repositories that this one exchanges commits with, or name one
+  fetch        Bring the commits of a remote, and note where its branches are
+  pull         Fetch from a remote and merge its branch into this one
+  push         Send the commits of a branch to a remote, and move the branch there
+  config       Show or set who makes the commits of this repository
+  fsck         Check every stored byte
+  recover      Finish or undo a checkout that was interrupted
+  gc           Remove what is no longer needed
+  forget       Take old versions of files out of the history for good
+  help         Print this message or the help of the given subcommand(s)
 
 Options:
       --json
@@ -202,7 +206,7 @@ Limits:
 $ dvn commit --help
 Record what is staged, or with -a every tracked file as it is
 
-Usage: dvn commit [OPTIONS] --message <MESSAGE> [PATH]...
+Usage: dvn commit [OPTIONS] [PATH]...
 
 Arguments:
   [PATH]...
@@ -223,6 +227,12 @@ Options:
 
   -m, --message <MESSAGE>
           What this version is, for the log
+
+      --amend
+          Replace the last commit by this one. Without -m it keeps its message
+
+      --no-edit
+          Keep the message of the commit that is replaced, which --amend does anyway
 
       --device <DEVICE>
           Where chunk IDs are computed

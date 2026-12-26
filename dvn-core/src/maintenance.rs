@@ -11,7 +11,9 @@ fn generated_name(s: &str) -> bool {
 impl Repo {
     pub fn gc(&mut self, dry: bool) -> Result<Reclaimed> {
         if !dry {
-            self.mutation()?
+            self.mutation()?;
+            // What the reflog has held long enough is let go first, as in Git.
+            self.reflog_expire(crate::Expire::Usual)?;
         }
         let source = self.store()?;
         let (_, live) = self.verify_store(&source)?;
@@ -74,6 +76,7 @@ impl Repo {
             bytes: stale_bytes,
             packed_bytes: savings,
             packs: if savings > 0 { reduction as u64 } else { 0 },
+            held: self.only_logged()?,
         })
     }
     fn garbage(&self) -> Result<(Vec<PathBuf>, Vec<PathBuf>, u64)> {
@@ -85,7 +88,7 @@ impl Repo {
             }
         }
         // After the commits, what the index holds and no commit has yet.
-        let rounds = self.reached()?.into_iter().map(Some).chain([None]);
+        let rounds = self.kept(true)?.into_iter().map(Some).chain([None]);
         for round in rounds {
             let dir = self.db.join("manifests");
             let all: Vec<Id> = match round {

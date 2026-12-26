@@ -8,6 +8,7 @@ static SEQ: AtomicUsize = AtomicUsize::new(0);
 
 mod branches;
 mod index;
+mod later;
 mod merge;
 mod remote;
 

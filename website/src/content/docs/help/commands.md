@@ -57,6 +57,11 @@ A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn st
 | `dvn reset` | Take everything out of the next version. The files stay as they are |
 | `dvn reset --hard VERSION` | Go back to a version on this branch. Changes that are not committed are lost |
 | `dvn revert HEAD` | Undo the last commit with a new one |
+| `dvn commit --amend -m "..."` | Replace the last version: fix its message, or add what you forgot |
+| `dvn stash` | Put aside what you have not saved yet, to get a clean folder for a moment |
+| `dvn stash pop` | Bring it back |
+| `dvn reflog` | List every place you were, the newest first |
+| `dvn reset --hard HEAD@{1}` | Undo the last move, whatever it was: a reset, an amend, a rebase |
 | `dvn switch -c NAME` | Start a branch, to try something beside the main line |
 | `dvn switch NAME` | Go to a branch. Its files are put in place |
 | `dvn merge NAME` | Bring the versions of another branch into this one |
@@ -64,6 +69,9 @@ A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn st
 | `dvn restore --theirs PATH` | In a merge, take the other branch's version of such a file. `--ours` takes this branch's |
 | `dvn merge --continue` | End a merge once each such file is settled with `dvn add PATH` |
 | `dvn merge --abort` | Undo a merge that is not ended |
+| `dvn cherry-pick VERSION` | Apply what one version changed, on the branch you are on |
+| `dvn rebase main` | Put the versions of your branch after those of `main` |
+| `dvn rebase --continue` | Go on once a file that both sides changed is settled with `dvn add PATH`. `--skip` leaves that version out, `--abort` goes back. The same for `cherry-pick` |
 | `dvn branch` | List the branches |
 | `dvn init --bare FOLDER` | Make a shared repository without files of its own, for a group to send versions to |
 | `dvn clone FOLDER` | Make your own copy of a repository, with its versions and files. `HOST:FOLDER` names one on a server that you reach with `ssh` |

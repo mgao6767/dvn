@@ -355,6 +355,7 @@ impl Repo {
             repeated_bytes: 0,
             lock_written: false,
             base_bytes: 0,
+            amended: None,
         })
     }
     /// Commit what the index holds. No working file is read.
@@ -382,8 +383,9 @@ impl Repo {
             repeated_bytes: 0,
             lock_written: false,
             base_bytes: 0,
+            amended: None,
         };
-        if index == head && !merging {
+        if index == head && !merging && self.amend.is_none() {
             // Nothing is staged. If files changed, the person means them, and has to say so.
             let status = self.status(false)?;
             let changed = status.unstaged.first().map(|(p, _)| p.clone());
@@ -609,10 +611,12 @@ impl Repo {
         self.worktree()?;
         self.mutation()?;
         self.leads()?;
-        if mode == Reset::Soft {
+        if mode == Reset::Soft || self.state.sequence.is_some() {
             self.not_merging()?
         }
-        let to = self.resolve(rev.unwrap_or("HEAD"))?;
+        let name = rev.unwrap_or("HEAD");
+        let to = self.resolve(name)?;
+        self.doing(|| format!("reset: moving to {name}"));
         let was_tip = self.state.tip;
         let mut files = Vec::new();
         if mode == Reset::Hard {

@@ -256,8 +256,19 @@ enum Command {
         #[arg(short, long)]
         all: bool,
         /// What this version is, for the log
-        #[arg(short, long, allow_hyphen_values = true)]
-        message: String,
+        #[arg(
+            short,
+            long,
+            allow_hyphen_values = true,
+            required_unless_present = "amend"
+        )]
+        message: Option<String>,
+        /// Replace the last commit by this one. Without -m it keeps its message
+        #[arg(long)]
+        amend: bool,
+        /// Keep the message of the commit that is replaced, which --amend does anyway
+        #[arg(long, requires = "amend", conflicts_with = "message")]
+        no_edit: bool,
         /// Where chunk IDs are computed
         #[arg(long, value_enum, default_value = "auto")]
         device: Hasher,
@@ -457,6 +468,78 @@ enum Command {
         #[arg(value_name = "PATH")]
         path: String,
     },
+    /// Apply what commits changed, each as a new commit here
+    #[command(
+        long_about = "Apply what commits changed, each as a new commit after HEAD with the message and the author of its commit.\n\nA commit is applied by file: a file that it changed and that is here as it was before that commit becomes what the commit made of it. A commit whose changes are here already is passed over. If a commit changed a file that was changed here as well, the cherry-pick stops there: the file stays as it is here, and `dvn status` lists it as unmerged. Settle it as in a merge, with `dvn add`, and go on with --continue."
+    )]
+    CherryPick {
+        /// Go on after the files of the commit that stopped are settled
+        #[arg(long = "continue", conflicts_with_all = ["skip", "abort"])]
+        proceed: bool,
+        /// Pass over the commit that stopped
+        #[arg(long, conflicts_with = "abort")]
+        skip: bool,
+        /// Go back to before the cherry-pick
+        #[arg(long)]
+        abort: bool,
+        /// The commits, or A..B for those that lead to B and not to A
+        #[arg(
+            value_name = "COMMIT",
+            required_unless_present_any = ["proceed", "skip", "abort"],
+            conflicts_with_all = ["proceed", "skip", "abort"]
+        )]
+        commits: Vec<String>,
+    },
+    /// Put the commits of this branch after another commit
+    #[command(
+        long_about = "Put the commits of this branch after another commit.\n\nThe commits that lead to HEAD and not to UPSTREAM are applied one after the other, each as a new commit, after UPSTREAM or after the commit that --onto names. Then the branch names the last of them. The old commits stay in the repository for as long as the reflog names them. Merges are left out: what they brought in is applied commit by commit.\n\nIf a commit changed a file that was changed there as well, the rebase stops: settle the file as in a merge, with `dvn add`, and go on with --continue. A branch that others have fetched should not be rebased: they have the old commits."
+    )]
+    Rebase {
+        /// Go on after the files of the commit that stopped are settled
+        #[arg(long = "continue", conflicts_with_all = ["skip", "abort"])]
+        proceed: bool,
+        /// Pass over the commit that stopped
+        #[arg(long, conflicts_with = "abort")]
+        skip: bool,
+        /// Go back to before the rebase, with the branch as it was
+        #[arg(long)]
+        abort: bool,
+        /// Put the commits after this commit instead of after UPSTREAM
+        #[arg(long, value_name = "NEWBASE", conflicts_with_all = ["proceed", "skip", "abort"])]
+        onto: Option<String>,
+        /// What leads to it stays where it is [default: the branch that this one follows]
+        #[arg(value_name = "UPSTREAM", conflicts_with_all = ["proceed", "skip", "abort"])]
+        upstream: Option<String>,
+        /// Switch to this branch first
+        #[arg(value_name = "BRANCH")]
+        branch: Option<String>,
+    },
+    /// Put aside what is not committed, and bring it back later
+    #[command(
+        args_conflicts_with_subcommands = true,
+        long_about = "Put aside what is not committed, and bring it back later.\n\nWithout a command, or with `push`, what the index and the tracked working files hold beside the last commit is stored, and both are made what the commit has. `pop` brings the newest entry back and drops it, `apply` keeps it. STASH is `stash@{N}` or N, and 0 is the newest.\n\nAn entry is brought back by file. If a file changed in the stash and in the commits since, nothing is applied: `dvn stash branch NAME` goes on where the stash was made."
+    )]
+    Stash {
+        #[command(subcommand)]
+        command: Option<StashCommand>,
+        /// What the entry is, for the list
+        #[arg(short, long, value_name = "TEXT")]
+        message: Option<String>,
+        /// Also the files that are not tracked and not ignored
+        #[arg(short = 'u', long)]
+        include_untracked: bool,
+    },
+    /// List where HEAD was, the newest first
+    #[command(
+        long_about = "List where HEAD was, the newest first.\n\nEvery commit, switch, reset, merge, cherry-pick and rebase moves HEAD, and each move is written down. `HEAD@{N}` is a revision: the commit that HEAD was at N moves ago. A commit that no branch leads to any more stays in the repository while an entry names it, so `dvn reset --hard HEAD@{1}` undoes the last move.\n\n`dvn gc` lets entries go that are older than 90 days, or than 30 days if the commit of HEAD does not come from theirs. A repository that follows Git keeps no reflog: Git's own says where the project was."
+    )]
+    Reflog {
+        #[command(subcommand)]
+        command: Option<ReflogCommand>,
+        /// How many entries to list [default: all]
+        #[arg(short = 'n', long = "max-count", value_name = "N")]
+        limit: Option<u64>,
+    },
     /// List the repositories that this one exchanges commits with, or name one
     Remote {
         /// Show the address of each
@@ -562,6 +645,69 @@ enum Command {
         /// Files and folders whose old versions go
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<String>,
+    },
+}
+#[derive(Subcommand)]
+enum StashCommand {
+    /// Put aside what is not committed [default]
+    Push {
+        /// What the entry is, for the list
+        #[arg(short, long, value_name = "TEXT")]
+        message: Option<String>,
+        /// Also the files that are not tracked and not ignored
+        #[arg(short = 'u', long)]
+        include_untracked: bool,
+    },
+    /// List what is stashed, the newest first
+    List,
+    /// Show what an entry changed
+    Show {
+        #[arg(value_name = "STASH")]
+        stash: Option<String>,
+    },
+    /// Bring an entry back and drop it
+    Pop {
+        /// Stage again what was staged
+        #[arg(long)]
+        index: bool,
+        #[arg(value_name = "STASH")]
+        stash: Option<String>,
+    },
+    /// Bring an entry back and keep it
+    Apply {
+        /// Stage again what was staged
+        #[arg(long)]
+        index: bool,
+        #[arg(value_name = "STASH")]
+        stash: Option<String>,
+    },
+    /// Let an entry go
+    Drop {
+        #[arg(value_name = "STASH")]
+        stash: Option<String>,
+    },
+    /// Let every entry go
+    Clear,
+    /// Start a branch where an entry was made, and bring the entry back there
+    Branch {
+        #[arg(value_name = "NAME")]
+        name: String,
+        #[arg(value_name = "STASH")]
+        stash: Option<String>,
+    },
+}
+#[derive(Subcommand)]
+enum ReflogCommand {
+    /// List where HEAD was [default]
+    Show,
+    /// Let entries go, so that gc can remove the commits that only they keep
+    Expire {
+        /// How old an entry has to be: now, or a number of days as 30.days.ago [default: as gc does it]
+        #[arg(long, value_name = "TIME")]
+        expire: Option<String>,
+        /// Accepted as in Git. HEAD has the one reflog there is
+        #[arg(long)]
+        all: bool,
     },
 }
 #[derive(Subcommand)]
@@ -912,6 +1058,27 @@ fn paths(repo: &Repo, cwd: &Path, raw: &[String]) -> Result<Vec<String>> {
     raw.iter().map(|s| repo.path(cwd, s)).collect()
 }
 /// A refusal of what the index of dvn does, in a repository where Git has the index.
+/// Which entry of the stash a word names: `stash@{N}` or N, and the newest without one.
+fn stashed(word: Option<&str>) -> Result<u64> {
+    let Some(word) = word else {
+        return Ok(0);
+    };
+    let inner = word
+        .strip_prefix("stash@{")
+        .and_then(|rest| rest.strip_suffix('}'));
+    let digits = inner.unwrap_or(word);
+    let number = digits
+        .parse::<u64>()
+        .ok()
+        .filter(|_| !digits.starts_with('+'));
+    number.ok_or_else(|| {
+        Error::invalid(format!(
+            "{word} is no entry of the stash. Expected stash@{{N}} or N"
+        ))
+        .named("unknown-revision")
+        .next("list what is stashed", "dvn stash list")
+    })
+}
 fn follows_git(why: &str) -> Error {
     Error::invalid(format!("this repository follows Git: {why}")).named("follows-git")
 }
@@ -1113,6 +1280,30 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         ));
     }
     let command = match command {
+        Command::Stash {
+            command: Some(StashCommand::Show { stash }),
+            ..
+        } => {
+            // What an entry changed is what its commit changed.
+            let n = stashed(stash.as_deref())?;
+            let args = ShowArgs {
+                file: format!("stash@{{{n}}}"),
+                rows: None,
+                limit: None,
+                columns: Vec::new(),
+                sheet: None,
+                full: false,
+                table_id: false,
+                width: None,
+            };
+            return match show_commit(&args, json, limits, cwd)? {
+                Some(done) => Ok(done),
+                None => {
+                    open(cwd, false, limits, json)?.stash_revs(n)?;
+                    Err(Error::invalid(format!("stash@{{{n}}} cannot be shown")))
+                }
+            };
+        }
         Command::Show(args) => {
             // As in Git, a revision alone is its commit and what it changed. A file of
             // that name on the disk comes first, as it did before.
@@ -1163,6 +1354,8 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             !matches!(command, None | Some(RemoteCommand::GetUrl { .. }))
         }
         Command::Config { value, unset, .. } => value.is_some() || *unset,
+        Command::Reflog { command, .. } => matches!(command, Some(ReflogCommand::Expire { .. })),
+        Command::Stash { command, .. } => !matches!(command, Some(StashCommand::List)),
         Command::Status { .. } | Command::Log { .. } | Command::Diff(_) | Command::Verify => false,
         _ => true,
     };
@@ -1499,8 +1692,10 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         Command::Commit {
             all,
             message,
+            amend,
             device,
             paths: raw,
+            ..
         } => {
             let files = paths(&repo, cwd, &raw)?;
             if all && !files.is_empty() {
@@ -1508,9 +1703,20 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                     "-a takes every tracked file, so it goes without names of files",
                 ));
             }
+            let replaced = match amend {
+                true => Some(repo.amend()?),
+                false => None,
+            };
+            let message = match (message, &replaced) {
+                (Some(message), _) => message,
+                (None, Some((_, old))) => old.clone(),
+                (None, None) => return Err(Error::invalid("a commit needs a message: -m TEXT")),
+            };
+            let replaced = replaced.map(|(id, _)| id);
             if !all && files.is_empty() && repo.indexing()? {
                 git::notes_later(&mut repo);
-                let done = repo.commit_staged(&message)?;
+                let mut done = repo.commit_staged(&message)?;
+                done.amended = replaced;
                 git::upgraded(&repo, json);
                 return say(&|paint| done.painted(paint), &|| done.json());
             }
@@ -1525,7 +1731,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             let start = Instant::now();
             let interactive = io::stderr().is_terminal() && !json;
             let mut last = start;
-            let done = repo.commit_files(&message, &files, |p| {
+            let mut done = repo.commit_files(&message, &files, |p| {
                 if interactive && last.elapsed().as_secs() >= 1 {
                     let line = format!(
                         "{} MiB scanned, {} MiB encoded: {}",
@@ -1538,6 +1744,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 }
                 std::ops::ControlFlow::Continue(())
             })?;
+            done.amended = replaced;
             git::upgraded(&repo, json);
             let new = git::keep_ignored(&repo, json);
             let staged = git::stage(&repo, json);
@@ -1837,6 +2044,141 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             let done = repo.recovery();
             say(&|paint| done.painted(paint), &|| done.json())
         }
+        Command::CherryPick {
+            proceed,
+            skip,
+            abort,
+            commits,
+        } => {
+            if !repo.indexing()? {
+                return Err(follows_git(
+                    "git cherry-pick applies the commits of the project, and dvn.lock with them",
+                ));
+            }
+            let done = match (proceed, skip, abort) {
+                (true, ..) => repo.sequence_continue(false)?,
+                (_, true, _) => repo.sequence_skip(false)?,
+                (_, _, true) => repo.sequence_abort(false)?,
+                _ => repo.cherry_pick(&commits)?,
+            };
+            git::upgraded(&repo, json);
+            say(&|paint| done.painted(paint), &|| done.json())?;
+            // As after a merge: what waits for the person is no success yet.
+            Ok(i32::from(done.end == dvn_core::SequenceEnd::Stopped))
+        }
+        Command::Rebase {
+            proceed,
+            skip,
+            abort,
+            onto,
+            upstream,
+            branch,
+        } => {
+            if !repo.indexing()? {
+                return Err(follows_git(
+                    "git rebase moves the commits of the project, and dvn.lock with them",
+                ));
+            }
+            let done = match (proceed, skip, abort) {
+                (true, ..) => repo.sequence_continue(true)?,
+                (_, true, _) => repo.sequence_skip(true)?,
+                (_, _, true) => repo.sequence_abort(true)?,
+                _ => repo.rebase(upstream.as_deref(), onto.as_deref(), branch.as_deref())?,
+            };
+            git::upgraded(&repo, json);
+            say(&|paint| done.painted(paint), &|| done.json())?;
+            Ok(i32::from(done.end == dvn_core::SequenceEnd::Stopped))
+        }
+        Command::Stash {
+            command,
+            message,
+            include_untracked,
+        } => {
+            if !repo.indexing()? {
+                return Err(follows_git(
+                    "git stash puts aside the changes of the project. The data stays as it is: commit it, or bring back what dvn.lock names with dvn checkout --lock",
+                ));
+            }
+            let done = match command {
+                None => {
+                    git::notes_later(&mut repo);
+                    repo.stash_push(message.as_deref(), include_untracked, |_| {
+                        std::ops::ControlFlow::Continue(())
+                    })?
+                }
+                Some(StashCommand::Push {
+                    message,
+                    include_untracked,
+                }) => {
+                    git::notes_later(&mut repo);
+                    repo.stash_push(message.as_deref(), include_untracked, |_| {
+                        std::ops::ControlFlow::Continue(())
+                    })?
+                }
+                Some(StashCommand::List) => {
+                    let all = repo.stash_list()?;
+                    return say(&|paint| dvn_core::stash_list(&all, paint), &|| {
+                        dvn_core::stash_list_json(&all)
+                    });
+                }
+                Some(StashCommand::Show { .. }) => return Err(Error::invalid("stash show")),
+                Some(StashCommand::Pop { index, stash }) => {
+                    repo.stash_apply(stashed(stash.as_deref())?, index, true)?
+                }
+                Some(StashCommand::Apply { index, stash }) => {
+                    repo.stash_apply(stashed(stash.as_deref())?, index, false)?
+                }
+                Some(StashCommand::Drop { stash }) => {
+                    repo.stash_drop(Some(stashed(stash.as_deref())?))?
+                }
+                Some(StashCommand::Clear) => repo.stash_drop(None)?,
+                Some(StashCommand::Branch { name, stash }) => {
+                    repo.stash_branch(&name, stashed(stash.as_deref())?)?
+                }
+            };
+            git::upgraded(&repo, json);
+            say(&|paint| done.painted(paint), &|| done.json())
+        }
+        Command::Reflog { command, limit } => match command {
+            Some(ReflogCommand::Expire { expire, .. }) => {
+                let which = match expire.as_deref() {
+                    None => dvn_core::Expire::Usual,
+                    Some("now" | "all") => dvn_core::Expire::Now,
+                    Some(time) => {
+                        let days = time.strip_suffix(".ago").unwrap_or(time);
+                        let days = days.strip_suffix(".days").unwrap_or(days);
+                        let days = days.strip_suffix(".day").unwrap_or(days);
+                        dvn_core::Expire::Days(days.parse().map_err(|_| {
+                            Error::invalid(format!(
+                                "{time} is no time. Expected now, or a number of days as 30.days.ago"
+                            ))
+                        })?)
+                    }
+                };
+                let gone = repo.reflog_expire(which)?;
+                say(
+                    &|_| match gone {
+                        0 => "no entry was old enough to go\n".to_string(),
+                        1 => "1 entry of the reflog is gone\n".to_string(),
+                        n => format!("{n} entries of the reflog are gone\n"),
+                    },
+                    &|| {
+                        let mut end = json::end();
+                        end.number("expired", gone);
+                        end.line() + "\n"
+                    },
+                )
+            }
+            _ => {
+                let mut all = repo.reflog()?;
+                if let Some(limit) = limit {
+                    all.truncate(usize::try_from(limit).unwrap_or(usize::MAX))
+                }
+                say(&|paint| dvn_core::reflog(&all, paint), &|| {
+                    dvn_core::reflog_json(&all)
+                })
+            }
+        },
         Command::Gc { dry_run } => {
             let done = repo.gc(dry_run)?;
             say(&|paint| done.painted(paint), &|| done.json())

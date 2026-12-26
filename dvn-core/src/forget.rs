@@ -297,7 +297,7 @@ impl Repo {
         // Every tree once, the newest first.
         let trees = || -> Result<Vec<Id>> {
             let (mut all, mut seen) = (Vec::new(), BTreeSet::new());
-            for id in self.reached()? {
+            for id in self.kept(true)? {
                 let commit = self.commit_obj(id)?;
                 if seen.insert(commit.tree) {
                     all.push(commit.tree)

@@ -283,7 +283,7 @@ committed COMMIT-5  0 added, 0 modified, 2 removed; N bytes stored
 
 $ dvn reset --soft HEAD~1
 HEAD is now at COMMIT-4 on main
-The commit COMMIT-5 is on no branch now, and dvn gc removes it. To keep it: dvn branch NAME COMMIT-5
+The commit COMMIT-5 is on no branch now, and dvn gc removes it once the reflog lets it go. To keep it: dvn branch NAME COMMIT-5
 
 $ dvn status -s
 D  b.csv
@@ -291,7 +291,7 @@ D  raw/c.csv
 
 $ dvn reset HEAD~1
 HEAD is now at COMMIT-3 on main
-The commit COMMIT-4 is on no branch now, and dvn gc removes it. To keep it: dvn branch NAME COMMIT-4
+The commit COMMIT-4 is on no branch now, and dvn gc removes it once the reflog lets it go. To keep it: dvn branch NAME COMMIT-4
 
 $ dvn reset --mixed HEAD --json
 {"type":"end","schema":2,"branch":"main","head":"COMMIT-3"}
@@ -301,7 +301,7 @@ $ dvn status -s
 $ dvn reset --hard HEAD~1
 HEAD is now at COMMIT-2 on main
   modified  a.csv
-The commit COMMIT-3 is on no branch now, and dvn gc removes it. To keep it: dvn branch NAME COMMIT-3
+The commit COMMIT-3 is on no branch now, and dvn gc removes it once the reflog lets it go. To keep it: dvn branch NAME COMMIT-3
 
 $ dvn reset --hard --json
 {"type":"end","schema":2,"branch":"main","head":"COMMIT-2"}

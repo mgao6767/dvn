@@ -83,6 +83,7 @@ mod parallel;
 mod paths;
 mod peek;
 mod recent;
+mod reflog;
 mod remote;
 mod repo;
 mod report;
@@ -90,8 +91,10 @@ mod reuse;
 mod rows;
 mod scan;
 mod seen;
+mod sequence;
 mod sink;
 mod space;
+mod stash;
 mod table;
 mod tags;
 #[cfg(test)]
@@ -104,6 +107,7 @@ pub use answer::{
     Committed, Damage, Damaged, FileState, Log, Logged, Reclaimed, Recovery, Restored, Status,
     Tracked, Verified,
 };
+pub use answer::{reflog, reflog_json, stash_list, stash_list_json};
 pub use answer::{unstaged, unstaged_json};
 pub use diff::{Change, DiffOptions, Outcome, diff_files, diff_files_items};
 pub use forget::{Forgotten, ForgottenFile};
@@ -124,6 +128,7 @@ pub use pages::Profile;
 pub use paint::{Paint, Tone};
 pub use paths::earlier as earlier_name;
 pub use peek::{ShowOptions, show_file, show_file_items};
+pub use reflog::{Expire, Reflogged};
 pub use remote::{
     Cloned, Copied, Fetched, NameChange, ORIGIN, Pulled, PushOptions, Pushed, RemoteBranch,
     Upstream,
@@ -133,7 +138,9 @@ pub use repo::{CommitProgress, Device, Notes, OpenOptions, Repo, default_workers
 pub use report::split_names;
 #[doc(hidden)]
 pub use scan::{boundaries, gear_boundaries};
+pub use sequence::{Applied, SequenceEnd, Sequenced, Sequencing};
 pub use space::available as available_bytes;
+pub use stash::{Stash, StashEnd, Stashed};
 pub use tags::Tag;
 pub use watch::Watch;
 pub use wire::answer_other as answer_remote;

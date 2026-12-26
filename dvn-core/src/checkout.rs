@@ -46,6 +46,15 @@ pub(crate) enum Goal<'a> {
     Merge(&'a crate::model::Merging, Option<Id>),
     /// The files and the index as the last commit has them, and no merge any more.
     Abort,
+    /// The files that a commit of a cherry-pick or a rebase changes. With a tree, a
+    /// commit of it with one parent takes the place of the commit that is applied.
+    /// Without one that commit stays open like a merge.
+    Pick(&'a crate::model::Merging, Option<Id>),
+    /// The files and the index as the last commit has them, for a stash: each working
+    /// file has to be what the index holds, which is what was put aside.
+    Stash,
+    /// A goal, and something more that the state after it says.
+    With(&'a Goal<'a>, &'a dyn Fn(&mut crate::model::State)),
 }
 pub(crate) struct Plan {
     old: Id,
@@ -435,6 +444,7 @@ impl Repo {
         self.not_merging()?;
         let id = self.resolve(rev)?;
         let c = self.commit_obj(id)?;
+        self.doing(|| format!("revert: Revert {}", hex(&id)));
         if !c.merged.is_empty() {
             return Err(Error::invalid(format!(
                 "{rev} is a merge, and a revert undoes a commit with one parent"
@@ -519,6 +529,7 @@ impl Repo {
             Goal::Revision(rev) | Goal::Worktree(rev) => Some(rev),
             Goal::Lock => Some("--lock"),
             Goal::Revert(..) | Goal::Switch(..) | Goal::Merge(..) | Goal::Abort => None,
+            Goal::Pick(..) | Goal::Stash | Goal::With(..) => None,
         };
         let word = crate::word(p);
         let force = |rev| format!("dvn checkout --force {rev} -- {word}");
@@ -546,7 +557,7 @@ impl Repo {
         );
         match (rev, goal) {
             (Some(rev), _) => e.next("destroy them", force(rev)),
-            (None, Goal::Switch(..) | Goal::Merge(..)) => {
+            (None, Goal::Switch(..) | Goal::Merge(..) | Goal::Pick(..)) => {
                 e.next("destroy them", format!("dvn restore -- {word}"))
             }
             (None, _) => e,
@@ -560,6 +571,10 @@ impl Repo {
         goal: Goal<'_>,
     ) -> Result<Vec<(String, FileState)>> {
         self.worktree()?;
+        let (goal, more) = match goal {
+            Goal::With(goal, more) => (*goal, Some(more)),
+            goal => (goal, None),
+        };
         let locked = self.locked()?.is_some();
         let to_lock = matches!(goal, Goal::Lock);
         let known = self.known()?;
@@ -660,6 +675,11 @@ impl Repo {
             let actual = actual?;
             let hint = actual.as_ref().and_then(|(_, stamp)| stamp.hint());
             let actual = actual.map(|(id, _)| id);
+            // What is put aside is what the index got. A file that changed since then
+            // would be lost.
+            if matches!(goal, Goal::Stash) && tracked && actual != self.state.indexed(head, &p) {
+                return Err(scan::changed(&p));
+            }
             if actual != new && target.lacks(new) {
                 return Err(self.lacking(new, &p, &target.from));
             }
@@ -710,7 +730,11 @@ impl Repo {
                 // staged, and where it moves to the target, nothing is.
                 let moves = matches!(
                     goal,
-                    Goal::Switch(..) | Goal::Revert(..) | Goal::Merge(_, Some(_))
+                    Goal::Switch(..)
+                        | Goal::Revert(..)
+                        | Goal::Merge(_, Some(_))
+                        | Goal::Pick(_, Some(_))
+                        | Goal::Stash
                 );
                 match new.filter(|new| !moves && head.get(&p) != Some(new)) {
                     Some(new) => state.staged.insert(p.clone(), new),
@@ -775,11 +799,21 @@ impl Repo {
                 let commit = self.commit_with(tree, &merge.message, &[merge.theirs])?;
                 state.set_tip(Some(commit))
             }
-            Goal::Merge(merge, None) => state.merge = Some(merge.clone()),
+            Goal::Merge(merge, None) | Goal::Pick(merge, None) => state.merge = Some(merge.clone()),
+            Goal::Pick(merge, Some(tree)) => {
+                let commit = self.picked(tree, &merge.message, merge.theirs)?;
+                state.set_tip(Some(commit))
+            }
             Goal::Abort => state.merge = None,
             _ => {}
         }
-        let whole = matches!(goal, Goal::Switch(..) | Goal::Merge(..) | Goal::Abort);
+        if let Some(more) = more {
+            more(&mut state)
+        }
+        let whole = matches!(
+            goal,
+            Goal::Switch(..) | Goal::Merge(..) | Goal::Abort | Goal::Pick(..) | Goal::Stash
+        );
         if whole && changes.is_empty() {
             let key = self.stage_state(&mut state)?;
             self.switch(key, state)?;

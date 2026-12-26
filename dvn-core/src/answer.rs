@@ -103,6 +103,8 @@ pub struct Status {
     pub head: Option<crate::Head>,
     /// The commit that is being merged, while a merge is open.
     pub merging: Option<String>,
+    /// The cherry-pick or the rebase that is under way. Its open commit is not `merging`.
+    pub sequence: Option<crate::Sequencing>,
     /// The files that both sides of the merge changed and that are not settled yet. They
     /// are in neither `staged` nor `unstaged`.
     pub unmerged: Vec<(String, crate::Unmerged)>,
@@ -222,6 +224,31 @@ impl Status {
                 let _ = writeln!(out, "  {}", paint.soft(line));
             }
         }
+        if let Some(sequence) = &self.sequence {
+            let (what, command) = sequence.words();
+            let short = |id: &String| paint.id(&id[..id.len().min(12)]);
+            let place = match (&sequence.branch, &sequence.onto) {
+                (Some(branch), Some(onto)) => format!("{branch} onto {}, ", short(onto)),
+                (None, Some(onto)) => format!("onto {}, ", short(onto)),
+                _ => String::new(),
+            };
+            let _ = writeln!(
+                out,
+                "{} {place}{} done, {} to come",
+                paint.head(Tone::Care, &format!("{what}:")),
+                group(sequence.done),
+                group(sequence.left)
+            );
+            let line = match &sequence.stopped {
+                Some(id) if self.unmerged.is_empty() => format!(
+                    "It stopped at the commit {}, and every file is settled. To go on: {command} --continue",
+                    short(id)
+                ),
+                Some(id) => format!("It stopped at the commit {}", short(id)),
+                None => format!("To go on: {command} --continue. To go back: {command} --abort"),
+            };
+            let _ = writeln!(out, "  {}", paint.soft(&line));
+        }
         if !self.unmerged.is_empty() {
             let _ = writeln!(
                 out,
@@ -244,16 +271,28 @@ impl Status {
                 );
                 let _ = writeln!(out, "  {}", paint.soft(&line));
             }
+            let command = self
+                .sequence
+                .as_ref()
+                .map_or("dvn merge", |way| way.words().1);
+            let then = match self.sequence {
+                Some(_) => format!(
+                    "Then: dvn add PATH, and {command} --continue. To pass over the commit: {command} --skip. To go back: {command} --abort"
+                ),
+                None => format!(
+                    "Then: dvn add PATH, and {command} --continue. To go back: {command} --abort"
+                ),
+            };
             for line in [
                 "Each is here as this branch has it. The other side: dvn diff --theirs",
                 "Make the file right, or take a side whole: dvn restore --theirs PATH",
-                "Then: dvn add PATH, and dvn merge --continue. To go back: dvn merge --abort",
+                &then,
             ] {
                 let _ = writeln!(out, "  {}", paint.soft(line));
             }
         }
         let all = self.files.len() as u64;
-        if self.open() == 0 && self.merging.is_none() {
+        if self.open() == 0 && self.merging.is_none() && self.sequence.is_none() {
             let clean = paint.head(Tone::Good, "clean:");
             let _ = match all {
                 0 => writeln!(
@@ -386,12 +425,22 @@ impl Status {
             end.text("merging", theirs)
                 .number("unmerged", self.unmerged.len() as u64);
         }
+        if let Some(sequence) = &self.sequence {
+            end.text("sequence", sequence.words().0)
+                .number("applied", sequence.done)
+                .number("left", sequence.left);
+            if let Some(id) = &sequence.stopped {
+                end.text("stopped", id)
+                    .number("unmerged", self.unmerged.len() as u64);
+            }
+        }
         if let Some(up) = &self.upstream {
             end.text("upstream", &up.name)
                 .number("ahead", up.ahead)
                 .number("behind", up.behind);
         }
-        end.flag("clean", pending == 0 && self.merging.is_none());
+        let open = self.merging.is_some() || self.sequence.is_some();
+        end.flag("clean", pending == 0 && !open);
         out + &end.line() + "\n"
     }
 }
@@ -495,7 +544,7 @@ impl crate::Moved {
         if let Some(left) = &self.left {
             let short = &left[..left.len().min(12)];
             let line = format!(
-                "The commit {short} is on no branch now, and dvn gc removes it. To keep it: dvn branch NAME {short}"
+                "The commit {short} is on no branch now, and dvn gc removes it once the reflog lets it go. To keep it: dvn branch NAME {short}"
             );
             let _ = writeln!(out, "{}", paint.tone(Tone::Care, &line));
         }
@@ -603,6 +652,8 @@ pub struct Committed {
     /// Bytes of older chunks that were read to store differences from them.
     #[doc(hidden)]
     pub base_bytes: u64,
+    /// The commit that this one replaced, after `commit --amend`.
+    pub amended: Option<String>,
 }
 impl Committed {
     pub fn text(&self) -> String {
@@ -615,12 +666,18 @@ impl Committed {
         match self.new {
             false if self.lock_written => format!("{unchanged} {id}; dvn.lock is updated\n"),
             false => format!("{unchanged} {id}\n"),
-            true => format!(
-                "{} {id}  {}; {} bytes stored\n",
-                paint.head(Tone::Good, "committed"),
-                counts(paint, self.added, self.modified, self.removed),
-                group(self.stored_bytes)
-            ),
+            true => {
+                let replaced = match &self.amended {
+                    Some(old) => format!("It replaces {}.\n", paint.id(old)),
+                    None => String::new(),
+                };
+                format!(
+                    "{} {id}  {}; {} bytes stored\n{replaced}",
+                    paint.head(Tone::Good, "committed"),
+                    counts(paint, self.added, self.modified, self.removed),
+                    group(self.stored_bytes)
+                )
+            }
         }
     }
     pub fn json(&self) -> String {
@@ -636,6 +693,9 @@ impl Committed {
             .number("repeated_bytes", self.repeated_bytes);
         if self.lock_written {
             line.flag("lock_written", true);
+        }
+        if let Some(old) = &self.amended {
+            line.text("amended", old);
         }
         format!("{}\n{}\n", line.line(), json::end().line())
     }
@@ -1013,6 +1073,8 @@ pub struct Reclaimed {
     /// Bytes saved in packs that are still used, and how many fewer packs there are.
     pub packed_bytes: u64,
     pub packs: u64,
+    /// Commits that no name leads to and that the reflog keeps.
+    pub held: u64,
 }
 impl Reclaimed {
     pub fn text(&self) -> String {
@@ -1020,8 +1082,22 @@ impl Reclaimed {
     }
     #[doc(hidden)]
     pub fn painted(&self, paint: Paint) -> String {
+        let held = match self.held {
+            0 => String::new(),
+            n => {
+                let line = format!(
+                    "  the reflog keeps {} that no branch leads to. To let {} go: dvn reflog expire --expire=now --all, then dvn gc",
+                    match n {
+                        1 => "1 commit".to_string(),
+                        n => format!("{} commits", group(n)),
+                    },
+                    if n == 1 { "it" } else { "them" }
+                );
+                paint.soft(&line) + "\n"
+            }
+        };
         if self.files == 0 && self.packed_bytes == 0 {
-            return "nothing to remove\n".into();
+            return "nothing to remove\n".to_string() + &held;
         }
         let action = paint.strong(if self.dry { "removable:" } else { "removed:" });
         let mut out = format!(
@@ -1038,7 +1114,7 @@ impl Reclaimed {
                 if self.packs == 1 { "pack" } else { "packs" }
             );
         }
-        out + "\n"
+        out + "\n" + &held
     }
     pub fn json(&self) -> String {
         let mut end = json::end();
@@ -1047,6 +1123,9 @@ impl Reclaimed {
             .number("bytes", self.bytes)
             .number("packed_bytes", self.packed_bytes)
             .number("fewer_packs", self.packs);
+        if self.held != 0 {
+            end.number("held_commits", self.held);
+        }
         end.line() + "\n"
     }
 }
@@ -1235,7 +1314,7 @@ impl crate::Switched {
         if let Some(left) = &self.left {
             let short = &left[..12];
             let line = format!(
-                "The commit {short} is on no branch now, and dvn gc removes it. To keep it: dvn branch NAME {short}"
+                "The commit {short} is on no branch now, and dvn gc removes it once the reflog lets it go. To keep it: dvn branch NAME {short}"
             );
             let _ = writeln!(out, "{}", paint.tone(Tone::Care, &line));
         }
@@ -1271,4 +1350,305 @@ impl crate::Switched {
             .number("files", all.len() as u64);
         out + &end.line() + "\n"
     }
+}
+
+impl crate::Sequencing {
+    /// What it is called, and its command.
+    pub fn words(&self) -> (&'static str, &'static str) {
+        match self.rebase {
+            true => ("rebase", "dvn rebase"),
+            false => ("cherry-pick", "dvn cherry-pick"),
+        }
+    }
+}
+impl crate::Sequenced {
+    pub fn text(&self) -> String {
+        self.painted(Paint(false))
+    }
+    fn words(&self) -> (&'static str, &'static str) {
+        match self.rebase {
+            true => ("rebase", "dvn rebase"),
+            false => ("cherry-pick", "dvn cherry-pick"),
+        }
+    }
+    #[doc(hidden)]
+    pub fn painted(&self, paint: Paint) -> String {
+        use crate::SequenceEnd;
+        let (what, command) = self.words();
+        let short = |id: &str| paint.id(&id[..id.len().min(12)]);
+        let at = match &self.head.commit {
+            Some(id) => paint.id(id),
+            None => "no commit".into(),
+        };
+        let on = match &self.head.branch {
+            Some(branch) => paint.strong(branch),
+            None => "HEAD".into(),
+        };
+        let applied = self.commits.iter().filter(|c| c.commit.is_some()).count() as u64;
+        let commits = |n: u64| match n {
+            1 => "1 commit".to_string(),
+            n => format!("{} commits", group(n)),
+        };
+        let mut out = String::new();
+        for commit in &self.commits {
+            let _ = match &commit.commit {
+                Some(new) => writeln!(
+                    out,
+                    "  {} {} as {}  {}",
+                    paint.tone(Tone::Good, "applied    "),
+                    short(&commit.from),
+                    short(new),
+                    commit.subject
+                ),
+                None => writeln!(
+                    out,
+                    "  {} {}  {}",
+                    paint.soft("passed over"),
+                    short(&commit.from),
+                    commit.subject
+                ),
+            };
+        }
+        let head = match self.end {
+            SequenceEnd::Done if self.rebase => format!(
+                "{} {on}: {} applied, now at {at}\n",
+                paint.head(Tone::Good, "rebased"),
+                commits(applied)
+            ),
+            SequenceEnd::Done => format!(
+                "{} {} to {on}, now at {at}\n",
+                paint.head(Tone::Good, "applied"),
+                commits(applied)
+            ),
+            SequenceEnd::UpToDate => {
+                format!(
+                    "{} {on} starts there already\n",
+                    paint.strong("up to date:")
+                )
+            }
+            SequenceEnd::Forward => {
+                format!("{} {on} to {at}\n", paint.head(Tone::Good, "moved"))
+            }
+            SequenceEnd::Aborted => format!(
+                "{} the {what}. {on} is at {at}\n",
+                paint.head(Tone::Good, "undid")
+            ),
+            SequenceEnd::Stopped => {
+                let stopped = self.stopped.as_deref().unwrap_or_default();
+                format!(
+                    "{} {} that both sides changed. The {what} stopped at {}, and {} to come\n",
+                    paint.head(Tone::Bad, "unmerged:"),
+                    files(self.unmerged.len() as u64),
+                    short(stopped),
+                    match self.left {
+                        0 => "no commit is".to_string(),
+                        1 => "1 commit is".to_string(),
+                        n => format!("{} commits are", group(n)),
+                    }
+                )
+            }
+        };
+        out = head + &out;
+        if self.end == SequenceEnd::Stopped {
+            let width = self.unmerged.iter().map(|(_, how)| how.words().len());
+            let width = width.max().unwrap_or(0);
+            for (path, how) in &self.unmerged {
+                let how = paint.tone(Tone::Bad, &format!("{:width$}", how.words()));
+                let _ = writeln!(out, "  {how}  {}", label(path));
+            }
+            let then = format!(
+                "Then: dvn add PATH, and {command} --continue. To pass over the commit: {command} --skip. To go back: {command} --abort"
+            );
+            for line in [
+                "Each is here as this branch has it. The commit's side: dvn diff --theirs",
+                "Make the file right, or take a side whole: dvn restore --theirs PATH",
+                &then,
+            ] {
+                let _ = writeln!(out, "  {}", paint.soft(line));
+            }
+        }
+        out
+    }
+    pub fn json(&self) -> String {
+        use crate::SequenceEnd;
+        let mut out = String::new();
+        for commit in &self.commits {
+            let mut line = Object::new("applied");
+            line.text("from", &commit.from);
+            match &commit.commit {
+                Some(new) => line.text("commit", new),
+                None => line.raw("commit", "null"),
+            };
+            line.text("subject", &commit.subject);
+            let _ = writeln!(out, "{}", line.line());
+        }
+        for (path, how) in &self.unmerged {
+            let mut line = Object::new("unmerged");
+            line.text("path", path).text("how", how.name());
+            let _ = writeln!(out, "{}", line.line());
+        }
+        let mut end = json::end();
+        end.text(
+            match self.rebase {
+                true => "rebase",
+                false => "cherry_pick",
+            },
+            match self.end {
+                SequenceEnd::Done => "done",
+                SequenceEnd::Stopped => "stopped",
+                SequenceEnd::UpToDate => "up-to-date",
+                SequenceEnd::Forward => "forward",
+                SequenceEnd::Aborted => "aborted",
+            },
+        );
+        if let Some(branch) = &self.head.branch {
+            end.text("branch", branch);
+        }
+        if let Some(commit) = &self.head.commit {
+            end.text("head", commit);
+        }
+        if let Some(stopped) = &self.stopped {
+            end.text("stopped", stopped)
+                .number("unmerged", self.unmerged.len() as u64);
+        }
+        end.number("left", self.left);
+        out + &end.line() + "\n"
+    }
+}
+impl crate::Stashed {
+    pub fn text(&self) -> String {
+        self.painted(Paint(false))
+    }
+    #[doc(hidden)]
+    pub fn painted(&self, paint: Paint) -> String {
+        use crate::StashEnd;
+        let name = |stash: &crate::Stash| format!("stash@{{{}}}", stash.n);
+        let mut out = match (self.end, &self.stash) {
+            (StashEnd::Nothing, _) => {
+                "nothing to stash: every tracked file is as the last commit has it\n".to_string()
+            }
+            (StashEnd::Saved, Some(stash)) => format!(
+                "{} {}: {}\n",
+                paint.head(Tone::Good, "stashed"),
+                paint.strong(&name(stash)),
+                stash.message
+            ),
+            (StashEnd::Applied, Some(stash)) => format!(
+                "{} {}: {}\n",
+                paint.head(Tone::Good, "applied"),
+                paint.strong(&name(stash)),
+                stash.message
+            ),
+            (StashEnd::Popped, Some(stash)) => format!(
+                "{} {} and dropped it: {}\n",
+                paint.head(Tone::Good, "applied"),
+                paint.strong(&name(stash)),
+                stash.message
+            ),
+            (_, Some(stash)) => format!(
+                "{} {} ({})\n",
+                paint.head(Tone::Good, "dropped"),
+                paint.strong(&name(stash)),
+                paint.id(&stash.commit)
+            ),
+            (_, None) => match self.dropped {
+                0 => "nothing is stashed\n".to_string(),
+                1 => format!("{} 1 entry\n", paint.head(Tone::Good, "dropped")),
+                n => format!(
+                    "{} {} entries\n",
+                    paint.head(Tone::Good, "dropped"),
+                    group(n)
+                ),
+            },
+        };
+        let all: Vec<_> = self.files.iter().map(|(p, s)| (&p[..], *s)).collect();
+        list(&mut out, &all, None, paint);
+        out
+    }
+    pub fn json(&self) -> String {
+        use crate::StashEnd;
+        let mut out = String::new();
+        let rows: Vec<(&str, FileState)> = self.files.iter().map(|(p, s)| (&p[..], *s)).collect();
+        lines(&mut out, &rows);
+        let mut end = json::end();
+        end.text(
+            "stash",
+            match self.end {
+                StashEnd::Saved => "saved",
+                StashEnd::Nothing => "nothing",
+                StashEnd::Applied => "applied",
+                StashEnd::Popped => "popped",
+                StashEnd::Dropped => "dropped",
+            },
+        );
+        if let Some(stash) = &self.stash {
+            end.number("n", stash.n)
+                .text("commit", &stash.commit)
+                .text("message", &stash.message);
+        }
+        end.number("files", self.files.len() as u64)
+            .number("dropped", self.dropped);
+        out + &end.line() + "\n"
+    }
+}
+/// What is stashed, as lines of text.
+pub fn stash_list(all: &[crate::Stash], paint: Paint) -> String {
+    let mut out = String::new();
+    for stash in all {
+        let name = format!("stash@{{{}}}", stash.n);
+        let _ = writeln!(out, "{}: {}", paint.strong(&name), stash.message);
+    }
+    out
+}
+pub fn stash_list_json(all: &[crate::Stash]) -> String {
+    let mut out = String::new();
+    for stash in all {
+        let mut line = Object::new("stash");
+        line.number("n", stash.n)
+            .text("commit", &stash.commit)
+            .text("time", &stash.time)
+            .text("message", &stash.message);
+        let _ = writeln!(out, "{}", line.line());
+    }
+    let mut end = json::end();
+    end.number("stashes", all.len() as u64);
+    out + &end.line() + "\n"
+}
+/// The reflog, as lines of text: the newest move of `HEAD` first.
+pub fn reflog(all: &[crate::Reflogged], paint: Paint) -> String {
+    let mut out = String::new();
+    for entry in all {
+        let id = match &entry.commit {
+            Some(id) => paint.id(&id[..id.len().min(12)]),
+            None => "no commit   ".into(),
+        };
+        let gone = match entry.gone {
+            true => paint.soft(" (no longer here)"),
+            false => String::new(),
+        };
+        let name = format!("HEAD@{{{}}}", entry.n);
+        let _ = writeln!(out, "{id} {}: {}{gone}", paint.strong(&name), entry.what);
+    }
+    out
+}
+pub fn reflog_json(all: &[crate::Reflogged]) -> String {
+    let mut out = String::new();
+    for entry in all {
+        let mut line = Object::new("reflog");
+        line.number("n", entry.n);
+        for (name, id) in [("commit", &entry.commit), ("from", &entry.from)] {
+            match id {
+                Some(id) => line.text(name, id),
+                None => line.raw(name, "null"),
+            };
+        }
+        line.text("time", &entry.time).text("what", &entry.what);
+        if entry.gone {
+            line.flag("gone", true);
+        }
+        let _ = writeln!(out, "{}", line.line());
+    }
+    let mut end = json::end();
+    end.number("entries", all.len() as u64);
+    out + &end.line() + "\n"
 }

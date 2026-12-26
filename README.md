@@ -172,6 +172,18 @@ dvn merge winsorised              # bring its commits into main
 
 A merge takes each file from the side that changed it. If both sides changed the same file, dvn writes nothing into it: the file stays as it is here, `dvn status` lists it as unmerged, and `dvn diff --theirs` shows the rows that the other side has differently. Make the file what it should be, or take a side whole with `dvn restore --theirs PATH`, then `dvn add PATH` and `dvn merge --continue`. `dvn merge --abort` goes back.
 
+The rest of Git's daily tools are there too, and work by file in the same way:
+
+```sh
+dvn commit --amend -m "Winsorise at 1%, both tails"   # replace the last commit
+dvn stash                         # put aside what is not committed
+dvn stash pop                     # and bring it back
+dvn cherry-pick 3f9c2ab1          # apply what one commit changed, here
+dvn rebase main                   # put the commits of this branch after main
+dvn reflog                        # where HEAD was, the newest first
+dvn reset --hard HEAD@{1}         # undo the last move, whatever it was
+```
+
 ## Comparing data
 
 **Any two files.** This needs no repository:
@@ -431,6 +443,12 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 | `dvn checkout REV --output DEST -- PATH` | Export an earlier version to a new file |
 | `dvn checkout REV --into FOLDER` | Export all files of a version into a folder, or the PATHs after `--` |
 | `dvn revert COMMIT` | Undo what a commit changed, with a new commit |
+| `dvn commit --amend` | Replace the last commit, with what is staged and with the message after `-m` if there is one |
+| `dvn cherry-pick COMMIT...` | Apply what commits changed, each as a new commit here. `A..B` is a range |
+| `dvn rebase [--onto NEW] [UPSTREAM]` | Put the commits of this branch after another commit |
+| `dvn cherry-pick --continue`, `--skip`, `--abort` | Go on after a file that both sides changed is settled, pass over the commit, or go back. The same for `rebase` |
+| `dvn stash`, `dvn stash pop` | Put aside what is not committed, and bring it back. Also `list`, `show`, `apply`, `drop`, `clear`, `branch` |
+| `dvn reflog` | List where `HEAD` was. `HEAD@{N}` names the commit of an entry |
 | `dvn tag NAME [REV]` | Name a commit. `-d` deletes the name |
 | `dvn git on`, `dvn git off` | Connect with the Git repository around the data, or stop that |
 | `dvn status --lock` | Compare the files with `dvn.lock` |

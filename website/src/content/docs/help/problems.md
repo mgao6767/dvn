@@ -35,6 +35,10 @@ A merge found a file that both branches changed, and you have not yet said what 
 
 A merge is not ended yet, and the command would get in its way. `dvn status` shows what is left. End it with `dvn merge --continue`, or undo it with `dvn merge --abort`.
 
+### `cherry-pick-in-progress` and `rebase-in-progress`
+
+A cherry-pick or a rebase stopped at a file that both sides changed, and the command would get in its way. `dvn status` shows how far it is and what is left. Settle the file as in a merge and run `dvn rebase --continue` or `dvn cherry-pick --continue`. `--skip` leaves that one version out. `--abort` goes back to where you started, with nothing lost.
+
 ### `not-fast-forward`
 
 From `dvn push`: a coauthor sent versions that you do not have yet, and your push would drop them. Run `dvn pull`, which brings them and merges them into yours, and push again. From `dvn pull --ff-only` or `dvn merge --ff-only`: both sides have new versions, so run it without `--ff-only`.

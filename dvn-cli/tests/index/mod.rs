@@ -643,7 +643,7 @@ fn what_is_only_staged_is_not_lost_to_a_checkout_or_a_switch() {
 }
 
 #[test]
-fn a_lock_that_comes_while_files_are_staged_takes_over() {
+fn a_lock_that_comes_while_files_are_staged_preserves_both_versions() {
     let s = one_commit();
     s.write("a", b"a, staged");
     s.ok(&["add", "a"]);
@@ -654,16 +654,35 @@ fn a_lock_that_comes_while_files_are_staged_takes_over() {
     assert!(git(&other.0, &["init", "-q"]).status.success());
     other.ok(&["git", "on"]);
     fs::copy(other.0.join("dvn.lock"), s.0.join("dvn.lock")).unwrap();
-    // The file is not what the lock names, whatever was staged, and dvn says so.
-    let status = json(&s, &["status"]);
-    assert_eq!(status[0]["state"], "modified");
-    assert!(status[0].get("staged").is_none());
-    // A commit takes the file as it is, as always with a lock, and nothing stays staged.
-    s.ok(&["commit", "-m", "with the lock"]);
+    let before = s.read(".dvn/HEAD");
+    let lock = s.read("dvn.lock");
+    // Even a change of configuration used to clear the index.
+    for command in [
+        &["config", "user.name", "Ann"][..],
+        &["commit", "-m", "with the lock"],
+        &["commit", "-m", "just b", "--", "b"],
+        &["checkout", "--lock"],
+        &["git", "on"],
+        &["gc"],
+        &["status"],
+    ] {
+        assert_eq!(failed(&s, command), ("pending-changes".into(), 3));
+        assert_eq!(s.read(".dvn/HEAD"), before);
+        assert_eq!(s.read("dvn.lock"), lock);
+        assert_eq!(s.read("a"), b"a, later");
+    }
+    assert_eq!(json(&s, &["status", "--lock"])[0]["state"], "changed");
+    s.ok(&["fsck"]);
+    s.remove("dvn.lock");
+    s.ok(&["gc"]);
+    s.ok(&["commit", "-m", "what was staged"]);
     assert_eq!(
         s.ok(&["checkout", "HEAD", "--output", "-", "--", "a"]),
-        "a, later"
+        "a, staged"
     );
+    assert_eq!(s.read("a"), b"a, later");
+    s.write("dvn.lock", &lock);
+    s.ok(&["commit", "-m", "with the lock", "--", "a"]);
     assert_eq!(json(&s, &["status"]).pop().unwrap()["clean"], true);
     s.ok(&["fsck"]);
     s.ok(&["git", "off"]);

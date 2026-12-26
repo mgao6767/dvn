@@ -104,6 +104,29 @@ fn lines_of_two(mine: Option<&str>) -> (Sandbox, [String; 3]) {
 }
 
 #[test]
+fn an_incoming_lock_leaves_an_unfinished_merge_or_sequence_alone() {
+    for operation in ["merge", "cherry-pick", "rebase"] {
+        let (s, [t1, _, _]) = lines_of_two(Some("X\n"));
+        let before = (files(&s), tip(&s));
+        let from = if operation == "cherry-pick" {
+            &t1
+        } else {
+            "topic"
+        };
+        assert_eq!(lines(&s, &[operation, from]).0, Some(1));
+        let stopped = s.read(".dvn/HEAD");
+        s.write("dvn.lock", dvn_core::Lock::default().to_string().as_bytes());
+        let err = failed(&s, &["config", "user.name", "Bob"]);
+        assert_eq!(err, (format!("{operation}-in-progress"), 3));
+        assert_eq!(s.read(".dvn/HEAD"), stopped);
+        s.remove("dvn.lock");
+        s.ok(&[operation, "--abort"]);
+        assert_eq!((files(&s), tip(&s)), before);
+        s.ok(&["fsck"]);
+    }
+}
+
+#[test]
 fn an_amended_commit_takes_the_place_of_the_last_one() {
     let s = Sandbox::new();
     s.ok(&["init"]);

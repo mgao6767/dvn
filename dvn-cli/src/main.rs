@@ -1120,28 +1120,35 @@ fn terminal() -> usize {
 fn paths(repo: &Repo, cwd: &Path, raw: &[String]) -> Result<Vec<String>> {
     raw.iter().map(|s| repo.path(cwd, s)).collect()
 }
-/// Ask for each file that differs from the last commit whether it is put aside, as
+/// Ask for each changed path whether it is put aside, as
 /// `git stash -p` asks for each hunk. The answers are lines of the standard input.
 fn choose(repo: &Repo, untracked: bool) -> Result<Vec<String>> {
     let status = repo.status(true)?;
-    let mut names: Vec<(String, &str)> = Vec::new();
-    for (path, state) in &status.files {
-        if *state != dvn_core::FileState::Unchanged {
-            names.push((path.clone(), state.name()))
+    let mut names = std::collections::BTreeMap::new();
+    for (path, state) in status.files {
+        if state != dvn_core::FileState::Unchanged {
+            names.insert(path, state.name());
         }
     }
+    // The working file may be back to HEAD while the index holds an edit.
+    for (path, _) in status.staged {
+        names.entry(path).or_insert("staged");
+    }
+    // Ask about untracked files last. After rm --cached the same name
+    // stands for a staged removal and a working file, taken together.
+    let mut loose = Vec::new();
     if untracked {
-        names.extend(
-            status
-                .untracked
-                .iter()
-                .map(|path| (path.clone(), "untracked")),
-        )
+        for path in status.untracked {
+            match names.get_mut(&path) {
+                Some(state) => *state = "removed, untracked",
+                None => loose.push((path, "untracked")),
+            }
+        }
     }
     let mut chosen = Vec::new();
     let mut lines = io::stdin().lines();
     let mut all = false;
-    for (path, state) in names {
+    for (path, state) in names.into_iter().chain(loose) {
         if all {
             chosen.push(path);
             continue;

@@ -812,7 +812,7 @@ impl Repo {
                 "reopen the repository to recover the pending checkout",
             ))
         } else if self.writable {
-            Ok(())
+            self.check_incoming_lock()
         } else {
             Err(Error::invalid("operation needs a writer lock"))
         }
@@ -833,24 +833,18 @@ impl Repo {
             .generation
             .checked_add(1)
             .ok_or_else(|| bad("generation overflow"))?;
-        // With a lock, Git has the index: what was staged before the lock came is let go,
-        // and the content stays stored until gc. And only a tracked file is ever staged.
-        if self.lock().is_some() {
-            state.staged.clear()
-        }
-        // A merge is over once `HEAD` is at another commit, and with a lock there is none.
-        if state.tip != self.state.tip || self.lock().is_some() {
+        // A merge is over once `HEAD` is at another commit.
+        if state.tip != self.state.tip {
             state.merge = None
         }
         // A cherry-pick whose last commit is made or let go is over with it. A rebase has
-        // its branch to move yet. With a lock there is neither.
+        // its branch to move yet.
         let last = |sequence: &crate::model::Sequence| {
             sequence.rebase.is_none() && sequence.todo.is_empty()
         };
-        if self.lock().is_some()
-            || self.state.merge.is_some()
-                && state.merge.is_none()
-                && state.sequence.as_ref().is_some_and(last)
+        if self.state.merge.is_some()
+            && state.merge.is_none()
+            && state.sequence.as_ref().is_some_and(last)
         {
             state.sequence = None
         }
@@ -1907,11 +1901,8 @@ impl Repo {
                 });
             }
         };
-        match locked {
-            // A lock that came after files were staged: Git has the index from then on,
-            // and this commit takes the files as they are.
-            true => state.staged.clear(),
-            false => reindex(&mut state, &tree, &index),
+        if !locked {
+            reindex(&mut state, &tree, &index)
         }
         // The files of this commit follow the lock then, and the others as much as before.
         let mut follows = if whole {
@@ -2213,6 +2204,7 @@ impl Repo {
     /// and the time that it had then counts as unchanged. With `exact`, it is read as well.
     pub fn status(&self, exact: bool) -> Result<Status> {
         self.worktree()?;
+        self.check_incoming_lock()?;
         let lock = self.locked()?;
         if lock.is_none() {
             let rows = self.index_status(exact)?;

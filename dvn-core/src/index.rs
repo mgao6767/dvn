@@ -141,8 +141,29 @@ fn foreign(path: &Path, name: &str, folder: bool) -> bool {
 impl Repo {
     /// Whether dvn keeps an index of its own. With a lock, Git has it.
     pub fn indexing(&self) -> Result<bool> {
+        self.check_incoming_lock()?;
         // A lock that cannot be read is a lock all the same, and its commands say so.
         Ok(matches!(self.locked(), Ok(None)))
+    }
+    /// Git can bring a lock into a project without going through start_lock.
+    /// The index and a sequence under way still belong to dvn in that case.
+    pub(crate) fn check_incoming_lock(&self) -> Result<()> {
+        if self.lock().is_none() {
+            return Ok(());
+        }
+        let (what, name) = match self.under_way() {
+            Some((operation, _, name)) => (format!("a {operation} was under way"), name),
+            None if !self.state.staged.is_empty() => {
+                ("files were staged in dvn".into(), "pending-changes")
+            }
+            None => return Ok(()),
+        };
+        Err(Error::conflict(format!(
+            "dvn.lock appeared while {what}. Move dvn.lock outside the project until you finish that work"
+        ))
+        .named(name)
+        .about(crate::Lock::NAME)
+        .next("after moving dvn.lock, see what is pending", "dvn status"))
     }
     fn no_index(&self) -> Result<()> {
         match self.indexing()? {
@@ -156,6 +177,7 @@ impl Repo {
     /// Refuse if the index holds content that is in no commit yet: with a lock there is no
     /// index of dvn any more.
     pub fn nothing_staged(&self) -> Result<()> {
+        self.check_incoming_lock()?;
         self.not_merging()?;
         match self.state.staged.is_empty() {
             true => Ok(()),

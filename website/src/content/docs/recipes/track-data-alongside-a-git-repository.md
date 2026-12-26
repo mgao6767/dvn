@@ -99,6 +99,8 @@ Everybody who can see the Git project can see the names, the sizes and the IDs o
 
 ## If something goes wrong
 
+**A co-author added `dvn.lock` while you had files staged in dvn.** [Keep your staged work before you follow the lock](/developers/git/#when-git-brings-in-a-lock). In 0.6.1 and earlier, move the incoming lock aside before running any command that changes the repository.
+
 **dvn says `skipped: 1 file that Git keeps`.** The data file was put into Git earlier, so dvn leaves it alone. Take it out of Git with `git rm --cached data/survey.csv`, with the name of your file, and run `dvn add data` again. The file stays on your disk. Older Git commits still hold its old content.
 
 ## Related

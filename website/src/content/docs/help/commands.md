@@ -62,7 +62,8 @@ A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn st
 | `dvn stash` | Put aside what you have not saved yet, to get a clean folder for a moment |
 | `dvn stash pop` | Bring back the working files and drop the stash. Add `--index` to bring back [what was staged as well](/help/problems/#pending-changes) |
 | `dvn stash apply` | Bring back the working files and keep the stash |
-| `dvn stash push FILE` | Put aside only that file. `dvn stash -p` asks for each changed file |
+| `dvn stash push FILE` | Put aside only that file |
+| `dvn stash -p` | Choose files one by one. Each choice covers the staged version and the working file. Add `-u` to include untracked files |
 | `dvn reflog` | List every place you were, the newest first. `dvn reflog main` lists where a branch was |
 | `dvn branch rescue "HEAD@{1}"` | Keep the previous position under a new name without changing your files. Check `dvn reflog` first |
 

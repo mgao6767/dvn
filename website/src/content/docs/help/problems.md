@@ -17,6 +17,8 @@ The terminal is in the wrong folder, or you haven't run `dvn init` in this one y
 
 ### `pending-changes`
 
+**If the error says `dvn.lock appeared`**, Git brought in a lock while you had work in dvn. Move the lock outside the project for a moment, run `dvn status --exact` and finish that work. Put the lock back before using Git again. [Keep both the staged version and any later edits](/developers/git/#when-git-brings-in-a-lock).
+
 A file has changes that you haven't saved, and the command would lose them. Check `dvn status` and save the work you want to keep. If you make a new commit, use the original target ID when you retry. `HEAD` has moved. [Go back](/guide/go-back/) explains the other way, `--force`, which destroys them.
 
 If `dvn rm --cached` says the staged version would be lost, you may have changed the file again after `dvn add`. [Check both versions before you stop tracking it](/recipes/stop-tracking-a-file/#if-you-edited-the-file-again).

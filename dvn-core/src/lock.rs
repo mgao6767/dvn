@@ -492,6 +492,7 @@ impl Repo {
         if self.locked()?.is_some() {
             return Ok(false);
         }
+        self.nothing_staged()?;
         let tree = self.tree(self.state.tip)?;
         let written = self.write_lock(&tree)?;
         let mut seen = Seen::load(&self.db);

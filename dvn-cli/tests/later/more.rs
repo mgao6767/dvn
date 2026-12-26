@@ -231,6 +231,50 @@ fn nothing_staged_even_when_size_and_time_match() {
 }
 
 #[test]
+fn stash_asks_about_a_version_in_the_index_alone() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    commit(&s, &[("a.csv", "1\n"), ("b.csv", "1\n")], "first");
+    s.write("a.csv", b"2\n");
+    s.ok(&["add", "a.csv"]);
+    s.write("a.csv", b"1\n");
+    s.write("b.csv", b"3\n");
+    let out = typed(&s, &["stash", "-p"], "y\nn\n");
+    assert!(out.status.success());
+    let asked = String::from_utf8(out.stderr).unwrap();
+    assert!(asked.contains("Stash a.csv (staged)"), "{asked}");
+    assert!(asked.contains("Stash b.csv (modified)"), "{asked}");
+    assert_eq!(text(&s, "b.csv"), "3\n");
+    assert_eq!(stashes(&s), 1);
+    s.ok(&["gc"]);
+    s.ok(&["stash", "pop", "--index"]);
+    assert_eq!(text(&s, "a.csv"), "1\n");
+    s.ok(&["restore", "a.csv"]);
+    assert_eq!(text(&s, "a.csv"), "2\n");
+    assert_eq!(text(&s, "b.csv"), "3\n");
+}
+
+#[test]
+fn stash_asks_once_for_a_staged_removal_with_a_new_working_file() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    commit(&s, &[("a.csv", "1\n")], "first");
+    s.ok(&["rm", "--cached", "a.csv"]);
+    s.write("a.csv", b"2\n");
+    let out = typed(&s, &["stash", "-p", "-u"], "n\ny\n");
+    assert!(out.status.success());
+    let asked = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(asked.matches("Stash a.csv").count(), 1, "{asked}");
+    assert_eq!(stashes(&s), 0);
+    assert_eq!(text(&s, "a.csv"), "2\n");
+    assert!(typed(&s, &["stash", "-p", "-u"], "y\n").status.success());
+    assert_eq!(text(&s, "a.csv"), "1\n");
+    s.ok(&["stash", "pop", "--index"]);
+    assert_eq!(text(&s, "a.csv"), "2\n");
+    assert_eq!(crate::index::short(&s), ["?? a.csv", "D  a.csv"]);
+}
+
+#[test]
 fn stash_asks_even_when_size_and_time_match() {
     let s = Sandbox::new();
     s.ok(&["init"]);

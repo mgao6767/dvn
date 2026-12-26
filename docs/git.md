@@ -90,6 +90,15 @@ dvn git on
 - **In a clone, it takes over the data that is there.** A co-author gets the code and the lock from Git and puts the data files in their places. Every file that is byte for byte what the lock names goes into the history of this computer, in one commit. From then on the data follows `git switch` and `git pull` as far as this computer has seen the versions.
 - A file that is not what the lock names is left alone, and one line says how to see which: `dvn status --lock`.
 
+### When Git brings in a lock
+
+Suppose you staged a dataset with `dvn add`, edited it again and then pulled a co-author's first `dvn.lock` from Git. You now have two versions to keep. While the lock is in place, Git has the index. In 0.6.1 and earlier, even `dvn config user.name NAME` could discard the staged version.
+
+1. Move the incoming `dvn.lock` outside the project for a moment. Leave Git alone until you put it back.
+2. Run `dvn status --exact`. If a merge, cherry-pick or rebase is under way, finish it first.
+3. Check `dvn diff --staged` and save the staged version with `dvn commit -m "First edit"`. Then check `dvn diff` and save any later edits you want to keep.
+4. Put the original `dvn.lock` back and run `dvn status --lock --exact`. This compares your files with your co-author's version without replacing them.
+
 ## Who committed, and with which code
 
 Each dvn commit says who made it, as Git would say it for a commit of its own: `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL`, then `user.name` and `user.email` of the clone or of the user. So the history of the data and the history of the code name the same person, and nothing has to be set up. `DVN_AUTHOR="Name <email>"` says another, and `DVN_AUTHOR=` nobody.

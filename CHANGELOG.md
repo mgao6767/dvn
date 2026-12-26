@@ -6,6 +6,8 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 
 ## Unreleased
 
+- **A lock brought in by Git** can no longer discard files staged in dvn or end a merge, cherry-pick or rebase. Even a change of configuration could clear the index in 0.6.1. Move the incoming `dvn.lock` aside, finish the work in dvn and put the lock back. The [Git guide](docs/git.md#when-git-brings-in-a-lock) gives the steps.
+- **`dvn stash -p`** now asks about an edit that is only in the index, even when the working file matches the last commit again. With `-u`, it asks just once about a staged removal and a new file at the same path.
 - **Installation.** The description for pip now includes a two-file example with links to both datasets. The download archives include the images and reference files linked from the guides. Building a package tests the program outside the Git checkout so that `dvn init` leaves the project's Git excludes alone.
 - **Stata long strings.** `dvn diff` now counts changes to text in `strL` columns, even when the rows still point to the same place in the file. `show` reads the text and includes it in table IDs. Binary data and sections beyond the [reader's limits](docs/guide.md#tables) still give `not_read`. Storage and checkout are unchanged.
 - **`dvn add` and `dvn stash`** now read the selected files even when their size and modification time match the index. In 0.6.1 a script that rewrote a value and preserved the file time could leave the old value staged. Repeating `add` on unchanged data costs a read and stores no duplicate content.

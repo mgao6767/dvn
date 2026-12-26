@@ -290,6 +290,26 @@ fn without_a_lock_nothing_is_written() {
     assert_eq!(repo.checkout_lock(&[], false).unwrap_err().name, "no-lock");
 }
 #[test]
+fn starting_a_lock_preserves_the_staged_version() {
+    let s = Sandbox::with(&[("a.csv", "1\n")]);
+    let mut repo = s.open();
+    s.write("a.csv", "2\n");
+    repo.add(
+        &s.0,
+        &["a.csv".into()],
+        crate::AddOptions::default(),
+        |_| ControlFlow::Continue(()),
+    )
+    .unwrap();
+    s.write("a.csv", "3\n");
+    assert_eq!(repo.start_lock().unwrap_err().name, "pending-changes");
+    assert!(!s.has(Lock::NAME));
+    repo.commit_staged("second").unwrap();
+    assert!(repo.start_lock().unwrap());
+    assert_eq!(s.lock(), lock_of(&[("a.csv", "2\n")]));
+    assert_eq!(s.read("a.csv"), "3\n");
+}
+#[test]
 fn the_lock_follows_commits_and_is_no_data() {
     let s = Sandbox::with(&[("a.csv", "1\n"), ("d/b.csv", "1\n")]);
     let mut repo = s.open();

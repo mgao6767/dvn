@@ -6,6 +6,7 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 
 ## Unreleased
 
+- **Installation.** The description for pip now includes a two-file example with links to both datasets. The download archives include the images and reference files linked from the guides. Building a package tests the program outside the Git checkout so that `dvn init` leaves the project's Git excludes alone.
 - **Stata long strings.** `dvn diff` now counts changes to text in `strL` columns, even when the rows still point to the same place in the file. `show` reads the text and includes it in table IDs. Binary data and sections beyond the [reader's limits](docs/guide.md#tables) still give `not_read`. Storage and checkout are unchanged.
 - **`dvn add` and `dvn stash`** now read the selected files even when their size and modification time match the index. In 0.6.1 a script that rewrote a value and preserved the file time could leave the old value staged. Repeating `add` on unchanged data costs a read and stores no duplicate content.
 - **`dvn status --lock`** now checks the bytes with or without a repository. Previously a changed file could pass `--exit-code` if it kept its size and time. Plain `dvn status` still has a quick check and `--exact`.

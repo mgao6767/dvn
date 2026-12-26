@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -107,19 +108,34 @@ WHEEL_PLATFORMS = {
 WHEEL_NAME = "dvn"
 
 
+def check_links(text, source, root=None):
+    """PyPI has no source tree. The archive must carry the files its guides name."""
+    for link in re.findall(r'(?:\]\(|src(?:set)?=")([^")]+)', text):
+        if link.startswith(("https://", "http://", "#", "mailto:")):
+            continue
+        if root is None:
+            raise RuntimeError(f"{source} needs a full URL for {link}")
+        target = (root / source.parent / link.split("#")[0]).resolve()
+        if not target.is_relative_to(root) or not target.exists():
+            raise RuntimeError(f"{source} links to a missing file: {link}")
+
+
 def wheel(binary, version, host, output, scratch):
     """A wheel with the program alone, so that `pip install dvn` puts `dvn` on the PATH.
     It has no Python in it. The same input gives the same bytes."""
     tag = f"py3-none-{WHEEL_PLATFORMS[host]}"
     info = f"{WHEEL_NAME}-{version}.dist-info"
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    readme = (ROOT / "scripts" / "pypi.md").read_text(encoding="utf-8")
+    check_links(readme, "scripts/pypi.md")
     metadata = "\n".join([
         "Metadata-Version: 2.1",
         "Name: dvn",
         f"Version: {version}",
-        "Summary: Version control for large data files",
+        "Summary: Version control for datasets with row and column diffs",
         "Home-page: https://github.com/mgao6767/dvn",
         "Project-URL: Documentation, https://mgao6767.github.io/dvn/",
+        "Project-URL: Source, https://github.com/mgao6767/dvn",
+        "Project-URL: Issues, https://github.com/mgao6767/dvn/issues",
         "License: MIT",
         "Classifier: Programming Language :: Rust",
         "Classifier: Topic :: Scientific/Engineering",
@@ -158,6 +174,12 @@ def wheel(binary, version, host, output, scratch):
     said = run(str(bin / binary.name), "--version").strip()
     if said != f"dvn {version}":
         raise RuntimeError(f"the wheel installed a program that says {said!r}")
+    # The first command on the package page, with the same files the website offers.
+    samples = ROOT / "website" / "public" / "samples"
+    diff = run(str(bin / binary.name), "diff", "--no-index", "patients_old.dta", "patients_new.dta",
+               cwd=samples)
+    if "1 added, 1 removed, 1 changed" not in diff or "1380->138" not in diff:
+        raise RuntimeError(f"unexpected result for the example on PyPI: {diff}")
     path.replace(output / path.name)
     print(output / path.name)
 
@@ -182,16 +204,16 @@ def main():
         folder.mkdir()
         shutil.copy2(binary, folder / exe)
         for doc in ("README.md", "LICENSE", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "FORMAT.md",
-                    "docs/guide.md", "docs/interface.md", "docs/git.md",
-                    "docs/images/logo-light.svg", "docs/images/logo-dark.svg", "docs/images/diff.svg"):
-            (folder / doc).parent.mkdir(exist_ok=True)
+                    "docs/guide.md", "docs/interface.md", "docs/git.md", "docs/protocol.md",
+                    "fuzz/README.md", "dvn-cli/tests/workflow.rs"):
+            (folder / doc).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / doc, folder / doc)
-        shutil.copytree(ROOT / "benchmarks", folder / "benchmarks")
-        fixture = Path("dvn-core/tests/fixtures/record.hex")
-        (folder / fixture).parent.mkdir(parents=True)
-        shutil.copyfile(ROOT / fixture, folder / fixture)
-        cli_fixtures = Path("dvn-cli/tests/fixtures")
-        shutil.copytree(ROOT / cli_fixtures, folder / cli_fixtures)
+        for tree in ("benchmarks", "docs/images", "dvn-core/tests/fixtures", "dvn-cli/tests/fixtures"):
+            shutil.copytree(ROOT / tree, folder / tree)
+        contract = Path("dvn-cli/tests/contract")
+        (folder / contract).mkdir()
+        for sample in (ROOT / contract).glob("*.txt"):
+            shutil.copyfile(sample, folder / contract / sample.name)
         copy_notices(metadata, package["id"], folder / "third-party")
         if os.name == "nt":
             archive = scratch / f"dvn-{host}.zip"
@@ -207,7 +229,13 @@ def main():
                 tar.add(folder, arcname=name)
             with tarfile.open(archive) as tar:
                 tar.extractall(scratch / "unpacked", filter="data")
-        smoke(scratch / "unpacked" / name / exe, scratch / "smoke")
+        unpacked = (scratch / "unpacked" / name).resolve()
+        for page in unpacked.rglob("*.md"):
+            if "third-party" not in page.relative_to(unpacked).parts:
+                check_links(page.read_text(encoding="utf-8"), page.relative_to(unpacked), unpacked)
+        # An init inside the checkout would add the temporary .dvn to Git's excludes.
+        with tempfile.TemporaryDirectory(prefix="dvn-smoke-") as work:
+            smoke(unpacked / exe, Path(work) / "project")
         checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
         digest = scratch / (archive.name + ".sha256")
         digest.write_bytes(f"{checksum}  {archive.name}\n".encode("ascii"))

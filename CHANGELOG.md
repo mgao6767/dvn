@@ -4,7 +4,11 @@ dvn follows [semantic versioning](https://semver.org). Before 1.0, a minor versi
 
 Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: where it says `dvn` for 0.3.0 or before, the command of that release was `rdv`, its folder `.rdv`, its lock `rdv.lock` and its variables `RDV_...`.
 
-## Unreleased
+## 0.6.1 (2026-12-26)
+
+This release fixes cases where a stash, restore or interrupted cherry-pick could lose work. If you use 0.6.0, upgrade before using these commands.
+
+[Try it with two sample Stata files](https://mgao6767.github.io/dvn/recipes/compare-two-stata-dta-files/). Both have eight observations. See which one disappeared, which one arrived and which value changed. You need neither Stata nor a repository.
 
 - The guide uses the same `add` and `commit` commands on every run of a script. It shows how to compare staged changes, choose a file version from the log and restore a missing file without discarding staged work.
 

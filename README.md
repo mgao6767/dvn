@@ -21,6 +21,8 @@
   <img src="docs/images/diff.svg" alt="dvn diff lists two corrected rates, one removed row, one added row and a new column among 60,000 rows" width="900">
 </p>
 
+[Try two sample Stata files](https://mgao6767.github.io/dvn/recipes/compare-two-stata-dta-files/) or [follow the CSV walkthrough](https://mgao6767.github.io/dvn/start/first-project/). You can compare two files without starting a repository.
+
 ## Why dvn
 
 > A table in your paper says 0.42. A year later the same code gives 0.39. The code is in Git, so you can show that it has not changed. The data is `loans_final_v3.csv`, and you can show nothing.

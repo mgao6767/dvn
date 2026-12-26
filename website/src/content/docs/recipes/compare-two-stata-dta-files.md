@@ -3,9 +3,14 @@ title: Compare two Stata .dta files
 description: List the observations and variables that differ between two Stata datasets from the command line, without opening Stata.
 ---
 
-You have `patients_old.dta` and `patients_new.dta` and want to know what differs between them: which observations were added or dropped, which values changed, and which variables are new.
+Both files have eight observations. Did the same eight people come back? One command shows who is missing, who is new and which value changed.
 
-This needs no project and no Stata. dvn only reads the two files.
+[Install dvn](/start/install/), then download these two small files into the same folder. The observations are fictional.
+
+- [patients_old.dta](/samples/patients_old.dta) (4.6 KB)
+- [patients_new.dta](/samples/patients_new.dta) (5.3 KB)
+
+You can run this comparison without Stata or a dvn repository. dvn reads both files on your computer and leaves them alone.
 
 1. Open a terminal [in the folder with the files](/start/install/#go-to-your-folder) and compare. The older file comes first.
 

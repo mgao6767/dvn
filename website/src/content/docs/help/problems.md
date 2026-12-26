@@ -17,18 +17,7 @@ The terminal is in the wrong folder, or you haven't run `dvn init` in this one y
 
 ### `pending-changes`
 
-**If the error says `dvn.lock appeared`**, Git brought in a lock while you had work in dvn. Move the lock outside the project for a moment, run `dvn status --exact` and finish that work. Put the lock back before using Git again. [Keep both the staged version and any later edits](/developers/git/#when-git-brings-in-a-lock).
-
-A file has changes that you haven't saved, and the command would lose them. Check `dvn status` and save the work you want to keep. If you make a new commit, use the original target ID when you retry. `HEAD` has moved. [Go back](/guide/go-back/) explains the other way, `--force`, which destroys them.
-
-If `dvn rm --cached` says the staged version would be lost, you may have changed the file again after `dvn add`. [Check both versions before you stop tracking it](/recipes/stop-tracking-a-file/#if-you-edited-the-file-again).
-
-If you staged a file and then edited it again, `dvn stash` kept both versions. Choose how to bring them back.
-
-- `dvn stash pop --index` puts the staged version back in the index and the later edit in the working folder. It drops the entry on success.
-- `dvn stash apply` brings back the working files and keeps the entry. You can then take out the staged version of one file beside your working copy. For the latest stash, use `dvn checkout "stash@{0}^2" --output staged.csv -- data/loans.csv`.
-
-In dvn 0.6.1 and earlier, `dvn stash pop` without `--index` could drop the only copy of the staged version.
+A file has changes that you haven't saved, and the command would write over them. Check `dvn status` and save the work you want to keep. If you make a new commit, use the original target ID when you retry. `HEAD` has moved. [Go back](/guide/go-back/) explains the other way, `--force`, which destroys them.
 
 ### `nothing-staged`
 
@@ -131,9 +120,7 @@ These come up in a project with Git, when a co-author changed the data and your 
 
 ### `forgotten`
 
-Someone removed this content with `dvn forget`. You can still take out a file that remains in the same commit with `dvn checkout REV --output copy.csv -- data/other.csv`.
-
-If the missing version was staged in a stash, `dvn stash apply` can bring back the working files when those are still available. It keeps the stash. In 0.6.1 and earlier, avoid restoring a forgotten version into the index with `--staged`, `reset` or `stash pop --index`. Those commands could record a file whose bytes were gone.
+You asked for a version that someone took out of the history on purpose with `dvn forget`, because the data had to be destroyed. The history still knows that it existed, but the content is gone and can't come back. Other files of the same commit are still there: name them, as in `dvn checkout REV -- data/other.csv`.
 
 ### `bad-lock`
 

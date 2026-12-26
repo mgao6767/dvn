@@ -24,8 +24,6 @@ dvn works on the files that your programs write. Close a dataset that is open fo
 
 Every file can be kept and comes back exactly. The table says what else you get.
 
-**Stata long strings.** In 0.6.1 and earlier, dvn skips `strL` variables when comparing observations. Newer builds read [long strings stored as text](/developers/reference/#tables) within the reader's limits. If dvn names a variable it skipped, the row counts cover only the values it compared.
-
 **Why compressed files take more room.** After a small change, a compressed file looks different almost everywhere, so each version costs about as much as a full copy. dvn compresses what it stores by itself, so keep your files uncompressed if you can.
 
 - **SAS:** `options compress=no;` before you write the dataset.
@@ -47,9 +45,7 @@ shell dvn commit -m "Unique firms"
 
 Save first. Commands such as `keep` and `drop` change the data in memory. dvn reads the file on disk.
 
-You can run `dvn add` every time. It stages the file as it is now, even if you staged an earlier copy. `dvn commit` records everything staged. If nothing changed, dvn makes no new version. Stata can write a new timestamp inside a file even when the observations are the same. That changes its bytes.
-
-These examples use dvn's own index. With [`dvn git on`](/recipes/track-data-alongside-a-git-repository/), `add` tracks the file and `commit` reads all tracked files by default.
+You can run `dvn add` every time. It stages the file as it is now, even if you staged an earlier copy. `dvn commit` records everything staged. If nothing changed, dvn makes no new version. A new timestamp in a Stata file can change the file even when the observations are the same.
 
 The same steps work in R and Python. These examples assume the `data` folder exists.
 

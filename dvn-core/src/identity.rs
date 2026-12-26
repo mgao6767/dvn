@@ -63,9 +63,18 @@ pub(crate) fn remember(repo: &Repo, gone: &BTreeSet<Id>) -> Result<()> {
     Ok(())
 }
 
-/// A repository that received only the F record or forgot the file with an
-/// older dvn has no way to reconstruct the Gear chunks.
+/// A clone or a repository that used an older dvn to forget the file may
+/// have only the F record. For a short file that is enough.
 pub(crate) fn forgotten(repo: &Repo, file: Id) -> Result<Option<Id>> {
+    match recorded(repo, file)? {
+        Some(public) => Ok(Some(public)),
+        None => pages::short_gear_id(&repo.db.join("manifests"), file),
+    }
+}
+
+/// Check the optional record on its own. A file that no commit names any
+/// longer can still be on the list of forgotten content after a collection.
+pub(crate) fn recorded(repo: &Repo, file: Id) -> Result<Option<Id>> {
     let path = repo.db.join(format!("forgotten-{}", hex(&file)));
     if !path.try_exists()? {
         return Ok(None);
@@ -123,17 +132,17 @@ impl DataIds {
         self.files.insert(file, id);
         Ok(Some(id))
     }
-    pub fn data(&mut self, repo: &Repo, key: Id, mut files: Tree) -> Result<Id> {
+    pub fn data(&mut self, repo: &Repo, key: Id, mut files: Tree) -> Result<(Id, Profile)> {
         if repo.profile == Profile::Gear {
-            return Ok(key);
+            return Ok((key, Profile::Gear));
         }
         for file in files.values_mut() {
             let Some(public) = self.file(repo, *file)? else {
                 // Never mix the two kinds of file ID in one tree.
-                return Ok(key);
+                return Ok((key, Profile::Fixed));
             };
             *file = public;
         }
-        tree_id(&files)
+        Ok((tree_id(&files)?, Profile::Gear))
     }
 }

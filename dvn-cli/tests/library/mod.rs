@@ -91,10 +91,14 @@ fn the_library_reports_the_same_ids_for_both_profiles() {
             fs::write(s.0.join(format!("{n}.bin")), &bytes[..=n]).unwrap();
         }
         let repo = Repo::open(&s.0, false).unwrap();
-        let data = repo.log(None, &[]).unwrap().commits.remove(0).data;
+        let commit = repo.log(None, &[]).unwrap().commits.remove(0);
+        assert_eq!(commit.data_profile, dvn_core::Profile::Gear);
+        let data = commit.data;
         let mut ids = Vec::new();
         repo.diff_items(&[], &[], &DiffOptions::default(), |item| {
             if let DiffItem::File(file) = item {
+                assert_eq!(file.old_id_profile, Some(dvn_core::Profile::Gear));
+                assert_eq!(file.new_id_profile, Some(dvn_core::Profile::Gear));
                 ids.push((file.path, file.old_id.unwrap(), file.new_id.unwrap()));
             }
             ControlFlow::Continue(())

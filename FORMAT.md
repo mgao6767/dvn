@@ -210,7 +210,10 @@ Through 0.6.1, a fixed repository reported the last two IDs. It still accepts it
 
 Before a fixed repository adds a file to G, `forget` writes a D record to `forgotten-<fixed F ID>` in the repository directory. It checksums the two IDs together. Only a file listed in G uses this record, so a stop before publishing G leaves the original contents in use. The name must agree with the first ID. A reader can check the framing and IDs after deletion, but can no longer recompute the Gear ID from the bytes.
 
-D records are optional and local. Older readers can ignore them. A file forgotten by an older writer or received as an F record alone may have none. In that case report its fixed F ID and the stored T ID of every tree containing it. Never construct a T ID from a mixture of fixed and Gear IDs.
+D records are optional and local. Older readers can ignore them. A file forgotten by an older writer or received as an F record alone may have none.
+
+- Up to and including 65,536 bytes, neither profile can cut before the end of the file. Both use the same root page, also for an empty file. Validate the fixed F record, change the profile in its payload from 1 to 2 in memory and compute the Gear F ID. This needs neither the page nor the file contents.
+- Above 65,536 bytes, the root of the fixed file alone cannot tell where Gear would have cut. Without a D record, report its fixed F ID and the stored T ID of every tree containing it. Mark these IDs as fixed. Never construct a T ID from a mixture of fixed and Gear IDs.
 
 ## Packs
 

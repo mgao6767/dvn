@@ -546,11 +546,16 @@ fn data_and_file_ids_outlive_the_choice_of_chunks() {
             for command in ["log", "fsck"] {
                 assert_eq!(s.run(&[command]).status.code(), Some(4));
             }
-            // An older dvn forgot the file without keeping the second ID.
+            // An older dvn forgot the file without keeping the second ID. The
+            // same page is the root of both profiles for so short a file.
             s.remove(&path);
-            assert_eq!(index::json(&s, &["log"])[1]["data"], fixed);
+            assert_eq!(index::json(&s, &["log"])[1]["data"], data);
             let diff = index::json(&s, &["diff", &format!("data:{fixed}"), "HEAD"]);
-            assert_eq!(diff[0]["old_id"], stored);
+            assert_eq!(diff[0]["old_id"], file);
+            assert_eq!(
+                index::json(&s, &["diff", &format!("data:{data}"), "HEAD"]),
+                diff
+            );
         }
         s.ok(&["fsck"]);
     }

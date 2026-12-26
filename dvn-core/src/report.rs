@@ -1,7 +1,7 @@
 //! What `diff` says about one file: a line that names it with all counts, then the rows
 //! that were asked for, then what was left out and how to see it.
 use crate::{
-    DiffOptions, Error, FileState, Result,
+    DiffOptions, Error, FileState, Profile, Result,
     diff::Change,
     format::{Id, hex},
     found::{ColumnDiff, DiffItem, FileDiff, RowCounts, RowDiff, Sink, give},
@@ -22,6 +22,7 @@ pub(crate) struct Head {
     /// What to call them. A file with versions has one name, the second.
     pub names: (Option<String>, String),
     pub ids: (Option<Id>, Option<Id>),
+    pub profiles: (Profile, Profile),
     pub sizes: (u64, u64),
     /// Which side is not held here: `old`, `new` or `both`.
     pub not_held: Option<&'static str>,
@@ -417,6 +418,12 @@ impl Report<'_> {
         );
         line.maybe("old_id", ids.0.as_deref())
             .maybe("new_id", ids.1.as_deref());
+        if self.head.profiles.0 == Profile::Fixed {
+            line.text("old_id_profile", "fixed");
+        }
+        if self.head.profiles.1 == Profile::Fixed {
+            line.text("new_id_profile", "fixed");
+        }
         line.number("old_bytes", self.head.sizes.0)
             .number("new_bytes", self.head.sizes.1);
         if let Some(side) = self.head.not_held {
@@ -482,6 +489,7 @@ impl Report<'_> {
             kind,
             names,
             ids,
+            profiles,
             sizes,
             not_held,
         } = &self.head;
@@ -495,6 +503,8 @@ impl Report<'_> {
             },
             old_id: ids.0.map(|id| hex(&id)),
             new_id: ids.1.map(|id| hex(&id)),
+            old_id_profile: ids.0.map(|_| profiles.0),
+            new_id_profile: ids.1.map(|_| profiles.1),
             old_bytes: sizes.0,
             new_bytes: sizes.1,
             not_held: *not_held,
@@ -756,6 +766,7 @@ pub(crate) mod tests {
                 kind: "modified",
                 names: (None, "t".into()),
                 ids: (None, None),
+                profiles: (Profile::Gear, Profile::Gear),
                 sizes: (0, 0),
                 not_held: None,
             },

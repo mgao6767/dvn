@@ -28,7 +28,9 @@ Use `dvn status --lock --exact --exit-code` to check a replication package in a 
 
 Compare the full `data` from `dvn log --json` for all paths and their contents, or `old_id` and `new_id` from `dvn diff --json` for the contents of one file. A rename changes the data ID even if the file ID stays the same.
 
-Only the optional fixed profile changes after 0.6.1. Its reported IDs now agree with the default profile for the same bytes. The JSON fields and their types stay the same. Read IDs saved by an older script again before comparing them across profiles. A fixed repository still accepts its original `data:` revisions. The [format](../FORMAT.md#file-and-data-ids) describes the exception for content already forgotten.
+Only the optional fixed profile changes after 0.6.1. Its reported IDs now agree with the default profile for the same bytes. Read IDs saved by an older script again before comparing them across profiles. A fixed repository still accepts its original `data:` revisions.
+
+If dvn cannot recover the default ID of a [forgotten file](../FORMAT.md#file-and-data-ids), `log --json` gives `"data_profile":"fixed"` beside `data`. In `diff --json` the fields are `old_id_profile` and `new_id_profile`, each for its own side. These fields appear only for the fallback. Compare IDs only within the same profile. For example, a difference between a fixed ID and a default ID tells you nothing about whether the files differ.
 
 ## A part, or all of it
 
@@ -106,6 +108,7 @@ A `file` line comes before the rows of that file. Files that did not change have
 | `path`, `old_path` | The file. `old_path` is there only if two files with their own names were compared |
 | `change` | `added`, `removed` or `modified` |
 | `old_id`, `new_id` | What the contents are. Use them only to see whether contents are equal |
+| `old_id_profile`, `new_id_profile` | `fixed` if that side has only its [fixed ID](#comparing-ids), omitted otherwise |
 | `old_bytes`, `new_bytes` | Sizes |
 | `format` | `csv`, `tsv`, `text`, `sas`, `xpt`, `stata`, `rds`, `spss`, `feather`, `parquet`, `xlsx`, `xlsb`, `xls`, or `null` if dvn does not know it |
 | `compared` | `rows`, `columns` or `bytes` if rows could not be compared, or `none` if there is only one version. A note gives the reason |
@@ -176,7 +179,7 @@ A range is `[first, end]`, counted from 0, without the byte at `end`.
 | `config KEY`, `config KEY VALUE`, `config --unset KEY` | | `key` and `value`, which is `null` if it is not set. Asking for a setting that is not set ends with exit code 1 |
 | `config --list` | A `config` with `key` and `value` for each setting | `settings` |
 | `commit` | One `commit` with `id`, `new`, `added`, `modified`, `removed`, `tracked_bytes`, `stored_bytes`, `reused_bytes` and `repeated_bytes`. Without a lock also `branch`, the name of the current branch or `null` on no branch. `new` is `false` if nothing had changed. After `--amend` also `amended`, the commit that was replaced. A commit of what is staged reads no file: its `stored_bytes` are 0, as `add` stored them. After `commit -- PATH`, `tracked_bytes` and `reused_bytes` are about these files only | |
-| `log` | A `commit` with `id`, `parent`, and for a merge `merged`, the list of the commits that it brought into the line of `parent`, then `time`, `added`, `modified`, `removed` and `message`, the newest first, and `data`, the ID of its files alone, which equal names and contents have on every computer. If the commit says them: `author` and `email` for who made it, and `code` for the ID of the Git commit that was checked out then. `branches` with the branches at the commit, and `head`, which is `true` at the commit of `HEAD`: both are left out where there is nothing to say, and with `dvn.lock` | `commits`, `shown`, `complete` |
+| `log` | A `commit` with `id`, `parent`, and for a merge `merged`, the list of the commits that it brought into the line of `parent`, then `time`, `added`, `modified`, `removed` and `message`, the newest first, and `data`, the ID of its files alone. For an [older fixed ID](#comparing-ids) also `data_profile`. If the commit says them: `author` and `email` for who made it, and `code` for the ID of the Git commit that was checked out then. `branches` with the branches at the commit, and `head`, which is `true` at the commit of `HEAD`: both are left out where there is nothing to say, and with `dvn.lock` | `commits`, `shown`, `complete` |
 | `symbolic-ref HEAD` | | `branch`, the short name even without `--short`. On no branch, `-q` gives `null` and exit code 1, otherwise the command fails with `detached-head` |
 | `branch` | A `branch` with `name`, `commit`, `time`, `message` and `current` for every branch, or for the one that was made, renamed or deleted. `commit` is `null`, and `time` and `message` are left out, for a branch without commits | `branches`, `head` (the branch of `HEAD`, or `null`) and `commit` (the commit of `HEAD`, or `null`). After a change `done`: `created`, `renamed` or `deleted`. After `-u` and `--unset-upstream` only `done` (`follows`), `branch` and `upstream` (`REMOTE/BRANCH` or `null`) |
 | `switch`, `checkout NAME`, `checkout REV`, `checkout -b` | A `file` with `path` and `state` for every file that changed on the disk | `branch` (or `null` on no branch), `commit`, `created`, `files`, and `left`: the commit where `HEAD` was if no branch and no tag leads to it any more, or `null` |

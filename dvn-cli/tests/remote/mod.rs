@@ -529,6 +529,62 @@ fn only_repositories_of_one_kind_exchange_commits_by(far: bool) {
     }
 }
 
+/// A clone gets only the file record of a forgotten version. Up to the first
+/// possible Gear cut that record still gives the public ID.
+fn citations_of_short_forgotten_files_by(far: bool) {
+    let s = Sandbox::new();
+    let root = desk(&s, "", ANN);
+    root.ok(&["init", "--profile", "fixed", "ann"]);
+    let ann = desk(&s, "ann", ANN);
+    for size in [0, 1, 65535, 65536, 65537] {
+        ann.commit("data", &"a".repeat(size), &size.to_string());
+    }
+    ann.commit("data", "kept", "last");
+    let (before, _) = ann.json(&["log"]);
+    ann.ok(&["forget", "--force", "data"]);
+    ann.ok(&["gc"]);
+    root.ok(&["clone", &at(&s, "ann", far), "bob"]);
+    let bob = desk(&s, "bob", BOB);
+    bob.ok(&["gc"]);
+    bob.ok(&["fsck"]);
+    assert_eq!(bob.read("data"), "kept");
+    let (after, _) = bob.json(&["log"]);
+    // A larger file might have been cut in two. There is no way to tell here.
+    assert_ne!(before[1]["data"], after[1]["data"]);
+    assert_eq!(after[1]["data_profile"], "fixed");
+    assert!(
+        bob.ok(&["log"])
+            .contains("(fixed profile, content forgotten)")
+    );
+    assert_eq!(ann.json(&["log"]).0[1]["data"], before[1]["data"]);
+    let fixed = format!("data:{}", after[1]["data"].as_str().unwrap());
+    for option in [None, Some("--stat"), Some("--bytes")] {
+        for (a, b, fallback, known) in [
+            (fixed.as_str(), "HEAD", "old_id_profile", "new_id_profile"),
+            ("HEAD", fixed.as_str(), "new_id_profile", "old_id_profile"),
+        ] {
+            let mut args = vec!["diff", a, b];
+            args.extend(option);
+            let (lines, code) = bob.json(&args);
+            assert_eq!(code, 0, "{args:?}");
+            assert_eq!(lines[0][fallback], "fixed", "{args:?}");
+            assert!(lines[0].get(known).is_none());
+        }
+    }
+    for n in 2..=5 {
+        assert!(after[n].get("data_profile").is_none());
+        assert_eq!(
+            after[n]["data"], before[n]["data"],
+            "{}",
+            before[n]["message"]
+        );
+        let rev = format!("data:{}", before[n]["data"].as_str().unwrap());
+        let diff = |who: &Desk| who.json(&["diff", &rev, "HEAD"]).0;
+        assert_eq!(diff(&bob), diff(&ann));
+        assert_eq!(bob.failed(&["checkout", &rev, "--", "data"]).0, "forgotten");
+    }
+}
+
 /// Content that `dvn forget` took out does not come back, and what one repository has
 /// forgotten, a clone of it never gets.
 fn forgotten_content_stays_forgotten_by(far: bool) {
@@ -886,6 +942,8 @@ near_and_far! {
         only_repositories_of_one_kind_exchange_commits_by;
     forgotten_content_stays_forgotten, forgotten_content_stays_forgotten_on_another_machine,
         forgotten_content_stays_forgotten_by;
+    citations_of_short_forgotten_files, citations_of_short_forgotten_files_on_another_machine,
+        citations_of_short_forgotten_files_by;
     a_small_change_to_a_large_file_travels, a_small_change_to_a_large_file_travels_between_machines,
         a_small_change_to_a_large_file_travels_by;
 }

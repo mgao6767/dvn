@@ -1496,6 +1496,7 @@ impl Pair<'_> {
                 kind: self.kind,
                 names: (self.names.0.map(str::to_string), self.names.1.to_string()),
                 ids: self.ids,
+                profiles: (Profile::Gear, Profile::Gear),
                 sizes: (self.changes.old_size, self.changes.new_size),
                 not_held: self.not_held,
             },
@@ -2137,20 +2138,22 @@ impl Repo {
             // names each version by the ID it would have in a Gear repository.
             let public = |file, missing: bool| match (file, &store) {
                 (Some(id), _) if portable && missing && self.forgotten.contains(&id) => {
-                    Ok(identity::forgotten(self, id)?.or(file))
+                    Ok::<_, Error>(match identity::forgotten(self, id)? {
+                        Some(public) => (Some(public), Profile::Gear),
+                        None => (file, Profile::Fixed),
+                    })
                 }
                 (Some(id), Some(store)) if portable && !missing => {
-                    identity::stored(self, store, id).map(Some)
+                    Ok((Some(identity::stored(self, store, id)?), Profile::Gear))
                 }
-                _ => Ok(file),
+                _ => Ok((file, Profile::Gear)),
             };
-            let ids = (
-                public(old_id, lacks.0)?,
-                match working_id {
-                    Some(id) => Some(id),
-                    None => public(new_id, lacks.1)?,
-                },
-            );
+            let (before, old_profile) = public(old_id, lacks.0)?;
+            let (after, new_profile) = match working_id {
+                Some(id) => (Some(id), Profile::Gear),
+                None => public(new_id, lacks.1)?,
+            };
+            let ids = (before, after);
             if not_held.is_some() {
                 let old_size = old_id.map(|id| was.bytes(self, &p, id)).transpose()?;
                 let new_size = match (&scanned, new_id, &now) {
@@ -2172,7 +2175,9 @@ impl Repo {
                     not_held,
                 };
                 outcome.different += 1;
-                pair.report(opts, &mut seen, &mut *out).absent()?;
+                let mut report = pair.report(opts, &mut seen, &mut *out);
+                report.head.profiles = (old_profile, new_profile);
+                report.absent()?;
                 continue;
             }
             let changes = if let (Some(old), Some(new)) = (old_id, new_id)

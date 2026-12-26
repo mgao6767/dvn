@@ -113,6 +113,41 @@ struct Ref {
     size: u64,
     count: u64,
 }
+impl Ref {
+    /// The root of a file, before reading any page.
+    fn from_file(profile: Profile, raw: &[u8]) -> Result<Self> {
+        let mut r = Reader(raw);
+        if r.u32()? != profile.number() {
+            return Err(bad("file profile differs from repository"));
+        }
+        let root = Self {
+            size: r.u64()?,
+            count: r.u64()?,
+            id: r.id()?,
+        };
+        r.end()?;
+        if !profile.valid_lengths(root.size, root.count, true) {
+            return Err(bad("invalid file length or chunk count"));
+        }
+        Ok(root)
+    }
+    fn file(self, profile: Profile, records: Option<&Records>) -> Result<Id> {
+        let mut bytes = profile.number().to_le_bytes().to_vec();
+        bytes.extend(self.size.to_le_bytes());
+        bytes.extend(self.count.to_le_bytes());
+        bytes.extend(self.id);
+        record(records, b'F', &bytes)
+    }
+}
+/// Forgetting leaves the file record in place. Up to the first possible Gear
+/// cut both profiles have the same root, even when the file is empty.
+pub(crate) fn short_gear_id(dir: &Path, file: Id) -> Result<Option<Id>> {
+    let root = Ref::from_file(Profile::Fixed, &get(dir, b'F', file)?)?;
+    if root.size > CDC_MIN as u64 {
+        return Ok(None);
+    }
+    root.file(Profile::Gear, None).map(Some)
+}
 fn record(records: Option<&Records>, kind: u8, bytes: &[u8]) -> Result<Id> {
     match records {
         Some(r) => r.put(kind, bytes),
@@ -198,11 +233,7 @@ impl<'a> Builder<'a> {
             }
             level += 1;
         };
-        let mut bytes = self.profile.number().to_le_bytes().to_vec();
-        bytes.extend(root.size.to_le_bytes());
-        bytes.extend(root.count.to_le_bytes());
-        bytes.extend(root.id);
-        record(self.records, b'F', &bytes)
+        root.file(self.profile, self.records)
     }
 }
 
@@ -250,19 +281,7 @@ impl<'a> Cursor<'a> {
                 &own
             }
         };
-        let mut r = Reader(raw);
-        if r.u32()? != profile.number() {
-            return Err(bad("file profile differs from repository"));
-        }
-        let root = Ref {
-            size: r.u64()?,
-            count: r.u64()?,
-            id: r.id()?,
-        };
-        r.end()?;
-        if !profile.valid_lengths(root.size, root.count, true) {
-            return Err(bad("invalid file length or chunk count"));
-        }
+        let root = Ref::from_file(profile, raw)?;
         let mut capacity = FANOUT as u64;
         while capacity < root.count {
             capacity = capacity

@@ -27,6 +27,8 @@ commit 09d6e1a19424  2026-12-25T03:07:20Z  0 added, 1 modified, 0 removed  on: H
 
 The ID after `data:` is short enough to use in commands. For a paper, run `dvn log -n 1 --json` and copy the full 64 characters of `data` into the notes of the table or the log of your analysis.
 
+If an older entry says `fixed profile, content forgotten`, compare its ID only with [another fixed ID](/developers/interface/#comparing-ids). A citation can identify a version even after its contents have been removed. It cannot bring that version back.
+
 ## When your co-author asks
 
 1. The data has moved on, but the version is still in the history.

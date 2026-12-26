@@ -1,5 +1,5 @@
 //! What `diff` and `show` find, as data. `--json` says the same in lines.
-use crate::{Change, FileState, json};
+use crate::{Change, FileState, Profile, json};
 use std::{io::Write, ops::ControlFlow};
 
 /// One exact value of a table.
@@ -71,9 +71,12 @@ pub struct FileDiff {
     pub old_path: Option<String>,
     /// `Added`, `Removed` or `Modified`.
     pub state: FileState,
-    /// Equal contents have equal IDs. They say nothing else.
+    /// Equal contents have equal IDs within each profile.
     pub old_id: Option<String>,
     pub new_id: Option<String>,
+    /// Gear unless a forgotten file left too little to recover its Gear ID.
+    pub old_id_profile: Option<Profile>,
+    pub new_id_profile: Option<Profile>,
     pub old_bytes: u64,
     pub new_bytes: u64,
     /// `old`, `new` or `both`, if this repository does not hold the content of that side, so
@@ -158,6 +161,12 @@ impl FileDiff {
         }
         if let Some(side) = self.not_held {
             line.text("not_held", side);
+        }
+        if self.old_id_profile == Some(Profile::Fixed) {
+            line.text("old_id_profile", "fixed");
+        }
+        if self.new_id_profile == Some(Profile::Fixed) {
+            line.text("new_id_profile", "fixed");
         }
         line.raw("columns", &json::list(self.columns.iter().map(column)))
             .raw(

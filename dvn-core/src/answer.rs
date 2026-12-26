@@ -1,6 +1,7 @@
 //! What the commands answer, as data, as text for a person and as JSON for a program.
 //! `diff` and `show` write theirs as they go.
 use crate::{
+    Profile,
     json::{self, Object, quote},
     paint::{Paint, Tone},
     report::files,
@@ -738,9 +739,10 @@ pub struct Logged {
     pub git: Vec<String>,
     /// What the commit says beside its message: `author`, `email` and `code`.
     pub notes: BTreeMap<String, String>,
-    /// The ID of its files alone: equal names and contents have it on every computer, in
-    /// whatever history.
+    /// The ID of its files alone. Compare IDs of the same profile.
     pub data: String,
+    /// Gear unless a forgotten file left too little to recover its Gear ID.
+    pub data_profile: Profile,
 }
 /// Commits, the newest first.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -802,7 +804,11 @@ impl Log {
                 let short: String = code.chars().take(12).collect();
                 said.push(format!("code: {short}"))
             }
-            said.push(format!("data: {}", &c.data[..12]));
+            let profile = match c.data_profile {
+                Profile::Gear => "",
+                Profile::Fixed => " (fixed profile, content forgotten)",
+            };
+            said.push(format!("data: {}{profile}", &c.data[..12]));
             let _ = writeln!(out, "  {}", paint.soft(&said.join("  ")));
             if let Some(parent) = c.parent.as_ref().filter(|_| !c.merged.is_empty()) {
                 let short = |id: &String| id[..id.len().min(12)].to_string();
@@ -879,6 +885,9 @@ impl Log {
                 line.raw("git", &json::list(c.git.iter().map(|name| quote(name))));
             }
             line.text("data", &c.data);
+            if c.data_profile == Profile::Fixed {
+                line.text("data_profile", "fixed");
+            }
             for field in ["author", "email", "code"] {
                 if let Some(text) = c.notes.get(field) {
                     line.text(field, text);

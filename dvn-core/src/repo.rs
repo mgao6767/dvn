@@ -1226,7 +1226,8 @@ impl Repo {
             let mut matches = hex(&commit.tree).starts_with(&prefix);
             if !matches && self.profile == Profile::Fixed {
                 let tree = load_tree(&self.db.join("manifests"), commit.tree)?;
-                matches = hex(&ids.data(self, commit.tree, tree)?).starts_with(&prefix);
+                let (public, _) = ids.data(self, commit.tree, tree)?;
+                matches = hex(&public).starts_with(&prefix);
             }
             if matches {
                 if prefix.len() == 64 {
@@ -2170,10 +2171,10 @@ impl Repo {
             unseen.retain(|p| !new.contains_key(*p));
             let include = paths.is_empty() || paths.iter().any(|p| old.get(p) != new.get(p));
             let counts = (include && log.all < limit).then(|| count(&old, &new));
-            let key = if counts.is_some() || !named.is_empty() {
+            let (key, data_profile) = if counts.is_some() || !named.is_empty() {
                 data.data(self, c.tree, new)?
             } else {
-                c.tree
+                (c.tree, self.profile)
             };
             let git = named.remove(&key).unwrap_or_default();
             if include {
@@ -2194,6 +2195,7 @@ impl Repo {
                         git,
                         notes: c.notes.clone(),
                         data: hex(&key),
+                        data_profile,
                     })
                 }
             }
@@ -2393,7 +2395,7 @@ impl Repo {
     pub fn verify(&self) -> Result<Verified> {
         if self.profile == Profile::Fixed {
             for &file in &self.forgotten {
-                crate::identity::forgotten(self, file)?;
+                crate::identity::recorded(self, file)?;
             }
         }
         let store = self.store()?;

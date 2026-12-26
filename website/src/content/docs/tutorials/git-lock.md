@@ -62,6 +62,17 @@ dvn status --lock
 
 Look for `same: 1 file`. The data on disk match the lock in the report you just committed. `submitted` is a Git tag. It names the report and, through the lock, the data you used.
 
-A Git clone alone gives a co-author the lock. They also need [access to the data](/recipes/track-data-alongside-a-git-repository/) to recover the file.
+## What would a co-author get?
+
+Predict which of the following commands will print anything. Then try them.
+
+```sh
+git ls-files -- loans.csv
+git show submitted:dvn.lock
+```
+
+The first should be silent. The second shows the lock recorded at submission. Find `loans.csv` there. A co-author who clones your Git project can check a file they already have against that lock, even if they have no dvn history.
+
+To recover a missing file they also need [access to the data](/recipes/track-data-alongside-a-git-repository/). This is worth checking before sending a replication package.
 
 Next, [replace the data and recover the submitted version](/tutorials/git-tag/) without switching branches.

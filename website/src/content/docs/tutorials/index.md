@@ -6,7 +6,22 @@ sidebar:
 next: false
 ---
 
-[Install dvn](/start/install/), then pick one pair of lessons. Each pair starts in an empty folder and uses the same eight invented loans. Only the Git lessons need Git.
+Did lending pass a million dollars in 2022? A revised spreadsheet has just arrived. The number of rows is the same, but the answer has changed.
+
+[Install dvn](/start/install/) and choose a starting point. Each pair of lessons uses eight invented loans. Only the Git lessons need Git.
+
+## I want a dataset to try
+
+Start in a terminal with one command. It gives you a folder called `loan-review` with the original data and the history of a revision.
+
+```sh
+dvn clone -b first https://mgao6767.github.io/dvn/samples/loans.dvn loan-review
+```
+
+The website is read-only. You can edit files, make branches and save versions in your own copy. For practice sending changes, use the [co-author lessons](#i-share-data-with-co-authors).
+
+1. [Pull a revision and find out why the answer changed](/tutorials/pull-a-revision/)
+2. [Keep both results with the data behind them](/tutorials/reproduce-a-result/)
 
 ## I keep copies in a folder
 
@@ -17,7 +32,7 @@ A colleague sends a spreadsheet with one interest rate corrected. It still has e
 
 ## I run scripts
 
-Your code ran without an error. Did it still select the right loans? Pick Stata, SAS, R or Python. The examples include the whole script.
+Your code ran without an error. Did it still select the right loans? One clone gives you the input and complete Stata, SAS, R and Python scripts. Run just the one you use.
 
 1. [Save a script's output on every run](/tutorials/run-a-script/)
 2. [Catch a filter that dropped a year](/tutorials/test-a-filter/)

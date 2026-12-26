@@ -64,4 +64,22 @@ Open `original.csv` and `loans.csv` side by side. Loan 1004 should show **49.8**
 
 The next time you change `loans.csv`, repeat `add`, check `diff --staged` and commit. Leave `original.csv` out of the next version by continuing to name the file you want.
 
-Ready to try a different task? [Save the output of a script](/tutorials/run-a-script/) or [review a co-author's changes](/tutorials/share-changes/).
+## What if you stage the wrong file?
+
+Try it with the spare copy you just made. Suppose you meant to keep `original.csv` only for yourself but accidentally chose it for the next commit.
+
+```sh
+dvn add original.csv
+dvn status -sb
+```
+
+Look for `A` beside `original.csv`. You want to withdraw that choice and keep the file. Run
+
+```sh
+dvn restore --staged -- original.csv
+dvn status -sb
+```
+
+The `??` beside `original.csv` means it is back to being untracked. Open it to check that the original 49.8 is still there. `--staged` changed the selection for the next commit and left the file alone.
+
+Ready to work with somebody else's history? [Pull the revised loans and check the total for 2022](/tutorials/pull-a-revision/).

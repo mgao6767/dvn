@@ -15,15 +15,21 @@ Your sample should include every loan from **2022 onwards**. Tomorrow you might 
 
 ## Set up once
 
-[Install dvn](/start/install/). Make an empty folder called `loan-script` outside any other project. Download <a href="/samples/loans.csv" download>loans.csv</a> into it. [Open a terminal there](/start/install/#go-to-your-folder) and run
+[Install dvn](/start/install/). [Open a terminal](/start/install/#go-to-your-folder) outside any other project. Run these lines to get the original loans and all four scripts in a new folder.
 
 ```sh
-dvn init
+dvn clone https://mgao6767.github.io/dvn/samples/scripts.dvn loan-script
+cd loan-script
+dvn show loans.csv --columns loan,year
 ```
 
-Leave the terminal open. Choose one language below and put its script beside `loans.csv`.
+You should see eight loans. Count how many have a year of 2022 or later. Write down the first and last loan numbers you expect to keep.
+
+The website is read-only. In `loan-script` you can edit and commit as often as you like. You need no `dvn init` after a clone. Leave the terminal open.
 
 ## Run the script
+
+Choose one language. Each script below is already beside `loans.csv`. The download link is there if you want a spare copy.
 
 <Tabs syncKey="analysis">
 <TabItem label="Stata">
@@ -104,6 +110,17 @@ dvn tag baseline
 
 Keep `add` and `commit` every time. The first `add` starts tracking the output. Later calls stage the latest file. If the file is identical, a repeated run adds no commit. `commit -a` skips new files, so it would miss the output on the first run.
 
-Here the output is the only file you staged. `dvn status -sb` can still list the input and script with `??`. In a larger project, [choose exactly what the script commits](/recipes/save-a-version-from-a-script/#save-just-one-file) if other files are staged.
+## Try an unchanged run
+
+Repeat [the run above](#run-the-script) without editing the filter. Leave out `clone` and `tag`. Check the two most recent versions.
+
+```sh
+dvn log --oneline -n 2
+dvn diff baseline HEAD --key loan
+```
+
+Did the log grow? A Stata or SAS file can have a new date inside it even when every value agrees. In that case you may have another commit. The comparison should still show **no rows added, removed or changed**.
+
+The project came with a version of the input and all four scripts. Your script stages just the output. In a larger project, [choose exactly what the script commits](/recipes/save-a-version-from-a-script/#save-just-one-file) if other files are staged.
 
 Next, [change one character in the filter](/tutorials/test-a-filter/) and find out which loans it costs you.

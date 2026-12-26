@@ -32,6 +32,7 @@ export default defineConfig({
 					label: 'Tutorials',
 					items: [
 						'tutorials',
+						{ label: 'From a published dataset', collapsed: true, items: ['tutorials/pull-a-revision', 'tutorials/reproduce-a-result'] },
 						{ label: 'From a spreadsheet', collapsed: true, items: ['tutorials/check-a-delivery', 'tutorials/save-a-correction'] },
 						{ label: 'From a script', collapsed: true, items: ['tutorials/run-a-script', 'tutorials/test-a-filter'] },
 						{ label: 'With Git', collapsed: true, items: ['tutorials/git-lock', 'tutorials/git-tag'] },

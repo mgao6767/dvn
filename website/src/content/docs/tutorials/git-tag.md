@@ -71,4 +71,31 @@ Find loan 1006 again. Its presence in `submitted.csv` explains the extra loan in
 
 The new copy, `submitted.csv`, has a different name. The ignore rule for `loans.csv` does not cover it. Keep it out of Git by staging files by name.
 
+## Would a clean Git checkout prove the data match?
+
+Imagine a colleague copied the old file over `loans.csv` by mistake. You can rehearse this in the practice folder because both versions are already saved.
+
+Close any program using the files. Copy `submitted.csv` over `loans.csv`, keeping both names. Then ask Git and dvn about the file.
+
+```sh
+git status --short -- loans.csv
+dvn status --lock
+```
+
+<details>
+<summary>Why do the two checks disagree?</summary>
+
+Git has no tracked change to report for `loans.csv`. Its copy of `dvn.lock` is unchanged too. The lock still identifies the revised delivery. The file on disk now belongs to the submission, so dvn reports `different: 1 of 1 file`.
+
+</details>
+
+Here dvn recognises the submitted file as a version it already has. Bring back the file the current Git commit calls for and check again.
+
+```sh
+dvn checkout --lock
+dvn status --lock --exit-code
+```
+
+You should see `same: 1 file`. With `--exit-code` a mismatch also returns 1, so a script can stop before it runs an analysis on the wrong data. If dvn stops because your copy has unsaved changes, inspect them before doing anything else.
+
 See [checking that data match the code](/recipes/check-data-matches-the-code/) for the same check in a working project.

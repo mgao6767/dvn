@@ -47,6 +47,8 @@ Check the entire history before publishing. Old versions, other branches, tags a
 
    Readers can now run `cd loans` and `dvn log` to see the recent versions and your notes. Every piece was checked on arrival against an ID that follows from its content, so a download that was cut short or changed on the way does not pass.
 
+To see what your readers get, [try a published dataset with two versions](/tutorials/pull-a-revision/).
+
 ## Publish a newer version
 
 In your original project, check `dvn status -sb`. These commands assume you are on `main` and already track `data/loans.csv`. Save the revised file, then review `dvn log` before sending the new commits to the folder and uploading it.

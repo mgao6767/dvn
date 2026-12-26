@@ -107,4 +107,15 @@ identical: ann/loans.csv and bob/loans.csv
 
 You checked two different things. The comparison with `--base` showed both corrections survived. The last comparison showed both authors have the same file.
 
+## What if both authors corrected loan 1001?
+
+Suppose Ann had the receipt for $245,000 and Bob entered $254,000 from a note. Would comparing with `--base` tell you which one to keep?
+
+<details>
+<summary>Decide what to do before committing</summary>
+
+The common version tells you where both authors started. It cannot tell you which amount is correct. Compare both edits, check the source document with the other author and settle just that cell. If you cannot settle it yet, abort the open merge and come back to it later. Both commits remain available.
+
+</details>
+
 See [working with co-authors](/guide/coauthors/) for sharing a project between computers.

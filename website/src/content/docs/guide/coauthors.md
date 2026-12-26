@@ -7,7 +7,7 @@ sidebar:
 
 There are two ways. If the data has a repository of its own, dvn takes versions from one person to the next, with `push` and `pull` as in Git. If you use Git for the code, Git does that for the code, and dvn ties the data to it.
 
-You can [try both sides on one computer](/tutorials/share-changes/) before setting up a shared folder.
+You can [try both sides on one computer](/tutorials/share-changes/) before setting up a shared folder. If you only need to read someone else's data, [pull a revision from this website](/tutorials/pull-a-revision/).
 
 ## Share a repository
 

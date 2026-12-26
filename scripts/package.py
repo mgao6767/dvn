@@ -77,6 +77,16 @@ def smoke(binary, work):
     work.mkdir()
     def dvn(*args):
         return run(str(binary), *args, cwd=work)
+    def check_versions(name, before, after):
+        dvn("gc")
+        dvn("fsck")
+        for rev, expected in (("HEAD~1", before), ("HEAD", after)):
+            dvn("checkout", rev, "--output", "export", "--", name)
+            output = work / "export"
+            if output.read_bytes() != expected:
+                raise RuntimeError(f"packaged executable could not restore {rev}:{name}")
+            output.unlink()
+
     original = bytes(range(256)) * 2051
     corrected = b"prefix" + original
     path = work / "data"
@@ -87,14 +97,22 @@ def smoke(binary, work):
             dvn("add", "--", "data")
         dvn("commit", "-a", "-m", f"revision {i}", "--threads", "2")
     path.unlink()
-    dvn("gc")
-    dvn("fsck")
-    for rev, expected in (("HEAD~1", original), ("HEAD", corrected)):
-        dvn("checkout", rev, "--output", "export", "--", "data")
-        output = work / "export"
-        if output.read_bytes() != expected:
-            raise RuntimeError(f"packaged executable could not restore {rev}")
-        output.unlink()
+    check_versions(path.name, original, corrected)
+    dvn("restore", path.name)
+
+    # The same script runs again with a correction and then with unchanged inputs.
+    # Some programs preserve the file time as well as the length.
+    table = work / "loans.csv"
+    first = b"loan,rate\n1004,4.89\n"
+    second = b"loan,rate\n1004,4.98\n"
+    for contents, changed in ((first, True), (second, True), (second, False)):
+        table.write_bytes(contents)
+        os.utime(table, (1700000000, 1700000000))
+        dvn("add", table.name)
+        answer = dvn("commit", "-m", "Save loans", "--json")
+        if json.loads(answer.splitlines()[0])["new"] is not changed:
+            raise RuntimeError(f"unexpected commit after saving {table.name}: {answer}")
+    check_versions(table.name, first, second)
 
 
 # What pip calls each platform. Linux is built on a system with glibc 2.28, and macOS for 11.0.

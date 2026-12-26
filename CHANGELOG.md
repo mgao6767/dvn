@@ -4,21 +4,34 @@ dvn follows [semantic versioning](https://semver.org). Before 1.0, a minor versi
 
 Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: where it says `dvn` for 0.3.0 or before, the command of that release was `rdv`, its folder `.rdv`, its lock `rdv.lock` and its variables `RDV_...`.
 
-## Unreleased
+## 0.6.2 (2026-12-27)
 
-- **A lock brought in by Git** can no longer discard files staged in dvn or end a merge, cherry-pick or rebase. Even a change of configuration could clear the index in 0.6.1. Move the incoming `dvn.lock` aside, finish the work in dvn and put the lock back. The [Git guide](docs/git.md#when-git-brings-in-a-lock) gives the steps.
+This release fixes cases where untracking a file, popping a stash or pulling a Git project could lose staged data. It also catches edits that leave the file size and time untouched. Existing repositories need no conversion.
+
+### Keeping staged work
+
+- **A lock brought in by Git** can no longer discard files staged in dvn or end a merge, cherry-pick or rebase. Even a change of configuration could clear the index in 0.6.1. Move the incoming `dvn.lock` aside, finish the work in dvn and put the lock back. The [Git guide](https://github.com/mgao6767/dvn/blob/v0.6.2/docs/git.md#when-git-brings-in-a-lock) gives the steps.
+- **`dvn rm --cached`** refuses with `pending-changes` if the staged version is missing from both the last commit and the working folder. In 0.6.1, editing or deleting a file after `dvn add` and then untracking it could lose the staged version. The same check applies to `Repo::track` when it stops tracking a file.
+- **`dvn stash pop`** leaves the stash and the working files alone if dropping the stash would lose a version kept only in its index. Use `dvn stash pop --index` to bring back both versions, or `dvn stash apply` to keep the stash.
 - **`dvn stash -p`** now asks about an edit that is only in the index, even when the working file matches the last commit again. With `-u`, it asks just once about a staged removal and a new file at the same path.
-- **Installation.** The description for pip now includes a two-file example with links to both datasets. The download archives include the images and reference files linked from the guides. Building a package tests the program outside the Git checkout so that `dvn init` leaves the project's Git excludes alone.
-- **Stata long strings.** `dvn diff` now counts changes to text in `strL` columns, even when the rows still point to the same place in the file. `show` reads the text and includes it in table IDs. Binary data and sections beyond the [reader's limits](docs/guide.md#tables) still give `not_read`. Storage and checkout are unchanged.
+
+### Checking what changed
+
+- **Stata long strings.** `dvn diff` now counts changes to text in `strL` columns, even when the rows still point to the same place in the file. `show` reads the text and includes it in table IDs. Binary data and sections beyond the [reader's limits](https://github.com/mgao6767/dvn/blob/v0.6.2/docs/guide.md#tables) still give `not_read`. Storage and checkout are unchanged.
 - **`dvn add` and `dvn stash`** now read the selected files even when their size and modification time match the index. In 0.6.1 a script that rewrote a value and preserved the file time could leave the old value staged. Repeating `add` on unchanged data costs a read and stores no duplicate content.
 - **Edits that keep the file size and time** now stop `rebase` and appear in `stash -p`. With nothing staged, `commit` checks for such edits before reporting `unchanged`. A commit of staged changes still takes the staged bytes without another read.
 - **`dvn status --lock`** now checks the bytes with or without a repository. Previously a changed file could pass `--exit-code` if it kept its size and time. `checkout --lock` and `git on` now detect that edit too. Plain `dvn status` still has a quick check and `--exact`.
+
+### Removing old data and citing versions
+
 - **`dvn forget` and the index.** After forgetting a version, a path reset, a staged restore or `stash pop --index` could put its ID in the index without the data. A forced checkout could do the same if a matching file was on disk. The next `fsck` then reported damage. These commands now refuse with `forgotten` before changing the index, the working files or the stash. A new stash also refuses to take the last working copy of forgotten content.
 - **`dvn forget` preview.** The preview identifies local branches and staged files that keep old versions and lists the stash entries that would lose them. In 0.6.1 it could attribute a copy to `dvn.lock` even in a project without a lock. The JSON answer adds `stashed` lines.
 - **File and data IDs agree across chunk profiles.** In repositories made with `dvn init --profile fixed`, `dvn log` now gives the same data ID as in a default repository with the same paths and bytes. `dvn diff --json` and the Rust library give the same file IDs too. In a script that saved IDs from a fixed repository with 0.6.1 or earlier, read them again before comparing. Old `data:` revisions still work. No stored object or commit changes.
 - In a fixed repository, computing these IDs can read the files from history. `dvn forget` keeps the IDs when it removes the content. If an older dvn removed it or a clone has only the file record, dvn can still recover the default ID up to 64 KiB. For larger files without a saved ID, the log marks the original fixed ID. The JSON fields `data_profile`, `old_id_profile` and `new_id_profile` say `fixed` where this happens.
-- **`dvn rm --cached`** refuses with `pending-changes` if the staged version is missing from both the last commit and the working folder. In 0.6.1, editing or deleting a file after `dvn add` and then untracking it could lose the staged version. The same check applies to `Repo::track` when it stops tracking a file.
-- **`dvn stash pop`** leaves the stash and the working files alone if dropping the stash would lose a version kept only in its index. Use `dvn stash pop --index` to bring back both versions, or `dvn stash apply` to keep the stash.
+
+### Installation
+
+The [PyPI page](https://pypi.org/project/dvn/) now includes a two-file example with links to both datasets. The download archives include the images and reference files linked from the guides. Building a package tests the program outside the Git checkout so that `dvn init` leaves the project's Git excludes alone.
 
 ## 0.6.1 (2026-12-26)
 

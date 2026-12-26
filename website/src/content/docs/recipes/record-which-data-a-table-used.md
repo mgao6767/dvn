@@ -82,7 +82,7 @@ The short ID after `data:` matches yours. Compare the full `data` values from `d
 
 **If the IDs differ**, first check the paths. A commit with `loans.csv` at the top of the folder has a different ID from one with `data/loans.csv`. An extra file in either commit changes the ID too.
 
-If either of you chose `dvn init --profile fixed`, check `dvn --version`. In 0.6.1 and earlier, both of you need the same profile for this check. The development version gives both profiles the same IDs for files you still hold. You can look up an older citation in the original repository with `dvn checkout data:ID --into for-coauthor`. Replace `ID` with the value you recorded.
+If either of you chose `dvn init --profile fixed`, check `dvn --version`. In 0.6.1 and earlier, both of you need the same profile for this check. From 0.6.2, both profiles give the same IDs for files you still hold. You can look up an older citation in the original repository with `dvn checkout data:ID --into for-coauthor`. Replace `ID` with the value you recorded.
 
 For two single files, a direct comparison is quicker. See [check whether two data files are identical](/recipes/check-two-files-are-identical/).
 

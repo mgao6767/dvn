@@ -162,6 +162,20 @@ struct Entry {
     stored: u32,
     len: u32,
 }
+/// A chunk to check, with its position already found in the index.
+pub(crate) struct Check(Id, Entry);
+impl Check {
+    pub fn cost(&self, store: &Store) -> usize {
+        store.cost(self.1.len as usize)
+    }
+    pub fn run(self, store: &Store, recent: &Recent) -> Result<()> {
+        let Self(id, entry) = self;
+        crate::watch::read(entry.len as usize)?;
+        store
+            .decode(id, entry, codec::MAX_DEPTH, &mut |_| {}, recent)
+            .map(drop)
+    }
+}
 /// A record in the store of another repository that is to be taken over: where it lies,
 /// its pack, the chunk, and its stored and its own length.
 type Foreign = (usize, u64, Id, Id, u32, u32);
@@ -476,6 +490,20 @@ impl Store {
             .iter()
             .map(|s| vec![0; s.count.div_ceil(64) as usize])
             .collect()
+    }
+    /// One bit per chunk, only for the packs the files actually use. A writer
+    /// checks the packs it adds when it seals them, so mark only the old ones.
+    pub fn first_use(&self, id: Id, len: u32, used: &mut [Vec<u64>]) -> Result<Option<Check>> {
+        let e = self.entry(&id, Some(len), (self.segments.len(), 0))?;
+        let Some(words) = used.get_mut(e.segment) else {
+            return Ok(None);
+        };
+        if words.is_empty() {
+            words.resize(self.segments[e.segment].count.div_ceil(64) as usize, 0);
+        }
+        let first = !marked(words, e.position);
+        words[(e.position / 64) as usize] |= 1u64 << (e.position % 64);
+        Ok(first.then_some(Check(id, e)))
     }
     /// Whether a chunk still needs checking. Its index entry is checked here, and it is
     /// noted as a chunk of a file.

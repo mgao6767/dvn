@@ -128,6 +128,32 @@ fn paged_tree_depth_sharing_and_corruption() {
 }
 
 #[test]
+fn a_commit_reads_each_reused_chunk_once() {
+    use crate::{Drive, Limits, Profile, Repo, Watch};
+    let dir = tempfile::tempdir().unwrap();
+    Repo::init_with_storage(dir.path(), Profile::Fixed, false).unwrap();
+    let mut repo = Repo::open(dir.path(), true).unwrap();
+    // Seal the new pack on another thread, still under the same watch.
+    let mut limits = Limits::with_threads(2);
+    limits.drive = Drive::Ssd;
+    repo.set_limits(limits).unwrap();
+    let path = dir.path().join("data");
+    let mut data = vec![1; 12 * BLOCK];
+    std::fs::write(&path, &data).unwrap();
+    std::fs::write(dir.path().join("part"), &data[..BLOCK]).unwrap();
+    repo.track(&["data".into(), "part".into()], true).unwrap();
+    repo.commit("first").unwrap();
+    data[0] = 2;
+    std::fs::write(&path, &data).unwrap();
+    let watch = Watch::new();
+    watch.run(|| repo.commit("second")).unwrap();
+    // Both scans, the new chunk read back at sealing, and one old chunk
+    // used eleven times in data and once in part.
+    let scanned = data.len() + BLOCK;
+    assert_eq!(watch.bytes(), (scanned + 2 * BLOCK) as u64);
+}
+
+#[test]
 fn a_sparse_csv_diff_reads_only_near_the_change() {
     use crate::{DiffOptions, Profile, Repo, Watch};
     let dir = tempfile::tempdir().unwrap();

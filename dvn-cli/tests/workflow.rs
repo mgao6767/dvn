@@ -1518,6 +1518,79 @@ fn corrupt_payload_is_reported_and_never_installed() {
     assert!(!s.0.join("export").exists());
 }
 #[test]
+fn add_and_commit_refuse_to_reuse_a_damaged_chunk() {
+    for profile in ["fixed", "cdc"] {
+        let s = Sandbox::new();
+        s.ok(&["init", "--profile", profile]);
+        s.write("a", b"first");
+        s.ok(&["add", "a"]);
+        s.ok(&["commit", "-m", "first"]);
+        s.write("a", b"second");
+        s.ok(&["commit", "-am", "second"]);
+        s.write("a", b"first");
+        damage_pack(&s, 1, 5);
+        let head = s.read(".dvn/HEAD");
+        for args in [
+            &["add", "a"][..],
+            &["commit", "-am", "third"],
+            &["commit", "-m", "third", "--", "a"],
+        ] {
+            let out = s.run(args);
+            assert_eq!(out.status.code(), Some(4), "{profile} {args:?}: {out:?}");
+            assert_eq!(s.read(".dvn/HEAD"), head);
+            assert_eq!(s.read("a"), b"first");
+        }
+        // A path outside the selection does not stand in the way.
+        s.write("b", b"another file");
+        s.ok(&["add", "b"]);
+        s.ok(&["commit", "-m", "just b"]);
+        assert_eq!(
+            s.ok(&["checkout", "HEAD", "--output", "-", "--", "a"]),
+            "second"
+        );
+        damage_pack(&s, 1, 5);
+        s.ok(&["commit", "-am", "third"]);
+        s.ok(&["verify"]);
+    }
+}
+#[test]
+fn an_unchanged_file_is_checked_if_the_command_takes_it() {
+    let s = two_versions();
+    damage_pack(&s, 1, 7);
+    let head = s.read(".dvn/HEAD");
+    for args in [&["add", "a", "b"][..], &["commit", "-am", "again"]] {
+        let out = s.run(args);
+        assert_eq!(out.status.code(), Some(4), "{out:?}");
+        assert_eq!(s.read(".dvn/HEAD"), head);
+    }
+    // A commit of just the index does not read a or b.
+    s.write("c", b"another file");
+    s.ok(&["add", "c"]);
+    s.ok(&["commit", "-m", "just c"]);
+    damage_pack(&s, 1, 7);
+    s.ok(&["verify"]);
+}
+#[test]
+fn a_staged_commit_checks_the_saved_bytes_again() {
+    let s = two_versions();
+    s.write("a", b"only staged");
+    s.ok(&["add", "a"]);
+    let head = s.read(".dvn/HEAD");
+    damage_pack(&s, 1, 11);
+    assert_eq!(s.run(&["add", "a"]).status.code(), Some(4));
+    s.write("a", b"later edit");
+    let out = s.run(&["commit", "-m", "third"]);
+    assert_eq!(out.status.code(), Some(4), "{out:?}");
+    assert_eq!(s.read(".dvn/HEAD"), head);
+    damage_pack(&s, 1, 11);
+    s.ok(&["commit", "-m", "third"]);
+    assert_eq!(
+        s.ok(&["checkout", "HEAD", "--output", "-", "--", "a"]),
+        "only staged"
+    );
+    assert_eq!(s.read("a"), b"later edit");
+}
+#[test]
 fn a_stash_must_be_readable_before_the_working_files_go() {
     for profile in ["fixed", "cdc"] {
         let s = Sandbox::new();

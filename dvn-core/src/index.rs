@@ -348,7 +348,12 @@ impl Repo {
                 }
                 return Ok(0);
             }
-            let done = self.commit_now(Take::Stage(&gone), &files, &mut progress)?;
+            let take = if stash {
+                Take::Stash(&gone)
+            } else {
+                Take::Stage(&gone)
+            };
+            let done = self.commit_now(take, &files, &mut progress)?;
             Ok(done.stored_bytes)
         });
         let state = std::mem::replace(&mut self.state, before);
@@ -431,6 +436,12 @@ impl Repo {
                 "commit every tracked file as it is",
                 format!("dvn commit -a -m {}", crate::word(message)),
             ));
+        }
+        // The packs can have changed since add. Check what the index supplies
+        // to this commit, even if the working file has since changed again.
+        if !self.state.staged.is_empty() {
+            let staged = self.state.staged.iter().map(|(p, &id)| (p.as_str(), id));
+            self.check_saved(&self.store()?, staged)?;
         }
         let tree = save_tree(&self.db.join("manifests"), &index)?;
         let tip = self.new_commit(tree, message)?;

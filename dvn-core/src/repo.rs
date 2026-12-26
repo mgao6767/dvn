@@ -9,7 +9,7 @@ use crate::{
     lock::{self, Current, Lock, Version},
     map::{self, Chunks, Look, Map, Near, Old},
     model::*,
-    pack::{Encoded, Store, Tables, Writer},
+    pack::{Check, Encoded, Store, Tables, Writer},
     pages::{self, Builder, Level, Profile},
     paths, scan,
     seen::Seen,
@@ -419,6 +419,8 @@ pub(crate) enum Take<'a> {
     Commit(&'a str),
     /// Prepare the index in memory. The caller publishes it with the rest of the state.
     Stage(&'a [String]),
+    /// As for an add, but the stash checks both versions of the files together.
+    Stash(&'a [String]),
 }
 pub(crate) fn count(old: &Tree, new: &Tree) -> (u64, u64, u64) {
     let added = new.keys().filter(|p| !old.contains_key(*p)).count();
@@ -1824,7 +1826,8 @@ impl Repo {
         let lists = || records.flush().and_then(|()| save_tree(&manifests, &tree));
         let (tree_id, sealed) = if writer.seals_alongside() {
             std::thread::scope(|scope| {
-                let sealing = scope.spawn(|| writer.seal());
+                let watch = crate::watch::current();
+                let sealing = scope.spawn(|| crate::watch::within(watch, || writer.seal()));
                 let tree_id = lists();
                 let sealed = sealing.join();
                 (
@@ -1842,6 +1845,10 @@ impl Repo {
         let (reused, pending) = (writer.reused_history, writer.reused_pending);
         state.packs.extend_from_slice(&writer.packs);
         drop(writer);
+        if reused != 0 && !matches!(take, Take::Stash(_)) {
+            let saved = names.iter().map(|p| (p.as_str(), tree[p]));
+            self.check_saved(&view, saved)?;
+        }
         crate::parallel::map(workers, &stamps, |(p, stamp)| {
             if scan::stamp(&self.root, p)?.as_ref() == Some(stamp) {
                 return Ok(());
@@ -1880,7 +1887,7 @@ impl Repo {
         };
         let message = match take {
             Take::Commit(message) => message,
-            Take::Stage(gone) => {
+            Take::Stage(gone) | Take::Stash(gone) => {
                 for p in gone {
                     index.remove(p);
                 }
@@ -2386,13 +2393,43 @@ impl Repo {
         store: &Store,
         files: impl Iterator<Item = (&'a str, Id)>,
     ) -> Result<()> {
+        // The store starts with the packs of the current state. A commit
+        // or a stash may have appended packs it has already checked.
+        let mut used = vec![Vec::new(); self.state.packs.len()];
+        let dir = self.db.join("manifests");
+        let (recent, limits) = store.shared(self.shares().both());
+        let failed = |path: &str, e: Error| {
+            if e.path.is_some() || e.kind() == crate::ErrorKind::Cancelled {
+                return e;
+            }
+            e.told(|why| format!("the stored copy of {path} cannot be read: {why}"))
+                .about(path)
+        };
         let mut checked = BTreeSet::new();
-        for (path, id) in files.filter(|(_, id)| checked.insert(*id)) {
-            self.restore(store, id, self.shares().both(), None, std::io::sink())
-                .map_err(|e| {
-                    e.told(|why| format!("the stored copy of {path} cannot be read: {why}"))
-                        .about(path)
-                })?;
+        let mut files = files.filter(|(_, id)| checked.insert(*id)).peekable();
+        while files.peek().is_some() {
+            let group: Vec<_> = files.by_ref().take(pages::AHEAD).collect();
+            let ids: Vec<_> = group.iter().map(|&(_, id)| id).collect();
+            let loaded = pages::ahead(&dir, self.profile, &ids, self.limits.ahead());
+            crate::parallel::ordered(
+                limits,
+                |(_, check): &(&str, Check)| check.cost(store),
+                |(path, check)| check.run(store, &recent).map_err(|e| failed(path, e)),
+                |()| Ok(()),
+                |push| {
+                    for (path, file) in group {
+                        let chunk = |id, n| {
+                            if let Some(check) = store.first_use(id, n, &mut used)? {
+                                push((path, check))?;
+                            }
+                            Ok(())
+                        };
+                        pages::visit(&dir, self.profile, file, Some(&loaded), |_| {}, chunk)
+                            .map_err(|e| failed(path, e))?;
+                    }
+                    Ok(())
+                },
+            )?;
         }
         Ok(())
     }

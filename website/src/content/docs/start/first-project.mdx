@@ -34,10 +34,10 @@ Then open a terminal [in the folder `my-paper`](/start/install/#go-to-your-folde
    dvn init
    ```
 
-2. Say which files belong to it. A folder stands for all files in it.
+2. Stage the file you want to save.
 
    ```sh
-   dvn add data
+   dvn add data/loans.csv
    ```
 
    ```text title="dvn answers"
@@ -54,12 +54,12 @@ Then open a terminal [in the folder `my-paper`](/start/install/#go-to-your-folde
    ```
 
    ```text title="dvn answers"
-   committed 9a2494f43bb1  1 added, 0 modified, 0 removed; 0 bytes stored
+   committed 9a2494f43bb1  1 added, 0 modified, 0 removed; 0 bytes stored  on main
    ```
 
 </Steps>
 
-The code after `committed` is the ID of this version. Yours is a different one, because it also covers the time.
+`add` stored the contents of the file, so `commit` can say `0 bytes stored`. The code after `committed` is the ID of this version. On dvn 0.6.0, the answer ends at `bytes stored`. Use `dvn status -sb` to see the branch. Yours is a different one, because it also covers the time.
 
 ## Change the data
 
@@ -82,7 +82,7 @@ not staged: 1 file
 
 The colours mean the same in every answer: green is new or in order, yellow has changed, and red is gone or wrong.
 
-And what:
+See which rows changed.
 
 ```sh
 dvn diff
@@ -105,10 +105,11 @@ The first line is the summary. Below it, each change has a line:
 - `---` Loan 1006 is gone.
 - `+++` Loan 1009 is new. The `+++` above `ltv` says that this column is new as well.
 
-You agree with all of it, so save it as the next version. With `-a`, the version takes every file that you have added, as it is now:
+The same two commands save the next version. Each time, `add` takes the file as it is now and `commit` saves what you staged.
 
 ```sh
-dvn commit -a -m "Correct a rate, add loan-to-value"
+dvn add data/loans.csv
+dvn commit -m "Correct a rate, add loan-to-value"
 ```
 
 ## Get the old version back
@@ -142,15 +143,19 @@ wrote 228 bytes to data/loans-original.csv
 
 Open both files. The old one is exactly what you received, and the present one was not touched.
 
-## That is all you need
+`data/loans-original.csv` is a separate copy. It shows up as untracked in `dvn status`. Keep staging `data/loans.csv` by name so the copy stays out of later versions.
 
-Four commands cover most days:
+## That is all you need
 
 | When | Command |
 |---|---|
 | You wonder whether something changed | `dvn status` |
-| You want to see what | `dvn diff` |
-| The data is worth keeping | `dvn commit -a -m "What you did"` |
+| See changes since the last commit, including staged edits | `dvn diff HEAD` |
+| Choose a new or changed file | `dvn add data/loans.csv` |
+| Review what you chose | `dvn diff --staged` |
+| Save it | `dvn commit -m "What you did"` |
 | You look for an earlier version | `dvn log` |
+
+For all tracked changes at once, `dvn commit -am "What you did"` also records removals. A file under a new name still needs `dvn add`. See [choose what to save](/guide/staging/).
 
 **Next:** try it on a copy of your own data, and read how to [see what changed](/guide/see-changes/) in a large file.

@@ -56,7 +56,7 @@ A Git tag or the ID of a Git commit works in place of a branch name, as in `dvn 
 
 ## If something goes wrong
 
-**Git prints `dvn: the data may not be as dvn.lock says`.** A data file had changes that you never saved, so dvn left every file as it was. Switch back to the branch you came from. Save the data there with `dvn commit -m "..."` and the code with `git add -A` and `git commit`. Then switch again, and the data follows.
+**Git prints `dvn: the data may not be as dvn.lock says`.** A data file had changes that you never saved, so dvn left every file as it was. Switch back to the branch you came from. Save the data there with `dvn commit -m "..."` and then review `git status`, stage your code by name and run `git commit`. Then switch again, and the data follows.
 
 **dvn says `not-held`.** The branch names data that a co-author saved on another computer. Get the file from them and put it in its place. [Getting the data of a branch](/developers/git/#getting-the-data-of-a-branch) has the details.
 

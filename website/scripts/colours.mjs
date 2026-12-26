@@ -36,6 +36,7 @@ function told(line, before) {
 	if (commit || line.startsWith('committed ')) {
 		for (const count of line.matchAll(/\b([\d,]+) (added|modified|removed)\b/g)) mark(count, count[1] === '0' ? 'soft' : states[count[2]]);
 	}
+	if (/^(committed|unchanged) /.test(line)) mark(/(?<=  on ).+$/.exec(line), 'strong');
 	const state = /^  (\w+) {2,}\S/.exec(line);
 	if (state && states[state[1]] && /^(pending|different|restored|reverted|on|off)/.test(before)) out.push([2, 2 + state[1].length, states[state[1]]]);
 	const next = /^  ([a-z][\w ]*): +(?=(dvn|git|cd) )/i.exec(line);

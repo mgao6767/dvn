@@ -3,7 +3,7 @@ title: Recover a data file you deleted by accident
 description: Bring back a data file that was deleted or moved away, as it was in the last version you saved with dvn.
 ---
 
-`data/loans.csv` is gone. You deleted it, or a script did. If you saved a version of it with dvn before, it comes back with one command.
+`data/loans.csv` is gone. You deleted it, or a script did. First check whether dvn has already recorded the deletion.
 
 1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and ask what dvn sees.
 
@@ -18,16 +18,16 @@ description: Bring back a data file that was deleted or moved away, as it was in
      To commit them: dvn add PATH and then dvn commit, or dvn commit -a
    ```
 
-   `missing` means that the file is in the history and not on the disk.
+   Here the file is missing on disk and its deletion is not staged. If you see `removed` under `staged`, see below.
 
-2. Bring it back. `HEAD` is the name of the last saved version.
+2. Restore the last copy you staged, or the last committed copy if you staged nothing.
 
    ```sh
-   dvn checkout --force HEAD -- data/loans.csv
+   dvn restore data/loans.csv
    ```
 
    ```text title="dvn answers"
-   restored from cccdaae81075: 1 file changed
+   restored from the index: 1 file changed
      added  data/loans.csv
    ```
 
@@ -42,17 +42,22 @@ description: Bring back a data file that was deleted or moved away, as it was in
    clean: 1 file
    ```
 
-`--force` is right here, because there is no file left that could be lost. Without it, dvn stops and offers both ways on:
+If you staged edits before losing the file, those edits are still staged. Changes that were only on disk are lost.
 
-```text title="dvn answers"
-error[pending-changes]: data/loans.csv is tracked, and it is missing
-  put it back:  dvn checkout --force HEAD -- data/loans.csv
-  leave it out: dvn rm --cached -- data/loans.csv
+## If you already staged the removal
+
+If the file is still missing, undo the staged removal first, then restore the file.
+
+```sh
+dvn restore --staged data/loans.csv
+dvn restore data/loans.csv
 ```
 
-The second line is for a file that you deleted on purpose. [Stop tracking a data file](/recipes/stop-tracking-a-file/) explains it.
+## If you already committed the removal
 
-You get the file as it was when you last saved a version. Changes that you made after that and never saved are lost.
+Run `dvn log -- data/loans.csv` and pick the last commit that still had the file. Use its ID to [bring back the earlier version](/recipes/go-back-to-an-earlier-version/).
+
+With `dvn git on`, follow [restore the files named by the Git lock](/recipes/restore-data-after-git-clean/).
 
 ## Related
 

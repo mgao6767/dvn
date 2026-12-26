@@ -10,7 +10,7 @@ This works in the same way for a CSV, SAS, SPSS, R, Parquet or Excel file.
 1. Close the dataset in Stata. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and look at the damage.
 
    ```sh
-   dvn diff --limit 0
+   dvn diff HEAD --limit 0 -- data/patients.dta
    ```
 
    ```text title="dvn answers"
@@ -21,24 +21,10 @@ This works in the same way for a CSV, SAS, SPSS, R, Parquet or Excel file.
 
    Six of eight observations are gone.
 
-2. Ask for the last saved version. `HEAD` is the name of the latest one.
+2. Check `dvn status -s`. If you staged a copy you want to keep, stop here and [export the saved version](#if-you-are-not-sure) beside it. Otherwise, when you are sure you want to discard the edits on disk, restore the last commit. This leaves the staging area alone.
 
    ```sh
-   dvn checkout HEAD -- data/patients.dta
-   ```
-
-   ```text title="dvn answers"
-   error[pending-changes]: data/patients.dta has changes that are not committed
-     keep them:    dvn commit -a -m "..."
-     destroy them: dvn checkout --force HEAD -- data/patients.dta
-   ```
-
-   dvn stops, because the file on the disk has changes that were never saved, and going back would destroy them. It offers two ways on. `commit` would save the present file as a version of its own.
-
-3. You are sure that the present file is the broken one, so take the second way.
-
-   ```sh
-   dvn checkout --force HEAD -- data/patients.dta
+   dvn restore --source HEAD data/patients.dta
    ```
 
    ```text title="dvn answers"
@@ -46,7 +32,7 @@ This works in the same way for a CSV, SAS, SPSS, R, Parquet or Excel file.
      modified  data/patients.dta
    ```
 
-4. Check.
+3. Check.
 
    ```sh
    dvn status
@@ -60,7 +46,7 @@ This works in the same way for a CSV, SAS, SPSS, R, Parquet or Excel file.
    `clean` means that the file is the last saved version again.
 
 :::caution
-`--force` throws away the present state of the file, and nobody can bring it back. Name the file at the end, so that no other file is touched.
+`restore` overwrites the working file. Save a copy first if there is anything in it you might need.
 :::
 
 ## If you are not sure

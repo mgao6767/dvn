@@ -12,11 +12,12 @@ sidebar:
 | Command | What it does |
 |---|---|
 | `dvn status` | Say what is staged, which files changed and which are not tracked |
+| `dvn status -sb` | Show the branch and a short list of changes. `??` marks untracked files |
 | `dvn diff` | Show the rows and columns that changed and are not staged |
 | `dvn diff --staged` | Show what is staged for the next version |
 | `dvn add -u` | Stage every tracked file that changed: the next version takes them as they are now |
 | `dvn commit -m "Note"` | Save a version of what is staged |
-| `dvn commit -a -m "Note"` | Save a version of all tracked files as they are now |
+| `dvn commit -am "Note"` | Save changes and removals of all tracked files. Add new files first |
 | `dvn commit -m "Note" -- FILE` | Save a new version of this file only |
 | `dvn log` | List the versions, the latest first |
 | `dvn log -- FILE` | List the versions that changed this file |
@@ -26,7 +27,7 @@ sidebar:
 | Command | What it does |
 |---|---|
 | `dvn init` | Look after this folder from now on |
-| `dvn add FOLDER` | Track all files that are in a folder now, and stage them |
+| `dvn add FOLDER` | Stage new and changed files in the folder and removals of tracked files. Ignored new files stay out |
 | `dvn add FILE` | Track one file, and stage it |
 | `dvn add -A` | Stage every file, and the removal of tracked files that are gone |
 | `dvn rm FILE` | Delete a file, and stage that. Its earlier versions stay |
@@ -40,7 +41,7 @@ A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn st
 |---|---|
 | `dvn show FILE` | Show the columns and the first rows |
 | `dvn show VERSION` | Show a version and what it changed |
-| `dvn show HEAD~1:FILE` | The same for an earlier version |
+| `dvn show HEAD~1:FILE` | Look inside the file one project commit ago |
 | `dvn diff HEAD` | Compare your files with the last version, staged or not |
 | `dvn diff HEAD~1 HEAD` | Compare two versions |
 | `dvn diff --no-index OLD NEW` | Compare any two files |
@@ -52,8 +53,8 @@ A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn st
 | `dvn checkout VERSION --output NEW -- FILE` | Write an earlier version to a new file |
 | `dvn checkout VERSION --into FOLDER` | Write all files of a version into a folder |
 | `dvn checkout VERSION -- FILE` | Put an earlier version back in place, and stage it |
-| `dvn restore FILE` | Throw away the changes to a file that are not staged |
-| `dvn restore --staged FILE` | Take a file out of the next version. The file stays as it is |
+| `dvn restore FILE` | Restore a missing file or discard unstaged edits. Uses the staged copy if there is one |
+| `dvn restore --staged FILE` | Unstage the changes to a file. The copy on disk stays as it is |
 | `dvn reset` | Take everything out of the next version. The files stay as they are |
 | `dvn reset --hard VERSION` | Go back to a version on this branch. Changes that are not committed are lost |
 | `dvn revert HEAD` | Undo the last commit with a new one |
@@ -62,7 +63,7 @@ A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn st
 | `dvn stash pop` | Bring it back |
 | `dvn stash push FILE` | Put aside only that file. `dvn stash -p` asks for each changed file |
 | `dvn reflog` | List every place you were, the newest first. `dvn reflog main` lists where a branch was |
-| `dvn reset --hard HEAD@{1}` | Undo the last move, whatever it was: a reset, an amend, a rebase |
+| `dvn branch rescue "HEAD@{1}"` | Keep the previous position under a new name without changing your files. Check `dvn reflog` first |
 
 ## Branches
 
@@ -80,6 +81,7 @@ A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn st
 | `dvn rebase -i main` | The same, with a list in your editor: join versions with `squash` or `fixup`, leave one out with `drop`, change one with `edit`, or put them in another order |
 | `dvn rebase --continue` | Go on once a file that both sides changed is settled with `dvn add PATH`. `--skip` leaves that version out, `--abort` goes back. The same for `cherry-pick` |
 | `dvn branch` | List the branches |
+| `dvn symbolic-ref --short HEAD` | Print the current branch. On no branch it fails. With `-q` it then says nothing and exits with 1 |
 | `dvn branch -d NAME` | Remove a branch whose versions the branch you are on has. `-D` removes any |
 
 ## Share
@@ -102,7 +104,7 @@ A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn st
 
 | Command | What it does |
 |---|---|
-| `dvn tag NAME` | Give the latest version a name |
+| `dvn tag NAME` | Name the current commit. Save your changes first |
 | `dvn tag` | List the names |
 | `dvn tag -d NAME` | Delete a name. The version stays |
 
@@ -110,7 +112,7 @@ A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn st
 
 | Command | What it does |
 |---|---|
-| `dvn git on` | Tie Git commits to their data. Once on each computer, with no `dvn init` before |
+| `dvn git on` | Tie Git commits to their data. Once in each clone, with no `dvn init` before |
 | `dvn git off` | Stop that |
 | `dvn status --lock` | Say whether the data is that of the code |
 | `dvn checkout --lock` | Bring the data that belongs to the code |
@@ -122,7 +124,7 @@ With `dvn git on`, Git has the staging area of the project. `dvn add` only track
 | Command | What it does |
 |---|---|
 | `dvn fsck` | Check every stored version |
-| `dvn gc` | Remove what is no longer needed. No version that a branch, a name or `dvn reflog` still leads to is lost |
+| `dvn gc --dry-run` | Preview unused space. `dvn gc` can expire old reflog entries and remove commits no longer reachable |
 | `dvn forget FILE` | List the old versions of a file that would be taken out for good. `--force` does it |
 | `dvn recover` | Put things in order after an interruption. The next command does this by itself |
 
@@ -130,7 +132,7 @@ With `dvn git on`, Git has the staging area of the project. `dvn add` only track
 
 | Name | Which version |
 |---|---|
-| `HEAD` | The latest |
+| `HEAD` | The current commit, usually the latest on your branch |
 | `HEAD~1`, `HEAD~2` | One or two before it |
 | `34a2a329` | The one whose ID begins like this. Use at least 8 characters |
 | `submitted` | The one with this tag |

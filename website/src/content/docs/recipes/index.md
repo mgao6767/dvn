@@ -13,12 +13,12 @@ New to dvn? [Your first project](/start/first-project/) takes ten minutes and sh
 
 | Recipe | What you get |
 |---|---|
-| [Keep versions of a CSV file without Git](/recipes/keep-versions-of-a-csv-file/) | One file with a history, in six commands |
+| [Keep versions of a CSV file without Git](/recipes/keep-versions-of-a-csv-file/) | How to save the first version and the next |
 | [Keep a version history of a Stata .dta file](/recipes/stata-dta-version-history/) | Every state of a dataset that your do-files replace |
 | [Replace files named final_v2 with one file and its history](/recipes/replace-final-v2-copies/) | The copies you have now, turned into versions |
 | [Add a new data file to a project](/recipes/add-a-new-data-file/) | A history for a file that came later |
 | [Save a new version of one file and leave the others](/recipes/save-one-file-only/) | A version of the file that is ready |
-| [Save a data version from a Stata, R or Python script](/recipes/save-a-version-from-a-script/) | A version after each run, without thinking of it |
+| [Save a data version from a Stata, R or Python script](/recipes/save-a-version-from-a-script/) | The same commands on every run, with a new version when the file changes |
 | [Check whether a data file changed since you last saved it](/recipes/check-whether-data-changed/) | A yes or no for the whole project |
 
 ## See what changed

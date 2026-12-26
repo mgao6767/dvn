@@ -5,7 +5,7 @@ sidebar:
   label: Choose what to save
 ---
 
-Most days one command is enough: `dvn commit -a -m "..."` saves every tracked file as it is now. Sometimes you want less. Two files have changed, one is ready, and you are still working on the other. Then you choose what the next version takes. This is called staging, and it works as in Git, with the same words.
+Two files have changed. The loans are ready and you are still working on the survey. Choose the loans with `dvn add`, then save what you chose with `dvn commit`. Choosing what goes into the next version is called staging.
 
 :::note
 In a project that uses `dvn git on`, Git has the staging area of the project. `dvn add` then only tracks files, and `dvn commit -m "..."` saves every tracked file as it is now.
@@ -59,7 +59,7 @@ If you change `data/loans.csv` again after this, the next version still takes it
 |---|---|
 | `dvn add FILE` | One file |
 | `dvn add FOLDER` | Every file in the folder that is new or has changed, and the removal of those that are gone |
-| `dvn add -u` | Every tracked file that changed. New files stay out |
+| `dvn add -u` | Changes and removals of tracked files. New files stay out |
 | `dvn add -A` | Every file, and the removal of tracked files that are gone |
 
 ## See what the next version will hold
@@ -74,6 +74,8 @@ The text after `#` is a remark. You don't have to type it.
 
 ## Take a file out again
 
+Skip this step if you want to commit the loans.
+
 ```sh
 dvn restore --staged data/loans.csv
 ```
@@ -83,6 +85,8 @@ The file on your disk stays as it is. It only moves back to `not staged`. `dvn r
 Without `--staged`, `dvn restore data/loans.csv` does something else: it changes the file on your disk back to what was staged, or to the last version if nothing was. Changes that you never saved are then lost.
 
 ## Save the version
+
+If you took the loans out in the previous step, run `dvn add data/loans.csv` again. Check `dvn diff --staged` before you commit.
 
 ```sh
 dvn commit -m "Correct the rate of loan 1004"
@@ -97,6 +101,17 @@ The version holds what was staged. `data/survey.csv` keeps its changes, and they
 | `dvn commit -m "..." -- FILE` | This file as it is now, and nothing else |
 
 If nothing is staged and a file has changed, `dvn commit -m "..."` stops with `nothing-staged` and names both ways on.
+
+## A file under a new name
+
+Suppose you save `gvkey.dta` for the first time. As in Git, `-a` stages changes and removals of tracked files. It leaves out the new file. If there is nothing else to save, dvn warns about the files it left out. Look for `??` in `dvn status -s`.
+
+```sh
+dvn add gvkey.dta
+dvn commit -m "Unique firms"
+```
+
+You can leave both commands [in a script](/recipes/save-a-version-from-a-script/). Each `add` stages the current file, and `commit` records everything staged. To [save just one file](/recipes/save-a-version-from-a-script/#save-just-one-file), use `dvn commit -m "Update firms" -- gvkey.dta`.
 
 ## Files that dvn should leave alone
 

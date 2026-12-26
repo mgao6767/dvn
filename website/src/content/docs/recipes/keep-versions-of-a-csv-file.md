@@ -1,6 +1,6 @@
 ---
 title: Keep versions of a CSV file without Git
-description: Save every version of a CSV file with one command and see what changed between them. No Git, and no copies named final_v2.
+description: Save versions of a CSV file with add and commit and see what changed between them. No Git, and no copies named final_v2.
 ---
 
 You have `loans.csv` and you change it from time to time. You want every earlier state back when you need it, without learning Git and without keeping copies under new names.
@@ -13,10 +13,10 @@ You need [dvn installed](/start/install/). The example uses a project folder wit
    dvn init
    ```
 
-2. Say which files belong to the history. A folder stands for all files in it.
+2. Choose just the CSV file. You can repeat this step each time you save it.
 
    ```sh
-   dvn add data
+   dvn add data/loans.csv
    ```
 
    ```text title="dvn answers"
@@ -31,13 +31,13 @@ You need [dvn installed](/start/install/). The example uses a project folder wit
    ```
 
    ```text title="dvn answers"
-   committed acbee3f7e30c  1 added, 0 modified, 0 removed; 0 bytes stored
+   committed acbee3f7e30c  1 added, 0 modified, 0 removed; 0 bytes stored  on main
    ```
 
 4. Work as always. When the file has changed, ask what is different.
 
    ```sh
-   dvn diff
+   dvn diff HEAD -- data/loans.csv
    ```
 
    ```text title="dvn answers"
@@ -49,10 +49,11 @@ You need [dvn installed](/start/install/). The example uses a project folder wit
 
    Here the rate of loan 1004 went from 49.80 to 4.98.
 
-5. Save the new state as the next version. With `-a`, it takes every tracked file as it is now.
+5. Save the changed file with the same two commands.
 
    ```sh
-   dvn commit -a -m "Correct the rate of loan 1004"
+   dvn add data/loans.csv
+   dvn commit -m "Correct the rate of loan 1004"
    ```
 
 6. List the versions. The latest is at the top.

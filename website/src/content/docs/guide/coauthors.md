@@ -15,14 +15,22 @@ Put one shared repository where everybody can reach it, such as the drive of you
 dvn init --bare /mnt/group/loans.dvn
 ```
 
-Each person then makes their own copy, with the files in it, on their own disk:
+Have one person make the first copy on their own disk. The shared repository is still empty.
 
 ```sh
 dvn clone /mnt/group/loans.dvn loans
 cd loans
 ```
 
-You work in your copy as always: change files, `dvn add`, `dvn commit`. Two more commands exchange versions with the shared repository:
+Put the initial file, here `loans.csv`, in this copy. Save it and send the first version.
+
+```sh
+dvn add loans.csv
+dvn commit -m "Loans as received"
+dvn push
+```
+
+Now everyone else can run the same `clone` and `cd` commands and start with the data in place. If you cloned before the first push, run `dvn pull`. After that, use these commands as needed.
 
 ```sh
 dvn push     # send your versions
@@ -91,7 +99,7 @@ A group whose members have no `ssh` login on one machine can use a web address i
 dvn clone https://data.example.org/dvn/loans.dvn loans
 ```
 
-When the server wants to know who you are, dvn asks Git for the login, so you type it once and Git keeps it as it keeps the one for your code.
+dvn asks Git for the login. Whether you need to type it again depends on how Git stores credentials on your computer.
 
 ## A repository that everybody may read
 
@@ -101,7 +109,7 @@ A repository can also be on a website, for readers who only take from it. They c
 
 In a project with `dvn git on`, the branches are those of Git, and `git push` and `git pull` take the code and `dvn.lock` to your co-authors. dvn does not send the data there: you share the files as you do now, for example on a university drive, and dvn says whether everybody has the right ones.
 
-Git keeps the code, dvn keeps the data, and a small text file named `dvn.lock` ties them together. It lists every data file with an ID that follows from its content. The data itself never goes into Git.
+Git keeps the code, dvn keeps the data, and a small text file named `dvn.lock` ties them together. It lists every data file with an ID that follows from its content. Before you start, check `git status`. Files already tracked by Git stay tracked until you [take them out of Git](/recipes/track-data-alongside-a-git-repository/).
 
 In the folder of your Git project:
 
@@ -109,19 +117,20 @@ In the folder of your Git project:
 dvn git on
 dvn add data
 dvn commit -m "Data as received"
-git add -A
+git add .gitattributes .gitignore dvn.lock
+git diff --cached --name-only
 git commit -m "Data as received"
 ```
 
-`dvn commit` puts `dvn.lock` into the next Git commit by itself. `git add -A` is for your code.
+`dvn commit` puts `dvn.lock` into the next Git commit by itself. Stage code separately by name. Check that no datasets appear in the list of staged files.
 
 `dvn git on` sets up everything, so you need no `dvn init` before it. Each dvn commit names you as Git does, with the name and the address that Git has for you. `dvn log` shows them.
 
-You type `dvn git on` once on each computer. A co-author who cloned the project puts the data files in their places first: dvn then takes every file that is exactly what `dvn.lock` names into its history there. From then on:
+Run `dvn git on` once in each clone. A co-author who cloned the project puts the data files in their places first: dvn then takes every file that is exactly what `dvn.lock` names into its history there. From then on:
 
 - **The data follows the code.** After `git switch`, the files are those of the other branch, if dvn on this computer holds them. The same goes for `git reset --hard`, `git stash`, `git cherry-pick` and `git revert`.
 - **You can name data by the code.** `dvn diff git:main` compares your files with the data that belongs to the branch `main`.
-- **Save the data first, then the code:** `dvn commit`, then `git add -A` and `git commit`.
+- **Save the data first, then the code:** use `dvn add` for any new data files, then `dvn commit -m "Update data"`. Review `git status`, stage your code and run `git commit`.
 
 :::caution
 `git clean -x` deletes the data files, because Git ignores them. Their history stays, so commit with dvn first and `dvn checkout --lock` brings them back. If you connected a project with dvn 0.3.0 or older, run `dvn git on` once more, so that the data also follows a reset and a stash.

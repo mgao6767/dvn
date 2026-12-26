@@ -17,10 +17,11 @@ In a project that uses `dvn git on`, the branches of Git do this job: `git switc
 dvn switch -c winsorised
 ```
 
-You are now on the new branch `winsorised`. Nothing in your files changed. Work as usual and save versions:
+You are now on the new branch `winsorised`. Nothing in your files changed. After you write the cleaned returns to `data/returns.csv`, save the result.
 
 ```sh
-dvn commit -a -m "Winsorise returns at 1%"
+dvn add data/returns.csv
+dvn commit -m "Winsorise returns at 1%"
 ```
 
 The version belongs to `winsorised`. The branch `main` is where you left it.
@@ -84,4 +85,8 @@ dvn branch -d robustness                # remove the name
 dvn checkout HEAD~3
 ```
 
-This puts the files of that version in place and leaves the branches. dvn says that you are on no branch. `dvn switch main` takes you back. If you save versions there and want to keep them, give them a branch first: `dvn switch -c NAME`.
+This puts the files of that version in place and leaves you on no branch. This is called a detached `HEAD`. A commit here says `on no branch` and leaves `main` where it was.
+
+To keep the work, run `dvn switch -c study` before you go back with `dvn switch main`. Already switched away? Find the last commit you want in `dvn reflog` and run `dvn branch study ID` with its ID. This gives the work a name and leaves your files alone.
+
+For just one file, `dvn checkout HEAD~3 -- data/loans.dta` leaves you on your branch. A script can also [check the branch before it commits](/recipes/save-a-version-from-a-script/#advanced-branch-check).

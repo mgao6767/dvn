@@ -38,14 +38,14 @@ Your project already has a history, and you put a new file, `data/survey.csv`, i
    ```
 
    ```text title="dvn answers"
-   committed 6a6c59432556  1 added, 0 modified, 0 removed; 0 bytes stored
+   committed 6a6c59432556  1 added, 0 modified, 0 removed; 0 bytes stored  on main
    ```
 
 Between step 2 and step 3, `dvn status` lists the file as `added`, under `staged`.
 
 ## If something goes wrong
 
-**A file does not show up in `dvn status`.** A file named `.dvnignore` in the project may leave it out. `dvn add -f` with the name of the file adds it all the same.
+**A file does not show up in `dvn status`.** If the folder itself is untracked, `dvn status` lists the folder once. Try `dvn add data/survey.csv`. If dvn says the file is ignored, check `.dvnignore`. `dvn add -f` with the name of the file adds it all the same.
 
 ## Related
 

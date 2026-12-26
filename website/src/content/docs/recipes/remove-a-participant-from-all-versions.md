@@ -8,7 +8,7 @@ A participant asks you to delete their answers. Deleting the row from `data/surv
 1. Remove the row from the file with your usual tools. Then check that this is the only change.
 
    ```sh
-   dvn diff
+   dvn diff HEAD -- data/survey.csv
    ```
 
    ```text title="dvn answers"
@@ -20,11 +20,11 @@ A participant asks you to delete their answers. Deleting the row from `data/surv
 2. Save the file as it should stay. `commit` is the word dvn uses for saving a version.
 
    ```sh
-   dvn commit -a -m "Without participant 5042"
+   dvn commit -m "Without participant 5042" -- data/survey.csv
    ```
 
    ```text title="dvn answers"
-   committed 89e5bb6d107d  0 added, 1 modified, 0 removed; 2,753 bytes stored
+   committed 89e5bb6d107d  0 added, 1 modified, 0 removed; 2,753 bytes stored  on main
    ```
 
 3. Ask what would be taken out of the history. This changes nothing yet.
@@ -39,7 +39,9 @@ A participant asks you to delete their answers. Deleting the row from `data/surv
      forget them for good: dvn forget --force -- data/survey.csv
    ```
 
-4. Do it.
+4. Read the preview before continuing. A copy held by `HEAD`, the tip of another branch or `dvn.lock` can survive. Check those copies for the participant and correct them as needed, then preview again. Identical content under another name can be removed too. A tag alone does not protect a copy.
+
+   Only when the preview covers what you intend to remove, run the irreversible step.
 
    ```sh
    dvn forget --force -- data/survey.csv
@@ -50,7 +52,7 @@ A participant asks you to delete their answers. Deleting the row from `data/surv
    freed: 3,722 bytes on the disk
    ```
 
-The version that you just saved stays. All earlier versions of this file are gone for good. `dvn log` still lists them, so you can show what you had and when, but their content cannot come back:
+In this example the two older copies are gone. Their commit messages remain. Check a version that the preview listed.
 
 ```sh
 dvn show HEAD~1:data/survey.csv
@@ -60,7 +62,7 @@ dvn show HEAD~1:data/survey.csv
 error[forgotten]: data/survey.csv in HEAD~1 was forgotten with dvn forget, and its content is not in the history any more
 ```
 
-To keep no version of a file at all, take it out of dvn first with `dvn rm --cached -- data/survey.csv` and `dvn commit -m "..."`, and then forget it.
+Also check for earlier filenames, other extracts and copies outside the project. A successful check of one version says nothing about those copies.
 
 :::caution
 dvn removes the data from its own history. It cannot wipe the disk as special tools do, and it does not reach your backups, copies on other computers or files that you sent to co-authors. Check what your ethics approval or your data agreement asks for.

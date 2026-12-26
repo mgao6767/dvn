@@ -21,7 +21,7 @@ It reads every stored version and says `verified` if all of them are intact.
 Don't delete or change anything in `.dvn` by hand. Without that folder, you still have the present files, but none of the earlier versions.
 :::
 
-In a project with Git, `git clean -x` deletes your data files, because Git ignores them. It leaves `.dvn` alone, so everything you committed with dvn comes back with `dvn checkout --force HEAD`. Commit before you clean.
+With `dvn git on`, Git ignores your data files. A clean that includes ignored files can delete them. Commit your data before cleaning. If this happens, [restore the files named in `dvn.lock`](/recipes/restore-data-after-git-clean/) with `dvn checkout --lock`.
 
 ## Sensitive data
 
@@ -36,7 +36,7 @@ A licence ends, or a participant asks you to remove their answers. The file on y
 First save the file as it should stay:
 
 ```sh
-dvn commit -a -m "without participant 1042"
+dvn commit -m "Remove participant 1042" -- data/survey.csv
 ```
 
 Then ask what would go. This changes nothing:
@@ -51,9 +51,9 @@ nothing is forgotten yet. The version that HEAD or a branch has stays, the other
   forget them for good: dvn forget --force -- data/survey.csv
 ```
 
-If that is what you want, run the command it gives you, with `--force`. The version you just saved stays, and all earlier ones are gone. `dvn log` still lists every commit, so you can show what you had and when, but nobody can get the old content back, including you.
+Read the preview before you use `--force`. The current commit, branch tips and `dvn.lock` can keep copies. A tag alone does not protect a file. Identical copies at other paths can be forgotten too. Check every path and any versions that dvn says will stay.
 
-To keep no version at all, take the file out of dvn first with `dvn rm --cached -- data/survey.csv` and `dvn commit -m "..."`, and then forget it.
+`dvn forget` leaves working files and commit messages in place. Removing a file with `dvn rm --cached` and committing that change takes it out of future versions on this branch. Check other branches and [review what would be forgotten](/recipes/remove-a-participant-from-all-versions/) before deleting older content.
 
 :::caution
 dvn removes the data from its own history. It can't wipe the disk the way special tools do, and it doesn't reach your backups or copies on other computers. Check what your agreement asks for.

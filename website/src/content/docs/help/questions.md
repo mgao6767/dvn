@@ -7,7 +7,7 @@ sidebar:
 
 ### Does dvn change my files?
 
-No. It reads them, and writes only when you ask for another version with `dvn checkout`, `dvn restore`, `dvn switch`, `dvn reset --hard`, `dvn revert`, `dvn merge`, `dvn pull`, `dvn rebase`, `dvn cherry-pick` or `dvn stash`. It deletes a file only when you run `dvn rm` without `--cached`.
+Commands such as `dvn status`, `dvn diff`, `dvn add` and `dvn commit` leave your working data files alone. Commands that put another version in place, such as `restore`, `switch` or `reset --hard`, can replace files or remove them. `dvn rm FILE` deletes the file. `dvn rm --cached FILE` leaves it on disk.
 
 ### How much space does it take?
 
@@ -39,11 +39,11 @@ No. dvn is used by typing commands. AI assistants that can run commands can also
 
 ### Does it save by itself?
 
-No. A version is saved when you run `dvn commit`. You can put that line [at the end of a script](/guide/stata-sas-r-python/#save-a-version-at-the-end-of-a-script).
+No. A version is saved when you run `dvn commit`. Add each new file with `dvn add` first. You can do both [at the end of a script](/guide/stata-sas-r-python/#save-a-version-at-the-end-of-a-script).
 
 ### Can I delete old versions?
 
-Yes, for the files you name. `dvn forget FILE` lists every old version of the file that the last commit of no branch holds, and with `--force` it takes them out of the history. The working file and its last committed version stay. What was taken out cannot be brought back. [Free disk space](/recipes/free-disk-space/) shows the steps. To begin again with everything, delete the hidden folder `.dvn` and run `dvn init`.
+Run `dvn forget FILE` to preview the affected versions and paths. The current commit, branch tips and `dvn.lock` can keep copies. Other paths with identical content can be affected too. Read the preview before using `--force`. [Free disk space](/recipes/free-disk-space/) explains what can be removed and what cannot be undone.
 
 ### Can I move or rename the project folder?
 

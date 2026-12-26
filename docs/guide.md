@@ -39,7 +39,9 @@ New repositories use content-defined chunking, deduplicate across paths and revi
 - `status` names the branch, then what is staged, what changed and is not staged, and what is not tracked. `status -s` prints the short form of Git. It says for each file whether it changed. A file of another size did. A file of the same size with another time is read, and one with the same size, time and identity is taken as unchanged. `status --exact` and commit read every file.
 - `show REV` shows a commit as `log` does, and then what it changed as `diff` does, against the commit before it. A file of that name on the disk comes first.
 - `show FILE` shows the columns and the first 20 rows of a CSV, SAS, Stata, SPSS, R, Parquet, Feather or Excel file or of other text, from the disk or, as `show HEAD~3:loans.dta`, from a commit. `--rows 501:520`, `--limit`, `--columns` and `--full` choose what to show.
-- `commit -m MESSAGE` records what is staged. With nothing staged and a changed file it ends with `nothing-staged`. `commit -a` records every tracked file as it is now and leaves out those that are gone. `commit -m MESSAGE -- PATH` commits only these files as they are now and does not read the others, which keep their changes for a later commit.
+- `commit -m MESSAGE` records what is staged. With nothing staged and a changed file it ends with `nothing-staged`. `commit -a` records every tracked file as it is now and leaves out those that are gone. A file with a new name needs `add` first. `commit -m MESSAGE -- PATH` commits only these files as they are now and does not read the others, which keep their changes for a later commit.
+- `commit` names the branch. On no branch it warns and `switch -c NAME` keeps the work. If `commit -a` finds no changes, it warns of any untracked files.
+- After a script writes a file, run `dvn add FILE` and `dvn commit -m "Update"` every time. Each `add` stages the current file. If nothing changed, there is no new version.
 - `log -- PATH` lists only the commits that changed a file.
 - `diff` shows the rows that differ as a table, for delimited text, SAS, Stata, SPSS, R, Parquet and Feather files. [How to read it](#reading-a-diff). Without revisions it compares the working files with the index, which is the last commit if nothing is staged. `diff --staged` compares the index with the last commit, `diff REV` compares the working files with a commit, as `diff HEAD` with the last one, and `diff A B` or `diff A..B` compares two commits. [Any two files](#comparing-any-two-files) can be compared as well. An old row and a new row at the same place count as one changed row if their first fields are equal or if at least half of their fields are. The first line of each file counts the rows and names the columns that were added or removed. The first line gives the column names if none of its fields is a number and the row below it has one, or if an option asks for a column that is among them. Otherwise columns go by number. Rows of which only the line break changed are counted and not listed. Lines without columns, such as JSON lines, are shown whole.
 - If the columns of a table have other names or another order than before, rows are compared by the names both versions share. A renamed column counts as one removed and one added, unless [`--rename`](#rows-in-another-order-new-names-and-rounding) says what it is: `diff` does not guess. SAS and Stata files are compared in the same way, with dates and numbers written out. What was not compared is said: the long strings of a Stata file, for example, or that a SAS file holds rows marked as deleted, which `diff` does not tell from the others. Compressed SAS files (`COMPRESS=CHAR` or `BINARY`) are unpacked while they are compared, also against a version that is not compressed or compressed in the other way.
@@ -56,6 +58,14 @@ New repositories use content-defined chunking, deduplicate across paths and revi
 - `gc --dry-run` reports reclaimable apparent file lengths. `gc` verifies reachable history before collecting obsolete state, abandoned objects and recognised temporary files. GC also combines adjacent small packs, leaves packs of 256 MiB or more alone while everything in them is in use, verifies their complete history, and publishes the new catalogue before collecting superseded packs.
 - The history is the folder `.dvn`. A copy of it is a backup, also one from a program that leaves out empty folders: dvn makes those again. In a Git repository, [Git leaves `.dvn` alone](git.md#what-dvn-git-on-sets-up).
 - `dvn --help` lists commands and revision syntax. `--json` works with every command. [Its lines, the exit codes and the names of errors](interface.md)
+
+## Advanced branch check
+
+A script can check for a branch before it commits. On `main`, `dvn symbolic-ref HEAD` prints `refs/heads/main`, or just `main` with `--short`. On no branch it fails, so `&&` skips both commands.
+
+```sh
+dvn symbolic-ref --short HEAD && dvn add FILE && dvn commit -m "Update"
+```
 
 ## Comparing any two files
 
@@ -75,12 +85,11 @@ $ dvn diff HEAD~3:prices.csv HEAD:prices_v2.csv  # two files in the history
 A history keeps every version, and `dvn rm --cached` only stops tracking a file. When a licence ends or a person asks to be removed, the old versions have to go as well:
 
 ```sh
-dvn commit -a -m "without the withdrawn participants"  # the version that stays
-dvn forget -- data/survey.csv                           # lists what would go
-dvn forget --force -- data/survey.csv                   # does it
+dvn commit -m "Remove withdrawn participants" -- data/survey.csv
+dvn forget -- data/survey.csv
 ```
 
-`forget` takes out every version of the file that neither the commit of `HEAD` nor the commit of a branch holds. To leave none, take the file out first: `dvn rm --cached -- data/survey.csv`, then `dvn commit`, then `forget`. A folder stands for all files that were ever in it.
+Review the preview, including other paths with identical contents and versions that will stay. Only after checking it, use `dvn forget --force -- data/survey.csv` to apply it. The operation cannot be undone. To stop tracking a file first, run `dvn rm --cached -- data/survey.csv` and `dvn commit -m "Stop tracking the survey"`. Check other branches and the lock before expecting every copy to be gone. A folder stands for all files that were ever in it.
 
 - Commits keep their IDs, and they keep the name, the ID and the size of what was forgotten. `dvn log` is unchanged. Asking for the content gives the error `forgotten`, and `dvn fsck` counts such versions apart.
 - What goes is the content that only these versions had. Rows that a later version still holds are part of that version and stay. Newer versions that were stored as differences from a forgotten one are stored again on their own.

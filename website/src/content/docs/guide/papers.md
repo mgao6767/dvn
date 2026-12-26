@@ -7,14 +7,16 @@ sidebar:
 
 ## On the day you submit
 
-Save the data, and give this version a name:
+A tag names a commit. It cannot save changes that are still on disk. In the project folder, check `dvn status -sb`. Add each file you used, including any new output. Here the paper uses one file.
 
 ```sh
-dvn commit -a -m "Data for the first submission"
+dvn add data/loans.csv
+dvn diff --staged
+dvn commit -m "Data for the first submission"
 dvn tag submitted
 ```
 
-A tag never moves. Whatever happens to the data later, `submitted` stays this version.
+If `commit` says `unchanged` and the files you need are already saved, tag the existing commit. Use `dvn tag` to check it. Later commits leave `submitted` in place.
 
 ## When the referee report arrives
 
@@ -30,9 +32,11 @@ Take the submitted version out, to run the old code on the old data:
 dvn checkout submitted --output data/loans-submitted.csv -- data/loans.csv
 ```
 
-When you resubmit, add the next name, and you can compare the two rounds at any time:
+When you resubmit, save the revised file before giving the new version a name. Leave the copy you exported above out of the commit.
 
 ```sh
+dvn add data/loans.csv
+dvn commit -m "Data for the resubmission"
 dvn tag resubmitted
 dvn diff submitted resubmitted
 ```
@@ -63,6 +67,6 @@ Save after each step that you may want to come back to. A new version of a large
 
 ## Which data gave this result
 
-Write the ID of the version into the log of your analysis or into the notes of the table. `dvn log -n 1` shows it. The ID covers every byte of every file in that version, so two people who have the same ID have the same data.
+Check `dvn status -sb` before running the analysis. Save the files it will read. Run `dvn log -n 1` and record the ID after `data:` in the analysis log or table notes. The ID after `commit` names the history entry. The data ID identifies the files themselves.
 
 If you keep your code in Git, dvn can do this for you: every Git commit then names its data. See [work with co-authors](/guide/coauthors/).

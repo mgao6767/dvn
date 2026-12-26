@@ -13,6 +13,8 @@ In a project that uses `dvn git on`, Git merges the branches: `git merge` merges
 
 ## Merge a branch
 
+First check `dvn status` and commit or put aside unfinished work. Run `dvn diff main winsorised` to see how the branches differ.
+
 Go to the branch that should receive the versions, and name the other one:
 
 ```sh
@@ -62,14 +64,13 @@ dvn diff --theirs      # your file against the version of the other branch
 dvn diff --base        # your file against the version both started from
 ```
 
-**2. Make the file what it should be.** Either take one side whole:
+**2. Choose one version.** To take the file from `winsorised`, run this command.
 
 ```sh
-dvn restore --theirs data/returns.csv    # the version of the other branch
-dvn restore --ours data/returns.csv      # the version of this branch
+dvn restore --theirs data/returns.csv
 ```
 
-or produce the right file yourself, for example by running your script again on the merged inputs.
+To keep the file from `main`, leave it as it was when the merge stopped. If you have already edited it and want to start again from `main`, use `dvn restore --ours data/returns.csv`. You can also produce the right file yourself by running your script on the merged inputs.
 
 **3. Say that it is settled, and end the merge.**
 
@@ -94,4 +95,3 @@ The files that the merge changed are again as your last version has them, and th
 
 - Save or put aside your own changes first. dvn stops, and changes nothing, if a file that the merge would replace has changes that are not saved, or if files are staged.
 - `dvn merge --ff-only NAME` merges only if no file can be in question: it moves the branch forward or does nothing.
-- `dvn diff main winsorised` shows beforehand how the two branches differ.

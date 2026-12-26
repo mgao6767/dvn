@@ -9,13 +9,16 @@ Every saved version has a data ID. It follows from the names and the contents of
 
 ## When you make the table
 
-Save a version first with `dvn commit -a -m "..."`. `commit` is the word dvn uses for saving a version. Then look at the latest one:
+Before running the analysis, save the inputs it will read. Here the only input is `data/loans.csv`. For more files, repeat `dvn add` for each one. Review what is staged before you commit.
 
 ```sh
+dvn add data/loans.csv
+dvn diff --staged
+dvn commit -m "Correct the rate of loan 1004"
 dvn log -n 1
 ```
 
-```text title="dvn answers"
+```text title="log answers"
 commit 09d6e1a19424  2026-12-25T03:07:20Z  0 added, 1 modified, 0 removed  on: HEAD, main
   data: 925adef9f610
     Correct the rate of loan 1004

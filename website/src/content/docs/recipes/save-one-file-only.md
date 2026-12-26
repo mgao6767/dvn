@@ -5,6 +5,8 @@ description: Save a version of a single data file while other files in the proje
 
 Two files in your project have changed. The loans are ready, but you are still working on the survey. You want to save a version of the loans only.
 
+For a new file, [add it first](/guide/staging/#a-file-under-a-new-name). Here dvn already tracks both files.
+
 1. See what has changed.
 
    ```sh
@@ -26,7 +28,7 @@ Two files in your project have changed. The loans are ready, but you are still w
    ```
 
    ```text title="dvn answers"
-   committed ab26d6bc29cb  0 added, 1 modified, 0 removed; 194 bytes stored
+   committed ab26d6bc29cb  0 added, 1 modified, 0 removed; 194 bytes stored  on main
    ```
 
 3. Check that the other file is still waiting.

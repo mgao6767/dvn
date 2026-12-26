@@ -33,20 +33,20 @@ Your folder holds `loans.csv`, `loans_v2.csv` and `loans_final.csv`, and you are
 
    ```sh
    dvn init
-   dvn add data
+   dvn add data/loans.csv
    dvn commit -m "Data as received"
    ```
 
-3. Copy the next file over `data/loans.csv`, so that it replaces it, and save a version. With `-a`, it takes every tracked file as it is now. The note says what step 1 told you.
+3. Copy the next file over `data/loans.csv`, so that it replaces it, and save a version. The file is now tracked, so you can commit it by name. The note says what step 1 told you.
 
    ```sh
-   dvn commit -a -m "Correct the rate of loan 1004"
+   dvn commit -m "Correct the rate of loan 1004" -- data/loans.csv
    ```
 
 4. Do the same with the last copy.
 
    ```sh
-   dvn commit -a -m "Drop loan 1007, add loan 1013 and loan-to-value"
+   dvn commit -m "Drop loan 1007, add loan 1013 and loan-to-value" -- data/loans.csv
    ```
 
 5. Check that all of them are there.
@@ -69,7 +69,7 @@ Your folder holds `loans.csv`, `loans_v2.csv` and `loans_final.csv`, and you are
 
 Each `commit` in this list is one saved version. When you have checked that you can [get an old one back](/recipes/go-back-to-an-earlier-version/), you can delete the copies with the old names.
 
-From now on you change `data/loans.csv` and run `dvn commit -a -m "..."` when a state is worth keeping.
+From now on you change `data/loans.csv` and run `dvn commit -m "..." -- data/loans.csv` whenever you want to keep a version.
 
 ## Related
 

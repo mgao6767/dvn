@@ -5,17 +5,18 @@ description: Give the data behind a submission a name such as submitted, so that
 
 You are about to submit. In a year, a referee will ask about a number, and by then the data will have moved on. Give today's version a name now.
 
-1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and save the data as it is. `commit` is the word dvn uses for saving a version, and `-a` makes it take every tracked file as it is now.
+1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and run `dvn status -sb`. A tag names a saved version. Add every file you used, including any new outputs. Here `data/loans.csv` is the only one.
 
    ```sh
-   dvn commit -a -m "Data for the first submission"
+   dvn add data/loans.csv
+   dvn commit -m "Data for the first submission"
    ```
 
-   ```text title="dvn answers"
-   committed 650736f39593  0 added, 1 modified, 0 removed; 194 bytes stored
+   ```text title="commit answers"
+   committed 650736f39593  0 added, 1 modified, 0 removed; 0 bytes stored  on main
    ```
 
-   If dvn answers `unchanged`, the data was saved already, and that is fine.
+   If dvn answers `unchanged`, you can tag the existing commit. Check `dvn status -s` for files you may have missed.
 
 2. Give this version a name. dvn calls such a name a tag.
 
@@ -63,7 +64,7 @@ tagged 6a280fd43750 as first-delivery
 
 ## If something goes wrong
 
-**dvn says `tag-exists`.** The name is taken, and a tag is never moved. Choose another name, such as `resubmitted`. To use the old name for another version, delete it first with `dvn tag --delete submitted`.
+**dvn says `tag-exists`.** The name is taken, and a tag is never moved. Choose another name, such as `resubmitted`. Keeping the original name lets you compare both submissions later.
 
 **dvn says that the name cannot be a tag.** A name has letters, digits, dots, underscores and hyphens, and no spaces. Write `first-submission`, not `first submission`.
 

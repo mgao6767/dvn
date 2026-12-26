@@ -5,13 +5,13 @@ sidebar:
   label: Go back to an earlier version
 ---
 
-First find the version. `dvn log` lists all of them, and with a file name only those that changed that file:
+Find the commits that changed the file on your current line of history.
 
 ```sh
 dvn log -- data/loans.csv
 ```
 
-You can name a version by its place (`HEAD~1` is the one before the latest), by the first 8 characters of its ID, or by a [tag](/guide/papers/).
+Choose the commit you want from that list. Use its ID in the commands below in place of `HEAD~1`, or use a [tag](/guide/papers/). `HEAD~1` goes back one commit in the whole project. If that commit changed another file, the loans may be the same in both versions.
 
 ## Take it out beside the present file
 
@@ -35,7 +35,7 @@ dvn show HEAD~1:data/loans.csv
 dvn checkout HEAD~1 -- data/loans.csv
 ```
 
-Now `data/loans.csv` is the earlier version. The later one is still in the history. If you want to go on from here, save it as a new version with `dvn commit -m "Back to the version before the merge"`.
+This puts the earlier file back and stages it. The branch stays where it was. Review `dvn diff --staged`. To record just this file as a new version, run `dvn commit -m "Restore the earlier loans" -- data/loans.csv`.
 
 If the present file has changes that you never saved, dvn stops:
 
@@ -46,7 +46,7 @@ error[pending-changes]: data/loans.csv has changes that are not committed
 ```
 
 :::caution
-`--force` throws away what was not saved, and nobody can bring it back. This includes files that you added but never committed. If you are not sure, run the line after `keep them` first: one more version costs little. When you do use `--force`, name the file at the end, so that it can't touch the others.
+`--force` can discard both staged and unstaged work. If you save the current file before trying again, `HEAD~1` will refer to a different commit. Use the ID you chose above.
 :::
 
 ## Undo the last save
@@ -59,10 +59,10 @@ This makes a new version that is the same as the one before the last. The undone
 
 ## You deleted a file by accident
 
-If you saved it before, `dvn status` says `missing`. Get it back with:
+If `dvn status` says `missing` under `not staged`, restore the file from the staging area.
 
 ```sh
-dvn checkout --force HEAD -- data/loans.csv
+dvn restore data/loans.csv
 ```
 
-Here `--force` is right, because there is nothing left to lose.
+This brings back the last copy you staged, or the latest committed copy if you staged nothing. See [recover a deleted data file](/recipes/recover-a-deleted-data-file/) if you have already staged or committed the deletion.

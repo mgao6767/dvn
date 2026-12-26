@@ -7,10 +7,10 @@ Your data provider sends an updated extract every quarter. Before you run your c
 
 You need a saved version of the last delivery. [Keep versions of a CSV file](/recipes/keep-versions-of-a-csv-file/) shows how.
 
-1. Put the new file in the place of the old one, under the same name, here `data/loans.csv`. Then ask for the summary.
+1. Check `dvn status` for any edits you need to keep before replacing `data/loans.csv`. Put the new delivery under that same name. Compare it with the last commit.
 
    ```sh
-   dvn diff --limit 0
+   dvn diff HEAD --limit 0 -- data/loans.csv
    ```
 
    ```text title="dvn answers"
@@ -23,7 +23,7 @@ You need a saved version of the last delivery. [Keep versions of a CSV file](/re
 2. See which rows are gone.
 
    ```sh
-   dvn diff --only removed
+   dvn diff HEAD --only removed -- data/loans.csv
    ```
 
    ```text title="Part of what dvn answers"
@@ -36,7 +36,7 @@ You need a saved version of the last delivery. [Keep versions of a CSV file](/re
 3. See which values were revised.
 
    ```sh
-   dvn diff --only changed
+   dvn diff HEAD --only changed -- data/loans.csv
    ```
 
    ```text title="Part of what dvn answers"
@@ -46,23 +46,23 @@ You need a saved version of the last delivery. [Keep versions of a CSV file](/re
      1 of 3 changes match --only changed
    ```
 
-   `dvn diff --only added` lists the new rows in the same way.
+   `dvn diff HEAD --only added -- data/loans.csv` lists the new rows in the same way.
 
-4. When you agree with the delivery, save it as the next version. This is what `commit` does, and `-a` makes it take every tracked file as it is now. A note that says what came makes it easy to find later.
+4. Save just this file. A note that says what came makes it easy to find later.
 
    ```sh
-   dvn commit -a -m "Delivery of March: loan 1007 gone, loan 1013 and ltv new"
+   dvn commit -m "Delivery of March: loan 1007 gone, loan 1013 and ltv new" -- data/loans.csv
    ```
 
    ```text title="dvn answers"
-   committed fa104a61f2da  0 added, 1 modified, 0 removed; 221 bytes stored
+   committed fa104a61f2da  0 added, 1 modified, 0 removed; 221 bytes stored  on main
    ```
 
 The old delivery is still in the history, so you can always [go back to it](/recipes/go-back-to-an-earlier-version/).
 
 ## If something goes wrong
 
-**Nearly every row shows as removed and added.** The new file is probably sorted in another way. Name the column that identifies a row, as in `dvn diff --key loan --limit 0`. See [compare two datasets that are sorted differently](/recipes/compare-files-sorted-differently/).
+**Nearly every row shows as removed and added.** The new file is probably sorted in another way. Name the column that identifies a row, as in `dvn diff HEAD --key loan --limit 0 -- data/loans.csv`. See [compare two datasets that are sorted differently](/recipes/compare-files-sorted-differently/).
 
 ## Related
 

@@ -8,7 +8,7 @@ You saved a version of `data/loans.csv` some time ago. Now the file is different
 1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and ask for the summary first. In a large file this is the safe start.
 
    ```sh
-   dvn diff --limit 0
+   dvn diff HEAD --limit 0 -- data/loans.csv
    ```
 
    ```text title="dvn answers"
@@ -23,7 +23,7 @@ You saved a version of `data/loans.csv` some time ago. Now the file is different
 2. List the changes.
 
    ```sh
-   dvn diff
+   dvn diff HEAD -- data/loans.csv
    ```
 
    ```text title="dvn answers"
@@ -40,7 +40,7 @@ You saved a version of `data/loans.csv` some time ago. Now the file is different
 3. Look at one change with every column on a line of its own. The number is the one in the column `#`.
 
    ```sh
-   dvn diff --changes 2 --full
+   dvn diff HEAD --changes 2 --full -- data/loans.csv
    ```
 
    ```text title="Part of what dvn answers"
@@ -62,7 +62,7 @@ You saved a version of `data/loans.csv` some time ago. Now the file is different
 | `---` | The row was removed. Above a column name, the column was removed |
 | `line` | The line of the row in the file. Line 1 holds the column names |
 
-dvn compares with the last saved version and changes nothing. To keep the new state, save it with `dvn commit -a -m "..."`. `commit` is the word dvn uses for saving a version.
+dvn compares with the last saved version and changes nothing. To save just this file, run `dvn commit -m "Update loans" -- data/loans.csv`. `commit` is the word dvn uses for saving a version.
 
 ## Related
 

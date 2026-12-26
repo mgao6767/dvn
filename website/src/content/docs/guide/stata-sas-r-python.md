@@ -33,28 +33,39 @@ Every file can be kept and comes back exactly. The table says what else you get.
 
 ## Save a version at the end of a script
 
-A script that writes the data can save it too, so you never forget. The computer must find the project folder, so run the script from there.
+Run the script from the project folder. If the project is new, run `dvn init` there once.
+
+Leave these lines at the end of your Stata do-file, from the first run on.
 
 ```stata
-* Stata
-save data/loans.dta, replace
-shell dvn commit -a -m "Winsorise at 1%"
+save gvkey.dta, replace
+shell dvn add gvkey.dta
+shell dvn commit -m "Unique firms"
 ```
+
+Save first. Commands such as `keep` and `drop` change the data in memory. dvn reads the file on disk.
+
+You can run `dvn add` every time. It stages the file as it is now, even if you staged an earlier copy. `dvn commit` records everything staged. If nothing changed, dvn makes no new version. A new timestamp in a Stata file can change the file even when the observations are the same.
+
+The same steps work in R and Python. These examples assume the `data` folder exists.
 
 ```r
 # R
 saveRDS(loans, "data/loans.rds", compress = FALSE)
-system2("dvn", c("commit", "-a", "-m", shQuote("Winsorise at 1%")))
+stopifnot(system2("dvn", c("add", "data/loans.rds")) == 0)
+stopifnot(system2("dvn", c("commit", "-m", shQuote("Update loans"))) == 0)
 ```
 
 ```python
 # Python
 import subprocess
+
 loans.to_csv("data/loans.csv", index=False)
-subprocess.run(["dvn", "commit", "-a", "-m", "Winsorise at 1%"], check=True)
+subprocess.run(["dvn", "add", "data/loans.csv"], check=True)
+subprocess.run(["dvn", "commit", "-m", "Update loans"], check=True)
 ```
 
-With `-a`, the version takes every tracked file as it is now. If nothing changed, dvn makes no new version. A file must have been added once with `dvn add`.
+As in Git, `dvn commit -am "Update"` takes changes and removals of all tracked files. It leaves out new files, so keep `add` in the script. See how to [save just one file](/recipes/save-a-version-from-a-script/#save-just-one-file) or [check the branch before committing](/recipes/save-a-version-from-a-script/#advanced-branch-check).
 
 ## Keep the order and the format steady
 

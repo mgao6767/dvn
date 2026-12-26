@@ -5,7 +5,7 @@ description: Put a dataset and all its versions on any web host, so that readers
 
 You want others to use your data: readers of a paper, a class, another group. A file on a website gives them one version. A dvn repository on the same website gives them every version, the notes that say what changed, and updates that download only the difference. The website only has to give files out, as every web space of a university, every static host and every storage bucket with a web address does. Nothing is installed there.
 
-Publish this way data that anyone may read. For a group that pushes to the same repository, see [Share a repository over HTTPS](/recipes/share-a-repository-over-https/).
+Check the entire history before publishing. Old versions, other branches, tags and commit messages may contain information that is absent from the latest file. Only publish a repository whose full contents you can share. For a group that pushes to the same repository, see [Share a repository over HTTPS](/recipes/share-a-repository-over-https/).
 
 1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and make the folder that goes on the website. It holds the history and no working files.
 
@@ -45,24 +45,28 @@ Publish this way data that anyone may read. For a group that pushes to the same 
      on main at c53a6aed5cfd, which follows origin/main: 1 file in place
    ```
 
-   They now have the files, and `dvn log` shows them every version with your notes. Every piece was checked on arrival against an ID that follows from its content, so a download that was cut short or changed on the way does not pass.
+   Readers can now run `cd loans` and `dvn log` to see the recent versions and your notes. Every piece was checked on arrival against an ID that follows from its content, so a download that was cut short or changed on the way does not pass.
 
 ## Publish a newer version
 
-Save the version as always, send it to the folder, and copy the folder to the website again. Only new files are added to it, so `rsync` and similar tools upload little.
+In your original project, check `dvn status -sb`. These commands assume you are on `main` and already track `data/loans.csv`. Save the revised file, then review `dvn log` before sending the new commits to the folder and uploading it.
 
 ```sh
-dvn commit -a -m "Add loan 4"
+dvn commit -m "Add loan 4" -- data/loans.csv
+```
+
+After checking the commits, publish them.
+
+```sh
 dvn push web main
 rsync -a ../loans.dvn/ ann@www.example.org:public_html/loans.dvn/
 ```
 
 ```text title="dvn answers"
-committed 81590f8f1d64  0 added, 1 modified, 0 removed; 61 bytes stored
 pushed main to web, c53a6aed5cfd -> 81590f8f1d64: 1 commit, 1 chunk, 61 bytes
 ```
 
-Your readers get it with `dvn pull`, which downloads what changed and not the whole dataset.
+Readers run `dvn pull` inside their local `loans` folder to download the changes.
 
 ```sh
 dvn pull
@@ -84,7 +88,7 @@ dvn tag v1
 dvn push web main --tags
 ```
 
-Readers get the names with their next `dvn pull`, and `dvn checkout v1 -- .` gives them the files of exactly that version.
+Readers get the names with their next `dvn pull`, and `dvn checkout v1 --into loans-v1` writes a separate copy without changing their working files.
 
 ## If something goes wrong
 

@@ -108,7 +108,7 @@ dvn remote add origin https://data.example.org/dvn/loans.dvn
 dvn push -u origin main
 ```
 
-The first time, they are asked for the user name and the password. The question comes from Git, which dvn asks for the login, so [Git has to be installed](https://git-scm.com/downloads) on their computer. Git keeps the login where it keeps the one for code, and the next push asks nothing. dvn itself stores no password and never shows one.
+The first time, they are asked for the user name and the password. The question comes from Git, which dvn asks for the login, so [Git has to be installed](https://git-scm.com/downloads) on their computer. Git uses the same credential settings as for code. Depending on those settings it may ask again. dvn itself stores no password and never shows one.
 
 From then on `dvn push` and `dvn pull` work as with [any shared repository](/guide/coauthors/). Two people who push at the same time do not harm each other: the second one is told that there are new versions and pulls first.
 

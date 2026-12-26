@@ -19,13 +19,13 @@ You have a Stata dataset, `data/patients.dta`, and your do-files replace it with
    ```
 
    ```text title="dvn answers"
-   committed 3e0200c3a404  1 added, 0 modified, 0 removed; 0 bytes stored
+   committed 3e0200c3a404  1 added, 0 modified, 0 removed; 0 bytes stored  on main
    ```
 
 3. Run your do-file in Stata as always. Close the dataset, then ask how much changed.
 
    ```sh
-   dvn diff --limit 0
+   dvn diff HEAD --limit 0 -- data/patients.dta
    ```
 
    ```text title="dvn answers"
@@ -40,7 +40,7 @@ You have a Stata dataset, `data/patients.dta`, and your do-files replace it with
 4. Look at the changes themselves.
 
    ```sh
-   dvn diff
+   dvn diff HEAD -- data/patients.dta
    ```
 
    ```text title="dvn answers"
@@ -56,11 +56,14 @@ You have a Stata dataset, `data/patients.dta`, and your do-files replace it with
 
    `---` is a removed observation and `+++` a new one. `->` is a changed one, with the old and the new value: the blood pressure of patient 206 was 1380 and is now 138. The `+++` above `bmi` marks the new variable.
 
-5. If this is what you wanted, save it as the next version. With `-a`, it takes every tracked file as it is now.
+5. If this is what you wanted, use the same two commands to save the next version.
 
    ```sh
-   dvn commit -a -m "Correct a blood pressure, add BMI"
+   dvn add data/patients.dta
+   dvn commit -m "Correct a blood pressure, add BMI"
    ```
+
+If you use `save` with a new filename, run `dvn add` for that file first. The [do-file example](/recipes/save-a-version-from-a-script/#stata) uses the same commands on every run.
 
 Dates are written out, as in `2024-03-05`. A Stata file also holds things outside its rows, such as labels and the time when it was written. dvn says when these differ and does not compare them.
 

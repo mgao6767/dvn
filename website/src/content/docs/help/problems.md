@@ -5,7 +5,7 @@ sidebar:
   label: When dvn says no
 ---
 
-An error has a name in brackets, says what is wrong, and often lists commands that help. dvn stops before it changes anything that could be lost.
+An error has a name in brackets, says what is wrong, and often lists commands that help. dvn stops before it changes anything that could be lost. A warning means the command went ahead.
 
 ### `not-a-repository`
 
@@ -17,7 +17,7 @@ The terminal is in the wrong folder, or you haven't run `dvn init` in this one y
 
 ### `pending-changes`
 
-A file has changes that you haven't saved, and the command would write over them. Save them with `dvn commit -a -m "..."`, and run the command again. [Go back](/guide/go-back/) explains the other way, `--force`, which destroys them.
+A file has changes that you haven't saved, and the command would write over them. Check `dvn status` and save the work you want to keep. If you make a new commit, use the original target ID when you retry. `HEAD` has moved. [Go back](/guide/go-back/) explains the other way, `--force`, which destroys them.
 
 ### `nothing-staged`
 
@@ -26,6 +26,14 @@ error[nothing-staged]: nothing is staged, and data/loans.csv changed since the l
 ```
 
 `dvn commit -m "..."` saves only what you chose with `dvn add`, and you chose nothing. To save every tracked file as it is now, run `dvn commit -a -m "..."`. [Choose what to save](/guide/staging/) explains the other way.
+
+### `untracked-files`
+
+`dvn commit -a` found no changes to tracked files. On dvn 0.6.0, check `dvn status -s` for `??` because that release gives no warning. If you saved a new file, run `dvn add -- FILE` and then `dvn commit -m "..." -- FILE`. [Choose what to save](/guide/staging/#a-file-under-a-new-name) gives an example.
+
+### `detached-head`
+
+You are on no branch. `dvn symbolic-ref --short HEAD` stops here. A plain `dvn commit` can still save a version here and warns you when it does. Run `dvn switch -c study` to keep it on a [branch](/guide/branches/#look-at-an-old-version-without-a-branch).
 
 ### `unmerged`
 
@@ -92,7 +100,7 @@ In a project with Git, `dvn commit` also says this when a tracked file is gone, 
 - **You deleted it on purpose:** `dvn rm --cached -- data/loans.csv`. Its earlier versions stay in the history.
 - **You want it back:** `dvn checkout --force HEAD -- data/loans.csv`.
 
-Without Git, `dvn status` calls such a file `missing`, and `dvn commit -a` leaves it out of the new version. The second command still brings it back.
+Without `dvn git on`, look for `missing` under `not staged`. To [bring the file back](/recipes/recover-a-deleted-data-file/), run `dvn restore data/loans.csv`. A `dvn commit -a` would record the deletion.
 
 ### `unknown-revision`
 
@@ -124,11 +132,13 @@ The disk no longer holds what dvn wrote to it. dvn never gives you wrong data in
 
 ## No error, but not what you expected
 
-**A new file isn't saved.** A version takes only files that you have added. `dvn status` lists the others under `untracked`. Run `dvn add data` again after you put a new file there.
+**A new file isn't saved.** Look for `??` in `dvn status -s`. Stage the file by name with `dvn add data/loans.csv`, then use `dvn commit -m "Add loans"`. You can repeat both commands [in a script](/recipes/save-a-version-from-a-script/).
+
+**`dvn diff` says `identical` after `dvn add`.** Run `dvn diff --staged` to see the changes waiting for the next commit. Use `dvn diff HEAD` to include edits made after staging.
 
 **`dvn diff` shows nearly every row.** The rows are probably in another order. `dvn diff --key firm,year` pairs them by the columns that identify a row. See [when it shows more than you expect](/guide/see-changes/#when-it-shows-more-than-you-expect).
 
-**`git clean` deleted my data files.** With `-x`, Git deletes everything that it ignores, and that includes your data files. Their history is still there: `dvn checkout --force HEAD` brings back every file as you last committed it. Changes that you had not committed are lost.
+**`git clean` deleted my data files.** With `dvn git on`, run `dvn checkout --lock` to [restore the files](/recipes/restore-data-after-git-clean/) that dvn holds for this Git commit. Changes you never saved are lost.
 
 **The time in `dvn log` is off by some hours.** It is universal time (UTC), so that it means the same everywhere.
 

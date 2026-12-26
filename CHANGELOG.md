@@ -6,6 +6,8 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 
 ## Unreleased
 
+- The guide uses the same `add` and `commit` commands on every run of a script. It shows how to compare staged changes, choose a file version from the log and restore a missing file without discarding staged work.
+
 - **`dvn commit`** says which branch has the version. On no branch it warns and tells how to keep the work. If `-a` finds no changes and there are untracked files, it names them and suggests `dvn add`.
 - **`dvn symbolic-ref --short HEAD`** prints the branch and fails on no branch, so a script can check before it stages and commits a file.
 

@@ -66,7 +66,9 @@ error[pending-changes]: data/loans.csv has changes that are not committed
   keep them: dvn commit -a -m "..."
 ```
 
-A file has changes that you never saved, and the undo would write over them. Save them first with `dvn commit -a -m "..."`. `commit` is the word dvn uses for saving a version. Then you can undo that version and the one before.
+A file has edits that the undo would overwrite. To put those edits aside, run `dvn stash`. If dvn confirms that it saved them, run `dvn revert HEAD` and then `dvn stash apply`. If the edits conflict with the undo, the stash still holds them. Check `dvn status` before you drop it.
+
+If you made another commit to keep your edits, `HEAD` now means that new commit. Find the mistaken commit in `dvn log` and use `dvn revert ID` with its ID.
 
 ## Related
 

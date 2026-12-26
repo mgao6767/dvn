@@ -47,7 +47,7 @@ You renamed `data/loans.csv` to `data/mortgages.csv`. dvn knows files by their n
    ```
 
    ```text title="dvn answers"
-   committed dd6d66ce4fc6  1 added, 0 modified, 1 removed; 0 bytes stored
+   committed dd6d66ce4fc6  1 added, 0 modified, 1 removed; 0 bytes stored  on main
    ```
 
    The rename cost no space. dvn keeps the same content only once, so `dvn add` stored nothing for the new name.

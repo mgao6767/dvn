@@ -27,10 +27,10 @@ You come back to a project after some weeks, or a script has run, and you want t
      To commit them: dvn add PATH and then dvn commit, or dvn commit -a
    ```
 
-3. See what changed in it.
+3. Compare that file with the last commit. This comparison includes changes you already staged.
 
    ```sh
-   dvn diff
+   dvn diff HEAD -- data/survey.csv
    ```
 
    ```text title="dvn answers"
@@ -42,7 +42,7 @@ You come back to a project after some weeks, or a script has run, and you want t
 
    Here the age of respondent 5003 went from 53 to 35.
 
-Then either save the change as a new version with `dvn commit -a -m "..."`, or [undo it](/recipes/undo-a-change-to-a-stata-dta-file/).
+Then either save the change as a new version with `dvn commit -m "Correct survey" -- data/survey.csv`, or [undo it](/recipes/undo-a-change-to-a-stata-dta-file/).
 
 ## To be sure
 

@@ -30,7 +30,9 @@ The data files of this project are versioned with dvn (`dvn --help`).
 - If nearly all rows differ, the order may have changed: add `--key ID,YEAR` with the
   columns that identify a row. `--rename OLD NEW` and `--tolerance 0.001` exist too.
 - Report the counts of added, removed and changed rows to the user.
-- Save with `dvn commit -a -m "what was done and why"` when the user agrees.
+- When the user agrees, add a new file with `dvn add FILE` and save what is
+  staged with `dvn commit -m "what you did"`. A script can run both commands
+  every time it writes the file.
 - Never use `--force`, `dvn git off`, `git clean -x`, or delete `.dvn` without asking.
 - To look at an old version, use `dvn show HEAD~1:PATH`, or
   `dvn checkout HEAD~1 --output NEW -- PATH`, which overwrites nothing.

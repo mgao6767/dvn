@@ -5,12 +5,20 @@ description: After a cleaning script has run, list the observations it removed f
 
 Your cleaning script filters `data/survey.csv`. The file has fewer rows afterwards, and you want to see which ones are gone, to check that the filter did what you meant.
 
-Save a version before the script runs: `dvn commit -a -m "Survey as collected"`. `commit` is the word dvn uses for saving a version. Then run the script.
+Before running the script, save the original survey. These commands work even if the file is new to the project.
+
+```sh
+dvn add data/survey.csv
+dvn commit -m "Survey as collected"
+dvn log -n 1 --oneline
+```
+
+Note the ID and run the script. If the script also commits its output, use the ID you noted in place of `HEAD` below. Otherwise `HEAD` still names the original version.
 
 1. Count what changed.
 
    ```sh
-   dvn diff --limit 0
+   dvn diff HEAD --limit 0 -- data/survey.csv
    ```
 
    ```text title="dvn answers"
@@ -23,7 +31,7 @@ Save a version before the script runs: `dvn commit -a -m "Survey as collected"`.
 2. List the removed rows. `--limit 5` shows the first five.
 
    ```sh
-   dvn diff --only removed --limit 5
+   dvn diff HEAD --only removed --limit 5 -- data/survey.csv
    ```
 
    ```text title="dvn answers"
@@ -43,7 +51,7 @@ Save a version before the script runs: `dvn commit -a -m "Survey as collected"`.
 3. Go on in the list with `--changes`. Each change keeps its number in the column `#`, and `38:` means from change 38 on.
 
    ```sh
-   dvn diff --only removed --changes 38: --limit 5
+   dvn diff HEAD --only removed --changes 38: --limit 5 -- data/survey.csv
    ```
 
    ```text title="Part of what dvn answers"
@@ -58,7 +66,7 @@ Save a version before the script runs: `dvn commit -a -m "Survey as collected"`.
 4. In a file with many columns, show only those you need.
 
    ```sh
-   dvn diff --only removed --columns id,age,income --limit 5
+   dvn diff HEAD --only removed --columns id,age,income --limit 5 -- data/survey.csv
    ```
 
    ```text title="Part of what dvn answers"
@@ -76,7 +84,7 @@ Without `--limit`, dvn lists up to 100 changes and says how to see the next ones
 
 **The summary says that hundreds of rows changed in `the line break only`.** The script wrote the file with other line endings than before, which happens when a file moves between Windows and other systems. dvn counts these rows and does not list them. The counts of added and removed rows are still right.
 
-**Rows show as removed and added again.** The script also sorted the file. Add the column that identifies a row: `dvn diff --only removed --key id`.
+**Rows show as removed and added again.** The script also sorted the file. Add the column that identifies a row: `dvn diff HEAD --only removed --key id -- data/survey.csv`.
 
 ## Related
 

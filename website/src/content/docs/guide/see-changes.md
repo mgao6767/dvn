@@ -5,11 +5,15 @@ sidebar:
   label: See what changed
 ---
 
-```sh
-dvn diff
-```
+After you [stage a file](/guide/staging/) with `dvn add`, `dvn diff` can say `identical` even though you have changes ready to commit. Choose the comparison you need.
 
-compares your files as they are now with the last version you saved. If you have [staged](/guide/staging/) something with `dvn add`, it compares with what you staged, and `dvn diff HEAD` compares with the last version. In large files, start with the summary only:
+| What you want to see | Command |
+|---|---|
+| All tracked changes since the last commit | `dvn diff HEAD` |
+| What the next ordinary commit will save | `dvn diff --staged` |
+| Changes you have yet to stage | `dvn diff` |
+
+For a large file, start with a summary. The examples below assume you have changed the file and have yet to stage it.
 
 ```sh
 dvn diff --limit 0

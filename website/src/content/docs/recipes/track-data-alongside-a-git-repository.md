@@ -5,7 +5,7 @@ description: Keep large data files out of Git and GitHub, and still record in ev
 
 Your code is in Git. The data files are too large for Git or GitHub, or must not be uploaded. You want the code and the data to stay together all the same: each Git commit should say which data it belongs to.
 
-dvn keeps the data on your disk. Git gets a small text file, `dvn.lock`, that names each data file by an ID of its content. The data itself never goes into Git.
+dvn keeps the data on your disk. Git gets a small text file, `dvn.lock`, that names each data file by an ID of its content. Check `git ls-files -- data` before starting. If it lists any datasets, Git already tracks them. Adding a rule to `.gitignore` alone will not change that.
 
 1. Open a terminal in the folder of your Git project and connect the two. You need no `dvn init` before.
 
@@ -43,10 +43,11 @@ dvn keeps the data on your disk. Git gets a small text file, `dvn.lock`, that na
      in the next commit of Git: dvn.lock, .gitignore
    ```
 
-4. Save your code in Git as you always do. `dvn.lock` goes along.
+4. Stage the settings and lock file. Review the list before committing. Stop if it includes any private files.
 
    ```sh
-   git add -A
+   git add .gitattributes .gitignore dvn.lock
+   git diff --cached --name-only
    git commit -m "Data as received"
    ```
 
@@ -74,11 +75,11 @@ bytes = 8938
 
 ## From then on
 
-When the data has changed, save the data first and the code second:
+When the data changes, run `dvn add FILE` for any new dataset. Then save the data, stage any changed code by name in Git and check the staged files before committing.
 
 ```sh
 dvn commit -m "Correct the rate of loan 1004"
-git add -A
+git diff --cached --name-only
 git commit -m "Correct the rate of loan 1004"
 ```
 

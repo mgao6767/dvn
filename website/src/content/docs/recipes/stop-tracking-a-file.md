@@ -23,7 +23,7 @@ A file no longer belongs to the project, or you added one by mistake. You want d
    ```
 
    ```text title="dvn answers"
-   committed 8959b08eef24  0 added, 0 modified, 1 removed; 0 bytes stored
+   committed 8959b08eef24  0 added, 0 modified, 1 removed; 0 bytes stored  on main
    ```
 
 3. Check.
@@ -41,7 +41,9 @@ A file no longer belongs to the project, or you added one by mistake. You want d
 
 The file is still in your folder. dvn lists it as untracked and saves no version of it any more, so you can change or delete it.
 
-Its earlier versions are still in the history, and you can get them back:
+If you want `dvn add data` to skip this file in future, put `data/survey.csv` on its own line in the project’s `.dvnignore`.
+
+Its earlier versions are still in the history. Immediately after committing the removal, `HEAD~1` still has the file. Later, use `dvn log -- data/survey.csv` to pick a commit before the removal.
 
 ```sh
 dvn checkout HEAD~1 --output survey-old.csv -- data/survey.csv

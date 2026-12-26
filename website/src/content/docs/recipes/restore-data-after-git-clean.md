@@ -41,7 +41,7 @@ The history of dvn is still there.
    clean: 2 files
    ```
 
-Every file is back as it was in the version that you last saved with `dvn commit`.
+Each file is back as the current `dvn.lock` names it. If dvn says `not-held`, get that version from a co-author or backup and check it with `dvn status --lock`.
 
 :::caution
 Changes that you had not saved with `dvn commit` are lost. Save a version before you clean. Never run `git clean -ff`, with the `f` given twice: it deletes the history of dvn as well.

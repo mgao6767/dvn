@@ -5,12 +5,12 @@ description: After a recode or a correction, list only the rows in which one col
 
 A script recoded `income` in `data/survey.csv`, and something else changed too. You want to see the rows where one variable changed, and nothing else.
 
-You need a saved version from before the change.
+Here `HEAD` is the version just before the script ran. If you have already committed the new data, find the earlier ID in `dvn log -- data/survey.csv` and use it in place of `HEAD`.
 
 1. Ask in which columns values changed.
 
    ```sh
-   dvn diff --limit 0
+   dvn diff HEAD --limit 0 -- data/survey.csv
    ```
 
    ```text title="dvn answers"
@@ -24,7 +24,7 @@ You need a saved version from before the change.
 2. List the rows that changed in `income`.
 
    ```sh
-   dvn diff --changed-in income --limit 5
+   dvn diff HEAD --changed-in income --limit 5 -- data/survey.csv
    ```
 
    ```text title="dvn answers"
@@ -45,7 +45,7 @@ You need a saved version from before the change.
 3. Show only the columns you care about.
 
    ```sh
-   dvn diff --changed-in income --columns id,income --limit 5
+   dvn diff HEAD --changed-in income --columns id,income --limit 5 -- data/survey.csv
    ```
 
    ```text title="Part of what dvn answers"
@@ -60,7 +60,7 @@ You need a saved version from before the change.
 4. Look at the change you did not expect.
 
    ```sh
-   dvn diff --changed-in region
+   dvn diff HEAD --changed-in region -- data/survey.csv
    ```
 
    ```text title="Part of what dvn answers"

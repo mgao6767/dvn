@@ -25,7 +25,7 @@ You want to know what happened to `data/loans.csv` over time: which versions exi
 
    Each `commit` is one saved version. The line shows its ID, the time in universal time (UTC), and how many files it added, changed or removed. Below it is your note.
 
-2. Leave out the file name to list the versions of all files. dvn shows the latest 20. `-n` sets another number.
+2. Leave out the file name to list the versions of all files. By default dvn lists up to 20 commits from the current line of history. `-n` sets another number.
 
    ```sh
    dvn log -n 1
@@ -38,10 +38,10 @@ You want to know what happened to `data/loans.csv` over time: which versions exi
    1 of 4 commits listed. All of them: -n 4
    ```
 
-3. See what the latest version changed. `HEAD` is the latest version and `HEAD~1` the one before it.
+3. Compare the two latest entries from step 1, older first. Replace these IDs with yours. `HEAD~1` goes back one project commit, which may have changed a different file.
 
    ```sh
-   dvn diff HEAD~1 HEAD -- data/loans.csv
+   dvn diff 1211d2b9 9d677bb9 -- data/loans.csv
    ```
 
    ```text title="dvn answers"

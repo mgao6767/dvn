@@ -1,16 +1,22 @@
 # dvn and Git
 
-A Git commit says which code gave a result. With `dvn.lock` it also says which data did, byte for byte, and the data itself stays out of Git.
+A Git commit says which code gave a result. With `dvn.lock` it also says which data did, byte for byte, and Git can leave the data files out. Check `git ls-files -- data` first. Git still tracks any files it lists. Review those paths before continuing.
+
+In a Git project with a `data` folder, set up dvn once and save the first data version. Stage any code changes separately by name.
 
 ```sh
 dvn git on                       # once in each clone. No dvn init is needed before
 dvn add data                     # the files that dvn keeps, and Git leaves out
 dvn commit -m "Add 2024"         # stores the data, writes dvn.lock and stages it for Git
-git add -A                       # your code
+git add .gitattributes .gitignore dvn.lock
+git diff --cached --name-only    # check that no data files are staged
 git commit -m "Add 2024"         # code and lock together
+```
 
+These are separate examples for a project with a branch called `robustness` and a Git tag called `v1-submitted`.
+
+```sh
 git switch robustness            # the data follows
-git reset --hard HEAD~1          # here too, and after a stash, a cherry-pick or a revert
 git diff main                    # rows and columns, not two IDs
 dvn diff git:v1-submitted        # what changed in the data since that Git tag
 dvn checkout git:v1-submitted --into package   # the data of that tag, in a folder of its own

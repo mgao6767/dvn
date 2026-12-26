@@ -5,9 +5,9 @@ description: See how much space the history of a large data file takes, and remo
 
 The hidden folder `.dvn` in your project has grown, and you want space back. Old versions of a file that changed completely each time are the usual reason: each of them costs about as much as the file.
 
-dvn has two ways. The first is always safe. The second cannot be undone.
+Start with a preview. Tidying up and deleting saved data do different things.
 
-## Tidy up, without losing a version
+## Tidy up unused storage
 
 ```sh
 dvn gc --dry-run
@@ -17,7 +17,7 @@ dvn gc --dry-run
 removable: 223 bytes in 1 file; 352 bytes by rewriting packs, 2 fewer packs
 ```
 
-This says what dvn no longer needs. `dvn gc` without `--dry-run` removes it. No version is lost, and it is usually little.
+The preview changes nothing. Before running `dvn gc`, check `dvn reflog`. Old entries can expire, and commits that no branch, tag or remaining entry reaches can disappear. To keep one, give it a name with `dvn branch keep ID`. Then run `dvn gc` to reclaim unused space.
 
 ## Forget the old versions of one file
 
@@ -33,7 +33,7 @@ This says what dvn no longer needs. `dvn gc` without `--dry-run` removes it. No 
      forget them for good: dvn forget --force -- data/payments.csv
    ```
 
-2. If you are sure, run the command that dvn printed.
+2. Read the preview. The current commit, branch tips and `dvn.lock` can keep versions. A tag alone gives no protection. Other paths with identical contents can lose those contents too. Only continue if you can lose everything listed.
 
    ```sh
    dvn forget --force -- data/payments.csv
@@ -44,7 +44,7 @@ This says what dvn no longer needs. `dvn gc` without `--dry-run` removes it. No 
    freed: 2,622,344 bytes on the disk
    ```
 
-The version of the last save stays. All earlier versions of this file are gone, and the last line says how much space that gave back. Your working file is not touched.
+In this example two earlier versions were removed. Your working file stays as it was. The last line tells you how much space you got back.
 
 `dvn log` still lists every version with its note, so you can see what you had and when. `commit` is the word dvn uses for a saved version:
 
@@ -71,7 +71,7 @@ error[forgotten]: data/payments.csv in HEAD~1 was forgotten with dvn forget, and
 ```
 
 :::caution
-`dvn forget --force` cannot be undone. Nobody can bring the old versions back, including you. It takes every version of the file but the one that the last commit of each branch holds. You cannot pick single versions.
+`dvn forget --force` cannot be undone. You cannot pick individual versions.
 :::
 
 ## Use less space from the start

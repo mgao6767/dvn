@@ -1,81 +1,111 @@
 ---
 title: Save a data version from a Stata, R or Python script
-description: Add one line to the end of a do-file, an R script or a Python script, so that each run saves a version of the data it wrote.
+description: Use the same commands every time a script writes a dataset, from the first run on.
 ---
 
-Your script writes `data/loans.csv`. You want each run to save a version, so that you never forget.
+Run `dvn init` once in the project folder if you haven't already. Start the script there. The examples use dvn's own staging area. With [`dvn git on`](/recipes/track-data-alongside-a-git-repository/), `dvn commit` takes all tracked files and Git stages the lock.
 
-The file must be in the history already: run `dvn init`, `dvn add data` and a first `dvn commit` once. `commit` is the word dvn uses for saving a version, and with `-a` it takes every tracked file as it is now. Then run the script from the project folder.
+Keep `dvn add` and `dvn commit -m` in the script on every run. The first `add` starts tracking the file. Each later `add` stages the file as it is now, replacing any earlier copy in the index. If nothing changed, the log stays the same.
+
+## Stata
+
+Suppose the data in memory has one observation per firm and year. Make a file with one observation per firm.
+
+```stata
+keep gvkey
+duplicates drop
+save gvkey.dta, replace
+shell dvn add gvkey.dta
+shell dvn commit -m "Unique firms"
+```
+
+Run `save` after the last change. If you run `keep` or `drop` and go straight to `add`, dvn still sees the old file on disk. A new `save` can change the timestamp inside a Stata file even when the observations are the same.
 
 ## Python
+
+Write the loans with a rate below 20 to a new file. With `check=True`, a failed command stops the script.
 
 ```python
 import subprocess
 import pandas as pd
 
 loans = pd.read_csv("data/loans.csv")
-loans = loans[loans["rate"] < 20]
-loans.to_csv("data/loans.csv", index=False)
-subprocess.run(["dvn", "commit", "-a", "-m", "Drop loans with a rate above 20"], check=True)
-```
-
-Running it prints the answer of dvn:
-
-```text title="dvn answers"
-committed 6d0324ff564d  0 added, 1 modified, 0 removed; 195 bytes stored
-```
-
-Run it a second time, and the data is the same as before. dvn then makes no new version:
-
-```text title="dvn answers"
-unchanged 6d0324ff564d
+path = "data/below20.csv"
+loans[loans["rate"] < 20].to_csv(path, index=False)
+subprocess.run(["dvn", "add", path], check=True)
+subprocess.run(["dvn", "commit", "-m", "Keep rates below 20"], check=True)
 ```
 
 ## R
 
+Here `stopifnot` checks the exit code of each command.
+
 ```r
 loans <- read.csv("data/loans.csv")
-loans <- loans[loans$year >= 2022, ]
-write.csv(loans, "data/loans.csv", row.names = FALSE, quote = FALSE)
-system2("dvn", c("commit", "-a", "-m", shQuote("Keep 2022 and later")))
-```
-
-```text title="dvn answers"
-committed 79b851d1e74d  0 added, 1 modified, 0 removed; 147 bytes stored
-```
-
-## Stata
-
-```stata
-save data/loans.dta, replace
-shell dvn commit -a -m "Winsorise at 1%"
+path <- "data/since2022.csv"
+write.csv(loans[loans$year >= 2022, ], path, row.names = FALSE)
+stopifnot(system2("dvn", c("add", path)) == 0)
+stopifnot(system2("dvn", c("commit", "-m", shQuote("Keep 2022 and later"))) == 0)
 ```
 
 ## Check the result
 
 ```sh
-dvn log
+dvn status -sb
+dvn log --oneline -n 3
 ```
+
+`dvn status -sb` shows the branch and any files still to save. `??` marks a new file that dvn has yet to track. The log shows the latest versions on the current line of history. If nothing changed, `commit` says `unchanged` and the log stays the same.
+
+For example, after the first run of the Python and R scripts above, the log starts like this.
 
 ```text title="dvn answers"
-commit 79b851d1e74d  2026-12-25T03:07:12Z  0 added, 1 modified, 0 removed  on: HEAD, main
-  data: 12caf310144a
-    Keep 2022 and later
-commit 6d0324ff564d  2026-12-25T03:07:11Z  0 added, 1 modified, 0 removed
-  data: 786ca2704f65
-    Drop loans with a rate above 20
-commit b3ef9a03e8de  2026-12-25T03:07:10Z  1 added, 0 modified, 0 removed
-  data: 0d52bf03cd52
-    Data as received
+adade9a71e88 (HEAD, main) Keep 2022 and later
+1ff06c46566d Keep rates below 20
 ```
 
-Each `commit` in the list is one saved version, the latest at the top.
+## Save just one file
+
+A plain `commit -m` records everything staged. If you have other work in the project that you want to keep for later, name the file after `--`. Keep the `add` line so the same script works on the first run.
+
+```stata
+save gvkey.dta, replace
+shell dvn add gvkey.dta
+shell dvn commit -m "Unique firms" -- gvkey.dta
+```
+
+## Advanced branch check
+
+After `dvn checkout` of an old version you may be on no branch. An ordinary commit still works there and warns you. To stop a script from committing there, check the branch first.
+
+```stata
+save gvkey.dta, replace
+shell dvn symbolic-ref --short HEAD && dvn add gvkey.dta && dvn commit -m "Unique firms"
+```
+
+`symbolic-ref` prints the current branch. It accepts any named branch. On no branch it fails, so `&&` skips both `add` and `commit`. The file is still on disk and Stata can run the next line of the do-file.
+
+In Python or R, put the check before the first dvn command.
+
+```python
+subprocess.run(["dvn", "symbolic-ref", "--short", "HEAD"], check=True)
+```
+
+```r
+stopifnot(system2("dvn", c("symbolic-ref", "--short", "HEAD")) == 0)
+```
+
+With dvn 0.6.0, check the branch yourself with `dvn status -sb`. That release has no `symbolic-ref`. With [`dvn git on`](/recipes/track-data-alongside-a-git-repository/), Git keeps the branches, so use `git symbolic-ref --short HEAD`.
 
 ## If something goes wrong
 
-**dvn says `not-a-repository`.** The script did not run in the project folder. Start it from there, or change to that folder at the top of the script.
+**dvn warns about `untracked-files`.** As in Git, `dvn commit -am "Update"` takes changes and removals of all tracked files. A new name needs `dvn add` first.
 
-**dvn says `file-changed-during-read`.** The script was still writing. Close or save the dataset before the line with `dvn commit`.
+**dvn warns about `detached-head`.** The commit belongs to no branch. Run `dvn switch -c study` to keep it. [Branches](/guide/branches/#look-at-an-old-version-without-a-branch) explains how to find it if you have since switched away.
+
+**dvn says `not-a-repository`.** Start the script from the project folder, or change to that folder at the top of the script.
+
+**dvn says `file-changed-during-read`.** Finish writing and close the file before running dvn.
 
 ## Related
 

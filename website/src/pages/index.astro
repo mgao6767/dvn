@@ -12,10 +12,10 @@ const title = 'dvn: data versioning for datasets';
 const description = 'Data versioning for research data. Keep every version of your data files, see which rows and columns changed, and get any version back. For CSV, SAS, Stata, R, Parquet and Excel files.';
 const github = 'https://github.com/mgao6767/dvn';
 const questions = [
-	{ q: 'The provider sent a new file. What is different?', a: 'See the rows and columns that changed, also among millions of rows.', c: 'dvn diff', to: '/guide/see-changes/' },
-	{ q: 'Which data did we submit with the paper?', a: 'Give that version a name on the day. Come back to it a year later, byte for byte.', c: 'dvn tag submitted', to: '/guide/papers/' },
-	{ q: 'My script broke the file. Can I have yesterday’s?', a: 'Every version you kept is still there. Take one out beside the file you have now.', c: 'dvn checkout HEAD~1 --output old.csv -- data/loans.csv', to: '/guide/go-back/' },
-	{ q: 'Is my co-author working with the same data?', a: 'A small text file names the exact data. Each of you can check your own copy against it.', c: 'dvn status --lock', to: '/guide/coauthors/' },
+	{ q: 'The provider sent two files. What changed?', a: 'See the rows and columns that changed, also among millions of rows.', c: 'dvn diff --no-index old.csv new.csv', to: '/guide/compare-two-files/' },
+	{ q: 'Which data did we submit with the paper?', a: 'Commit the data first, then give that version a name. Come back to it a year later, byte for byte.', c: 'dvn tag submitted', to: '/guide/papers/' },
+	{ q: 'My script broke the file. Can I get the last save back?', a: 'Every version you kept is still there. Take one out beside the file you have now.', c: 'dvn checkout HEAD --output old.csv -- data/loans.csv', to: '/guide/go-back/' },
+	{ q: 'Is my co-author working with the same data?', a: 'If your Git project has a dvn.lock file, each of you can check your copy against it.', c: 'dvn status --lock', to: '/guide/coauthors/' },
 ];
 ---
 <!doctype html>
@@ -57,7 +57,7 @@ const questions = [
 			<section class="wide hero">
 				<h1 aria-label="Data versioning"><span aria-hidden="true"><b>D</b>ata <b>v</b>ersio<b>n</b>ing</span></h1>
 				<div class="lead">
-					<p>dvn is version control for datasets. It keeps every version of your data files, shows you the rows and columns that changed, and gives you any version back.</p>
+					<p>dvn is version control for datasets. It keeps the versions you save, shows you the rows and columns that changed, and gives you any version back.</p>
 					<p class="go"><a class="button" href="/start/first-project/">Try it in ten minutes</a> <a class="quiet" href="#install">Install</a></p>
 				</div>
 			</section>
@@ -67,7 +67,7 @@ const questions = [
 				<div>
 					<h2>One file, and its whole history</h2>
 					<p>A table in your paper says 0.42. A year later the same code gives 0.39. The code did not change, so was it the data?</p>
-					<p>A folder full of copies cannot tell you. dvn can: you keep one file under one name, and every version of it is stored behind it with a date and your own note.</p>
+					<p>A folder full of copies cannot tell you. dvn can: you keep one file under one name, and each version you save has a date and your own note.</p>
 				</div>
 				<div class="compare">
 					<figure>

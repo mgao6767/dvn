@@ -46,13 +46,15 @@ The referee report is here, and a number in your tables does not come out the sa
 
 ## When you resubmit
 
-Save the data with `dvn commit -a -m "..."`, which is how dvn saves a version, and name the new version too:
+Choose the revised file by name so the copy you took out above stays out of the new version. If you used more files, add those too. Save the changes before tagging.
 
 ```sh
+dvn add data/loans.csv
+dvn commit -m "Revised loans for resubmission"
 dvn tag resubmitted
 ```
 
-```text title="dvn answers"
+```text title="tag answers"
 tagged c8ef6812bea9 as resubmitted
 ```
 
@@ -64,7 +66,7 @@ dvn diff submitted resubmitted --limit 0
 
 ## If something goes wrong
 
-**dvn says `unknown-revision`.** There is no version with this name. `dvn tag` lists the names you gave, and `dvn log` all versions.
+**dvn says `unknown-revision`.** There is no version with this name. `dvn tag` lists the names you gave, and `dvn log` shows recent commits.
 
 ## Related
 

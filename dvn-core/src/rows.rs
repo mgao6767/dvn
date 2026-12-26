@@ -1851,6 +1851,36 @@ pub(crate) fn frequent(columns: &[u64], name: impl Fn(usize) -> String) -> Vec<S
     }
     parts
 }
+/// The columns that changed and how often only the line break changed.
+pub(crate) fn changed_in(
+    columns: &[u64],
+    name: impl Fn(usize) -> String,
+    endings: u64,
+) -> Option<String> {
+    let mut parts = frequent(columns, name);
+    if endings != 0 {
+        parts.push(format!("the line break only ({})", group(endings)))
+    }
+    (!parts.is_empty()).then(|| format!("changed in: {}", parts.join(", ")))
+}
+/// Changes of the line break that would be listed with --full.
+pub(crate) fn silent(opts: &DiffOptions, endings: u64) -> u64 {
+    match opts.changed_in.is_empty() && opts.only.is_none_or(|m| m == Mark::Changed) {
+        true if !(opts.json || opts.full) => endings,
+        _ => 0,
+    }
+}
+/// A note if just one version ends without a line break.
+pub(crate) fn last_line(open: (bool, bool)) -> Option<String> {
+    let last = match open {
+        (true, false) => "old",
+        (false, true) => "new",
+        _ => return None,
+    };
+    Some(format!(
+        "the last line of the {last} version has no line break"
+    ))
+}
 /// The names of columns, as many as fit a line. None if there are none.
 pub(crate) fn listed<'a>(names: impl Iterator<Item = &'a [u8]>) -> Option<String> {
     let mut list = Vec::new();
@@ -2157,11 +2187,7 @@ pub(crate) fn print<T: Text>(
     let throughout = tally.throughout();
     // A few examples do if every row of the file changed in the same columns.
     let condensed = throughout && opts.usual();
-    let silent = match opts.changed_in.is_empty() && opts.only.is_none_or(|m| m == Mark::Changed) {
-        true if !(opts.json || opts.full) => tally.endings,
-        _ => 0,
-    };
-    let mut listed = Listed::new(&kept, silent);
+    let mut listed = Listed::new(&kept, silent(opts, tally.endings));
     let columns: Vec<(Column, About)> = match form.whole {
         // The line is the only column.
         true => vec![(
@@ -2323,11 +2349,7 @@ impl Tally {
         if throughout {
             return Some(everywhere(&self.columns, self.changed, name));
         }
-        let mut parts = frequent(&self.columns, name);
-        if self.endings != 0 {
-            parts.push(format!("the line break only ({})", group(self.endings)))
-        }
-        (!parts.is_empty()).then(|| format!("changed in: {}", parts.join(", ")))
+        changed_in(&self.columns, name, self.endings)
     }
     /// What else is to be said.
     fn notes(&self, form: &Form) -> Vec<String> {
@@ -2368,14 +2390,7 @@ impl Tally {
                 group(n)
             )),
         }
-        let last = match self.open {
-            (true, false) => Some("old"),
-            (false, true) => Some("new"),
-            _ => None,
-        };
-        notes.extend(
-            last.map(|last| format!("the last line of the {last} version has no line break")),
-        );
+        notes.extend(last_line(self.open));
         notes
     }
 }

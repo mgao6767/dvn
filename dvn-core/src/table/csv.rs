@@ -96,6 +96,11 @@ fn content(row: &[u8]) -> &[u8] {
     let row = row.strip_suffix(b"\n").unwrap_or(row);
     row.strip_suffix(b"\r").unwrap_or(row)
 }
+/// The byte after the cells of a verbatim row indexes its line break.
+const ENDINGS: [&[u8]; 4] = [b"", b"\n", b"\r\n", b"\r"];
+pub(super) fn ending(row: &[u8]) -> &'static [u8] {
+    ENDINGS[usize::from(row[row.len() - 1])]
+}
 /// A value without the quotes around it.
 fn unquoted(field: &[u8]) -> Cow<'_, [u8]> {
     match field {
@@ -156,6 +161,8 @@ struct Sheet {
     table_id: bool,
     /// Compare the same bytes as the line walker, including the outer quotes.
     verbatim: bool,
+    /// Whether the last record has no line break.
+    open: bool,
     comma: u8,
     names: Vec<String>,
     /// Whether the first row holds the names.
@@ -216,6 +223,7 @@ impl Sheet {
             size: lines.size,
             table_id: lines.table_id,
             verbatim: false,
+            open: false,
             comma: start.comma,
             names: match named {
                 true => start
@@ -241,6 +249,7 @@ impl Sheet {
             };
             let from = line;
             line += memchr::memchr_iter(b'\n', row).count() as u64;
+            sheet.open = !row.ends_with(b"\n");
             let row = content(row);
             if std::mem::take(&mut first) || row.is_empty() && width > 1 {
                 continue;
@@ -372,7 +381,10 @@ impl<T: Text> Rows for Side<'_, T> {
         &self.columns
     }
     fn width(&self) -> usize {
-        self.columns.len() * CELL
+        self.columns.len() * CELL + usize::from(self.sheet.verbatim)
+    }
+    fn line_breaks(&self) -> bool {
+        self.sheet.verbatim
     }
     fn count(&self) -> u64 {
         self.sheet.count
@@ -393,12 +405,19 @@ impl<T: Text> Rows for Side<'_, T> {
         for _ in rows {
             let (row, _) = self.take()?;
             let from = into.len();
-            for field in fields(content(&self.lines.buffer[row]), self.sheet.comma) {
+            let row = &self.lines.buffer[row];
+            let body = content(row);
+            for field in fields(body, self.sheet.comma) {
                 if self.sheet.verbatim {
                     cell(field, into)
                 } else {
                     cell(&unquoted(field), into)
                 }
+            }
+            if self.sheet.verbatim {
+                let end = &row[body.len()..];
+                let index = ENDINGS.iter().position(|&e| e == end);
+                into.push(index.ok_or_else(|| bad("a line break cannot be read again"))? as u8)
             }
             if into.len() - from != self.width() {
                 return Err(bad("a row cannot be read again"));
@@ -563,6 +582,9 @@ pub(crate) fn tables<T: Text + Send>(
             Some(_) => "the first row was taken as the column names".into(),
             None => "line 1 was taken as the column names".into(),
         })
+    }
+    if a.verbatim {
+        new.notes.extend(rows::last_line((a.open, b.open)))
     }
     // Only said if no row differs.
     new.notes.push(match book {

@@ -128,6 +128,10 @@ pub(crate) trait Rows {
     fn line(&mut self, _row: u64) -> Result<Option<u64>> {
         Ok(None)
     }
+    /// Whether to compare the line break after the cells of a text record.
+    fn line_breaks(&self) -> bool {
+        false
+    }
     /// How many rows are listed at a time.
     fn batch(&self) -> usize {
         report::BATCH
@@ -543,6 +547,7 @@ pub(crate) fn matched<N: Ord>(
     pairs
 }
 struct Columns {
+    line_breaks: bool,
     /// In the order of the old version.
     shared: Vec<Pair>,
     /// Exact columns that are next to each other in both versions, as one: where they
@@ -601,6 +606,7 @@ impl Columns {
         let places = matched(&was, &now, &renamed);
         let alike = old.coding() == new.coding();
         let mut found = Self {
+            line_breaks: old.line_breaks() && new.line_breaks(),
             shared: Vec::new(),
             spans: Vec::new(),
             loose: Vec::new(),
@@ -836,7 +842,8 @@ impl Tables<'_> {
     fn equal(&self, a: &[u8], b: &[u8]) -> bool {
         let columns = self.columns;
         let mut spans = columns.spans.iter();
-        spans.all(|&(x, y, n)| a[x..x + n] == b[y..y + n])
+        (!columns.line_breaks || a.last() == b.last())
+            && spans.all(|&(x, y, n)| a[x..x + n] == b[y..y + n])
             && columns
                 .loose
                 .iter()
@@ -1200,6 +1207,12 @@ impl Tables<'_> {
             return;
         }
         tally.changed += 1;
+        if !differs && self.columns.line_breaks {
+            tally.endings += 1;
+            if !tally.pick.endings {
+                return;
+            }
+        }
         let shared = &self.columns.shared;
         tally.keep(Mark::Changed, place, |n| !self.settled(&shared[n], a, b))
     }
@@ -1356,10 +1369,7 @@ impl Tables<'_> {
         let changed_in = match (throughout, tally.changed) {
             (true, _) => Some(rows::everywhere(&tally.columns, tally.changed, short)),
             (_, 0) => None,
-            _ => {
-                let parts = rows::frequent(&tally.columns, short).join(", ");
-                Some(format!("changed in: {parts}"))
-            }
+            _ => rows::changed_in(&tally.columns, short, tally.endings),
         };
         let only = |all: &[Column], shared: Vec<usize>| {
             let names = all.iter().enumerate().filter(|(n, _)| !shared.contains(n));
@@ -1418,7 +1428,7 @@ impl Tables<'_> {
         let shown: Vec<_> = chosen.iter().map(|&c| all[c]).collect();
         let differ = shown.iter().any(|(c, _)| c.differs());
         let last = kept.list.last.take();
-        let mut listed = report::Listed::new(&kept, 0);
+        let mut listed = report::Listed::new(&kept, rows::silent(opts, tally.endings));
         let count = kept.list.len();
         let matching = kept.matching;
         // The first numbers may show that the tables cannot be compared after all.
@@ -1723,6 +1733,14 @@ impl Table for Listed<'_, '_> {
         }
         Ok(mark)
     }
+    fn endings(&self) -> Option<(&[u8], &[u8])> {
+        if self.mark != Mark::Changed || !self.tables.columns.line_breaks {
+            return None;
+        }
+        let was = super::csv::ending(&self.row.0);
+        let now = super::csv::ending(&self.row.1);
+        (was != now).then_some((was, now))
+    }
     fn aligned(&self) -> bool {
         true
     }
@@ -1959,6 +1977,8 @@ struct Tally<'a> {
     added: u64,
     removed: u64,
     changed: u64,
+    /// Changed rows of which only the line break differs.
+    endings: u64,
     /// Changed rows by shared column.
     columns: Vec<u64>,
     /// With a tolerance, by shared column: values that differ within it, and the largest
@@ -1981,6 +2001,7 @@ impl<'a> Tally<'a> {
             added: 0,
             removed: 0,
             changed: 0,
+            endings: 0,
             columns: vec![0; columns],
             within: vec![0; columns],
             largest: vec![0.0; columns],
@@ -2000,6 +2021,7 @@ impl<'a> Tally<'a> {
         self.added += part.added;
         self.removed += part.removed;
         self.changed += part.changed;
+        self.endings += part.endings;
         for (all, n) in self.columns.iter_mut().zip(part.columns) {
             *all += n
         }

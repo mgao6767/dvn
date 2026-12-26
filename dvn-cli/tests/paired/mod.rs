@@ -111,6 +111,43 @@ fn a_quoted_line_break_elsewhere_does_not_hide_edits_to_quotes() {
 }
 
 #[test]
+fn a_record_keeps_its_own_line_break() {
+    let old = "id,note\n1,\"a\nb\"\n2,same\r\n3,old\n4,last";
+    let new = "id,note\n1,\"a\nb\"\r\n2,same\n3,new\r\n4,last\n";
+    let (plain, _) = texts(old, new, &["--json"]);
+    assert!(plain.contains(r#""changed":4,"matching":4"#), "{plain}");
+    for row in [
+        r#""old_line":2,"new_line":2,"differs":[],"line_break":["\n","\r\n"]"#,
+        r#""old_line":4,"new_line":4,"differs":[],"line_break":["\r\n","\n"]"#,
+        r#""old_line":5,"new_line":5,"differs":[1],"line_break":["\n","\r\n"]"#,
+        r#""old_line":6,"new_line":6,"differs":[],"line_break":["","\n"]"#,
+    ] {
+        assert!(plain.contains(row), "{plain}");
+    }
+    let (short, _) = texts(old, new, &[]);
+    assert!(
+        short.contains("the last line of the old version has no line break"),
+        "{short}"
+    );
+    assert!(
+        short.contains("changed in: note (1), the line break only (3)"),
+        "{short}"
+    );
+    assert!(
+        short.contains("3 changes are of the line break only and not listed"),
+        "{short}"
+    );
+    for more in [
+        &["--json", "--key", "id"][..],
+        &["--json", "--tolerance", "0"],
+    ] {
+        let (values, _) = texts(old, new, more);
+        assert!(values.contains(r#""changed":1,"matching":1"#), "{values}");
+        assert!(!values.contains("line_break"), "{values}");
+    }
+}
+
+#[test]
 fn quotes_around_a_long_value_matter_only_in_an_ordinary_diff() {
     let long = "x".repeat(90);
     let old = format!("id,note\n1,\"a\nb\"\n2,\"{long}\"\n");

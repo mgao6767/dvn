@@ -104,6 +104,15 @@ pub(crate) fn reach(address: &str, writable: bool) -> Result<Reached> {
     };
     let told = match client.advertised(service)? {
         Advert::Here(told) => told,
+        // A dvn answered, and found no repository: no file is to be looked for either.
+        Advert::Absent => {
+            return Err(Error::invalid(format!(
+                "{address} holds no repository of dvn: the dvn at {} finds none at this path",
+                client.host()
+            ))
+            .named("not-a-repository")
+            .about(address));
+        }
         _ if !writable => return Ok(Reached::Files(client)),
         found => {
             // Whether a dvn is there at all says why it takes no push.
@@ -544,7 +553,7 @@ pub fn backend(
     let mut refuse = |status: &str, what: &str| -> Result<()> {
         write!(
             output,
-            "Status: {status}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-cache\r\n\r\n{what}\n"
+            "Status: {status}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-cache\r\nDvn-Backend: 1\r\n\r\n{what}\n"
         )?;
         Ok(output.flush()?)
     };

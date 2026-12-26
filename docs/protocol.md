@@ -228,7 +228,7 @@ dot, and a part with `\` or `:` are refused, so no request leaves the root. Whoe
 read the address may fetch. A push is taken only if `REMOTE_USER` is set, which is the
 rule of `git http-backend`, or if `DVN_HTTP_RECEIVE` is `1`.
 
-What is wrong with the request itself is an answer of HTTP with one line of text:
+What is wrong with the request itself is an answer of HTTP with one line of text, and with the header `Dvn-Backend: 1`, by which a client tells a dvn that finds no repository from a web server that has no dvn:
 
 | Status | When |
 |---|---|

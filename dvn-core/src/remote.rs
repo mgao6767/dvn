@@ -1565,7 +1565,8 @@ impl Repo {
             return Err(Error::conflict(format!(
                 "the branch {branch} has commits here that the push would drop"
             ))
-            .named("not-fast-forward"));
+            .named("not-fast-forward")
+            .next("bring them first", "dvn pull"));
         }
         let mut state = self.state.clone();
         state.packs.extend(&copied.packs);

@@ -55,7 +55,7 @@ const questions = [
 
 		<main id="main">
 			<section class="wide hero">
-				<h1>Data versioning, down&nbsp;to&nbsp;the&nbsp;row.</h1>
+				<h1 aria-label="Data versioning"><span aria-hidden="true"><b>D</b>ata <b>v</b>ersio<b>n</b>ing</span></h1>
 				<div class="lead">
 					<p>dvn is version control for datasets. It keeps every version of your data files, shows you the rows and columns that changed, and gives you any version back.</p>
 					<p class="go"><a class="button" href="/start/first-project/">Try it in ten minutes</a> <a class="quiet" href="#install">Install</a></p>
@@ -162,6 +162,7 @@ const questions = [
 	main > .hero { margin-top: clamp(2.5rem, 7vw, 5.5rem); display: grid; grid-template-columns: 1.35fr 1fr; gap: 1.5rem 4rem; align-items: end; }
 	.hero + section { margin-top: clamp(2.5rem, 5vw, 4rem) !important; }
 	h1 { font-size: clamp(2.7rem, 1.4rem + 5.6vw, 5.4rem); font-weight: 700; letter-spacing: -0.045em; line-height: 0.98; }
+	h1 b { font-weight: inherit; color: var(--accent); }
 	.lead p { font-size: 1.2rem; line-height: 1.5; margin: 0 0 1.5rem; } .lead .go { margin: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 1rem 1.5rem; font-size: 1.0625rem; }
 	.button { background: var(--button); color: var(--on-button); font-weight: 650; text-decoration: none; padding: 0.75rem 1.4rem; border-radius: 11px; } .button:hover { filter: brightness(1.08); }
 	.quiet { color: var(--ink); font-weight: 600; }

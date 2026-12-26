@@ -86,10 +86,14 @@ fn cgi(root: &Path, request: &Request, user: Option<&str>, more: &[(String, Stri
     };
     let body = &out.stdout[head + 4..];
     let mut answer = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n\r\n",
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}\r\n",
         field("Status:").unwrap_or_else(|| "200 OK".into()),
         field("Content-Type:").unwrap_or_default(),
-        body.len()
+        body.len(),
+        match field("Dvn-Backend:") {
+            Some(_) => "Dvn-Backend: 1\r\n",
+            None => "",
+        }
     )
     .into_bytes();
     answer.extend(body);
@@ -782,6 +786,16 @@ fn a_web_server_starts_dvn_for_a_push() {
         assert!(!asked.is_empty() && asked.iter().all(fine), "{asked:?}")
     };
     only("dvn-receive-pack");
+    // Where the dvn there finds no repository, that is what is said, for both ways.
+    let missing = url.replace("shared.dvn", "missing.dvn");
+    assert_ne!(missing, url);
+    ann.ok(&["remote", "add", "gone", &missing]);
+    let out = ann.run(&["--json", "push", "gone", "main"]);
+    assert_eq!(named(&out), ("not-a-repository".into(), 2));
+    let out = ann.run(&["--json", "clone", &missing, "nowhere"]);
+    assert_eq!(named(&out), ("not-a-repository".into(), 2));
+    ann.ok(&["remote", "remove", "gone"]);
+    server.asked();
     let root = desk(&s, "", BOB);
     let cloned = root.end(&["clone", &url, "carol"]);
     assert_eq!(

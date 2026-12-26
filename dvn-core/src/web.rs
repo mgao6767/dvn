@@ -115,6 +115,8 @@ pub(crate) enum Advert {
     None,
     /// The server lets nobody in there, or not this login.
     Forbidden,
+    /// A dvn answered that there is no repository at this path.
+    Absent,
 }
 /// The body of a request.
 #[derive(Clone, Copy)]
@@ -322,6 +324,9 @@ impl Client {
             match status {
                 200 if answer.body().mime_type() == Some(&kind[..]) => {}
                 403 => return Ok(Advert::Forbidden),
+                404 if answer.headers().contains_key("dvn-backend") => {
+                    return Ok(Advert::Absent);
+                }
                 429 | 500..=599 => {
                     return Err(Fault {
                         again: true,

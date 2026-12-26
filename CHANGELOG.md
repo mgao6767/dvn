@@ -4,13 +4,9 @@ dvn follows [semantic versioning](https://semver.org). Before 1.0, a minor versi
 
 Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: where it says `dvn` for 0.3.0 or before, the command of that release was `rdv`, its folder `.rdv`, its lock `rdv.lock` and its variables `RDV_...`.
 
-## Unreleased
-
-- **Quoted line breaks in CSV and other delimited text.** `show` and `diff` keep a note that spans several lines in its own column. Previously a change inside the note could appear in a different column, or look like a row added or removed. The line number is where the record starts. Existing table IDs stay the same.
-
 ## 0.6.2 (2026-12-27)
 
-This release fixes cases where untracking a file, popping a stash or pulling a Git project could lose staged data. It also catches edits that leave the file size and time untouched. Existing repositories need no conversion.
+This release fixes cases where untracking a file, popping a stash or pulling a Git project could lose staged data. It also catches edits that leave the file size and time untouched. If stored data is damaged, `dvn fsck --repair` can now restore it from a working file or a remote. Existing repositories need no conversion.
 
 ### Keeping staged work
 
@@ -21,10 +17,19 @@ This release fixes cases where untracking a file, popping a stash or pulling a G
 
 ### Checking what changed
 
+- **CSV and other delimited text.** `show` and `diff` keep a quoted note that spans several lines in its own column. Previously a change inside the note could appear in a different column, or look like a row added or removed. The line number is where the record starts. `diff` also reports changes to quoting and line endings when the values stay the same. Existing table IDs stay the same.
+- **SPSS row counts.** When comparing rows by key, dvn checks that the rows can fit in the file before setting aside memory for them. An impossible count in a damaged file could exhaust memory.
 - **Stata long strings.** `dvn diff` now counts changes to text in `strL` columns, even when the rows still point to the same place in the file. `show` reads the text and includes it in table IDs. Binary data and sections beyond the [reader's limits](https://github.com/mgao6767/dvn/blob/v0.6.2/docs/guide.md#tables) still give `not_read`. Storage and checkout are unchanged.
 - **`dvn add` and `dvn stash`** now read the selected files even when their size and modification time match the index. In 0.6.1 a script that rewrote a value and preserved the file time could leave the old value staged. Repeating `add` on unchanged data costs a read and stores no duplicate content.
-- **Edits that keep the file size and time** now stop `rebase` and appear in `stash -p`. With nothing staged, `commit` checks for such edits before reporting `unchanged`. A commit of staged changes still takes the staged bytes without another read.
+- **Edits that keep the file size and time** now stop `rebase` and appear in `stash -p`. With nothing staged, `commit` checks for such edits before reporting `unchanged`. A commit of staged changes still takes the staged bytes without rereading the working file.
 - **`dvn status --lock`** now checks the bytes with or without a repository. Previously a changed file could pass `--exit-code` if it kept its size and time. `checkout --lock` and `git on` now detect that edit too. Plain `dvn status` still has a quick check and `--exact`.
+
+### Checking and repairing stored data
+
+- **`dvn fsck`** now names damaged files even before the first commit. It shows `:index` for a version that is only staged. A check alone changes nothing.
+- **`dvn fsck --repair`** looks for matching bytes in working files. With `--from origin` it asks that remote for any chunks still needed. A bare repository can use the remote too. dvn checks the whole repair before replacing a pack. It leaves the working files, index and branches alone. Repair needs readable pack indexes, headers and footers and cannot reconstruct a missing pack.
+- **Reusing stored data.** `add` and `commit` now check chunks they reuse. A fetch or push checks the receiving repository's copies before moving a branch to a new commit that needs them. A stash or checkout checks the saved copy before giving up working files.
+- **Interrupted removals.** If `dvn rm` stops halfway through a list of files, reopening the repository brings the files and the index back into agreement.
 
 ### Removing old data and citing versions
 
@@ -35,7 +40,7 @@ This release fixes cases where untracking a file, popping a stash or pulling a G
 
 ### Installation
 
-The [PyPI page](https://pypi.org/project/dvn/) now includes a two-file example with links to both datasets. The download archives include the images and reference files linked from the guides. Building a package tests the program outside the Git checkout so that `dvn init` leaves the project's Git excludes alone.
+The [PyPI page](https://pypi.org/project/dvn/) uses the README with links to the files of this release. The download archives include the images and reference files linked from the guides. Building a package tests the program outside the Git checkout so that `dvn init` leaves the project's Git excludes alone.
 
 ## 0.6.1 (2026-12-26)
 

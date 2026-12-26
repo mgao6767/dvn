@@ -953,7 +953,7 @@ impl Verified {
 #[non_exhaustive]
 pub struct Damaged {
     pub path: String,
-    /// The newest commit that has it.
+    /// The newest commit that has it, or `:index` for a version only staged.
     pub commit: String,
 }
 /// What is lost.

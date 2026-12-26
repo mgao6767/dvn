@@ -2442,22 +2442,100 @@ impl Repo {
     }
     /// Read and check every stored byte.
     pub fn verify(&self) -> Result<Verified> {
+        Ok(self.verify_store(&self.checked_store()?)?.0)
+    }
+    fn checked_store(&self) -> Result<Store> {
         if self.profile == Profile::Fixed {
             for &file in &self.forgotten {
                 crate::identity::recorded(self, file)?;
             }
         }
-        let store = self.store()?;
-        Ok(self.verify_store(&store)?.0)
+        self.store()
+    }
+    /// Restore damaged records from matching chunks in working files. Only an
+    /// exact repair is installed. Neither the index nor any working file changes.
+    pub fn repair(&mut self) -> Result<Verified> {
+        self.worktree()?;
+        self.mutation()?;
+        let store = self.checked_store()?;
+        let failure = match self.verify_store(&store) {
+            Ok((verified, _)) => return Ok(verified),
+            Err(e) if e.kind() == crate::ErrorKind::Integrity => e,
+            Err(e) => return Err(e),
+        };
+        let mut chunks = BTreeMap::new();
+        let damage = self.damage_in(&store, &mut chunks)?;
+        if damage.history.is_some() || !damage.commits.is_empty() {
+            return Err(failure);
+        }
+        chunks.retain(|_, sound| !*sound);
+        if chunks.is_empty() {
+            return Err(failure);
+        }
+        let mut repairs = crate::pack::Repairs::default();
+        let tmp = self.db.join("tmp");
+        let names: BTreeSet<_> = damage.files.into_iter().map(|f| f.path).collect();
+        for path in names {
+            if chunks.is_empty() {
+                break;
+            }
+            if paths::inspect(&self.root, &path)?.is_none() {
+                continue;
+            }
+            let mut file = open_record(&self.root.join(path))?;
+            let size = file.metadata()?.len();
+            let layout = if self.dense && size >= scan::SMALL {
+                let layout = Layout::read(size, |bytes, at| read_at(&file, bytes, at));
+                // On Windows a positional read also moves the file cursor.
+                std::io::Seek::rewind(&mut file)?;
+                layout
+            } else {
+                None
+            };
+            let mut offset = 0;
+            scan::stream(file, self.profile, |key, bytes| {
+                crate::watch::read(bytes.len())?;
+                if chunks.remove(&(key, bytes.len() as u32)).is_some() {
+                    repairs.supply(&store, &tmp, key, bytes, || {
+                        Tables::shape(layout.as_ref(), offset, bytes)
+                    })?;
+                }
+                offset += bytes.len() as u64;
+                Ok(())
+            })?;
+        }
+        repairs.install(store, |trial| self.verify_store(trial).map(drop))?;
+        self.verify()
     }
     /// Find every version of a file that cannot be restored, after `verify` failed.
     pub fn damage(&self) -> Result<Damage> {
-        let store = self.store()?;
+        self.damage_in(&self.store()?, &mut BTreeMap::new())
+    }
+    fn damage_in(&self, store: &Store, chunks: &mut BTreeMap<(Id, u32), bool>) -> Result<Damage> {
         let manifests = self.db.join("manifests");
         let mut damage = Damage::default();
         let mut files: BTreeMap<Id, bool> = BTreeMap::new();
-        let mut chunks: BTreeMap<Id, bool> = BTreeMap::new();
         let mut known = BTreeSet::new();
+        let mut inspect = |path: String, file: Id, commit: Option<Id>| -> Result<()> {
+            if self.forgotten.contains(&file) {
+                return Ok(());
+            }
+            let sound = match files.get(&file) {
+                Some(sound) => *sound,
+                None => {
+                    let sound = self.sound(store, file, chunks)?;
+                    files.insert(file, sound);
+                    sound
+                }
+            };
+            if !sound && known.insert((path.clone(), file)) {
+                damage.files.push(Damaged {
+                    path,
+                    commit: commit.map_or_else(|| crate::index::INDEX.into(), |id| hex(&id)),
+                });
+            }
+            Ok(())
+        };
         let (mut open, mut met) = (self.kept_starts(false)?, BTreeSet::new());
         open.reverse();
         while let Some(id) = open.pop() {
@@ -2474,36 +2552,29 @@ impl Repo {
                 continue;
             };
             for (path, file) in tree {
-                if self.forgotten.contains(&file) {
-                    continue;
-                }
-                let sound = match files.get(&file) {
-                    Some(sound) => *sound,
-                    None => {
-                        let sound = self.sound(&store, file, &mut chunks)?;
-                        files.insert(file, sound);
-                        sound
-                    }
-                };
-                if !sound && known.insert((path.clone(), file)) {
-                    damage.files.push(Damaged {
-                        path,
-                        commit: hex(&id),
-                    })
-                }
+                inspect(path, file, Some(id))?;
             }
+        }
+        // Prefer a commit when the same version is also staged.
+        for (path, &file) in &self.state.staged {
+            inspect(path.clone(), file, None)?;
         }
         Ok(damage)
     }
     /// Whether all chunks of a file can be read. `known` are those that were tried.
-    fn sound(&self, store: &Store, file: Id, known: &mut BTreeMap<Id, bool>) -> Result<bool> {
+    fn sound(
+        &self,
+        store: &Store,
+        file: Id,
+        known: &mut BTreeMap<(Id, u32), bool>,
+    ) -> Result<bool> {
         let Ok(manifest) = self.manifest(file) else {
             return Ok(false);
         };
-        let new: BTreeMap<Id, u32> = manifest
+        let new: BTreeSet<_> = manifest
             .chunks
             .iter()
-            .filter(|(id, _)| !known.contains_key(id))
+            .filter(|chunk| !known.contains_key(*chunk))
             .copied()
             .collect();
         crate::parallel::ordered(
@@ -2511,15 +2582,15 @@ impl Repo {
             |&(_, n)| store.cost(n as usize),
             |(id, n)| match store.verify_chunk(id, n, &Default::default()) {
                 Err(e) if e.kind() == crate::ErrorKind::Cancelled => Err(e),
-                read => Ok((id, read.is_ok())),
+                read => Ok(((id, n), read.is_ok())),
             },
-            |(id, sound)| {
-                known.insert(id, sound);
+            |(chunk, sound)| {
+                known.insert(chunk, sound);
                 Ok(())
             },
             |push| new.into_iter().try_for_each(push),
         )?;
-        Ok(manifest.chunks.iter().all(|(id, _)| known[id]))
+        Ok(manifest.chunks.iter().all(|chunk| known[chunk]))
     }
     pub(crate) fn verify_store(&self, store: &Store) -> Result<(Verified, crate::pack::Live)> {
         store.verify_physical()?;

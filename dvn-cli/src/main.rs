@@ -674,7 +674,11 @@ enum Command {
     },
     /// Check every stored byte
     #[command(name = "fsck", alias = "verify")]
-    Verify,
+    Verify {
+        /// Restore damaged records from matching bytes in working files
+        #[arg(long)]
+        repair: bool,
+    },
     /// Finish or undo a checkout that was interrupted
     Recover,
     /// Remove what is no longer needed
@@ -1536,7 +1540,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         | Command::Log { .. }
         | Command::Diff(_)
         | Command::SymbolicRef { .. }
-        | Command::Verify => false,
+        | Command::Verify { repair: false } => false,
         _ => true,
     };
     // Two names of files without --files are a likely slip.
@@ -2291,7 +2295,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 &|| answer::staged_json(&staged, done.json()),
             )
         }
-        Command::Verify => match repo.verify() {
+        Command::Verify { repair } => match if repair { repo.repair() } else { repo.verify() } {
             Ok(done) => say(&|paint| done.painted(paint), &|| done.json()),
             Err(e) if e.code == 4 => {
                 // The answer is what is lost, and the error says why.

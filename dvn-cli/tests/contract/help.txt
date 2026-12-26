@@ -657,6 +657,7 @@ Usage: dvn fsck [OPTIONS]
 
 Options:
       --json          One object of JSON to a line, for programs. The last one has the type "end"
+      --repair        Restore damaged records from matching bytes in working files
       --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
   -h, --help          Print help
 

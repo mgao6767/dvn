@@ -199,6 +199,8 @@ fn marked(words: &[u64], index: u32) -> bool {
 }
 pub struct Store {
     dir: PathBuf,
+    // Only a trial repair reads a pack from somewhere else.
+    replacements: BTreeMap<Id, PathBuf>,
     segments: Vec<Arc<Segment>>,
     cache: Mutex<IndexCache>,
     pack_files: Mutex<VecDeque<Handle>>,
@@ -283,6 +285,7 @@ impl Store {
     pub fn load(dir: &Path, packs: &[Id], profile: crate::Profile, compact: bool) -> Result<Self> {
         let mut s = Self {
             dir: dir.to_owned(),
+            replacements: BTreeMap::new(),
             segments: Vec::new(),
             cache: Mutex::default(),
             pack_files: Mutex::default(),
@@ -414,7 +417,7 @@ impl Store {
                 .checked_add(36 + u64::from(n))
                 .ok_or_else(|| bad("pack length overflow"))?;
         }
-        let mut f = open_record(&dir.join(format!("{}.pack", hex(&i))))?;
+        let mut f = self.open_pack(dir, i)?;
         let mut magic = [0; 8];
         read(&mut f, &mut magic)?;
         if &magic != (if self.compact { COMPACT } else { MAGIC })
@@ -551,6 +554,12 @@ impl Store {
             Ok(self.unpack(key, e, 0, &mut |_| {}, recent)?.0)
         })
     }
+    fn open_pack(&self, dir: &Path, pack: Id) -> Result<File> {
+        match self.replacements.get(&pack) {
+            Some(path) => open_record(path),
+            None => open_record(&dir.join(format!("{}.pack", hex(&pack)))),
+        }
+    }
     // Keep the patch pack and its base packs open across alternating reads.
     fn pack_file(&self, pack: Id) -> Result<Arc<File>> {
         let wanted = (pack, lane());
@@ -558,7 +567,7 @@ impl Store {
         let entry = if let Some(index) = handles.iter().position(|(key, _)| *key == wanted) {
             handles.remove(index).unwrap()
         } else {
-            let file = open_record(&self.dir.join(format!("{}.pack", hex(&pack))))?;
+            let file = self.open_pack(&self.dir, pack)?;
             if handles.len() == OPEN_PACKS * LANES {
                 handles.pop_back();
             }
@@ -572,6 +581,7 @@ impl Store {
     pub fn share(&self) -> Self {
         Self {
             dir: self.dir.clone(),
+            replacements: self.replacements.clone(),
             segments: self.segments.clone(),
             cache: Mutex::default(),
             pack_files: Mutex::default(),
@@ -1339,6 +1349,16 @@ impl Store {
             Ok(samples.find(old.start, &bytes, &shape, &shape.split(&bytes)))
         })
     }
+    fn columns(&self, bytes: &[u8], shape: impl FnOnce() -> Option<Shape>) -> Option<Columns> {
+        if !self.dense || bytes.len() < MOVED_LEAST || codec::zero(bytes) {
+            return None;
+        }
+        let shape = shape()?;
+        let split = shape.split(bytes);
+        let sound = codec::rejoins(bytes, &shape, &split);
+        debug_assert!(sound, "columns do not give back their chunk");
+        sound.then_some(Columns { shape, split })
+    }
     /// Choose a physical form for one chunk that starts at this offset of its file. Several
     /// workers may call this together. `near` names the old chunks to compare it with. It is
     /// asked only for a chunk that is new.
@@ -1362,16 +1382,8 @@ impl Store {
         let len = bytes.len() as u32;
         // Splitting a chunk that changed in a few bytes would be for nothing, so it waits
         // until it is asked for.
-        let table = LazyCell::new(|| {
-            if !self.dense || bytes.len() < MOVED_LEAST || codec::zero(bytes) {
-                return None;
-            }
-            let shape = Tables::shape(tables().new, offset, bytes)?;
-            let split = shape.split(bytes);
-            let sound = codec::rejoins(bytes, &shape, &split);
-            debug_assert!(sound, "columns do not give back their chunk");
-            sound.then_some(Columns { shape, split })
-        });
+        let table =
+            LazyCell::new(|| self.columns(bytes, || Tables::shape(tables().new, offset, bytes)));
         let near = match max_depth > 0 && !codec::zero(bytes) {
             true => near()?,
             false => None,
@@ -1735,6 +1747,134 @@ impl Store {
             }
         }
         Ok(())
+    }
+}
+/// A trial repair keeps the original indexes. Every record must fit back in
+/// its old place and a compact pack must have exactly its original checksum.
+#[derive(Default)]
+pub(crate) struct Repairs(BTreeMap<Id, Replacement>);
+struct Replacement {
+    file: File,
+    path: Temporary,
+}
+struct Temporary(PathBuf);
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+impl Replacement {
+    fn copy(mut source: File, tmp: &Path) -> Result<Self> {
+        let path = tmp.join(unique());
+        let file = File::create_new(&path)?;
+        let mut copy = Self {
+            file,
+            path: Temporary(path),
+        };
+        let mut buffer = Buffer::new(1 << 20);
+        loop {
+            let n = source.read(&mut buffer)?;
+            if n == 0 {
+                return Ok(copy);
+            }
+            crate::watch::read(n)?;
+            copy.file.write_all(&buffer[..n])?;
+        }
+    }
+}
+impl Repairs {
+    // Even the tag and base ID may be damaged. They are only hints. The
+    // original pack checksum decides whether the proposed encoding is right.
+    fn compressed(
+        store: &Store,
+        entry: Entry,
+        bytes: &[u8],
+        shape: impl FnOnce() -> Option<Shape>,
+    ) -> Result<Option<Buffer>> {
+        let delta = || -> Result<Option<Buffer>> {
+            let Form::Delta(base) = store.form(entry)? else {
+                return Ok(None);
+            };
+            store.entry(&base, Some(entry.len), (entry.segment, entry.offset))?;
+            let (old, depth) = store.whole(base, entry.len, &mut |_| {}, &Recent::default())?;
+            Ok(codec::delta(bytes, &old, base, depth, bytes.len()))
+        };
+        let fits = |data: &Buffer| data.len() == entry.stored as usize;
+        match delta() {
+            Ok(Some(data)) if fits(&data) => return Ok(Some(data)),
+            Err(e) if e.kind() != crate::ErrorKind::Integrity => return Err(e),
+            _ => {}
+        }
+        if let Some(table) = store.columns(bytes, shape)
+            && let Some(data) = alone(bytes, Some(&table)).filter(fits)
+        {
+            return Ok(Some(data));
+        }
+        Ok(codec::independent(bytes).filter(fits))
+    }
+    /// The caller has hashed these working bytes and found a damaged chunk with that ID.
+    pub fn supply(
+        &mut self,
+        store: &Store,
+        tmp: &Path,
+        key: Id,
+        bytes: &[u8],
+        shape: impl FnOnce() -> Option<Shape>,
+    ) -> Result<()> {
+        let entry = store.entry(&key, Some(bytes.len() as u32), (store.segments.len(), 0))?;
+        let encoded;
+        let payload = if entry.stored == entry.len {
+            bytes
+        } else {
+            encoded = Self::compressed(store, entry, bytes, shape)?;
+            // A damaged header or base alone can make a sound payload unreadable.
+            encoded.as_deref().unwrap_or_default()
+        };
+        let copy = match self.0.entry(entry.pack) {
+            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::btree_map::Entry::Vacant(e) => {
+                let source = store.open_pack(&store.dir, entry.pack)?;
+                e.insert(Replacement::copy(source, tmp)?)
+            }
+        };
+        copy.file.seek(SeekFrom::Start(entry.offset))?;
+        copy.file.write_all(&key)?;
+        copy.file.write_all(&entry.len.to_le_bytes())?;
+        copy.file.write_all(payload)?;
+        Ok(())
+    }
+    pub fn install(self, store: Store, check: impl FnOnce(&Store) -> Result<()>) -> Result<()> {
+        if self.0.is_empty() {
+            return Err(bad(
+                "no matching working bytes could restore the damaged records",
+            ));
+        }
+        let mut trial = Store::load(&store.dir, &[], store.profile, store.compact)?
+            .with_dense(store.dense)
+            .limited(store.limits);
+        let mut ready = BTreeMap::new();
+        for (id, copy) in self.0 {
+            copy.file.sync_all()?;
+            trial.replacements.insert(id, copy.path.0.clone());
+            ready.insert(id, copy.path);
+        }
+        for segment in &store.segments {
+            trial.include(&store.dir, segment.pack)?;
+        }
+        let dir = store.dir.clone();
+        drop(store);
+        check(&trial)?;
+        drop(trial);
+        crate::watch::check()?;
+        io_fault("repair-install")?;
+        // Each rename restores one original pack. An interruption needs no
+        // rollback and the remaining packs can be repaired on the next run.
+        for (id, copy) in ready {
+            let path = dir.join(format!("{}.pack", hex(&id)));
+            rename_entry(&copy.0, &path, true)?;
+            stop("repair-renamed");
+        }
+        sync_dir(&dir)
     }
 }
 #[derive(Default)]

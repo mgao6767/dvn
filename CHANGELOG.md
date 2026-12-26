@@ -4,7 +4,9 @@ dvn follows [semantic versioning](https://semver.org). Before 1.0, a minor versi
 
 Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: where it says `dvn` for 0.3.0 or before, the command of that release was `rdv`, its folder `.rdv`, its lock `rdv.lock` and its variables `RDV_...`.
 
-## Unreleased
+## 0.6.0 (2026-12-26)
+
+dvn now works as Git does: branches, an index, merges, other repositories over a folder, `ssh` or HTTPS, and `commit --amend`, `reflog`, `cherry-pick`, `rebase` and `stash`. Without `dvn git on`, `add`, `commit` and plain `diff` changed what they do, as told below. A repository of 0.5.0 opens as it is; once it has a second branch, 0.5.0 no longer opens it. With `dvn git on` nothing changes.
 
 What the design left for later is here: **`dvn commit --amend`, `dvn reflog`, `dvn cherry-pick`, `dvn rebase` and `dvn stash`**, each with the words and the options of Git. They rest on the merge by file: nothing is ever written into a file that both sides changed, so a cherry-pick or a rebase stops at such a file as a merge does, and a stash that meets one applies nothing.
 

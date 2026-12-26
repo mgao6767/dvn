@@ -5,9 +5,11 @@
   <img src="docs/images/logo-light.svg" alt="dvn" width="292">
 </picture>
 
-### Data versioning
+### Git for data
 
-**Version control for datasets.** Keep every version of your data files. See which rows and columns changed.
+Git shows what changed in a script. **What did the script change in your data?**
+
+dvn shows which rows and columns changed and restores any version you saved.
 
 [![Tests](https://github.com/mgao6767/dvn/actions/workflows/test.yml/badge.svg)](https://github.com/mgao6767/dvn/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-78716c.svg)](LICENSE)
@@ -21,47 +23,33 @@
   <img src="docs/images/diff.svg" alt="dvn diff lists two corrected rates, one removed row, one added row and a new column among 60,000 rows" width="900">
 </p>
 
-[Try two sample Stata files](https://mgao6767.github.io/dvn/recipes/compare-two-stata-dta-files/) or [follow the CSV walkthrough](https://mgao6767.github.io/dvn/start/first-project/). You can compare two files without starting a repository.
+[Watch the 30-second demo](https://mgao6767.github.io/dvn/samples/dvn-stata.mp4), [try two sample Stata files](https://mgao6767.github.io/dvn/recipes/compare-two-stata-dta-files/) or [follow the CSV walkthrough](https://mgao6767.github.io/dvn/start/first-project/). You can compare two files without starting a repository.
 
 ## Why dvn
 
 > A table in your paper says 0.42. A year later the same code gives 0.39. The code is in Git, so you can show that it has not changed. The data is `loans_final_v3.csv`, and you can show nothing.
 
-dvn gives a folder of data files what Git gives source code: a history, and an ID that fixes every byte. It works on ordinary files on your own disk, and it is a single program without a server, an account or a configuration file.
+You can review an AI-generated script in Git. With dvn you can also review what it did to the data before you keep the result. Each version has an ID you can cite. Everything runs on your own disk, without a server or an account.
 
 - **Readable changes.** dvn shows the rows and columns that changed in CSV, SAS, Stata, R, Parquet and Excel files.
-- **Fast.** A CSV file of 79 MB with 2 million rows takes 0.1 seconds to commit for the first time. Comparing two versions of it takes 0.3 seconds or less.
-- **Small.** That file takes 15 MB to store. 100 inserted rows add 0.03 MB.
+- **Speed and storage.** In [a test with 2 million rows](#measurements), the first commit of a 79 MB CSV took 0.11 seconds and used 15.1 MB. Inserting 100 rows added 0.03 MB to the history.
 - **Careful.** Every byte that is read from the history is checked against its BLAKE3 hash. An interrupted commit leaves the old version or the new one, never half of each.
 - **Works with Git.** A small text file ties each Git commit to its data. Switch the branch, and the data follows.
 - **Made for scripts too.** Every command takes `--json`, and errors name the next step.
 
 ### Beside Git LFS and DVC
 
-Git LFS and DVC keep large files out of Git and move them between computers and servers. dvn keeps the history of the data itself, with the branches, merges and remotes of Git, and does what they leave out.
+[Git LFS](https://git-lfs.com/) puts a pointer in Git for each large file. [DVC](https://doc.dvc.org/start/data-management/data-versioning) lets Git track a dataset through a small metadata file. With dvn you can also take two files you already have and see which values changed, even if neither has ever been committed.
 
-| | Git LFS | DVC | dvn |
-|---|---|---|---|
-| A changed file is stored | whole again | whole again | as the parts that changed |
-| Shows which rows and columns changed | no | no | yes |
-| Needs a server or remote storage | yes | for sharing | no: a shared folder or an `ssh` login is enough |
-| Copies data to co-authors | yes | yes | yes, with `dvn push` and `dvn pull` |
+```sh
+dvn diff --no-index patients_old.dta patients_new.dta
+```
 
-They also work together: dvn keeps the history and shows what changed, and the other tool can still move the files where your group already uses it.
+The [sample files](https://mgao6767.github.io/dvn/recipes/compare-two-stata-dta-files/) both have eight rows. Patient 203 is gone, patient 209 is new, and the blood pressure recorded for patient 206 changed from 1380 to 138.
 
 ### Beside Delta Lake, Iceberg and lakeFS
 
-Table formats of data lakes give versions to tables that are written through their engine, on object storage, by pipelines. dvn gives versions to the files that a researcher already has, in the folder of the project, beside the code.
-
-| | Delta Lake, Iceberg, Hudi, lakeFS | dvn |
-|---|---|---|
-| What has versions | Tables written through Spark, Trino or a catalogue | Files as they are: Stata, SAS, SPSS, R, Excel, CSV, Parquet |
-| What it needs | Object storage and a cluster or a service | One program, no server and no account |
-| Who writes the data | Pipelines | Stata, SAS, R, Python or Excel, by saving a file |
-| A version gives back | The rows of the table | The same file, byte for byte |
-| Tied to the code | In another system | By a lock in the Git repository |
-
-For petabytes, many writers at once or queries on an old state in SQL, a data lake is the right tool, and dvn does not try to be one.
+[Delta Lake](https://docs.delta.io/quick-start/), [Iceberg](https://iceberg.apache.org/) and [Hudi](https://hudi.apache.org/docs/overview/) manage tables in a data lake. [lakeFS](https://github.com/treeverse/lakeFS) versions data in object storage. dvn works with the files you save from Stata, SAS, R, Python or Excel. You can restore the exact file that went into a paper and open it in the program that wrote it.
 
 ## Install
 
@@ -293,7 +281,7 @@ $ cd loans
 $ dvn push                                                 # asks Git for the login when the server wants one
 ```
 
-`dvn http-backend` is a CGI program like `git http-backend`: it answers one request and ends, so no service of dvn runs and dvn opens no port. Everybody who reaches it may fetch, and it takes a push only from a login that the web server has checked. dvn has no passwords of its own: when the server answers 401, it asks `git credential` for the login, which is what Git itself does, and sends it over `https` only. [The recipe](website/src/content/docs/recipes/share-a-repository-over-https.md) has the lines for nginx and for Apache.
+`dvn http-backend` is a CGI program like `git http-backend`: it answers one request and ends, so no service of dvn runs and dvn opens no port. Everybody who reaches it may fetch, and it takes a push only from a login that the web server has checked. dvn has no passwords of its own: when the server answers 401, it asks `git credential` for the login, which is what Git itself does, and sends it over `https` only. [The recipe](https://mgao6767.github.io/dvn/recipes/share-a-repository-over-https/) has the lines for nginx and for Apache.
 
 To publish a dataset with its history, put a repository where a web server gives out files: a folder of a university web space, a static host or a bucket with a web address. Anyone then clones it and later fetches what is new, and nobody can push there:
 

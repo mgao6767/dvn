@@ -7,7 +7,7 @@ use crate::{
     Committed, Error, FileState, Repo, Result, bad,
     format::*,
     lock,
-    model::{Tree, save_tree},
+    model::{State, Tree, save_tree},
     paths,
     repo::{Take, count},
     scan,
@@ -184,8 +184,29 @@ impl Repo {
         cwd: &Path,
         inputs: &[String],
         options: AddOptions,
-        mut progress: impl FnMut(crate::CommitProgress<'_>) -> std::ops::ControlFlow<()>,
+        progress: impl FnMut(crate::CommitProgress<'_>) -> std::ops::ControlFlow<()>,
     ) -> Result<Staged> {
+        let (done, mut state) = self.prepare_add(cwd, inputs, options, false, progress)?;
+        if state.tracked != self.state.tracked
+            || state.staged != self.state.staged
+            || state.packs != self.state.packs
+            || state.merge != self.state.merge
+        {
+            let key = self.stage_state(&mut state)?;
+            self.switch(key, state)?;
+        }
+        Ok(done)
+    }
+    /// Store the files without publishing the index. A stash needs both this index
+    /// and the one it started with until the entry and the files are in place.
+    pub(crate) fn prepare_add(
+        &mut self,
+        cwd: &Path,
+        inputs: &[String],
+        options: AddOptions,
+        stash: bool,
+        mut progress: impl FnMut(crate::CommitProgress<'_>) -> std::ops::ControlFlow<()>,
+    ) -> Result<(Staged, State)> {
         self.worktree()?;
         self.mutation()?;
         self.no_index()?;
@@ -223,6 +244,15 @@ impl Repo {
                 settled.insert(spec.clone());
             }
             let tracked = Self::below(self.state.tracked.keys(), &spec);
+            // A staged removal belongs in the stash even when nothing is left
+            // here to add. With -u a new file in its place is taken as well.
+            if stash
+                && tracked.is_empty()
+                && (options.update || meta.is_none())
+                && (spec.is_empty() || !Self::below(head.keys(), &spec).is_empty())
+            {
+                continue;
+            }
             for p in &tracked {
                 match paths::inspect(&self.root, p)? {
                     Some(_) => present.insert(p.clone()),
@@ -287,31 +317,23 @@ impl Repo {
         if let Some(merge) = &mut self.state.merge {
             merge.conflicts.retain(|p, _| !settled.contains(p))
         }
-        let named = paths::names(self.state.tracked.keys());
-        let done = named.and_then(|()| match files.is_empty() {
-            false => self.commit_now(Take::Stage(&gone), &files, &mut progress),
-            true => self.stage_removals(&was, &head, &gone),
-        });
-        // A file that is settled as it is in the index changes nothing else.
-        let done = done.and_then(|done| {
-            if self.state.generation == before.generation && self.state.merge != before.merge {
-                let mut state = self.state.clone();
-                let key = self.stage_state(&mut state)?;
-                self.switch(key, state)?;
-            }
-            Ok(done)
-        });
-        let done = match done {
-            Ok(done) => done,
-            Err(e) => {
-                // Nothing was published, so what is tracked is what it was.
-                if self.state.generation == before.generation {
-                    self.state = before
+        let stored = paths::names(self.state.tracked.keys()).and_then(|()| {
+            if files.is_empty() {
+                if !gone.is_empty() {
+                    let mut index = was.clone();
+                    for p in &gone {
+                        index.remove(p);
+                    }
+                    self.state.set_index(&was, &head, &index);
                 }
-                return Err(e);
+                return Ok(0);
             }
-        };
-        let now = self.state.index(&head);
+            let done = self.commit_now(Take::Stage(&gone), &files, &mut progress)?;
+            Ok(done.stored_bytes)
+        });
+        let state = std::mem::replace(&mut self.state, before);
+        let stored_bytes = stored?;
+        let now = state.index(&head);
         let mut staged = Vec::new();
         for p in files.iter().chain(&gone) {
             match (was.get(p), now.get(p)) {
@@ -322,41 +344,14 @@ impl Repo {
             }
         }
         staged.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(Staged {
+        let done = Staged {
             files: staged,
             unchanged,
             skipped,
-            stored_bytes: done.stored_bytes,
+            stored_bytes,
             settled: settled.into_iter().collect(),
-        })
-    }
-    /// Stage tracked files that are gone as removed, when nothing else is staged with them.
-    fn stage_removals(&mut self, was: &Tree, head: &Tree, gone: &[String]) -> Result<Committed> {
-        let mut index = was.clone();
-        for p in gone {
-            index.remove(p);
-        }
-        let (added, modified, removed) = count(was, &index);
-        if index != *was {
-            let mut state = self.state.clone();
-            state.set_index(was, head, &index);
-            let key = self.stage_state(&mut state)?;
-            self.switch(key, state)?;
-        }
-        Ok(Committed {
-            id: String::new(),
-            new: false,
-            added,
-            modified,
-            removed,
-            tracked_bytes: 0,
-            stored_bytes: 0,
-            reused_bytes: 0,
-            repeated_bytes: 0,
-            lock_written: false,
-            base_bytes: 0,
-            amended: None,
-        })
+        };
+        Ok((done, state))
     }
     /// Commit what the index holds. No working file is read.
     pub fn commit_staged(&mut self, message: &str) -> Result<Committed> {

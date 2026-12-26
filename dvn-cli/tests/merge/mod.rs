@@ -156,6 +156,30 @@ fn three(rows: &[(&str, [Option<&str>; 3])]) -> Sandbox {
     side(1, "ours");
     s
 }
+#[test]
+fn restoring_a_folder_of_unmerged_files_leaves_every_file_alone() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    fs::create_dir(s.0.join("data")).unwrap();
+    s.write("data/a", b"base");
+    s.write("b", b"base");
+    s.ok(&["add", "."]);
+    commit(&s, "base");
+    s.ok(&["switch", "-c", "side"]);
+    s.write("data/a", b"theirs");
+    commit(&s, "theirs");
+    s.ok(&["switch", "main"]);
+    s.write("data/a", b"ours");
+    commit(&s, "ours");
+    assert_eq!(s.run(&["merge", "side"]).status.code(), Some(1));
+    s.write("data/a", b"half settled");
+    s.write("b", b"mine");
+    s.ok(&["restore", "data"]);
+    assert_eq!(s.read("b"), b"mine");
+    assert_eq!(s.read("data/a"), b"half settled");
+    assert_eq!(short(&s), [" M b", "UU data/a"]);
+}
+
 /// Every row of the table of the design, and each of them with the sides swapped.
 #[test]
 fn every_row_of_the_table_merges_as_it_says() {

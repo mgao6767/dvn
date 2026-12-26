@@ -4,6 +4,15 @@ dvn follows [semantic versioning](https://semver.org). Before 1.0, a minor versi
 
 Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: where it says `dvn` for 0.3.0 or before, the command of that release was `rdv`, its folder `.rdv`, its lock `rdv.lock` and its variables `RDV_...`.
 
+## Unreleased
+
+- **`dvn restore DIR`** leaves unmerged files alone. In 0.6.0, if every file in the folder was unmerged, it could restore every file in the repository, losing edits inside and outside the folder.
+- **`dvn stash`** keeps the index as it was until the entry is saved. In 0.6.0, if a file was staged and then changed again, a stash that was refused or interrupted could leave the later version staged in place of the earlier one.
+- **`dvn stash`** takes a staged removal even when the file was the last one tracked or the only one named.
+- **`dvn cherry-pick --abort`** leaves changes to other files alone. In 0.6.0, if a cherry-pick stopped at one file, ending it with `--abort` could undo changes to another file that were there before the cherry-pick began.
+- **`dvn stash push PATH`** takes only the files named, also when they differ from the last commit in the index alone. In 0.6.0 it could then put other files back as the last commit had them, losing changes that were staged and were not in the stash.
+- **`dvn stash apply --index` and `dvn stash pop --index`** keep what is staged for other files. In 0.6.0 they took those files out of the index even where the working file had changed again.
+
 ## 0.6.0 (2026-12-26)
 
 dvn now works as Git does: branches, an index, merges, other repositories over a folder, `ssh` or HTTPS, and `commit --amend`, `reflog`, `cherry-pick`, `rebase` and `stash`. Without `dvn git on`, `add`, `commit` and plain `diff` changed what they do, as told below. A repository of 0.5.0 opens as it is; once it has a second branch, 0.5.0 no longer opens it. With `dvn git on` nothing changes.

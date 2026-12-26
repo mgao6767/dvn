@@ -318,6 +318,36 @@ fn a_cherry_pick_applies_commits_as_new_ones() {
 }
 
 #[test]
+fn undoing_a_cherry_pick_leaves_other_files_alone() {
+    let (s, [t1, t2, _]) = lines_of_two(Some("X\n"));
+    s.write("c.csv", b"mine\n");
+    let before = (files(&s), tip(&s));
+    // The first commit changes b. The second stops at a, which we settle.
+    assert_eq!(lines(&s, &["cherry-pick", &t2, &t1]).0, Some(1));
+    assert_eq!(s.read("b.csv"), b"B\n");
+    s.ok(&["restore", "--theirs", "a.csv"]);
+    s.ok(&["add", "a.csv"]);
+    s.ok(&["cherry-pick", "--abort"]);
+    assert_eq!((files(&s), tip(&s)), before);
+    assert_eq!(short(&s), [" M c.csv"]);
+    // With a gone here, no working file at all needs to be put back.
+    s.ok(&["rm", "a.csv"]);
+    s.ok(&["commit", "-m", "removed"]);
+    assert_eq!(lines(&s, &["cherry-pick", &t1]).0, Some(1));
+    s.ok(&["cherry-pick", "--abort"]);
+    assert_eq!(s.read("c.csv"), b"mine\n");
+    assert_eq!(short(&s), [" M c.csv"]);
+    // Once we have taken their file and staged it, it belongs to the cherry-pick.
+    assert_eq!(lines(&s, &["cherry-pick", &t1]).0, Some(1));
+    s.ok(&["restore", "--theirs", "a.csv"]);
+    s.ok(&["add", "a.csv"]);
+    s.ok(&["cherry-pick", "--abort"]);
+    assert!(!s.0.join("a.csv").exists());
+    assert_eq!(short(&s), [" M c.csv"]);
+    s.ok(&["fsck"]);
+}
+
+#[test]
 fn a_cherry_pick_stops_where_both_sides_changed_a_file() {
     let (s, [t1, _, _]) = lines_of_two(Some("X\n"));
     let before = (files(&s), messages(&s));
@@ -538,6 +568,68 @@ fn a_rebase_stops_where_both_sides_changed_a_file() {
 }
 
 #[test]
+fn a_stash_of_one_file_leaves_the_others_alone_even_if_only_the_index_differs() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    commit(&s, &[("a.csv", "A\n"), ("b.csv", "B\n")], "base");
+    s.write("a.csv", b"staged a\n");
+    s.write("b.csv", b"staged b\n");
+    s.ok(&["add", "-u"]);
+    s.write("a.csv", b"A\n");
+    s.ok(&["stash", "push", "a.csv"]);
+    assert_eq!(s.read("b.csv"), b"staged b\n");
+    assert_eq!(short(&s), ["M  b.csv"]);
+    s.ok(&["stash", "pop", "--index"]);
+    assert_eq!(short(&s), ["M  b.csv", "MM a.csv"]);
+    s.ok(&["restore", "a.csv"]);
+    assert_eq!(s.read("a.csv"), b"staged a\n");
+}
+
+#[test]
+fn bringing_back_the_index_of_a_stash_keeps_what_is_staged_elsewhere() {
+    for command in ["apply", "pop"] {
+        let s = Sandbox::new();
+        s.ok(&["init"]);
+        commit(&s, &[("a", "A"), ("b", "B"), ("c", "C")], "base");
+        s.write("a", b"staged a");
+        s.ok(&["add", "a"]);
+        s.ok(&["stash"]);
+        s.write("b", b"staged b");
+        s.write("d", b"new");
+        s.ok(&["add", "b", "d"]);
+        s.ok(&["rm", "c"]);
+        s.write("b", b"later");
+        s.ok(&["stash", command, "--index"]);
+        assert_eq!(s.read("b"), b"later");
+        assert_eq!(short(&s), ["A  d", "D  c", "M  a", "MM b"]);
+        s.ok(&["restore", "b"]);
+        assert_eq!(s.read("b"), b"staged b");
+        s.ok(&["fsck"]);
+    }
+}
+
+#[test]
+fn the_index_of_a_stash_cannot_put_a_file_where_a_folder_is_staged() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    commit(&s, &[("a", "A")], "base");
+    s.write("b", b"staged");
+    s.ok(&["add", "b"]);
+    s.remove("b");
+    s.ok(&["stash"]);
+    fs::create_dir(s.0.join("b")).unwrap();
+    s.write("b/c", b"new");
+    s.ok(&["add", "b"]);
+    assert_eq!(
+        failed(&s, &["stash", "pop", "--index"]).0,
+        "unsupported-path"
+    );
+    assert_eq!(short(&s), ["A  b/c"]);
+    assert_eq!(end(&json(&s, &["stash", "list"]))["stashes"], 1);
+    s.ok(&["fsck"]);
+}
+
+#[test]
 fn a_stash_puts_aside_what_is_not_committed_and_brings_it_back() {
     let s = Sandbox::new();
     s.ok(&["init"]);
@@ -731,9 +823,11 @@ fn the_end_of_a_stopped_commit_is_whole_or_not_begun() {
                 let (s, _) = lines_of_two(Some("X\n"));
                 if word == "rebase" {
                     s.ok(&["switch", "topic"]);
+                } else if command == "--abort" {
+                    s.write("c.csv", b"mine\n");
                 }
                 assert_eq!(s.run(begin).status.code(), Some(1));
-                if command == "--continue" {
+                if command == "--continue" || command == "--abort" {
                     s.ok(&["restore", "--theirs", "a.csv"]);
                     s.ok(&["add", "a.csv"]);
                 }
@@ -761,7 +855,12 @@ fn the_end_of_a_stopped_commit_is_whole_or_not_begun() {
                 }
                 let status = json(&s, &["status"]);
                 assert_eq!(end(&status)["sequence"], Value::Null, "{what}");
-                assert_eq!(end(&status)["clean"], true, "{what}");
+                if word == "cherry-pick" && command == "--abort" {
+                    assert_eq!(s.read("c.csv"), b"mine\n", "{what}");
+                    assert_eq!(short(&s), [" M c.csv"], "{what}");
+                } else {
+                    assert_eq!(end(&status)["clean"], true, "{what}");
+                }
                 if open || command == "--abort" {
                     let start: &[u8] = if word == "rebase" { b"C\n" } else { b"X\n" };
                     assert_eq!(s.read("a.csv"), start, "{what}");
@@ -771,6 +870,74 @@ fn the_end_of_a_stopped_commit_is_whole_or_not_begun() {
                 s.ok(&["fsck"]);
             }
         }
+    }
+}
+
+#[test]
+fn a_stash_takes_a_staged_removal_even_of_the_last_file() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    commit(&s, &[("a", "base")], "base");
+    s.ok(&["rm", "a"]);
+    for args in [
+        &["stash"][..],
+        &["stash", "push", "a"],
+        &["stash", "push", "-u", "a"],
+    ] {
+        s.ok(args);
+        assert_eq!(s.read("a"), b"base");
+        assert!(short(&s).is_empty());
+        s.ok(&["stash", "pop", "--index"]);
+        assert_eq!(short(&s), ["D  a"]);
+        assert!(!s.0.join("a").exists());
+    }
+    assert_eq!(failed(&s, &["stash", "push", "b"]).0, "unknown-path");
+}
+
+#[test]
+fn a_refused_stash_leaves_the_index_alone() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    commit(&s, &[("a", "base"), ("b", "base")], "base");
+    s.ok(&["rm", "--cached", "a"]);
+    s.write("b", b"staged");
+    s.ok(&["add", "b"]);
+    s.write("b", b"working");
+    assert_eq!(failed(&s, &["stash"]).0, "destination-exists");
+    assert_eq!(end(&json(&s, &["stash", "list"]))["stashes"], 0);
+    assert_eq!(s.read("b"), b"working");
+    s.ok(&["restore", "b"]);
+    assert_eq!(s.read("b"), b"staged");
+}
+
+#[test]
+fn an_interrupted_stash_keeps_both_versions_of_a_file() {
+    for point in [
+        "stash-staged",
+        "plan",
+        "backup-0",
+        "before-head",
+        "after-head",
+    ] {
+        let s = Sandbox::new();
+        s.ok(&["init"]);
+        commit(&s, &[("a", "base")], "base");
+        s.write("a", b"staged");
+        s.ok(&["add", "a"]);
+        s.write("a", b"working");
+        assert!(crashed(&s, &["stash"], point), "{point}");
+        s.ok(&["recover"]);
+        s.ok(&["gc"]);
+        s.ok(&["fsck"]);
+        if point == "after-head" {
+            assert_eq!(s.read("a"), b"base");
+            s.ok(&["stash", "pop", "--index"]);
+        } else {
+            assert_eq!(end(&json(&s, &["stash", "list"]))["stashes"], 0);
+        }
+        assert_eq!(s.read("a"), b"working", "{point}");
+        s.ok(&["restore", "a"]);
+        assert_eq!(s.read("a"), b"staged", "{point}");
     }
 }
 

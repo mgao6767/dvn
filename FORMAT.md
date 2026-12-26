@@ -140,6 +140,8 @@ If a commit of the sequence changed a file that was changed here as well, the se
 
 **Part 6 of the state, the stash.** A u64 count that is not zero, and that many IDs of commits, the newest first, each once. Each is an M record as `git stash` makes it: its tree has the working files as they were put aside, its first parent is the commit that `HEAD` stood for, its second parent is a commit whose tree is the index of that moment, and a third parent, if there is one, is a commit whose tree has only the files that were not tracked. The second and the third have that same first commit as their parent, or the third has none. A stash therefore needs `merge-v1`.
 
+To make an entry, dvn stores the working files as for an add, but keeps the resulting index in memory. The one replacement of `HEAD` that publishes the checkout also publishes the stash and its packs. Until then the old index stands, even for a file that was changed again after it was staged.
+
 Parts 5 and 6 need `refs-v1`, like every part. A bare repository has neither.
 
 The commits that part 5 and part 6 name are part of the history like the tip: `dvn gc` keeps them with all they need, and `dvn fsck` reads them.

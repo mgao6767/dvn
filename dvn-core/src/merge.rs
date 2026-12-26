@@ -461,35 +461,45 @@ impl Repo {
             self.not_merging()?
         }
         let merge = self.state.merge.clone().ok_or_else(none)?;
-        let files = self.undo_open(&|_| {})?;
+        let files = self.undo_open(None)?;
         Ok(self.merged(MergeEnd::Aborted, merge.theirs, files))
     }
-    /// Undo what an open merge, or an open commit of a sequence, did to the files and to
-    /// the index. `more` says what else the state after it holds.
-    pub(crate) fn undo_open(
-        &mut self,
-        more: &dyn Fn(&mut crate::model::State),
-    ) -> Result<Vec<(String, FileState)>> {
-        let merge = self.state.merge.clone().ok_or_else(none)?;
+    /// Undo an open merge or one commit of a sequence. With `from`, undo the whole
+    /// cherry-pick, including the commits that went through before this one.
+    pub(crate) fn undo_open(&mut self, from: Option<Id>) -> Result<Vec<(String, FileState)>> {
         let ours = self.state.tip.ok_or_else(none)?;
         let head = self.tree(Some(ours))?;
-        // What the merge did is what merging these two commits does.
-        let trees = self.open_bases(ours, merge.theirs)?;
-        let (result, conflicts) = three_way(&trees, &head, &self.tree(Some(merge.theirs))?);
-        let all: BTreeSet<&String> = head.keys().chain(result.keys()).collect();
-        let mut selected: BTreeSet<String> = all
-            .into_iter()
-            .filter(|p| head.get(*p) != result.get(*p))
-            .cloned()
-            .collect();
-        selected.extend(conflicts.keys().filter(|p| head.contains_key(*p)).cloned());
+        let mut selected = BTreeSet::new();
+        // Find the conflicts again, including those that have since been settled.
+        if let Some(merge) = &self.state.merge {
+            let trees = self.open_bases(ours, merge.theirs)?;
+            let (result, conflicts) = three_way(&trees, &head, &self.tree(Some(merge.theirs))?);
+            let all = head.keys().chain(result.keys());
+            selected.extend(all.filter(|p| head.get(*p) != result.get(*p)).cloned());
+            selected.extend(conflicts.into_keys());
+        }
+        let tip = from.unwrap_or(ours);
+        let back = if tip == ours {
+            head
+        } else {
+            let back = self.tree(Some(tip))?;
+            let all = head.keys().chain(back.keys());
+            selected.extend(all.filter(|p| head.get(*p) != back.get(*p)).cloned());
+            back
+        };
         // A file that the merge brought and that was taken out since has nothing to undo.
-        selected.retain(|p| head.contains_key(p) || self.state.tracked.contains_key(p));
+        selected.retain(|p| back.contains_key(p) || self.state.tracked.contains_key(p));
         let selected: Vec<String> = selected.into_iter().collect();
+        let more = |state: &mut crate::model::State| {
+            if let Some(from) = from {
+                state.set_tip(Some(from));
+                state.sequence = None
+            }
+        };
         match selected.is_empty() {
             false => {
-                let target = self.committed("HEAD".into(), head);
-                self.install(&target, &selected, true, Goal::With(&Goal::Abort, more))
+                let target = self.committed(hex(&tip), back);
+                self.install(&target, &selected, true, Goal::With(&Goal::Abort, &more))
             }
             true => {
                 let mut state = self.state.clone();

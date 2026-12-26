@@ -561,7 +561,7 @@ impl Repo {
                     .next("go on", format!("{command} --continue")),
             );
         };
-        self.undo_open(&|_| {})?;
+        self.undo_open(None)?;
         let commits = vec![Applied {
             from: hex(&merge.theirs),
             commit: None,
@@ -569,8 +569,8 @@ impl Repo {
         }];
         self.ended(sequence, commits)
     }
-    /// Go back to before a cherry-pick or a rebase: `HEAD`, its branch, the index and the
-    /// working files are what they were, whatever was done to them since.
+    /// Go back to before a cherry-pick or a rebase. A cherry-pick may have started
+    /// with changes to other files. A rebase starts with a clean working folder.
     pub fn sequence_abort(&mut self, rebase: bool) -> Result<Sequenced> {
         self.worktree()?;
         self.mutation()?;
@@ -585,10 +585,14 @@ impl Repo {
             None => hex(&sequence.from),
         };
         self.doing(|| format!("{what} (abort): returning to {to}"));
-        let target = self.committed(hex(&sequence.from), self.tree(Some(sequence.from))?);
-        let goal = Goal::Switch(&head, Some(sequence.from));
-        let set = |state: &mut State| state.sequence = None;
-        self.install(&target, &[], true, Goal::With(&goal, &set))?;
+        if rebase {
+            let target = self.committed(hex(&sequence.from), self.tree(Some(sequence.from))?);
+            let goal = Goal::Switch(&head, Some(sequence.from));
+            let set = |state: &mut State| state.sequence = None;
+            self.install(&target, &[], true, Goal::With(&goal, &set))?;
+        } else {
+            self.undo_open(Some(sequence.from))?;
+        }
         Ok(self.sequenced(rebase, SequenceEnd::Aborted, Vec::new()))
     }
 }

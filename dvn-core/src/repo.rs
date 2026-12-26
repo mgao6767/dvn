@@ -416,7 +416,7 @@ pub(crate) fn utc(ns: i64) -> String {
 pub(crate) enum Take<'a> {
     /// A commit with this message.
     Commit(&'a str),
-    /// The index: the files that are read are staged, and these are staged as removed.
+    /// Prepare the index in memory. The caller publishes it with the rest of the state.
     Stage(&'a [String]),
 }
 pub(crate) fn count(old: &Tree, new: &Tree) -> (u64, u64, u64) {
@@ -1867,13 +1867,7 @@ impl Repo {
                 }
                 let staged = count(&was, &index);
                 reindex(&mut state, previous, &index);
-                if state.tracked != self.state.tracked
-                    || state.staged != self.state.staged
-                    || state.packs != self.state.packs
-                {
-                    let key = self.stage_state(&mut state)?;
-                    self.switch(key, state)?;
-                }
+                self.state = state;
                 return Ok(Committed {
                     id: String::new(),
                     new: false,

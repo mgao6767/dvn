@@ -44,7 +44,7 @@ pub(crate) enum Goal<'a> {
     /// The files that a merge changes. With a tree, a commit of it with two parents ends
     /// the merge. Without one the merge stays open, and what it changed is staged.
     Merge(&'a crate::model::Merging, Option<Id>),
-    /// The files and the index as the last commit has them, and no merge any more.
+    /// The files and the index as the commit we go back to has them, and no open merge.
     Abort,
     /// The files that a commit of a cherry-pick or a rebase changes. With a tree, a
     /// commit of it with one parent takes the place of the commit that is applied.
@@ -52,9 +52,9 @@ pub(crate) enum Goal<'a> {
     /// The last is what a rebase was told to do with the commit: `PICK` or to make it
     /// one with the commit before it.
     Pick(&'a crate::model::Merging, Option<Id>, u8),
-    /// The files and the index as the last commit has them, for a stash: each working
-    /// file has to be what the index holds, which is what was put aside.
-    Stash,
+    /// For a stash, the state that an add of the working files would have published.
+    /// Each file must still hold what was read then.
+    Stash(&'a State),
     /// A goal, and something more that the state after it says.
     With(&'a Goal<'a>, &'a dyn Fn(&mut crate::model::State)),
 }
@@ -384,7 +384,12 @@ impl Repo {
                 false => {}
             }
         }
-        let files = self.install(&target, &chosen, true, Goal::Worktree(rev))?;
+        // All the files of a folder may have been left out. An empty list to
+        // install would restore every file in the repository.
+        let files = match chosen.is_empty() {
+            true => Vec::new(),
+            false => self.install(&target, &chosen, true, Goal::Worktree(rev))?,
+        };
         Ok(Restored {
             from: target.from,
             commit: None,
@@ -531,7 +536,7 @@ impl Repo {
             Goal::Revision(rev) | Goal::Worktree(rev) => Some(rev),
             Goal::Lock => Some("--lock"),
             Goal::Revert(..) | Goal::Switch(..) | Goal::Merge(..) | Goal::Abort => None,
-            Goal::Pick(..) | Goal::Stash | Goal::With(..) => None,
+            Goal::Pick(..) | Goal::Stash(..) | Goal::With(..) => None,
         };
         let word = crate::word(p);
         let force = |rev| format!("dvn checkout --force {rev} -- {word}");
@@ -585,7 +590,11 @@ impl Repo {
             true => self.base_tree()?,
             false => head.clone(),
         };
-        let mut state = self.state.clone();
+        let before = match goal {
+            Goal::Stash(staged) => staged,
+            _ => &self.state,
+        };
+        let mut state = before.clone();
         let mut changes = Vec::new();
         let db_device = crate::space::device(&self.db)?;
         let mut space: BTreeMap<u64, (PathBuf, u64)> = BTreeMap::new();
@@ -661,7 +670,7 @@ impl Repo {
             seen.followed = Some(follows)
         }
         for (p, actual) in names.iter().cloned().zip(found) {
-            let tracked = self.state.tracked.contains_key(&p);
+            let tracked = before.tracked.contains_key(&p);
             let base = base.get(&p).copied();
             let new = target.tree.get(&p).copied();
             if !tracked && base.is_none() && new.is_none() {
@@ -679,7 +688,7 @@ impl Repo {
             let actual = actual.map(|(id, _)| id);
             // What is put aside is what the index got. A file that changed since then
             // would be lost.
-            if matches!(goal, Goal::Stash) && tracked && actual != self.state.indexed(head, &p) {
+            if matches!(goal, Goal::Stash(..)) && tracked && actual != before.indexed(head, &p) {
                 return Err(scan::changed(&p));
             }
             if actual != new && target.lacks(new) {
@@ -702,7 +711,7 @@ impl Repo {
                 !tracked && base.is_some() && (!locked || head.get(&p) == base.as_ref());
             // What is staged and in no commit would be gone with the index entry.
             let only_worktree = matches!(goal, Goal::Worktree(_));
-            let staged = !locked && !only_worktree && self.state.staged.contains_key(&p);
+            let staged = !locked && !only_worktree && before.staged.contains_key(&p);
             let pending = match goal {
                 Goal::Lock => lost,
                 _ => {
@@ -721,7 +730,7 @@ impl Repo {
             } else if new.is_some() {
                 // With a lock, a hint that stays true is kept. Without one, the next commit
                 // finds all of them again.
-                let hint = self.state.tracked.get(&p).copied().flatten();
+                let hint = before.tracked.get(&p).copied().flatten();
                 let keep = locked && head.get(&p) == new.as_ref();
                 state.tracked.insert(p.clone(), hint.filter(|_| keep));
             } else {
@@ -736,7 +745,8 @@ impl Repo {
                         | Goal::Revert(..)
                         | Goal::Merge(_, Some(_))
                         | Goal::Pick(_, Some(_), _)
-                        | Goal::Stash
+                        | Goal::Abort
+                        | Goal::Stash(..)
                 );
                 match new.filter(|new| !moves && head.get(&p) != Some(new)) {
                     Some(new) => state.staged.insert(p.clone(), new),
@@ -816,7 +826,7 @@ impl Repo {
         }
         let whole = matches!(
             goal,
-            Goal::Switch(..) | Goal::Merge(..) | Goal::Abort | Goal::Pick(..) | Goal::Stash
+            Goal::Switch(..) | Goal::Merge(..) | Goal::Abort | Goal::Pick(..) | Goal::Stash(..)
         );
         if whole && changes.is_empty() {
             let key = self.stage_state(&mut state)?;

@@ -121,8 +121,6 @@ impl Repo {
         let head = self.tree(Some(tip))?;
         let index = self.state.index(&head);
         let tracked: BTreeSet<String> = self.state.tracked.keys().cloned().collect();
-        // The working files are read and stored as `add` does it: what they hold is
-        // staged. A crash from here on leaves them staged, and nothing is lost.
         let mut specs = Vec::new();
         for input in only {
             // A folder is named like a file below it, so that the top is the empty name.
@@ -136,21 +134,12 @@ impl Repo {
             };
             specs.is_empty() || specs.iter().any(below)
         };
-        match only.is_empty() {
-            true => {
-                let root = self.root.clone();
-                let options = AddOptions::new(untracked, !untracked, false);
-                self.add(&root, &[], options, progress)?
-            }
-            false => self.add(
-                cwd,
-                only,
-                AddOptions::new(false, !untracked, false),
-                progress,
-            )?,
-        };
+        // The working file may differ from what was staged. Leave the latter in
+        // the index on disk until the stash holds both.
+        let options = AddOptions::new(only.is_empty() && untracked, !untracked, false);
+        let (_, staged) = self.prepare_add(cwd, only, options, true, progress)?;
         stop("stash-staged");
-        let full = self.state.index(&head);
+        let full = staged.index(&head);
         // What is not chosen is in the entry as the last commit has it.
         let side = |tree: &Tree| -> Tree {
             let all = head.keys().chain(tree.keys());
@@ -225,9 +214,24 @@ impl Repo {
             None => format!("WIP on {on}: {at}"),
         };
         let stash = record(Some(tip), merged, &work, message)?;
-        let target = self.committed(hex(&tip), head);
         let keep = |state: &mut State| state.stash.insert(0, stash);
-        let files = self.install(&target, &selected, true, Goal::With(&Goal::Stash, &keep))?;
+        // Only the index differed for the named files. The prepared index has them back.
+        // An empty list to install would put every other file back as well.
+        let files = if !only.is_empty() && selected.is_empty() {
+            let mut state = staged;
+            keep(&mut state);
+            let key = self.stage_state(&mut state)?;
+            self.switch(key, state)?;
+            Vec::new()
+        } else {
+            let target = self.committed(hex(&tip), head);
+            self.install(
+                &target,
+                &selected,
+                true,
+                Goal::With(&Goal::Stash(&staged), &keep),
+            )?
+        };
         Ok(Stashed {
             end: StashEnd::Saved,
             stash: Some(self.stash_entry(0)?),
@@ -304,7 +308,7 @@ impl Repo {
             self.state.staged.contains_key(p)
                 || head.contains_key(p) != self.state.tracked.contains_key(p)
         };
-        let index_after = match index {
+        let mut index_after = match index {
             true => {
                 let (after, conflicts) = three_way(std::slice::from_ref(&base), &head, &staged);
                 if conflicts.is_empty() {
@@ -346,6 +350,13 @@ impl Repo {
             .filter(|(p, _)| !head.contains_key(*p))
             .map(|(p, id)| (p.clone(), *id))
             .collect();
+        if let Some(after) = &mut index_after {
+            // What is staged here and what the stash changes are now known to be
+            // disjoint. Keep the removals as well as the additions and changes.
+            after.retain(|p, _| !head.contains_key(p) || self.state.tracked.contains_key(p));
+            after.extend(self.state.staged.clone());
+            crate::paths::names(after.keys().chain(added.iter().map(|(p, _)| p)))?;
+        }
         let at = n as usize;
         let set = |state: &mut State| {
             match &index_after {

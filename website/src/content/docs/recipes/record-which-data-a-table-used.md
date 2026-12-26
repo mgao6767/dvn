@@ -5,7 +5,7 @@ description: Note the data ID when you make a table, get that exact version of t
 
 A table in your draft was made three weeks ago, and the data has changed since. Your co-author wants the data that gives exactly this table.
 
-Every saved version has a data ID. When both of you use `dvn init`, the same files under the same paths give the same data ID. Your commit messages and dates can differ.
+Every saved version has a data ID. It follows from the names and the contents of the files and from nothing else. So the same data has the same ID on every computer.
 
 ## When you make the table
 
@@ -25,9 +25,7 @@ commit 09d6e1a19424  2026-12-25T03:07:20Z  0 added, 1 modified, 0 removed  on: H
 1 of 2 commits listed. All of them: -n 2
 ```
 
-The ID after `data:` is short enough to use in commands. For a paper, run `dvn log -n 1 --json` and copy the full 64 characters of `data` into the notes of the table or the log of your analysis.
-
-If an older entry says `fixed profile, content forgotten`, compare its ID only with [another fixed ID](/developers/interface/#comparing-ids). A citation can identify a version even after its contents have been removed. It cannot bring that version back.
+Write the ID after `data:` into the notes of the table or the log of your analysis.
 
 ## When your co-author asks
 
@@ -78,11 +76,7 @@ commit 45c2c37f0352  2026-12-25T03:07:20Z  1 added, 0 modified, 0 removed  on: H
     Data from my co-author
 ```
 
-The short ID after `data:` matches yours. Compare the full `data` values from `dvn log -n 1 --json` to check every saved path and byte. This covers just the files in the commit. A file left untracked does not enter the ID.
-
-**If the IDs differ**, first check the paths. A commit with `loans.csv` at the top of the folder has a different ID from one with `data/loans.csv`. An extra file in either commit changes the ID too.
-
-If either of you chose `dvn init --profile fixed`, check `dvn --version`. In 0.6.1 and earlier, both of you need the same profile for this check. From 0.6.2, both profiles give the same IDs for files you still hold. You can look up an older citation in the original repository with `dvn checkout data:ID --into for-coauthor`. Replace `ID` with the value you recorded.
+The ID after `data:` is the one you noted. They hold exactly the data of the table. The IDs match only if both sides have the same set of files under the same names, so your co-author adds nothing else.
 
 For two single files, a direct comparison is quicker. See [check whether two data files are identical](/recipes/check-two-files-are-identical/).
 

@@ -237,7 +237,7 @@ impl Form {
     /// of them holds names, even if nothing else shows it.
     pub fn read(old: &[u8], new: &[u8], wanted: &[&String]) -> Self {
         let sniff = |start| {
-            let (comma, names) = sniff(start);
+            let (comma, names) = sniff_records(start);
             let Some(split) = comma.filter(|_| names.is_empty()) else {
                 return (comma, names);
             };
@@ -379,11 +379,50 @@ impl Form {
         }
     }
 }
+/// A record may cross a chunk boundary, even between two quotes of a pair.
+#[derive(Default)]
+pub(crate) struct Record {
+    pub quoted: bool,
+    pub breaks: u64,
+    last: Option<u8>,
+}
+impl Record {
+    /// How much of this part ends the record, or None if it goes on.
+    pub fn end(&mut self, part: &[u8], table_id: bool) -> Option<usize> {
+        for n in memchr::memchr2_iter(b'"', b'\n', part) {
+            if part[n] == b'"' {
+                // A length written as 6" in an unquoted field does not start a
+                // quotation. The second of two quotes keeps the quotation open.
+                // The t1 definition counts every quote, even one in plain text.
+                let before = if n == 0 { self.last } else { Some(part[n - 1]) };
+                if self.quoted
+                    || table_id
+                    || before.is_none_or(|b| b",\t;|\"".contains(&b))
+                    || self.last.is_none() && &part[..n] == b"\xef\xbb\xbf"
+                {
+                    self.quoted = !self.quoted
+                }
+            } else if !self.quoted {
+                return Some(n + 1);
+            } else {
+                self.breaks += 1
+            }
+        }
+        self.last = part.last().copied().or(self.last);
+        None
+    }
+}
+/// The first row. If a quote never closes, keep the first line on its own.
 fn split_first(start: &[u8]) -> &[u8] {
-    start
-        .split_inclusive(|&b| b == b'\n')
-        .next()
-        .unwrap_or_default()
+    let mut row = Record::default();
+    match row.end(start, false) {
+        Some(n) => &start[..n],
+        None if row.quoted => start
+            .split_inclusive(|&b| b == b'\n')
+            .next()
+            .unwrap_or_default(),
+        None => start,
+    }
 }
 
 /// Where two lists of lines do not pair. A window is one of many, so the search in a gap
@@ -455,6 +494,59 @@ fn line_start<T: Text>(side: &mut T, at: u64, floor: u64, frame: &Frame) -> Resu
         }
     }
     Ok(Seek::End(back))
+}
+/// A change may lie entirely inside a quoted field. In that case at least one of
+/// its closing or opening quotes is within one record of the change. Start at a
+/// line boundary and look forward for a line with an odd number of quotes.
+pub(crate) fn multiline<T: Text>(
+    side: &mut T,
+    size: u64,
+    ranges: impl Iterator<Item = Range<u64>>,
+) -> Result<bool> {
+    if size == 0 {
+        return Ok(false);
+    }
+    let head = side.after(0, size.min(64 << 10))?;
+    if head.contains(&0) || matches!(head.trim_ascii_start().first(), Some(b'{' | b'[')) {
+        return Ok(false);
+    }
+    let first = head.split(|&b| b == b'\n').next().unwrap_or_default();
+    if first.len() < head.len() && !open(first) && !first.iter().any(|c| b",\t;|".contains(c)) {
+        return Ok(false);
+    }
+    let mut at = 0;
+    let mut quoted = false;
+    for range in ranges {
+        if range.is_empty() {
+            continue;
+        }
+        if at < range.start
+            && let Seek::At(back) = line_start(side, range.start, at, &FRAME)?
+        {
+            at = range.start - back;
+            quoted = false;
+        }
+        let end = size.min(range.end.saturating_add(FRAME.most as u64));
+        while at < end {
+            let part = side.after(at, end)?;
+            let mut start = 0;
+            for n in memchr::memchr_iter(b'"', part) {
+                if quoted && memchr::memchr(b'\n', &part[start..n]).is_some() {
+                    return Ok(true);
+                }
+                quoted = !quoted;
+                start = n + 1
+            }
+            if quoted
+                && (memchr::memchr(b'\n', &part[start..]).is_some()
+                    || at + part.len() as u64 == size)
+            {
+                return Ok(true);
+            }
+            at += part.len() as u64
+        }
+    }
+    Ok(false)
 }
 /// How far it is from `at` to the start of the next line, looking as far as `ceiling`.
 fn line_end<T: Text>(side: &mut T, at: u64, ceiling: u64, frame: &Frame) -> Result<Seek> {
@@ -1492,8 +1584,17 @@ pub(crate) fn note<T: Text>(
 /// one shows it: none of the names is a number, and the row below them has one.
 pub(crate) fn sniff(start: &[u8]) -> (Option<u8>, Vec<Vec<u8>>) {
     let mut lines = start.split_inclusive(|&b| b == b'\n');
-    let line = content(lines.next().unwrap_or_default());
-    let below = lines.next().map(content);
+    header(lines.next().unwrap_or_default(), lines.next())
+}
+/// For display and comparison, read both rows to the end of any quoted field.
+pub(crate) fn sniff_records(start: &[u8]) -> (Option<u8>, Vec<Vec<u8>>) {
+    let first = split_first(start);
+    let rest = &start[first.len()..];
+    header(first, (!rest.is_empty()).then(|| split_first(rest)))
+}
+fn header(first: &[u8], second: Option<&[u8]>) -> (Option<u8>, Vec<Vec<u8>>) {
+    let line = content(first);
+    let below = second.map(content);
     let count = |comma: u8| fields(line, comma).count() - 1;
     // The first of the most frequent, so a comma wins a tie.
     let comma = (*b",\t;|")

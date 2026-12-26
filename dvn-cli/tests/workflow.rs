@@ -2430,7 +2430,7 @@ fn diff_compares_columns_by_name() {
             "quoted",
             "id,a,b\n1,2,\"x\n3,4,5\n6\"\n",
             "id,c,b\n1,2,\"x\n3,9,5\n6\"\n",
-            "0 added, 0 removed, 2 changed; columns: c added; a removed\n  a quote is open where a line ends, so whole lines were compared\n  #  line  @@\n  1     1  ->   id,a,b->id,c,b\n  2     3  ->   3,4,5->3,9,5\n",
+            "0 added, 0 removed, 1 changed; 1 row, 3 columns; columns: c added; a removed\n  changed in: b (1)\n  line 1 was taken as the column names\n  to compare them as one column: --rename a c\n           !        ---  +++\n  #  line  @@   id    a    c  b\n  1     2  ->    1    2    2  \"x\\n3,4,5\\n6\"->\"x\\n3,9,5\\n6\"\n",
         ),
         // A first line of data that looks like names is called what it was taken for.
         (

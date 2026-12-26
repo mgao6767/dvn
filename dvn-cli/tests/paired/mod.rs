@@ -26,6 +26,105 @@ fn texts(old: &str, new: &str, more: &[&str]) -> (String, String) {
     (format!("{line}\n{below}"), error)
 }
 
+#[test]
+fn a_quoted_line_break_stays_in_its_column() {
+    let s = Sandbox::new();
+    let old = "note,id\r\n\"one\r\nsecond, \"\"4.89\"\"\nthree\",1\r\nplain,2";
+    let new = old.replace("4.89", "4.98");
+    fs::write(s.0.join("a.csv"), old).unwrap();
+    fs::write(s.0.join("b.csv"), &new).unwrap();
+    let show = |more: &[&str]| s.ok(&[&["show", "a.csv", "--json"][..], more].concat());
+    let all = show(&[]);
+    let row = r#""line":2,"values":["\"one\r\nsecond, \"\"4.89\"\"\nthree\"","1"]"#;
+    assert!(all.contains(row), "{all}");
+    assert!(all.contains(r#""line":5,"values":["plain","2"]"#));
+    assert!(all.contains(r#""shown":2,"complete":true"#));
+    let one = show(&["--limit", "1"]);
+    assert!(one.contains(row) && one.contains(r#""shown":1,"complete":false"#));
+    let last = show(&["--rows", "3:5", "--columns", "id"]);
+    assert!(last.contains(r#""line":5,"values":["2"]"#));
+    assert!(last.contains(r#""shown":1,"complete":false"#));
+    // A table ID already in a lock stays good.
+    assert!(
+        show(&["--table-id"])
+            .contains("t1:50c5499b599db19f7f69e092efc03eca9cc40109936e4e5d3ced51964610101b")
+    );
+    let compare = |more: &[&str]| run(&s, ["a.csv", "b.csv"], more).1;
+    for more in [&["--json"][..], &["--json", "--key", "id"]] {
+        let found = compare(more);
+        assert!(
+            found.contains(r#""old_line":2,"new_line":2,"differs":[0]"#),
+            "{found}"
+        );
+        assert!(found.contains(r#""name":"note","old":0,"new":0,"changed":1"#));
+    }
+    s.ok(&["init"]);
+    s.ok(&["add", "a.csv"]);
+    s.ok(&["commit", "-m", "first"]);
+    fs::write(s.0.join("a.csv"), new).unwrap();
+    assert!(s.ok(&["show", "HEAD:a.csv", "--json"]).contains(row));
+    let found = s.ok(&["diff", "--changed-in", "note", "--json"]);
+    assert!(
+        found.contains(r#""old_line":2,"new_line":2,"differs":[0]"#),
+        "{found}"
+    );
+}
+
+#[test]
+fn a_quote_inside_a_word_does_not_join_two_rows() {
+    let s = Sandbox::new();
+    let text = "id,note\n1,6\" pipe\n2,3\" pipe\n3,\"unfinished\n4,last\n";
+    fs::write(s.0.join("sizes.csv"), text).unwrap();
+    let shown = s.ok(&["show", "sizes.csv", "--json"]);
+    assert!(
+        shown.contains(r#""line":3,"values":["2","3\" pipe"]"#),
+        "{shown}"
+    );
+    assert!(shown.contains(r#""line":5,"values":["4","last"]"#));
+    assert!(shown.contains(r#""shown":4,"complete":true"#));
+}
+
+#[test]
+fn a_line_inside_a_quoted_field_can_be_the_only_chunk_that_changed() {
+    let s = Sandbox::new();
+    s.ok(&["init", "--profile", "fixed"]);
+    let mut old = String::from("id,note,group\n1,\"");
+    // The two quotes fall in different blocks of the disk reader.
+    old.push_str(&"a".repeat((256 << 10) - 1 - old.len()));
+    old.push_str("\"\"\n");
+    old.push_str(&"b".repeat(350_000));
+    old.push_str("\n90,11,xyz\n");
+    old.push_str(&"c".repeat(350_000));
+    old.push_str("\nlast\",x\n2,none,z\n");
+    let path = s.0.join("long.csv");
+    fs::write(&path, &old).unwrap();
+    let last = s.ok(&[
+        "show",
+        "long.csv",
+        "--json",
+        "--columns",
+        "id",
+        "--rows",
+        "7",
+    ]);
+    assert!(last.contains(r#""line":7,"values":["2"]"#), "{last}");
+    s.ok(&["add", "long.csv"]);
+    s.ok(&["commit", "-m", "first"]);
+    fs::write(path, old.replace("90,11,xyz", "90,18,xyz")).unwrap();
+    s.ok(&["commit", "-am", "second"]);
+    let found = s.ok(&[
+        "diff",
+        "HEAD~1",
+        "HEAD",
+        "--columns",
+        "id",
+        "--changed-in",
+        "note",
+        "--json",
+    ]);
+    assert!(found.contains(r#""old_line":2,"new_line":2"#), "{found}");
+}
+
 const OLD: &str = "loan id,\"year, month\",\"5\"\" rate\",a=b, lead,2019\n\
     1,\"2020, 1\",1.5,x,p,7\n1,\"2020, 2\",2.5,y,\"q\nr\",8\n2,\"2020, 1\",3.5,z,s,9\n";
 /// Other rows first, one that went and one that came, and one new value.

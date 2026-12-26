@@ -4,6 +4,10 @@ dvn follows [semantic versioning](https://semver.org). Before 1.0, a minor versi
 
 Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: where it says `dvn` for 0.3.0 or before, the command of that release was `rdv`, its folder `.rdv`, its lock `rdv.lock` and its variables `RDV_...`.
 
+## Unreleased
+
+- **Quoted line breaks in CSV and other delimited text.** `show` and `diff` keep a note that spans several lines in its own column. Previously a change inside the note could appear in a different column, or look like a row added or removed. The line number is where the record starts. Existing table IDs stay the same.
+
 ## 0.6.2 (2026-12-27)
 
 This release fixes cases where untracking a file, popping a stash or pulling a Git project could lose staged data. It also catches edits that leave the file size and time untouched. Existing repositories need no conversion.

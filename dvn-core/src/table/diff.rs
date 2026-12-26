@@ -1375,7 +1375,7 @@ impl Tables<'_> {
             format: self.new.coding().0.name(),
             compared: "rows",
             told: format!(
-                "rows: {} added, {} removed, {} changed; {} rows, {} columns{told}",
+                "rows: {} added, {} removed, {} changed; {} row{}, {} column{}{told}",
                 group(tally.added),
                 group(tally.removed),
                 group(tally.changed),
@@ -1383,7 +1383,9 @@ impl Tables<'_> {
                     true => group(counts.1),
                     false => format!("{} -> {}", group(counts.0), group(counts.1)),
                 },
-                group(new.len() as u64)
+                if counts == (1, 1) { "" } else { "s" },
+                group(new.len() as u64),
+                if new.len() == 1 { "" } else { "s" }
             ),
             counts: Some(Counts {
                 added: tally.added,

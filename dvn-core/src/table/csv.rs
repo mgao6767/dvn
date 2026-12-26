@@ -30,16 +30,18 @@ type Step<T> = Result<std::result::Result<T, String>>;
 struct Lines<T> {
     text: T,
     size: u64,
+    table_id: bool,
     /// The bytes that follow `buffer` in the file.
     at: u64,
     buffer: Vec<u8>,
     used: usize,
 }
 impl<T: Text> Lines<T> {
-    fn new(text: T, size: u64) -> Self {
+    fn new(text: T, size: u64, table_id: bool) -> Self {
         Self {
             text,
             size,
+            table_id,
             at: 0,
             buffer: Vec::new(),
             used: 0,
@@ -54,17 +56,13 @@ impl<T: Text> Lines<T> {
     }
     /// Where the next row is in the buffer, with its line break. None at the end.
     fn next(&mut self) -> Step<Option<Range<usize>>> {
-        let (mut seen, mut quoted) = (self.used, false);
+        let mut seen = self.used;
+        let mut record = rows::Record::default();
         loop {
-            for n in memchr::memchr2_iter(b'"', b'\n', &self.buffer[seen..]) {
-                let n = seen + n;
-                if self.buffer[n] == b'"' {
-                    quoted = !quoted
-                } else if !quoted {
-                    let row = self.used..n + 1;
-                    self.used = n + 1;
-                    return Ok(Ok(Some(row)));
-                }
+            if let Some(n) = record.end(&self.buffer[seen..], self.table_id) {
+                let row = self.used..seen + n;
+                self.used = row.end;
+                return Ok(Ok(Some(row)));
             }
             seen = self.buffer.len();
             if self.at >= self.size {
@@ -72,12 +70,12 @@ impl<T: Text> Lines<T> {
                 self.used = seen;
                 return Ok(match row.is_empty() {
                     true => Ok(None),
-                    false if quoted => Err("a quote is never closed".into()),
+                    false if record.quoted => Err("a quote is never closed".into()),
                     false => Ok(Some(row)),
                 });
             }
             if seen - self.used > LONGEST {
-                return Ok(Err(match quoted {
+                return Ok(Err(match record.quoted {
                     true => "a quote is not closed within 4 MiB".into(),
                     false => "a line is longer than 4 MiB".into(),
                 }));
@@ -156,6 +154,7 @@ fn cell(field: &[u8], into: &mut Vec<u8>) {
 /// What is known of a file after it was read once.
 struct Sheet {
     size: u64,
+    table_id: bool,
     comma: u8,
     names: Vec<String>,
     /// Whether the first row holds the names.
@@ -188,7 +187,11 @@ impl Start {
             return Ok(Err(NO_TEXT.into()));
         }
         lines.seek(0);
-        let (comma, names) = rows::sniff(&start);
+        // A t1 ID has always taken its names from the first two physical lines.
+        let (comma, names) = match lines.table_id {
+            true => rows::sniff(&start),
+            false => rows::sniff_records(&start),
+        };
         let comma = comma.unwrap_or(b',');
         let Ok(Some(row)) = lines.next()? else {
             return Ok(Err(NO_TEXT.into()));
@@ -210,6 +213,7 @@ impl Sheet {
         let width = start.first.len();
         let mut sheet = Self {
             size: lines.size,
+            table_id: lines.table_id,
             comma: start.comma,
             names: match named {
                 true => start
@@ -287,7 +291,7 @@ impl<'a, T: Text> Side<'a, T> {
         });
         Self {
             sheet,
-            lines: Lines::new(text, sheet.size),
+            lines: Lines::new(text, sheet.size, sheet.table_id),
             columns: columns.collect(),
             next: (u64::MAX, 0),
             held: None,
@@ -455,23 +459,24 @@ pub(crate) struct Workbook<'a> {
     /// Said only if no row differs.
     pub same: &'a str,
 }
-/// Do a job with the rows of a sheet of a workbook that is written like this. The sheet is
-/// text of this size, and `wanted` are the columns that were asked for.
+/// Read a workbook sheet or, without a workbook format, the input to a t1 table ID.
 pub(crate) fn single<T: Text>(
     (size, format): (u64, Option<Format>),
     open: &dyn Fn() -> Result<T>,
     wanted: &[String],
     job: &mut dyn FnMut(&mut dyn Rows) -> Result<()>,
 ) -> Step<()> {
-    let start = match Start::read(&mut Lines::new(open()?, size))? {
+    let mut lines = Lines::new(open()?, size, format.is_none());
+    let start = match Start::read(&mut lines)? {
         Ok(start) => start,
         Err(why) => return Ok(Err(why)),
     };
     let named = start.names || names_among(wanted.iter(), &start.first);
-    let mut sheet = match Sheet::read(&mut Lines::new(open()?, size), start, named)? {
+    let mut sheet = match Sheet::read(&mut lines, start, named)? {
         Ok(sheet) => sheet,
         Err(why) => return Ok(Err(why)),
     };
+    drop(lines);
     sheet.book = format;
     job(&mut Side::new(&sheet, open()?)).map(Ok)
 }
@@ -500,7 +505,7 @@ pub(crate) fn tables<T: Text + Send>(
         if size(new) == 0 {
             return Ok(Err(format!("the {which} version is empty")));
         }
-        match Start::read(&mut Lines::new(open(new)?, size(new)))? {
+        match Start::read(&mut Lines::new(open(new)?, size(new), false))? {
             Ok(start) => starts.push(start),
             Err(why) => return Ok(Err(why)),
         }
@@ -521,7 +526,11 @@ pub(crate) fn tables<T: Text + Send>(
     let sheets = crate::parallel::map(readers.limits.0, &jobs, |(new, start)| {
         let start = start.lock().unwrap().take();
         let start = start.ok_or_else(|| bad("a file is read twice"))?;
-        Sheet::read(&mut Lines::new(open(*new)?, size(*new)), start, named)
+        Sheet::read(
+            &mut Lines::new(open(*new)?, size(*new), false),
+            start,
+            named,
+        )
     });
     let mut read = Vec::new();
     for (sheet, which) in sheets.into_iter().zip(["old", "new"]) {

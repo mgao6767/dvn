@@ -1562,38 +1562,49 @@ impl Pair<'_> {
             Table::Other if formats_differ(&left, &right)? => {
                 "the versions are in different formats".into()
             }
-            Table::Other if opts.pairs() => {
-                let open = |new: bool| Ok(if new { &right } else { &left }.side()?.pair());
-                let readers = table::diff::Readers {
-                    limits,
-                    open: &|| sides(&left, &right),
-                    cost: &|(x, y)| {
-                        let longest = left.longest(x).max(right.longest(y));
-                        left.store.pair_cost(longest)
-                    },
-                };
-                let sizes = (size(&left), size(&right));
-                match table::csv::describe(sizes, &open, (TABLE, &readers), report)? {
-                    Ok(()) => return Ok(()),
-                    Err(why) => why,
-                }
-            }
-            Table::Other => match rows_of(limits, &left, &right, now, ranges, opts)? {
-                Some((tally, kept, form)) => {
-                    let again = rows::Again {
+            Table::Other => 'text: {
+                let records = opts.pairs()
+                    || rows::multiline(&mut now, size(&right), ranges.iter().map(|r| r.1.clone()))?
+                    || rows::multiline(
+                        &mut left.side()?,
+                        size(&left),
+                        ranges.iter().map(|r| r.0.clone()),
+                    )?;
+                if records {
+                    let open = |new: bool| Ok(if new { &right } else { &left }.side()?.pair());
+                    let readers = table::diff::Readers {
                         limits,
                         open: &|| sides(&left, &right),
                         cost: &|(x, y)| {
                             let longest = left.longest(x).max(right.longest(y));
                             left.store.pair_cost(longest)
                         },
-                        breaks: &|from, places| breaks(limits, &right, from, places),
-                        most,
                     };
-                    return rows::print(report, &again, (tally, kept), &form);
+                    let sizes = (size(&left), size(&right));
+                    match table::csv::describe(sizes, &open, (TABLE, &readers), report)? {
+                        Ok(()) => return Ok(()),
+                        Err(why) if opts.pairs() => break 'text why,
+                        // A broken quote or an uneven file. Show the lines as they stand.
+                        Err(_) => {}
+                    }
                 }
-                None => "the file is not lines of text".into(),
-            },
+                match rows_of(limits, &left, &right, now, ranges, opts)? {
+                    Some((tally, kept, form)) => {
+                        let again = rows::Again {
+                            limits,
+                            open: &|| sides(&left, &right),
+                            cost: &|(x, y)| {
+                                let longest = left.longest(x).max(right.longest(y));
+                                left.store.pair_cost(longest)
+                            },
+                            breaks: &|from, places| breaks(limits, &right, from, places),
+                            most,
+                        };
+                        return rows::print(report, &again, (tally, kept), &form);
+                    }
+                    None => "the file is not lines of text".into(),
+                }
+            }
         };
         let why = report.refused.take().unwrap_or(why);
         let old: u64 = ranges.iter().map(|(x, _)| x.end - x.start).sum();

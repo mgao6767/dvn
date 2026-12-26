@@ -1268,7 +1268,7 @@ mod tests {
         check(
             &file(&["a", "a"], &[1]),
             &file(&["a", "a", "a"], &[1]),
-            "rows: 0 added, 0 removed, 0 changed; 1 rows, 3 columns; columns: a added\n       !          +++\n  row  @@   a  a  a\n  all other values in the rows are unchanged\n",
+            "rows: 0 added, 0 removed, 0 changed; 1 row, 3 columns; columns: a added\n       !          +++\n  row  @@   a  a  a\n  all other values in the rows are unchanged\n",
         );
     }
     #[test]

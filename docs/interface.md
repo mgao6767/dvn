@@ -74,6 +74,8 @@ Every change has a number, in the column `#`. It stays the same whatever else is
 
 `dvn show` has the same options for the rows of one file: `--rows 501:520`, `--limit`, `--columns`, `--sheet` and `--full`. `--table-id` gives no rows but the ID of the whole table, so it goes with none of the options that choose a part. It takes a file on the disk, for which it needs no repository, or a file in a commit: `dvn show HEAD~3:loans.dta`.
 
+In delimited text, `line`, `old_line` and `new_line` give the first physical line of a record. `--rows` selects records that start in that range. A quoted line break stays in the value. The file's `lines` counts physical lines including the header, while `--limit` and `shown` count records. A program reading the next page should take the line number from the row itself.
+
 ## JSON
 
 `--json` works with every command. It writes one object to a line, in UTF-8. There is no limit unless you give one, so a program never gets a part without asking for it.

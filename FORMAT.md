@@ -279,6 +279,8 @@ The ID covers the names of the columns and the values of all rows. It does not c
 
 **Columns.** The name of a column is its bytes. If the table has no names, as a sheet or a text without a row of names, the name of a column is its number, counted from 1 and written in decimal. The columns are put in the order of their names as bytes. Columns of one name keep the order that they have in the file.
 
+For delimited text, `t1` looks at the first two physical lines to recognise names. If the second line ends inside a quoted value, the number that would identify the header may be on the third line. In that case `show` can display names where the ID uses column numbers and counts the header as a row. This preserves IDs already recorded in locks.
+
 **Values.** A value is the text that `dvn show --json` gives for it, as [the interface](docs/interface.md#values) says, with these rules:
 
 1. A value of delimited text is the characters of its field, without the quotes around a quoted field and with each doubled quote inside as one.

@@ -32,7 +32,7 @@ use std::{
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct ShowOptions {
-    /// The first and the last row, counted from 1. In files of text these are lines.
+    /// The first and last row, counted from 1. In text these are the lines where rows start.
     pub rows: Option<(u64, u64)>,
     /// How many rows to show. If not given, all of them in JSON and in a range that has an
     /// end, and 20 otherwise.
@@ -104,12 +104,17 @@ impl ShowOptions {
             return (first, u64::MAX);
         }
         let (from, to) = self.rows.unwrap_or((first, u64::MAX));
-        let most = match self.limit {
+        (
+            from,
+            to.min(from.saturating_add(self.most()).saturating_sub(1)),
+        )
+    }
+    fn most(&self) -> u64 {
+        match self.limit {
             Some(limit) => limit,
-            None if self.json || to != u64::MAX => u64::MAX,
+            None if self.json || self.rows.is_some_and(|(_, to)| to != u64::MAX) => u64::MAX,
             None => PAGE,
-        };
-        (from, to.min(from.saturating_add(most).saturating_sub(1)))
+        }
     }
     fn look(&self) -> Look {
         Look {
@@ -544,14 +549,14 @@ impl Page<'_> {
     fn finish(
         &self,
         facts: &Facts,
-        shown: Option<(u64, u64)>,
+        shown: Option<(u64, u64, u64)>,
         left: Left,
         first: Option<u64>,
         out: &mut dyn Sink<ShowItem>,
     ) -> Result<()> {
-        let count = shown.map_or(0, |(a, b)| b - a + 1);
+        let count = shown.map_or(0, |(_, _, count)| count);
         let whole = match (shown, facts.rows) {
-            (Some((a, b)), Some(rows)) => Some(a) <= first && b >= rows,
+            (Some((a, b, _)), Some(rows)) => Some(a) <= first && b >= rows,
             (None, Some(rows)) => first.is_some_and(|first| rows < first),
             _ => false,
         };
@@ -567,7 +572,7 @@ impl Page<'_> {
             .map_or(String::new(), |n| format!(" of {}", group(n)));
         match shown {
             _ if whole || first.is_none() => {}
-            Some((a, b)) => {
+            Some((a, b, _)) => {
                 let more = facts.rows.is_none_or(|rows| b < rows);
                 let to = b.saturating_add(count);
                 let to = facts.rows.map_or(to, |rows| to.min(rows));
@@ -707,7 +712,7 @@ impl Page<'_> {
             let some = self.table(&mut sheet, "row", out)?;
             left.values += some.values;
             left.columns = left.columns.max(some.columns);
-            shown = Some((from, end));
+            shown = Some((from, end, end - from + 1));
             at = end + 1
         }
         if rows.marked() && !self.opts.json {
@@ -731,34 +736,26 @@ impl Page<'_> {
         out: &mut dyn Sink<ShowItem>,
     ) -> Result<()> {
         let size = self.size;
-        let mut start = Vec::new();
-        let mut ends = 0;
         let most = size.min(rows::FRAME.most as u64);
-        while (start.len() as u64) < most && ends < 2 {
-            let part = text.after(start.len() as u64, most)?;
-            let mut taken = part.len();
-            for (n, _) in part.iter().enumerate().filter(|(_, b)| **b == b'\n') {
-                ends += 1;
-                if ends == 2 {
-                    taken = n + 1;
-                    break;
-                }
-            }
-            start.extend_from_slice(&part[..taken])
-        }
+        let (head, lines) = record(text, 0, most, true)?;
+        let (end, _) = record(text, head, most, true)?;
+        let mut start = vec![0; end as usize];
+        fill(text, &mut start, 0, size)?;
         let form = Form::read(
             &start,
             &start,
             &self.opts.columns.iter().collect::<Vec<_>>(),
         );
-        let first = 1 + u64::from(form.has_names());
-        let (from, to) = self.opts.range(first);
+        let all = form.columns();
+        let quoted = !all.is_empty();
+        let first = if form.has_names() { 1 + lines } else { 1 };
+        let (from, to) = self.opts.rows.unwrap_or((first, u64::MAX));
+        let limit = self.opts.most();
         let count = match size {
             0 => Some(0),
             _ if size <= COUNTED => Some(count(text, size)?),
             _ => None,
         };
-        let all = form.columns();
         let name = |c| form.name(c).map(|name| rows::show(name, usize::MAX));
         let columns = all.iter().map(|c| (name(c), None));
         let facts = Facts {
@@ -774,21 +771,24 @@ impl Page<'_> {
         let columns: Vec<Column> = chosen.iter().map(|&c| all[c]).collect();
         let mut left = Left::default();
         let mut shown = None;
+        let mut total = 0;
         // The line that comes next, and where it starts.
         let (mut line, mut at) = (1, 0);
-        while at < size && line <= to {
+        while at < size && line <= to && total < limit {
             let mut entries = Vec::new();
             let mut numbers = Vec::new();
             let mut bytes = 0;
-            let mut begin = at;
-            while at < size && line <= to && entries.len() < 1 << 16 && bytes < 16 << 20 {
-                let part = text.after(at, size)?;
-                let end = part.iter().position(|&b| b == b'\n');
-                at += end.map_or(part.len(), |n| n + 1) as u64;
-                if end.is_none() && at < size {
-                    continue;
-                }
+            while at < size
+                && line <= to
+                && total < limit
+                && entries.len() < 1 << 16
+                && bytes < 16 << 20
+            {
+                let begin = at;
+                let (end, lines) = record(text, at, size, quoted)?;
+                at = end;
                 if line >= from {
+                    total += 1;
                     bytes += at - begin;
                     entries.push(Entry {
                         n: line,
@@ -799,12 +799,13 @@ impl Page<'_> {
                     });
                     numbers.push(line - 1)
                 }
-                (line, begin) = (line + 1, at)
+                line += lines
             }
             if entries.is_empty() {
                 continue;
             }
-            shown = Some((from, line - 1));
+            let start = shown.map_or(entries[0].n, |(start, _, _)| start);
+            shown = Some((start, line - 1, total));
             let mut table = rows::page((other, text), &form, &columns, (&entries, &numbers));
             let some = self.table(&mut table, "line", out)?;
             left.values += some.values;
@@ -812,6 +813,32 @@ impl Page<'_> {
         }
         self.finish(&facts, shown, left, Some(first), out)
     }
+}
+/// Where a record ends and how many lines it takes. A broken quote must not swallow
+/// the rest of the file. In that case show the first line by itself.
+fn record<T: Text>(text: &mut T, from: u64, size: u64, quoted: bool) -> Result<(u64, u64)> {
+    let mut row = rows::Record::default();
+    let mut at = from;
+    let stop = size.min(from.saturating_add(rows::FRAME.most as u64));
+    while quoted && at < stop {
+        let part = text.after(at, stop)?;
+        if let Some(n) = row.end(part, false) {
+            return Ok((at + n as u64, row.breaks + 1));
+        }
+        at += part.len() as u64
+    }
+    if at == size && !row.quoted {
+        return Ok((size, row.breaks + 1));
+    }
+    at = from;
+    while at < size {
+        let part = text.after(at, size)?;
+        if let Some(n) = memchr::memchr(b'\n', part) {
+            return Ok((at + n as u64 + 1, 1));
+        }
+        at += part.len() as u64;
+    }
+    Ok((size, 1))
 }
 /// Lines of a file. The last one need not end.
 fn count<T: Text>(text: &mut T, size: u64) -> Result<u64> {

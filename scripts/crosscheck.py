@@ -1106,10 +1106,24 @@ def run_text(ctx):
     write("no_names.csv", typed[["id", "real", "word"]], header=False)
     cases.append(("no_names.csv", ",", False, "csv"))
 
+    # The first number follows a quoted line break. A line inside the next field
+    # looks like a record on its own, and two quotes stand for a single one.
+    for delimiter, kind in [(",", "csv"), ("\t", "tsv"), (";", "csv"), ("|", "csv")]:
+        name = f"line_break_{ord(delimiter)}.{kind}"
+        with open(os.path.join(ctx.folder, name), "w", newline="", encoding="utf-8") as file:
+            writer = csv.writer(file, delimiter=delimiter, lineterminator="\r\n")
+            writer.writerows([["note", "id"], ["first\nsecond", 1],
+                              [f'東京\r\nsay{delimiter}"hi"\nlast', 2], ["plain", 3]])
+        cases.append((name, delimiter, True, kind))
+
     for name, delimiter, named, kind in cases:
         path = os.path.join(ctx.folder, name)
         with open(path, newline="", encoding="utf-8") as file:
-            records = list(csv.reader(file, delimiter=delimiter))
+            reader = csv.reader(file, delimiter=delimiter)
+            records, lines = [], [1]
+            for record in reader:
+                records.append(record)
+                lines.append(reader.line_num + 1)
         try:
             head, rows = dvn_show(ctx.dvn, ctx.folder, name)
         except Broken as error:
@@ -1134,7 +1148,7 @@ def run_text(ctx):
         cells = 0
         seen = False
         for i, (row, record) in enumerate(zip(rows, body)):
-            line = i + first
+            line = lines[i + first - 1]
             values = row.get("values", [])
             if row.get("line") != line or len(values) != len(record) or row.get("irregular"):
                 found.append(("text", name, line, "-", short(values, 120), short(record, 120), "another line or another number of values"))
@@ -1153,32 +1167,6 @@ def run_text(ctx):
                         ctx.tally.missed.append((name, line, column + 1, field))
         ctx.tally.add("text", files=1, cells=cells)
         file_away(ctx.tally, name, found)
-
-    # A field with a line break in it. dvn documents that rows of text are lines, so
-    # it shows two irregular lines where the csv module reads one record.
-    name = "line_break_in_field.csv"
-    with open(os.path.join(ctx.folder, name), "w", newline="", encoding="utf-8") as file:
-        csv.writer(file, lineterminator="\n").writerows([["n", "text"], [1, "first\nsecond"], [2, "plain"]])
-    try:
-        head, rows = dvn_show(ctx.dvn, ctx.folder, name)
-        with open(os.path.join(ctx.folder, name), newline="", encoding="utf-8") as file:
-            records = list(csv.reader(file))
-        found = []
-        named = head["columns"] and head["columns"][0].get("name") is not None
-        if len(rows) != len(records) - (1 if named else 0):
-            found.append(("text", name, "-", None, f"{len(rows)} rows", f"{len(records) - 1} records below the names", "a line break inside quotes ends the row"))
-        ctx.tally.add("text", files=1)
-        file_away(ctx.tally, name, found)
-    except Broken as error:
-        ctx.broken("text", name, error)
-
-
-KNOWN[("line_break_in_field.csv", None)] = (
-    [("-", "3 rows")],
-    "A quoted field may hold a line break (RFC 4180). The csv module reads one record. dvn "
-    "takes every line as a row, as its guide says, and marks both halves as irregular. "
-    "A diff of such a file is by lines, not by records."
-)
 
 
 # ---------------------------------------------------------------------------------

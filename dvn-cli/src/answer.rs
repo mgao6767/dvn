@@ -592,6 +592,27 @@ fn branch_line(branch: &Branch) -> Object {
     line.flag("current", branch.current);
     line
 }
+/// The first line of `status -sb`, as Git writes it.
+pub fn status_branch(status: &dvn_core::Status) -> String {
+    let Some(head) = &status.head else {
+        return String::new();
+    };
+    let mut line = match (&head.branch, &head.commit) {
+        (Some(branch), Some(_)) => format!("## {branch}"),
+        (Some(branch), None) => format!("## No commits yet on {branch}"),
+        (None, _) => "## HEAD (no branch)".to_string(),
+    };
+    if let Some(up) = &status.upstream {
+        line += &format!("...{}", up.name);
+        match (up.ahead, up.behind) {
+            (0, 0) => {}
+            (ahead, 0) => line += &format!(" [ahead {ahead}]"),
+            (0, behind) => line += &format!(" [behind {behind}]"),
+            (ahead, behind) => line += &format!(" [ahead {ahead}, behind {behind}]"),
+        }
+    }
+    line + "\n"
+}
 pub fn branches(all: &[Branch], head: &Head, paint: Paint) -> String {
     let mut out = String::new();
     match (&head.branch, &head.commit) {

@@ -60,10 +60,11 @@ A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn st
 | `dvn commit --amend -m "..."` | Replace the last version: fix its message, or add what you forgot |
 | `dvn stash` | Put aside what you have not saved yet, to get a clean folder for a moment |
 | `dvn stash pop` | Bring it back |
-| `dvn reflog` | List every place you were, the newest first |
+| `dvn stash push FILE` | Put aside only that file. `dvn stash -p` asks for each changed file |
+| `dvn reflog` | List every place you were, the newest first. `dvn reflog main` lists where a branch was |
 | `dvn reset --hard HEAD@{1}` | Undo the last move, whatever it was: a reset, an amend, a rebase |
 | `dvn switch -c NAME` | Start a branch, to try something beside the main line |
-| `dvn switch NAME` | Go to a branch. Its files are put in place |
+| `dvn switch NAME` | Go to a branch. Its files are put in place. `dvn switch -` goes back to the one before |
 | `dvn merge NAME` | Bring the versions of another branch into this one |
 | `dvn diff --theirs` | In a merge, compare a file that both branches changed with the other branch's version |
 | `dvn restore --theirs PATH` | In a merge, take the other branch's version of such a file. `--ours` takes this branch's |
@@ -71,12 +72,15 @@ A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn st
 | `dvn merge --abort` | Undo a merge that is not ended |
 | `dvn cherry-pick VERSION` | Apply what one version changed, on the branch you are on |
 | `dvn rebase main` | Put the versions of your branch after those of `main` |
+| `dvn rebase -i main` | The same, with a list in your editor: join versions with `squash` or `fixup`, leave one out with `drop`, change one with `edit`, or put them in another order |
 | `dvn rebase --continue` | Go on once a file that both sides changed is settled with `dvn add PATH`. `--skip` leaves that version out, `--abort` goes back. The same for `cherry-pick` |
 | `dvn branch` | List the branches |
 | `dvn init --bare FOLDER` | Make a shared repository without files of its own, for a group to send versions to |
 | `dvn clone FOLDER` | Make your own copy of a repository, with its versions and files. `HOST:FOLDER` names one on a server that you reach with `ssh`, and `https://...` one that is published on a website |
 | `dvn push` | Send your versions to the repository that you cloned |
 | `dvn pull` | Bring the versions of the others and merge them into yours |
+| `dvn pull --rebase` | Bring them and put your versions after theirs, without a merge |
+| `dvn push --all` | Send every branch, not only the one you are on |
 | `dvn fetch` | Bring them without changing your files |
 | `dvn remote -v` | List the repositories that this one exchanges versions with |
 | `dvn update-server-info` | Write the list of names that a website needs. dvn does this by itself, so you need it only for a repository that an older dvn changed |

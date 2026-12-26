@@ -143,6 +143,29 @@ pub struct Sequence {
     /// applied, if it stopped at files that both sides changed, is not here: it is the
     /// commit of the open merge.
     pub todo: Vec<Id>,
+    /// What is done with each commit of `todo`, if a rebase was told so: [`PICK`],
+    /// [`SQUASH`], [`FIXUP`] or [`EDIT`]. Empty if each is picked.
+    pub how: Vec<u8>,
+    /// What is done with the commit that stopped and is open, as in `how`. [`PICK`] if
+    /// none is open.
+    pub now: u8,
+}
+/// A commit of a sequence becomes a commit of its own.
+pub const PICK: u8 = 0;
+/// It becomes one commit with the one before it, with both messages.
+pub const SQUASH: u8 = 1;
+/// It becomes one commit with the one before it, with the message of that one.
+pub const FIXUP: u8 = 2;
+/// It becomes a commit of its own, and the rebase waits after it.
+pub const EDIT: u8 = 3;
+impl Sequence {
+    /// The same with `how` as it is written: empty if each commit is picked.
+    pub fn tidy(mut self) -> Self {
+        if self.how.iter().all(|how| *how == PICK) {
+            self.how.clear()
+        }
+        self
+    }
 }
 #[derive(Clone)]
 pub struct State {
@@ -274,6 +297,16 @@ impl State {
                 crate::names::branch(branch).map_err(|e| bad(e.to_string()))?
             }
         }
+        let told = !sequence.how.is_empty() || sequence.now != PICK;
+        let whole = sequence.how.is_empty()
+            || sequence.how.len() == sequence.todo.len()
+                && sequence.how.iter().any(|how| *how != PICK);
+        let known = sequence.how.iter().all(|how| *how <= EDIT)
+            && sequence.now <= EDIT
+            && (sequence.now == PICK || self.merge.is_some());
+        if !whole || !known || told && sequence.rebase.is_none() {
+            return Err(bad("the steps of a sequence are not as they are written"));
+        }
         Ok(())
     }
     pub fn encode(&self) -> Result<Vec<u8>> {
@@ -362,10 +395,11 @@ impl State {
         if let Some(sequence) = &self.sequence {
             self.sequenced(sequence)?;
             let mut part = Vec::new();
+            let told = !sequence.how.is_empty() || sequence.now != PICK;
             match &sequence.rebase {
                 None => part.push(1),
                 Some((branch, onto)) => {
-                    part.push(2);
+                    part.push(if told { 3 } else { 2 });
                     match branch {
                         Some(branch) => {
                             part.push(1);
@@ -378,8 +412,14 @@ impl State {
             }
             part.extend(sequence.from);
             part.extend(sequence.done.to_le_bytes());
+            if told {
+                part.push(sequence.now)
+            }
             part.extend((sequence.todo.len() as u64).to_le_bytes());
-            for commit in &sequence.todo {
+            for (n, commit) in sequence.todo.iter().enumerate() {
+                if told {
+                    part.push(sequence.how.get(n).copied().unwrap_or(PICK))
+                }
                 part.extend(commit)
             }
             v.push(SEQUENCE);
@@ -519,9 +559,11 @@ impl State {
                     }
                 }
                 SEQUENCE => {
-                    let rebase = match r.take(1)?[0] {
+                    let kind = r.take(1)?[0];
+                    let told = kind == 3;
+                    let rebase = match kind {
                         1 => None,
-                        2 => {
+                        2 | 3 => {
                             let branch = match r.take(1)?[0] {
                                 0 => None,
                                 1 => Some(r.string()?),
@@ -532,8 +574,12 @@ impl State {
                         _ => return Err(bad("unsupported kind of sequence")),
                     };
                     let (from, done) = (r.id()?, r.u64()?);
-                    let mut todo = Vec::new();
+                    let now = if told { r.take(1)?[0] } else { PICK };
+                    let (mut todo, mut how) = (Vec::new(), Vec::new());
                     for _ in 0..r.u64()? {
+                        if told {
+                            how.push(r.take(1)?[0])
+                        }
                         todo.push(r.id()?)
                     }
                     let sequence = Sequence {
@@ -541,7 +587,14 @@ impl State {
                         rebase,
                         done,
                         todo,
+                        how,
+                        now,
                     };
+                    // One way to write each: a part that tells nothing is of kind 2.
+                    if told && sequence.clone().tidy().how.is_empty() && now == PICK {
+                        return Err(bad("the steps of a sequence are not as they are written"));
+                    }
+                    let sequence = sequence.tidy();
                     state.sequenced(&sequence)?;
                     if state.settings.bare {
                         return Err(bad("a bare repository has no working files"));

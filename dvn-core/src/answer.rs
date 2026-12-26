@@ -1420,6 +1420,20 @@ impl crate::Sequenced {
                 paint.head(Tone::Good, "applied"),
                 commits(applied)
             ),
+            SequenceEnd::Paused => {
+                let last = self.commits.last().and_then(|c| c.commit.as_deref());
+                format!(
+                    "{} after the commit {}, as it was told, and {} to come\n  {}\n",
+                    paint.head(Tone::Care, "waiting"),
+                    short(last.unwrap_or_default()),
+                    match self.left {
+                        0 => "no commit is".to_string(),
+                        1 => "1 commit is".to_string(),
+                        n => format!("{} commits are", group(n)),
+                    },
+                    paint.soft("Change it: dvn commit --amend -m \"...\", with what you staged. Then: dvn rebase --continue. To go back: dvn rebase --abort")
+                )
+            }
             SequenceEnd::UpToDate => {
                 format!(
                     "{} {on} starts there already\n",
@@ -1496,6 +1510,7 @@ impl crate::Sequenced {
             match self.end {
                 SequenceEnd::Done => "done",
                 SequenceEnd::Stopped => "stopped",
+                SequenceEnd::Paused => "paused",
                 SequenceEnd::UpToDate => "up-to-date",
                 SequenceEnd::Forward => "forward",
                 SequenceEnd::Aborted => "aborted",
@@ -1615,7 +1630,7 @@ pub fn stash_list_json(all: &[crate::Stash]) -> String {
     out + &end.line() + "\n"
 }
 /// The reflog, as lines of text: the newest move of `HEAD` first.
-pub fn reflog(all: &[crate::Reflogged], paint: Paint) -> String {
+pub fn reflog(all: &[crate::Reflogged], of: &str, paint: Paint) -> String {
     let mut out = String::new();
     for entry in all {
         let id = match &entry.commit {
@@ -1626,7 +1641,7 @@ pub fn reflog(all: &[crate::Reflogged], paint: Paint) -> String {
             true => paint.soft(" (no longer here)"),
             false => String::new(),
         };
-        let name = format!("HEAD@{{{}}}", entry.n);
+        let name = format!("{of}@{{{}}}", entry.n);
         let _ = writeln!(out, "{id} {}: {}{gone}", paint.strong(&name), entry.what);
     }
     out

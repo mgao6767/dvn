@@ -1,13 +1,20 @@
 //! Where `HEAD` was: the reflog, a file beside the history that earlier versions pass over.
-use crate::{Error, Repo, Result, bad, format::*, model::Settings};
+use crate::{
+    Error, Repo, Result, bad,
+    format::*,
+    model::{HEADS, Settings},
+};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
 };
 
 /// The file, in the folder of the repository.
 const FILE: &str = "logs/HEAD";
+/// The folder of the reflogs of the branches.
+const BRANCHES: &str = "logs/heads";
 const DAY: i64 = 86_400_000_000_000;
 /// After so many days an entry goes when `gc` runs, as in Git.
 const DAYS: i64 = 90;
@@ -101,43 +108,31 @@ impl Repo {
     fn reflogs(&self) -> bool {
         !self.bare() && self.lock().is_none()
     }
-    /// `HEAD` is durably somewhere else than `was`: write that down. The record is not
-    /// part of the history, so a failure to write it fails nothing.
-    pub(crate) fn moved(&self, was: (Option<Id>, Option<String>)) {
-        let doing = self.doing.lock().ok().and_then(|mut doing| doing.take());
-        let (tip, head) = (self.state.tip, &self.state.head);
-        if !self.reflogs() || (was.0 == tip && was.1 == *head) {
-            return;
-        }
-        let name = |head: &Option<String>, tip: Option<Id>| match (head, tip) {
-            (Some(branch), _) => branch.clone(),
-            (None, Some(tip)) => hex(&tip),
-            (None, None) => "no commit".into(),
+    /// The file of the reflog of `HEAD`, or of a branch. None for a branch whose name
+    /// makes too long a name of a file: it has no reflog.
+    fn log_path(&self, branch: Option<&str>) -> Option<PathBuf> {
+        let Some(branch) = branch else {
+            return Some(self.db.join(FILE));
         };
-        let what = doing.unwrap_or_else(|| match was.1 != *head || head.is_none() {
-            true => format!(
-                "checkout: moving from {} to {}",
-                name(&was.1, was.0),
-                name(head, tip)
-            ),
-            false => "moved".into(),
-        });
-        let time = crate::repo::now().unwrap_or_default();
+        let name = file_name(branch);
+        (name.len() <= 200).then(|| self.db.join(BRANCHES).join(name))
+    }
+    /// Add an entry to a reflog. A piece without its end, which a crash tore off, is
+    /// replaced, and a move that nothing wrote down gets an entry that says so.
+    fn note_move(&self, path: &Path, old: Option<Id>, new: Option<Id>, time: i64, what: &str) {
         let write = || -> Result<()> {
-            let path = self.db.join(FILE);
             fs::create_dir_all(path.parent().unwrap())?;
             let mut file = fs::OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create(true)
                 .truncate(false)
-                .open(&path)?;
+                .open(path)?;
             let len = file.metadata()?.len();
             let near = len.min(LINE);
             let mut tail = vec![0; near as usize];
             file.seek(SeekFrom::Start(len - near))?;
             file.read_exact(&mut tail)?;
-            // A piece without its end was torn off by a crash: the new entry replaces it.
             let whole = tail.iter().rposition(|b| *b == b'\n').map(|n| n + 1);
             let end = len - near + whole.unwrap_or(0) as u64;
             let last = whole.and_then(|n| {
@@ -146,23 +141,23 @@ impl Repo {
                 Entry::read(std::str::from_utf8(&lines[start..]).ok()?)
             });
             let mut text = String::new();
-            // A dvn from before the reflog, or a crash, moved `HEAD` since the last entry.
+            // A dvn from before the reflog, or a crash, moved it since the last entry.
             if let Some(last) = last
-                && last.new != was.0
+                && last.new != old
             {
                 let gap = Entry {
                     old: last.new,
-                    new: was.0,
+                    new: old,
                     time,
                     what: "(not recorded)".into(),
                 };
                 text += &gap.line()
             }
             let entry = Entry {
-                old: was.0,
-                new: tip,
+                old,
+                new,
                 time,
-                what: subject(&what),
+                what: subject(what),
             };
             text += &entry.line();
             file.set_len(end)?;
@@ -170,12 +165,68 @@ impl Repo {
             file.write_all(text.as_bytes())?;
             Ok(file.sync_data()?)
         };
+        // The record is not part of the history, so a failure to write it fails nothing.
         let _ = write();
     }
-    /// Every entry, the oldest first. A torn last line is no entry. With `strict`, any
-    /// other line that is not as it is written is an error, and else it is passed over.
-    pub(crate) fn reflog_entries(&self, strict: bool) -> Result<Vec<Entry>> {
-        let raw = match fs::read(self.db.join(FILE)) {
+    /// `HEAD` or branches are durably somewhere else than they were: write that down.
+    pub(crate) fn moved(&self, was: (Option<Id>, Option<String>), names: &BTreeMap<String, Id>) {
+        let doing = self.doing.lock().ok().and_then(|mut doing| doing.take());
+        if !self.reflogs() {
+            return;
+        }
+        let (tip, head) = (self.state.tip, &self.state.head);
+        let time = crate::repo::now().unwrap_or_default();
+        if was.0 != tip || was.1 != *head {
+            let name = |head: &Option<String>, tip: Option<Id>| match (head, tip) {
+                (Some(branch), _) => branch.clone(),
+                (None, Some(tip)) => hex(&tip),
+                (None, None) => "no commit".into(),
+            };
+            let what = match &doing {
+                Some(doing) => doing.clone(),
+                None if was.1 != *head || head.is_none() => format!(
+                    "checkout: moving from {} to {}",
+                    name(&was.1, was.0),
+                    name(head, tip)
+                ),
+                None => "moved".into(),
+            };
+            self.note_move(&self.db.join(FILE), was.0, tip, time, &what)
+        }
+        // Each branch of this repository has a reflog of its own.
+        let heads = |all: &BTreeMap<String, Id>| -> BTreeMap<String, Id> {
+            let own = all
+                .iter()
+                .filter_map(|(name, id)| Some((name.strip_prefix(HEADS)?, *id)));
+            own.map(|(name, id)| (name.to_string(), id)).collect()
+        };
+        let (before, now) = (heads(names), heads(&self.state.refs));
+        for (branch, id) in &now {
+            let old = before.get(branch).copied();
+            if old == Some(*id) {
+                continue;
+            }
+            let what = match (&doing, old) {
+                (Some(doing), _) => doing.clone(),
+                (None, None) => "branch: Created".into(),
+                (None, Some(_)) => "moved".into(),
+            };
+            if let Some(path) = self.log_path(Some(branch)) {
+                self.note_move(&path, old, Some(*id), time, &what)
+            }
+        }
+        // As in Git, the reflog of a branch goes with the branch.
+        for branch in before.keys().filter(|branch| !now.contains_key(*branch)) {
+            if let Some(path) = self.log_path(Some(branch)) {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+    /// Every entry of a file, the oldest first. A torn last line is no entry. With
+    /// `strict`, any other line that is not as it is written is an error, and else it is
+    /// passed over.
+    fn entries_in(&self, path: &Path, strict: bool) -> Result<Vec<Entry>> {
+        let raw = match fs::read(path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             raw => raw?,
         };
@@ -196,8 +247,25 @@ impl Repo {
         }
         Ok(entries)
     }
-    /// The commits that are kept beside those that names lead to: what is stashed, and
-    /// what the reflog names and is still here.
+    /// Every entry of the reflog of `HEAD`, the oldest first.
+    pub(crate) fn reflog_entries(&self, strict: bool) -> Result<Vec<Entry>> {
+        self.entries_in(&self.db.join(FILE), strict)
+    }
+    /// The files of the reflogs of the branches.
+    fn branch_logs(&self) -> Result<Vec<PathBuf>> {
+        let mut all = Vec::new();
+        match fs::read_dir(self.db.join(BRANCHES)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+            Ok(entries) => {
+                for entry in entries {
+                    all.push(entry?.path())
+                }
+            }
+        }
+        all.sort();
+        Ok(all)
+    }
     /// Where the commits start that the state names: by a branch, a tag or `HEAD`, as
     /// stashed, or as part of a sequence that is under way.
     fn named_starts(&self) -> Vec<Id> {
@@ -210,18 +278,24 @@ impl Repo {
         }
         starts
     }
-    /// How many commits only the reflog keeps.
+    /// How many commits only the reflogs keep.
     pub(crate) fn only_logged(&self) -> Result<u64> {
         let all = self.kept(true)?.len();
         Ok(all.saturating_sub(self.before(&self.named_starts())?.len()) as u64)
     }
+    /// Where the commits start that are kept: what the state names, and what a reflog
+    /// names and is still here.
     pub(crate) fn kept_starts(&self, strict: bool) -> Result<Vec<Id>> {
         let mut starts = self.named_starts();
         let mut known: BTreeSet<Id> = starts.iter().copied().collect();
-        for entry in self.reflog_entries(strict)? {
-            for id in [entry.old, entry.new].into_iter().flatten() {
-                if known.insert(id) && self.commit_obj(id).is_ok() {
-                    starts.push(id)
+        let mut files = vec![self.db.join(FILE)];
+        files.extend(self.branch_logs()?);
+        for file in files {
+            for entry in self.entries_in(&file, strict)? {
+                for id in [entry.old, entry.new].into_iter().flatten() {
+                    if known.insert(id) && self.commit_obj(id).is_ok() {
+                        starts.push(id)
+                    }
                 }
             }
         }
@@ -231,10 +305,42 @@ impl Repo {
     pub(crate) fn kept(&self, strict: bool) -> Result<Vec<Id>> {
         self.before(&self.kept_starts(strict)?)
     }
-    /// The reflog, the newest entry first.
+    /// What `HEAD` named before the last time it went elsewhere: a branch, or the ID of a
+    /// commit. It is what `-` stands for.
+    pub fn previous(&self) -> Result<Option<String>> {
+        let entries = self.reflog_entries(false)?;
+        Ok(entries.iter().rev().find_map(|entry| {
+            let rest = entry.what.strip_prefix("checkout: moving from ")?;
+            Some(rest.split_once(" to ")?.0.to_string())
+        }))
+    }
+    /// The file of the reflog that a name means: `HEAD`, or a branch of this repository.
+    fn log_named(&self, name: &str) -> Result<PathBuf> {
+        if name == "HEAD" {
+            return Ok(self.db.join(FILE));
+        }
+        let known = self.state.refs.contains_key(&format!("{HEADS}{name}"));
+        known
+            .then(|| self.log_path(Some(name)))
+            .flatten()
+            .ok_or_else(|| {
+                Error::invalid(format!(
+                    "{name} has no reflog: HEAD has one, and each branch of this repository"
+                ))
+                .named("unknown-revision")
+                .next("list the branches", "dvn branch")
+            })
+    }
+    /// The reflog of `HEAD`, the newest entry first.
     pub fn reflog(&self) -> Result<Vec<Reflogged>> {
-        let entries = self.reflog_entries(true)?.into_iter().rev();
+        self.reflog_of("HEAD")
+    }
+    /// The reflog of `HEAD` or of a branch, the newest entry first.
+    pub fn reflog_of(&self, name: &str) -> Result<Vec<Reflogged>> {
+        let entries = self.entries_in(&self.log_named(name)?, true)?;
         Ok(entries
+            .into_iter()
+            .rev()
             .enumerate()
             .map(|(n, entry)| Reflogged {
                 n: n as u64,
@@ -246,69 +352,100 @@ impl Repo {
             })
             .collect())
     }
-    /// The commit that `HEAD` was at `n` moves ago: `HEAD@{n}`.
-    pub(crate) fn reflogged(&self, n: u64) -> Result<Id> {
+    /// The commit that `HEAD`, or a branch, was at `n` moves ago: `NAME@{n}`.
+    pub(crate) fn reflogged(&self, name: &str, n: u64) -> Result<Id> {
         let wrong = |why: String| {
             Error::invalid(why)
                 .named("unknown-revision")
-                .next("list where HEAD was", "dvn reflog")
+                .next("list where it was", format!("dvn reflog {name}"))
         };
-        let entries = self.reflog_entries(false)?;
+        let entries = self.entries_in(&self.log_named(name)?, false)?;
         let at = usize::try_from(n).ok().filter(|n| *n < entries.len());
         let Some(at) = at else {
             return Err(wrong(match entries.len() {
-                0 => "the reflog is empty".to_string(),
-                1 => format!("HEAD@{{{n}}} does not exist: the reflog has 1 entry"),
-                len => format!("HEAD@{{{n}}} does not exist: the reflog has {len} entries"),
+                0 => format!("the reflog of {name} is empty"),
+                1 => format!("{name}@{{{n}}} does not exist: the reflog has 1 entry"),
+                len => format!("{name}@{{{n}}} does not exist: the reflog has {len} entries"),
             }));
         };
         let id = entries[entries.len() - 1 - at].new;
-        let id = id.ok_or_else(|| wrong(format!("HEAD@{{{n}}} is a branch without a commit")))?;
+        let id = id.ok_or_else(|| wrong(format!("{name}@{{{n}}} is a branch without a commit")))?;
         match self.commit_obj(id) {
             Ok(_) => Ok(id),
             Err(_) => Err(wrong(format!(
-                "the commit of HEAD@{{{n}}}, {}, is not in the repository any more",
+                "the commit of {name}@{{{n}}}, {}, is not in the repository any more",
                 &hex(&id)[..12]
             ))),
         }
     }
-    /// Let entries of the reflog go. Returns how many went. The commits that only they
+    /// Let entries of the reflogs go. Returns how many went. The commits that only they
     /// kept are then unused, and `gc` removes them.
     pub fn reflog_expire(&mut self, which: Expire) -> Result<u64> {
         self.mutation()?;
-        let path = self.db.join(FILE);
-        if which == Expire::Now {
-            // Also a file that cannot be read.
-            let lines = fs::read(&path).map_or(0, |raw| raw.split(|b| *b == b'\n').count() - 1);
-            return match fs::remove_file(&path) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
-                done => done.map(|()| lines as u64).map_err(Into::into),
-            };
+        let mut files = vec![(self.db.join(FILE), self.state.tip)];
+        for path in self.branch_logs()? {
+            // The branch whose reflog it is, for what leads to its commit.
+            let own = self.state.refs.iter().find(|(name, _)| {
+                let branch = name.strip_prefix(HEADS);
+                branch
+                    .and_then(|branch| self.log_path(Some(branch)))
+                    .as_ref()
+                    == Some(&path)
+            });
+            files.push((path, own.map(|(_, id)| *id)))
         }
-        let entries = self.reflog_entries(true)?;
         let now = crate::repo::now()?;
-        let line: BTreeSet<Id> = match (which, self.state.tip) {
-            (Expire::Usual, Some(tip)) => self.before(&[tip])?.into_iter().collect(),
-            _ => BTreeSet::new(),
-        };
-        let stays = |entry: &Entry| {
-            let age = now.saturating_sub(entry.time);
-            match which {
-                Expire::Days(days) => {
-                    age <= i64::try_from(days).unwrap_or(i64::MAX).saturating_mul(DAY)
+        let mut gone = 0;
+        for (path, tip) in files {
+            if which == Expire::Now {
+                // Also a file that cannot be read.
+                let lines = fs::read(&path).map_or(0, |raw| raw.split(|b| *b == b'\n').count() - 1);
+                match fs::remove_file(&path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    done => {
+                        done?;
+                        gone += lines as u64
+                    }
                 }
-                _ => {
-                    let aside = entry.new.is_some_and(|id| !line.contains(&id));
-                    age <= DAY * if aside { DAYS_ASIDE } else { DAYS }
-                }
+                continue;
             }
-        };
-        let kept: Vec<&Entry> = entries.iter().filter(|entry| stays(entry)).collect();
-        let gone = (entries.len() - kept.len()) as u64;
-        if gone != 0 {
-            let text: String = kept.iter().map(|entry| entry.line()).collect();
-            publish(&path, text.as_bytes())?
+            let entries = self.entries_in(&path, true)?;
+            let line: BTreeSet<Id> = match (which, tip) {
+                (Expire::Usual, Some(tip)) => self.before(&[tip])?.into_iter().collect(),
+                _ => BTreeSet::new(),
+            };
+            let stays = |entry: &Entry| {
+                let age = now.saturating_sub(entry.time);
+                match which {
+                    Expire::Days(days) => {
+                        age <= i64::try_from(days).unwrap_or(i64::MAX).saturating_mul(DAY)
+                    }
+                    _ => {
+                        let aside = entry.new.is_some_and(|id| !line.contains(&id));
+                        age <= DAY * if aside { DAYS_ASIDE } else { DAYS }
+                    }
+                }
+            };
+            let kept: Vec<&Entry> = entries.iter().filter(|entry| stays(entry)).collect();
+            if kept.len() != entries.len() {
+                gone += (entries.len() - kept.len()) as u64;
+                let text: String = kept.iter().map(|entry| entry.line()).collect();
+                publish(&path, text.as_bytes())?
+            }
         }
         Ok(gone)
     }
+}
+/// The name of the file for the reflog of a branch: `=`, then the name with every byte
+/// but `a-z 0-9 . _ -` as `%` and two hexadecimal digits. So no two branches share a file
+/// where capitals do not count, and no name is one that a system keeps for itself.
+pub(crate) fn file_name(branch: &str) -> String {
+    let mut name = String::from("=");
+    for byte in branch.bytes() {
+        match byte {
+            b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-' => name.push(byte as char),
+            _ => name += &format!("%{byte:02X}"),
+        }
+    }
+    name
 }

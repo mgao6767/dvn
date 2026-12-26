@@ -180,6 +180,7 @@ dvn stash                         # put aside what is not committed
 dvn stash pop                     # and bring it back
 dvn cherry-pick 3f9c2ab1          # apply what one commit changed, here
 dvn rebase main                   # put the commits of this branch after main
+dvn rebase -i main                # the same, and say for each commit what to do with it
 dvn reflog                        # where HEAD was, the newest first
 dvn reset --hard HEAD@{1}         # undo the last move, whatever it was
 ```
@@ -427,13 +428,13 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 | Command | What it does |
 |---|---|
 | `dvn init [DIR]` | Start a repository in this folder, or in DIR. `--bare` makes one without working files, for others to push to |
-| `dvn clone PATH [DIR]` | Make a repository from another one, with its commits and files. `HOST:PATH` or `ssh://HOST/PATH` is one on another machine |
-| `dvn fetch`, `dvn pull`, `dvn push` | Bring the commits of a remote, bring and merge them, or send yours. `push -u REMOTE BRANCH` the first time |
+| `dvn clone [-b BRANCH] PATH [DIR]` | Make a repository from another one, with its commits and files, on its branch or on the one you name. `HOST:PATH` or `ssh://HOST/PATH` is one on another machine |
+| `dvn fetch`, `dvn pull`, `dvn push` | Bring the commits of a remote, bring and merge them, or send yours. `push -u REMOTE BRANCH` the first time, `push --all` for every branch, and `pull --rebase` to put your commits after theirs without a merge |
 | `dvn remote [-v]` | List the other repositories that this one knows. `add NAME PATH`, `remove`, `rename`, `set-url`, `get-url` |
 | `dvn config user.name NAME` | Say who makes the commits here, also `user.email`. `--list` shows every setting |
 | `dvn add PATH...` | Stage what files hold, or all files in a folder, for the next commit. `-A` every file, `-u` only tracked ones |
 | `dvn rm PATH...` | Delete files and stage that. With `--cached` the files stay and are no longer tracked |
-| `dvn status` | Show the branch and what is staged, not staged and not tracked. `-s` for one line each, `--exact` reads every file to be sure |
+| `dvn status` | Show the branch and what is staged, not staged and not tracked. `-s` for one line each, `-sb` with the branch first, `--exact` reads every file to be sure |
 | `dvn commit -m MESSAGE` | Record what is staged. `-a` takes every tracked file as it is now, and `PATH...` only some |
 | `dvn restore --staged PATH...` | Take files out of the next commit. The working files stay |
 | `dvn reset [--soft\|--mixed\|--hard] [REV]` | Move the branch to a commit, with the index and the working files as far as the option says |
@@ -443,7 +444,7 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 | `dvn diff [REV [REV]]` | Show the rows and columns that changed and are not staged, or between commits. `--staged` for what the next commit changes |
 | `dvn diff --no-index OLD NEW` | Compare any two files |
 | `dvn branch [NAME [REV]]` | List the branches, or make one. `-d` deletes, `-m` renames, and `-u REMOTE/BRANCH` says which branch of a remote it follows |
-| `dvn switch NAME` | Go to a branch and put its files in place. `-c NAME` makes it first |
+| `dvn switch NAME` | Go to a branch and put its files in place. `-c NAME` makes it first, and `-` is the branch you were on before |
 | `dvn merge NAME` | Bring the commits of another branch into this one. `--continue` ends a merge whose files are settled, `--abort` undoes it |
 | `dvn diff --theirs`, `--ours`, `--base` | In a merge, compare the unmerged files with one side |
 | `dvn restore --theirs PATH...`, `--ours` | In a merge, make an unmerged file what one side has |
@@ -455,10 +456,10 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 | `dvn revert COMMIT` | Undo what a commit changed, with a new commit |
 | `dvn commit --amend` | Replace the last commit, with what is staged and with the message after `-m` if there is one |
 | `dvn cherry-pick COMMIT...` | Apply what commits changed, each as a new commit here. `A..B` is a range |
-| `dvn rebase [--onto NEW] [UPSTREAM]` | Put the commits of this branch after another commit |
+| `dvn rebase [-i] [--onto NEW] [UPSTREAM]` | Put the commits of this branch after another commit. With `-i` a list opens in your editor: `pick`, `reword`, `edit`, `squash`, `fixup` or `drop` for each commit, in the order you give them |
 | `dvn cherry-pick --continue`, `--skip`, `--abort` | Go on after a file that both sides changed is settled, pass over the commit, or go back. The same for `rebase` |
-| `dvn stash`, `dvn stash pop` | Put aside what is not committed, and bring it back. Also `list`, `show`, `apply`, `drop`, `clear`, `branch` |
-| `dvn reflog` | List where `HEAD` was. `HEAD@{N}` names the commit of an entry |
+| `dvn stash`, `dvn stash pop` | Put aside what is not committed, and bring it back. `dvn stash push PATH...` takes only those files, and `-p` asks for each file. Also `list`, `show`, `apply`, `drop`, `clear`, `branch` |
+| `dvn reflog [BRANCH]` | List where `HEAD` was, or a branch. `HEAD@{N}` and `main@{N}` name the commit of an entry |
 | `dvn tag NAME [REV]` | Name a commit. `-d` deletes the name |
 | `dvn git on`, `dvn git off` | Connect with the Git repository around the data, or stop that |
 | `dvn status --lock` | Compare the files with `dvn.lock` |

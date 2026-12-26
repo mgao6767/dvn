@@ -847,6 +847,12 @@ impl Repo {
         {
             state.sequence = None
         }
+        // What a rebase was told about the open commit goes with that commit.
+        if state.merge.is_none()
+            && let Some(sequence) = &mut state.sequence
+        {
+            sequence.now = crate::model::PICK
+        }
         let tracked = &state.tracked;
         state.staged.retain(|p, _| tracked.contains_key(p));
         if !state.plain() {
@@ -874,10 +880,10 @@ impl Repo {
         }
         let previous = std::mem::replace(&mut self.state_id, key);
         let was = (self.state.tip, self.state.head.clone());
-        self.state = state;
+        let names = std::mem::replace(&mut self.state, state).refs;
         self.amend = None;
         stop("after-head");
-        self.moved(was);
+        self.moved(was, &names);
         self.lower();
         self.prune_states(previous);
         // The state is published, so a list of tags that could not be written waits for
@@ -1090,21 +1096,22 @@ impl Repo {
             n => format!("{name}~{n}"),
         };
         // `NAME@{N}`: where `HEAD` was N moves ago, or what was stashed N stashes ago.
-        let numbered = |before: &str| -> Option<Result<u64>> {
-            let digits = name
-                .strip_prefix(before)?
-                .strip_prefix("@{")?
-                .strip_suffix('}')?;
+        // NAME@{N}: where HEAD or a branch was N moves ago, or an entry of the stash.
+        let numbered = || -> Option<(&str, Result<u64>)> {
+            let (before, digits) = name.strip_suffix('}')?.rsplit_once("@{")?;
             let n = digits
                 .parse::<u64>()
                 .ok()
                 .filter(|_| !digits.starts_with('+'));
-            Some(n.ok_or_else(|| wrong(format!("{rev}: expected a number between the braces"))))
+            let n = n.ok_or_else(|| wrong(format!("{rev}: expected a number between the braces")));
+            Some((before, n))
         };
-        let counted = if let Some(n) = numbered("HEAD").or_else(|| numbered("")) {
-            Some(self.reflogged(n?)?)
-        } else if let Some(n) = numbered("stash") {
-            Some(self.stashed(n?)?)
+        let counted = if let Some((before, n)) = numbered() {
+            Some(match before {
+                "stash" => self.stashed(n?)?,
+                "" | "HEAD" | "@" => self.reflogged("HEAD", n?)?,
+                branch => self.reflogged(branch, n?)?,
+            })
         } else if name == "stash" && !self.state.stash.is_empty() {
             Some(self.stashed(0)?)
         } else {
@@ -1252,25 +1259,59 @@ impl Repo {
     pub(crate) fn new_commit(&self, tree: Id, message: &str) -> Result<Id> {
         let merged: Vec<Id> = self.state.merge.iter().map(|merge| merge.theirs).collect();
         // The open commit of a cherry-pick or a rebase is no merge: it has one parent.
-        if let (Some(_), [from]) = (&self.state.sequence, &merged[..]) {
-            return self.picked(tree, message, *from);
+        if let (Some(sequence), [from]) = (&self.state.sequence, &merged[..]) {
+            return self.picked(tree, message, *from, sequence.now);
         }
         self.commit_with(tree, message, &merged)
     }
     /// A commit after `HEAD` that does what the commit `from` did: it has one parent, and
     /// says who made `from`, as in Git.
-    pub(crate) fn picked(&self, tree: Id, message: &str, from: Id) -> Result<Id> {
-        let notes = self.commit_obj(from)?.notes;
+    ///
+    /// With `how` as `SQUASH` or `FIXUP` it takes the place of the commit of `HEAD`
+    /// instead, which a rebase made just before: one commit that does what both did, by
+    /// who made the first, with both messages or with the first.
+    pub(crate) fn picked(&self, tree: Id, message: &str, from: Id, how: u8) -> Result<Id> {
+        use crate::model::{FIXUP, SQUASH};
+        let before = match (how, self.state.tip) {
+            (SQUASH | FIXUP, Some(tip)) => Some(self.commit_obj(tip)?),
+            _ => None,
+        };
+        // A rebase that comes to a commit which is what it would make leaves it as it is.
+        let same = self.commit_obj(from)?;
+        let rebasing = self
+            .state
+            .sequence
+            .as_ref()
+            .is_some_and(|s| s.rebase.is_some());
+        if rebasing
+            && before.is_none()
+            && same.parent == self.state.tip
+            && same.merged.is_empty()
+            && same.tree == tree
+            && same.message == message
+        {
+            return Ok(from);
+        }
+        let (parent, notes, message) = match before {
+            Some(before) if before.merged.is_empty() => {
+                let message = match how {
+                    SQUASH => format!("{}\n\n{}", before.message.trim_end(), message),
+                    _ => before.message,
+                };
+                (before.parent, before.notes, message)
+            }
+            _ => (self.state.tip, same.notes, message.to_string()),
+        };
         if !notes.is_empty() {
             self.raise(Level::Notes)?
         }
-        self.doing(|| format!("cherry-pick: {}", crate::reflog::subject(message)));
+        self.doing(|| format!("cherry-pick: {}", crate::reflog::subject(&message)));
         Commit {
-            parent: self.state.tip,
+            parent,
             merged: Vec::new(),
             tree,
             time: now()?,
-            message: message.to_string(),
+            message,
             notes,
         }
         .save(&self.db.join("commits"))
@@ -1346,7 +1387,16 @@ impl Repo {
             .next("commit the data as it is now", "dvn commit -m \"...\"")
             .next("then replace the commit of Git", "git commit --amend"));
         }
-        self.not_merging()?;
+        // A rebase that waits after a commit lets that commit be replaced.
+        if self.state.merge.is_some()
+            || self
+                .state
+                .sequence
+                .as_ref()
+                .is_some_and(|s| s.rebase.is_none())
+        {
+            self.not_merging()?
+        }
         let tip = self.state.tip.ok_or_else(|| {
             Error::invalid("there is no commit yet that could be replaced")
                 .named("unknown-revision")

@@ -1804,6 +1804,34 @@ impl Repo {
             merged,
         })
     }
+    /// Fetch, and put the commits of this branch after the branch that it follows, or
+    /// after `branch` of `remote`: `pull --rebase`.
+    pub fn pull_rebase(
+        &mut self,
+        remote: Option<&str>,
+        branch: Option<&str>,
+    ) -> Result<(Fetched, String, crate::Sequenced)> {
+        self.mutation()?;
+        self.worktree()?;
+        self.leads()?;
+        self.not_merging()?;
+        let (remote, theirs) = match branch {
+            Some(branch) => (self.remote(remote)?.0, branch.to_string()),
+            None => {
+                let (there, _, theirs) = self.followed(remote, "pull")?;
+                (there, theirs)
+            }
+        };
+        let fetched = self.fetch(Some(&remote), false)?;
+        let from = format!("{remote}/{theirs}");
+        if !self.state.refs.contains_key(&format!("{REMOTES}{from}")) {
+            return Err(Error::invalid(format!("{remote} has no branch {theirs}"))
+                .named("unknown-revision")
+                .next("list its branches", "dvn branch -a"));
+        }
+        let done = self.rebase(Some(&from), None, None)?;
+        Ok((fetched, from, done))
+    }
     /// Make a new repository from the one that `source` names: in the folder `dir`, or
     /// in one below `cwd` that is named like the source. It gets the profile and the
     /// storage of the source, knows it as `origin`, and its branch follows the branch
@@ -1814,8 +1842,12 @@ impl Repo {
         cwd: &Path,
         dir: Option<&Path>,
         bare: bool,
+        branch: Option<&str>,
         limits: crate::Limits,
     ) -> Result<(Repo, Cloned)> {
+        if let Some(branch) = branch {
+            crate::names::branch(branch)?
+        }
         let address = kept(source, cwd)?;
         let last = match place(&address)? {
             Where::Folder(path) => locate(path.to_str().ok_or_else(|| elsewhere(source))?)?.0,
@@ -1875,7 +1907,11 @@ impl Repo {
                     Repo::open_by(&target, &options)?
                 }
             };
-            let head = info.head.clone().unwrap_or_else(|| MAIN.to_string());
+            // The branch that was asked for, or the one that the source is on.
+            let head = match branch {
+                Some(branch) => branch.to_string(),
+                None => info.head.clone().unwrap_or_else(|| MAIN.to_string()),
+            };
             // First what makes a clone that was stopped one that `dvn pull` completes.
             repo.set(|state| {
                 state
@@ -1895,6 +1931,16 @@ impl Repo {
             };
             stop("clone-fetched");
             let from = format!("{ORIGIN}/{head}");
+            let there = match bare {
+                true => format!("{HEADS}{head}"),
+                false => format!("{REMOTES}{from}"),
+            };
+            if branch.is_some() && !repo.state.refs.contains_key(&there) {
+                return Err(Error::invalid(format!(
+                    "the repository at {address} has no branch {head}"
+                ))
+                .named("unknown-revision"));
+            }
             let files = match !bare && repo.state.refs.contains_key(&format!("{REMOTES}{from}")) {
                 true => {
                     repo.merge(&from, MergeOptions::new(false, false), None)?

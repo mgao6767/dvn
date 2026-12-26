@@ -498,6 +498,7 @@ dependencies = [
  "parquet",
  "rust_xlsxwriter",
  "serde_json",
+ "shlex",
  "terminal_size",
 ]
 

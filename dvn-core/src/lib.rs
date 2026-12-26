@@ -123,6 +123,7 @@ pub use lock::{Lock, LockState, Locked, LockedFile, check_lock};
 #[doc(hidden)]
 pub use merge::{BASE as BASE_REV, OURS as OURS_REV, THEIRS as THEIRS_REV};
 pub use merge::{MergeEnd, MergeOptions, Merged, Unmerged};
+pub use model::{EDIT, FIXUP, PICK, SQUASH};
 pub use names::{Branch, Head, Start, Switched};
 pub use pages::Profile;
 #[doc(hidden)]
@@ -139,7 +140,7 @@ pub use repo::{CommitProgress, Device, Notes, OpenOptions, Repo, default_workers
 pub use report::split_names;
 #[doc(hidden)]
 pub use scan::{boundaries, gear_boundaries};
-pub use sequence::{Applied, SequenceEnd, Sequenced, Sequencing};
+pub use sequence::{Applied, Plan, SequenceEnd, Sequenced, Sequencing};
 pub use space::available as available_bytes;
 pub use stash::{Stash, StashEnd, Stashed};
 pub use tags::Tag;

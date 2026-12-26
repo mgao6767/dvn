@@ -49,7 +49,9 @@ pub(crate) enum Goal<'a> {
     /// The files that a commit of a cherry-pick or a rebase changes. With a tree, a
     /// commit of it with one parent takes the place of the commit that is applied.
     /// Without one that commit stays open like a merge.
-    Pick(&'a crate::model::Merging, Option<Id>),
+    /// The last is what a rebase was told to do with the commit: `PICK` or to make it
+    /// one with the commit before it.
+    Pick(&'a crate::model::Merging, Option<Id>, u8),
     /// The files and the index as the last commit has them, for a stash: each working
     /// file has to be what the index holds, which is what was put aside.
     Stash,
@@ -733,7 +735,7 @@ impl Repo {
                     Goal::Switch(..)
                         | Goal::Revert(..)
                         | Goal::Merge(_, Some(_))
-                        | Goal::Pick(_, Some(_))
+                        | Goal::Pick(_, Some(_), _)
                         | Goal::Stash
                 );
                 match new.filter(|new| !moves && head.get(&p) != Some(new)) {
@@ -799,9 +801,11 @@ impl Repo {
                 let commit = self.commit_with(tree, &merge.message, &[merge.theirs])?;
                 state.set_tip(Some(commit))
             }
-            Goal::Merge(merge, None) | Goal::Pick(merge, None) => state.merge = Some(merge.clone()),
-            Goal::Pick(merge, Some(tree)) => {
-                let commit = self.picked(tree, &merge.message, merge.theirs)?;
+            Goal::Merge(merge, None) | Goal::Pick(merge, None, _) => {
+                state.merge = Some(merge.clone())
+            }
+            Goal::Pick(merge, Some(tree), how) => {
+                let commit = self.picked(tree, &merge.message, merge.theirs, how)?;
                 state.set_tip(Some(commit))
             }
             Goal::Abort => state.merge = None,

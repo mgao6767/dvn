@@ -1,6 +1,7 @@
 mod answer;
 mod git;
 mod synced;
+mod todo;
 use anstream::AutoStream;
 use clap::{Args, ColorChoice, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use dvn_core::{
@@ -195,6 +196,9 @@ enum Command {
         /// Make a clone without working files, which has the branches of the other as its own
         #[arg(long)]
         bare: bool,
+        /// Start on this branch of the other repository instead of the one that it is on
+        #[arg(short, long, value_name = "NAME")]
+        branch: Option<String>,
         /// The repository to clone: a folder, ssh://HOST/PATH or HOST:PATH, or https://HOST/PATH
         #[arg(value_name = "PATH")]
         source: String,
@@ -237,6 +241,9 @@ enum Command {
         /// One line for each file, as git status -s
         #[arg(short, long, conflicts_with = "lock")]
         short: bool,
+        /// With -s, a first line with the branch and the one that it follows
+        #[arg(short, long, requires = "short")]
+        branch: bool,
         /// Read every tracked file instead of trusting its size and time
         #[arg(long)]
         exact: bool,
@@ -305,6 +312,9 @@ enum Command {
         /// Delete the branch NAME, whatever leads to its commits
         #[arg(short = 'D', conflicts_with = "rename")]
         force_delete: bool,
+        /// Accepted as in Git. The list always has the commit of each branch
+        #[arg(short, long)]
+        verbose: bool,
         /// Rename the branch OLD, or the one that HEAD names, to NEW
         #[arg(short = 'm', long = "move")]
         rename: bool,
@@ -504,6 +514,10 @@ enum Command {
         /// Go back to before the rebase, with the branch as it was
         #[arg(long)]
         abort: bool,
+        /// Say in an editor what is done with each commit: pick, reword, edit, squash,
+        /// fixup or drop, and in which order
+        #[arg(short, long, conflicts_with_all = ["proceed", "skip", "abort"])]
+        interactive: bool,
         /// Put the commits after this commit instead of after UPSTREAM
         #[arg(long, value_name = "NEWBASE", conflicts_with_all = ["proceed", "skip", "abort"])]
         onto: Option<String>,
@@ -528,6 +542,9 @@ enum Command {
         /// Also the files that are not tracked and not ignored
         #[arg(short = 'u', long)]
         include_untracked: bool,
+        /// Ask for each changed file whether to put it aside
+        #[arg(short, long)]
+        patch: bool,
     },
     /// List where HEAD was, the newest first
     #[command(
@@ -539,6 +556,9 @@ enum Command {
         /// How many entries to list [default: all]
         #[arg(short = 'n', long = "max-count", value_name = "N")]
         limit: Option<u64>,
+        /// A branch of this repository, for where it was [default: HEAD]
+        #[arg(value_name = "BRANCH")]
+        name: Option<String>,
     },
     /// List the repositories that this one exchanges commits with, or name one
     Remote {
@@ -571,6 +591,9 @@ enum Command {
         /// Only move the branch forward, and refuse if that takes a new commit
         #[arg(long)]
         ff_only: bool,
+        /// Put the commits of this branch after those that come, instead of merging
+        #[arg(short, long, conflicts_with = "ff_only")]
+        rebase: bool,
         /// Fetch from every remote first
         #[arg(long)]
         all: bool,
@@ -595,6 +618,9 @@ enum Command {
         /// Send every tag as well
         #[arg(long)]
         tags: bool,
+        /// Send every branch
+        #[arg(long, conflicts_with_all = ["branch", "delete"])]
+        all: bool,
         /// Remove the branch at the remote
         #[arg(short, long, requires = "branch", conflicts_with_all = ["set_upstream", "tags"])]
         delete: bool,
@@ -662,6 +688,12 @@ enum StashCommand {
         /// Also the files that are not tracked and not ignored
         #[arg(short = 'u', long)]
         include_untracked: bool,
+        /// Ask for each changed file whether to put it aside
+        #[arg(short, long, conflicts_with = "paths")]
+        patch: bool,
+        /// Only these files and folders. All else stays as it is
+        #[arg(value_name = "PATH")]
+        paths: Vec<String>,
     },
     /// List what is stashed, the newest first
     List,
@@ -703,8 +735,11 @@ enum StashCommand {
 }
 #[derive(Subcommand)]
 enum ReflogCommand {
-    /// List where HEAD was [default]
-    Show,
+    /// List where HEAD was, or a branch [default]
+    Show {
+        #[arg(value_name = "BRANCH")]
+        name: Option<String>,
+    },
     /// Let entries go, so that gc can remove the commits that only they keep
     Expire {
         /// How old an entry has to be: now, or a number of days as 30.days.ago [default: as gc does it]
@@ -1063,6 +1098,60 @@ fn paths(repo: &Repo, cwd: &Path, raw: &[String]) -> Result<Vec<String>> {
     raw.iter().map(|s| repo.path(cwd, s)).collect()
 }
 /// A refusal of what the index of dvn does, in a repository where Git has the index.
+/// Ask for each file that differs from the last commit whether it is put aside, as
+/// `git stash -p` asks for each hunk. The answers are lines of the standard input.
+fn choose(repo: &Repo, untracked: bool) -> Result<Vec<String>> {
+    let status = repo.status(false)?;
+    let mut names: Vec<(String, &str)> = Vec::new();
+    for (path, state) in &status.files {
+        if *state != dvn_core::FileState::Unchanged {
+            names.push((path.clone(), state.name()))
+        }
+    }
+    if untracked {
+        names.extend(
+            status
+                .untracked
+                .iter()
+                .map(|path| (path.clone(), "untracked")),
+        )
+    }
+    let mut chosen = Vec::new();
+    let mut lines = io::stdin().lines();
+    let mut all = false;
+    for (path, state) in names {
+        if all {
+            chosen.push(path);
+            continue;
+        }
+        loop {
+            eprint!("Stash {path} ({state}) [y,n,q,a,d,?]? ");
+            let _ = io::stderr().flush();
+            let answer = match lines.next() {
+                Some(line) => line?,
+                // No more answers: what was said until here stands.
+                None => return Ok(chosen),
+            };
+            match answer.trim() {
+                "y" => chosen.push(path),
+                "n" => {}
+                "q" | "d" => return Ok(chosen),
+                "a" => {
+                    all = true;
+                    chosen.push(path)
+                }
+                _ => {
+                    eprintln!(
+                        "y - stash this file\nn - do not stash this file\nq - quit; stash what was chosen\na - stash this file and all that follow\nd - do not stash this file or any that follow"
+                    );
+                    continue;
+                }
+            }
+            break;
+        }
+    }
+    Ok(chosen)
+}
 /// Which entry of the stash a word names: `stash@{N}` or N, and the newest without one.
 fn stashed(word: Option<&str>) -> Result<u64> {
     let Some(word) = word else {
@@ -1215,8 +1304,21 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         dvn_core::answer_remote(path, write, io::stdin(), io::stdout(), limits)?;
         return Ok(0);
     }
-    if let Command::Clone { bare, source, dir } = command {
-        let (repo, done) = Repo::clone_from(&source, cwd, dir.as_deref(), bare, limits)?;
+    if let Command::Clone {
+        bare,
+        branch,
+        source,
+        dir,
+    } = command
+    {
+        let (repo, done) = Repo::clone_from(
+            &source,
+            cwd,
+            dir.as_deref(),
+            bare,
+            branch.as_deref(),
+            limits,
+        )?;
         let place = Path::new(&done.path);
         if !bare {
             git::shelter_or_warn(place, json)
@@ -1507,6 +1609,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         }
         Command::Pull {
             ff_only,
+            rebase,
             all,
             remote,
             branch,
@@ -1517,6 +1620,22 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                         repo.fetch(Some(&name), false)?;
                     }
                 }
+            }
+            if rebase {
+                let (fetched, _, done) = repo.pull_rebase(remote.as_deref(), branch.as_deref())?;
+                git::upgraded(&repo, json);
+                say(
+                    &|paint| fetched.painted(paint) + &done.painted(paint),
+                    &|| {
+                        // The one last line of the answer is that of the rebase.
+                        let lines = fetched.json();
+                        let lines: Vec<&str> = lines.lines().collect();
+                        let first = &lines[..lines.len().saturating_sub(1)];
+                        let first: String = first.iter().map(|line| format!("{line}\n")).collect();
+                        first + &done.json()
+                    },
+                )?;
+                return Ok(i32::from(done.end == dvn_core::SequenceEnd::Stopped));
             }
             git::notes_later(&mut repo);
             let done = repo.pull(remote.as_deref(), branch.as_deref(), ff_only)?;
@@ -1531,11 +1650,34 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             set_upstream,
             force,
             tags,
+            all,
             delete,
             remote,
             branch,
         } => {
             let options = dvn_core::PushOptions::new(set_upstream, force, tags, delete);
+            if all {
+                let mut done = Vec::new();
+                for branch in repo.branches(false)? {
+                    done.push(repo.push(remote.as_deref(), Some(&branch.name), options)?)
+                }
+                git::upgraded(&repo, json);
+                return say(
+                    &|paint| done.iter().map(|one| one.painted(paint)).collect(),
+                    &|| {
+                        let mut out = String::new();
+                        for one in &done {
+                            let mut line = json::Object::new("pushed");
+                            line.text("branch", &one.branch)
+                                .text("change", one.how.name());
+                            out += &(line.line() + "\n");
+                        }
+                        let mut end = json::end();
+                        end.number("branches", done.len() as u64);
+                        out + &end.line() + "\n"
+                    },
+                );
+            }
             let done = repo.push(remote.as_deref(), branch.as_deref(), options)?;
             git::upgraded(&repo, json);
             say(&|paint| done.painted(paint), &|| done.json())
@@ -1683,11 +1825,13 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             exact,
             limit,
             short,
+            branch,
             ..
         } => {
             let status = repo.status(exact)?;
             say(
                 &|paint| match short {
+                    true if branch => answer::status_branch(&status) + &status.short(),
                     true => status.short(),
                     false => status.painted(limit, paint),
                 },
@@ -1775,6 +1919,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             upstream,
             unset_upstream,
             names,
+            ..
         } => {
             let usage = |why: &str| Err(Error::invalid(why));
             if upstream.is_some() || unset_upstream {
@@ -1835,6 +1980,20 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             discard_changes,
             target,
         } => {
+            // As in Git, - is where HEAD was before.
+            let (detach, target) = match target.as_deref() {
+                Some("-") => {
+                    let before = repo.previous()?.ok_or_else(|| {
+                        Error::invalid("HEAD was nowhere else before, so - names nothing")
+                            .named("unknown-revision")
+                            .next("list the branches", "dvn branch")
+                    })?;
+                    let commit =
+                        before.len() == 64 && before.bytes().all(|b| b.is_ascii_hexdigit());
+                    (detach || (commit && create.is_none()), Some(before))
+                }
+                _ => (detach, target),
+            };
             let start = match (&create, detach, &target) {
                 (Some(name), _, rev) => Start::New(name, rev.as_deref()),
                 (None, true, Some(rev)) => Start::Detached(rev),
@@ -2083,6 +2242,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             proceed,
             skip,
             abort,
+            interactive,
             onto,
             upstream,
             branch,
@@ -2092,11 +2252,25 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                     "git rebase moves the commits of the project, and dvn.lock with them",
                 ));
             }
+            let folder = std::env::temp_dir();
             let done = match (proceed, skip, abort) {
                 (true, ..) => repo.sequence_continue(true)?,
                 (_, true, _) => repo.sequence_skip(true)?,
                 (_, _, true) => repo.sequence_abort(true)?,
-                _ => repo.rebase(upstream.as_deref(), onto.as_deref(), branch.as_deref())?,
+                _ => {
+                    let mut ask =
+                        |commits: &[(String, String)]| todo::edit(folder.as_path(), commits, json);
+                    let plan: Option<dvn_core::Plan<'_>> = match interactive {
+                        true => Some(&mut ask),
+                        false => None,
+                    };
+                    repo.rebase_with(
+                        upstream.as_deref(),
+                        onto.as_deref(),
+                        branch.as_deref(),
+                        plan,
+                    )?
+                }
             };
             git::upgraded(&repo, json);
             say(&|paint| done.painted(paint), &|| done.json())?;
@@ -2106,25 +2280,44 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             command,
             message,
             include_untracked,
+            patch,
         } => {
             if !repo.indexing()? {
                 return Err(follows_git(
                     "git stash puts aside the changes of the project. The data stays as it is: commit it, or bring back what dvn.lock names with dvn checkout --lock",
                 ));
             }
+            let command = match command {
+                None => Some(StashCommand::Push {
+                    message,
+                    include_untracked,
+                    patch,
+                    paths: Vec::new(),
+                }),
+                given => given,
+            };
             let done = match command {
-                None => {
-                    git::notes_later(&mut repo);
-                    repo.stash_push(message.as_deref(), include_untracked, |_| {
-                        std::ops::ControlFlow::Continue(())
-                    })?
-                }
+                None => unreachable!("it is a push then"),
                 Some(StashCommand::Push {
                     message,
                     include_untracked,
+                    patch,
+                    paths,
                 }) => {
+                    // As git stash -p, by file: a file is the smallest piece there is.
+                    let (from, paths) = match patch {
+                        false => (cwd.to_path_buf(), paths),
+                        true => {
+                            let chosen = choose(&repo, include_untracked)?;
+                            if chosen.is_empty() {
+                                let nothing = dvn_core::Stashed::nothing();
+                                return say(&|paint| nothing.painted(paint), &|| nothing.json());
+                            }
+                            (repo.root().to_path_buf(), chosen)
+                        }
+                    };
                     git::notes_later(&mut repo);
-                    repo.stash_push(message.as_deref(), include_untracked, |_| {
+                    repo.stash_push(message.as_deref(), include_untracked, &from, &paths, |_| {
                         std::ops::ControlFlow::Continue(())
                     })?
                 }
@@ -2152,7 +2345,11 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             git::upgraded(&repo, json);
             say(&|paint| done.painted(paint), &|| done.json())
         }
-        Command::Reflog { command, limit } => match command {
+        Command::Reflog {
+            command,
+            limit,
+            name,
+        } => match command {
             Some(ReflogCommand::Expire { expire, .. }) => {
                 let which = match expire.as_deref() {
                     None => dvn_core::Expire::Usual,
@@ -2182,12 +2379,16 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                     },
                 )
             }
-            _ => {
-                let mut all = repo.reflog()?;
+            shown => {
+                let name = match shown {
+                    Some(ReflogCommand::Show { name: Some(name) }) => name,
+                    _ => name.unwrap_or_else(|| "HEAD".to_string()),
+                };
+                let mut all = repo.reflog_of(&name)?;
                 if let Some(limit) = limit {
                     all.truncate(usize::try_from(limit).unwrap_or(usize::MAX))
                 }
-                say(&|paint| dvn_core::reflog(&all, paint), &|| {
+                say(&|paint| dvn_core::reflog(&all, &name, paint), &|| {
                     dvn_core::reflog_json(&all)
                 })
             }

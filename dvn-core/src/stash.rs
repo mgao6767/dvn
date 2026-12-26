@@ -9,7 +9,7 @@ use crate::{
     pages::Level,
     reflog::subject,
 };
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::Path};
 
 /// One entry of the stash: `stash@{n}`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +42,17 @@ pub struct Stashed {
     pub files: Vec<(String, FileState)>,
     /// How many entries were dropped.
     pub dropped: u64,
+}
+impl Stashed {
+    /// The answer where nothing was put aside.
+    pub fn nothing() -> Self {
+        Self {
+            end: StashEnd::Nothing,
+            stash: None,
+            files: Vec::new(),
+            dropped: 0,
+        }
+    }
 }
 impl Repo {
     /// The commit of `stash@{n}`.
@@ -88,10 +99,15 @@ impl Repo {
     /// As in Git, what is put aside is a commit of the working files, whose parents are
     /// the last commit, a commit of the index and, if there are any, a commit of the
     /// untracked files. No name leads to them but the stash.
+    ///
+    /// With `only`, names of files and folders as they are typed in `cwd`, nothing but
+    /// these is put aside, and all else stays as it is, staged or not.
     pub fn stash_push(
         &mut self,
         message: Option<&str>,
         untracked: bool,
+        cwd: &Path,
+        only: &[String],
         progress: impl FnMut(CommitProgress<'_>) -> std::ops::ControlFlow<()>,
     ) -> Result<Stashed> {
         self.worktree()?;
@@ -107,21 +123,62 @@ impl Repo {
         let tracked: BTreeSet<String> = self.state.tracked.keys().cloned().collect();
         // The working files are read and stored as `add` does it: what they hold is
         // staged. A crash from here on leaves them staged, and nothing is lost.
-        let root = self.root.clone();
-        self.add(
-            &root,
-            &[],
-            AddOptions::new(untracked, !untracked, false),
-            progress,
-        )?;
+        let mut specs = Vec::new();
+        for input in only {
+            // A folder is named like a file below it, so that the top is the empty name.
+            let inside = self.path(cwd, &format!("{input}/x"))?;
+            specs.push(inside[..inside.len() - 1].trim_end_matches('/').to_string())
+        }
+        let chosen = |p: &str| {
+            let below = |spec: &String| {
+                let rest = p.strip_prefix(&spec[..]);
+                spec.is_empty() || rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            };
+            specs.is_empty() || specs.iter().any(below)
+        };
+        match only.is_empty() {
+            true => {
+                let root = self.root.clone();
+                let options = AddOptions::new(untracked, !untracked, false);
+                self.add(&root, &[], options, progress)?
+            }
+            false => self.add(
+                cwd,
+                only,
+                AddOptions::new(false, !untracked, false),
+                progress,
+            )?,
+        };
         stop("stash-staged");
+        let full = self.state.index(&head);
+        // What is not chosen is in the entry as the last commit has it.
+        let side = |tree: &Tree| -> Tree {
+            let all = head.keys().chain(tree.keys());
+            let take = |p: &String| match chosen(p) {
+                true => tree.get(p),
+                false => head.get(p),
+            };
+            all.filter_map(|p| Some((p.clone(), *take(p)?))).collect()
+        };
+        let index = side(&index);
         let (mut work, mut loose) = (Tree::new(), Tree::new());
-        for (p, id) in self.state.index(&head) {
+        for (p, id) in side(&full) {
             match tracked.contains(&p) || head.contains_key(&p) {
                 true => work.insert(p, id),
                 false => loose.insert(p, id),
             };
         }
+        let differ = |p: &&String| chosen(p) && full.get(*p) != head.get(*p);
+        let selected: BTreeSet<String> = match only.is_empty() {
+            true => BTreeSet::new(),
+            false => head
+                .keys()
+                .chain(full.keys())
+                .filter(differ)
+                .cloned()
+                .collect(),
+        };
+        let selected: Vec<String> = selected.into_iter().collect();
         if index == head && work == head && loose.is_empty() {
             return Ok(Stashed {
                 end: StashEnd::Nothing,
@@ -170,7 +227,7 @@ impl Repo {
         let stash = record(Some(tip), merged, &work, message)?;
         let target = self.committed(hex(&tip), head);
         let keep = |state: &mut State| state.stash.insert(0, stash);
-        let files = self.install(&target, &[], true, Goal::With(&Goal::Stash, &keep))?;
+        let files = self.install(&target, &selected, true, Goal::With(&Goal::Stash, &keep))?;
         Ok(Stashed {
             end: StashEnd::Saved,
             stash: Some(self.stash_entry(0)?),

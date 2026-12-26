@@ -1717,6 +1717,8 @@ fn a_state_with_a_sequence_and_one_with_a_stash_are_pinned() {
         rebase: Some((Some("topic".into()), four)),
         done: 1,
         todo: vec![three, two],
+        how: Vec::new(),
+        now: PICK,
     });
     assert!(!state.plain());
     let mut part = vec![2, 1];
@@ -1738,6 +1740,57 @@ fn a_state_with_a_sequence_and_one_with_a_stash_are_pinned() {
         hexed(&state),
         include_str!("../tests/fixtures/state-sequence.hex").trim()
     );
+    // A rebase that was told what to do with its commits says so for each of them.
+    let mut told = state.clone();
+    told.sequence = Some(Sequence {
+        from: two,
+        rebase: Some((Some("topic".into()), four)),
+        done: 1,
+        todo: vec![three, two],
+        how: vec![SQUASH, EDIT],
+        now: PICK,
+    });
+    let mut part = vec![3, 1];
+    part.extend(5u32.to_le_bytes());
+    part.extend(b"topic");
+    part.extend(four);
+    part.extend(two);
+    part.extend(1u64.to_le_bytes());
+    part.push(PICK);
+    part.extend(2u64.to_le_bytes());
+    part.push(SQUASH);
+    part.extend(three);
+    part.push(EDIT);
+    part.extend(two);
+    let mut steps = before.clone();
+    steps.push(5);
+    steps.extend((part.len() as u64).to_le_bytes());
+    steps.extend(&part);
+    assert_eq!(told.encode().unwrap(), steps);
+    assert_eq!(State::decode(&steps).unwrap().sequence, told.sequence);
+    if std::env::var_os("DVN_BLESS").is_some() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/state-steps.hex"
+        );
+        std::fs::write(path, hexed(&told) + "\n").unwrap()
+    }
+    assert_eq!(
+        hexed(&told),
+        include_str!("../tests/fixtures/state-steps.hex").trim()
+    );
+    // Steps that tell nothing are not written, an unknown step is none, and only an
+    // open commit has a step of its own.
+    let at = steps.len() - 2 * 33;
+    let mut wrong = steps.clone();
+    (wrong[at], wrong[at + 33]) = (PICK, PICK);
+    assert!(State::decode(&wrong).is_err());
+    let mut wrong = steps.clone();
+    wrong[at] = 4;
+    assert!(State::decode(&wrong).is_err());
+    let mut wrong = steps.clone();
+    wrong[at - 9] = FIXUP;
+    assert!(State::decode(&wrong).is_err());
     // A cherry-pick says only where it began and what is left of it.
     let mut pick = state.clone();
     pick.sequence = None;
@@ -1749,6 +1802,8 @@ fn a_state_with_a_sequence_and_one_with_a_stash_are_pinned() {
         rebase: None,
         done: 0,
         todo: vec![three],
+        how: Vec::new(),
+        now: PICK,
     });
     let mut part = vec![1];
     part.extend(two);
@@ -1820,6 +1875,8 @@ fn a_line_of_the_reflog_is_pinned() {
     let line = entry.line();
     assert_eq!(line, include_str!("../tests/fixtures/reflog.txt"));
     assert_eq!(Entry::read(line.trim_end_matches('\n')), Some(entry));
+    // The file of the reflog of a branch.
+    assert_eq!(crate::reflog::file_name("Fix/a_b-1.x"), "=%46ix%2Fa_b-1.x");
     for wrong in [
         "",
         "11 22 1\tx",

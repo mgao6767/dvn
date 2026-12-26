@@ -5,7 +5,7 @@ use crate::{
     checkout::Goal,
     format::*,
     merge::three_way,
-    model::{Merging, Sequence, State, load_tree, save_tree},
+    model::{EDIT, FIXUP, Merging, PICK, SQUASH, Sequence, State, load_tree, save_tree},
     names::Start,
     reflog::subject,
 };
@@ -15,6 +15,8 @@ use std::collections::BTreeSet;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SequenceEnd {
+    /// A rebase waits after a commit that it was told to stop at.
+    Paused,
     /// Every commit is applied.
     Done,
     /// A commit changed files that were changed here as well. It is open until they are
@@ -64,6 +66,8 @@ pub struct Sequencing {
     /// The commit that stopped and is open.
     pub stopped: Option<String>,
 }
+/// What says how a rebase goes: see [`Repo::rebase_with`].
+pub type Plan<'a> = &'a mut dyn FnMut(&[(String, String)]) -> Result<Vec<(u8, String)>>;
 fn words(rebase: bool) -> (&'static str, &'static str) {
     match rebase {
         true => ("rebase", "dvn rebase"),
@@ -137,7 +141,11 @@ impl Repo {
     /// Apply the commits that are left, each as a commit after `HEAD`, until one stops
     /// at files that both sides changed or none is left. Each commit is one new state, in
     /// which the commit is made and is no longer among those to come.
-    fn advance(&mut self, mut sequence: Sequence, commits: &mut Vec<Applied>) -> Result<bool> {
+    fn advance(
+        &mut self,
+        mut sequence: Sequence,
+        commits: &mut Vec<Applied>,
+    ) -> Result<SequenceEnd> {
         let rebase = sequence.rebase.is_some();
         while let Some(&from) = sequence.todo.first() {
             let tip = self
@@ -150,11 +158,24 @@ impl Repo {
             let theirs = load_tree(&self.db.join("manifests"), commit.tree)?;
             let (result, conflicts) = three_way(std::slice::from_ref(&base), &head, &theirs);
             let about = subject(&commit.message);
+            let how = sequence.how.first().copied().unwrap_or(PICK);
+            // Only a commit that this rebase made is made one with the next.
+            let made = sequence
+                .rebase
+                .as_ref()
+                .is_some_and(|(_, onto)| *onto != tip);
+            let meld = match how {
+                SQUASH | FIXUP if made => how,
+                _ => PICK,
+            };
             let next = Sequence {
                 done: sequence.done + 1,
                 todo: sequence.todo[1..].to_vec(),
+                how: sequence.how.iter().skip(1).copied().collect(),
+                now: PICK,
                 ..sequence.clone()
-            };
+            }
+            .tidy();
             if conflicts.is_empty() && result == head {
                 // What the commit does is here already. Nothing is written: a state that
                 // still names the commit passes over it again.
@@ -186,6 +207,10 @@ impl Repo {
             };
             // A cherry-pick that has applied its last commit is over with that commit.
             let after = match open || rebase || !next.todo.is_empty() {
+                true if open => Some(Sequence {
+                    now: if how == EDIT { EDIT } else { meld },
+                    ..next.clone()
+                }),
                 true => Some(next.clone()),
                 false => None,
             };
@@ -196,7 +221,7 @@ impl Repo {
             let done = match selected.is_empty() {
                 false => {
                     let target = self.committed(hex(&from), result);
-                    let goal = Goal::Pick(&merging, tree);
+                    let goal = Goal::Pick(&merging, tree, meld);
                     let done = self.install(&target, &selected, false, Goal::With(&goal, &set));
                     done.map(|_| ())
                 }
@@ -205,7 +230,7 @@ impl Repo {
                     let mut state = self.state.clone();
                     match tree {
                         Some(tree) => {
-                            let commit = self.picked(tree, &merging.message, from)?;
+                            let commit = self.picked(tree, &merging.message, from, meld)?;
                             state.set_tip(Some(commit))
                         }
                         None => state.merge = Some(merging.clone()),
@@ -222,7 +247,7 @@ impl Repo {
                 return Err(self.open_still(e));
             }
             if open {
-                return Ok(false);
+                return Ok(SequenceEnd::Stopped);
             }
             commits.push(Applied {
                 from: hex(&from),
@@ -230,6 +255,9 @@ impl Repo {
                 subject: about,
             });
             sequence = next;
+            if how == EDIT {
+                return Ok(SequenceEnd::Paused);
+            }
         }
         // All are applied. The branch of a rebase gets them now, and `HEAD` names it again.
         if self.state.sequence.is_some() {
@@ -242,14 +270,11 @@ impl Repo {
             let key = self.stage_state(&mut state)?;
             self.switch(key, state)?
         }
-        Ok(true)
+        Ok(SequenceEnd::Done)
     }
     fn ended(&mut self, sequence: Sequence, mut commits: Vec<Applied>) -> Result<Sequenced> {
         let rebase = sequence.rebase.is_some();
-        let end = match self.advance(sequence, &mut commits)? {
-            true => SequenceEnd::Done,
-            false => SequenceEnd::Stopped,
-        };
+        let end = self.advance(sequence, &mut commits)?;
         Ok(self.sequenced(rebase, end, commits))
     }
     /// The commits that revisions name, each with one parent: a revision, or `A..B` for
@@ -321,6 +346,8 @@ impl Repo {
             rebase: None,
             done: 0,
             todo,
+            how: Vec::new(),
+            now: PICK,
         };
         self.ended(sequence, Vec::new())
     }
@@ -334,6 +361,19 @@ impl Repo {
         upstream: Option<&str>,
         onto: Option<&str>,
         branch: Option<&str>,
+    ) -> Result<Sequenced> {
+        self.rebase_with(upstream, onto, branch, None)
+    }
+    /// The same, where `plan` says what is done with each commit. It gets the commits
+    /// that would be applied, each with its ID and the first line of its message, the
+    /// oldest first, and returns those that are applied, in their order, each with
+    /// `PICK`, `SQUASH`, `FIXUP` or `EDIT`. A commit that it leaves out is dropped.
+    pub fn rebase_with(
+        &mut self,
+        upstream: Option<&str>,
+        onto: Option<&str>,
+        branch: Option<&str>,
+        plan: Option<Plan<'_>>,
     ) -> Result<Sequenced> {
         self.worktree()?;
         self.mutation()?;
@@ -397,6 +437,51 @@ impl Repo {
                 false => straight = false,
             }
         }
+        let mut how = Vec::new();
+        let told = plan.is_some() && !todo.is_empty();
+        if let Some(plan) = plan.filter(|_| told) {
+            let mut listed = Vec::new();
+            for id in &todo {
+                listed.push((hex(id), subject(&self.commit_obj(*id)?.message)))
+            }
+            let wrong = |why: String| Error::invalid(why).named("usage");
+            let (mut steps, mut once) = (Vec::new(), BTreeSet::new());
+            for (step, word) in plan(&listed)? {
+                let found: Vec<&Id> = todo
+                    .iter()
+                    .filter(|id| word.len() >= 8 && hex(id).starts_with(&word[..]))
+                    .collect();
+                let [id] = found[..] else {
+                    return Err(wrong(format!(
+                        "{word} is none of the commits that are rebased, or more than one of them"
+                    )));
+                };
+                if !once.insert(*id) {
+                    return Err(wrong(format!("the commit {word} is listed twice")));
+                }
+                if step > EDIT {
+                    return Err(wrong(format!("{step} is no step of a rebase")));
+                }
+                if steps.is_empty() && matches!(step, SQUASH | FIXUP) {
+                    return Err(wrong(format!(
+                        "the commit {word} comes first, so there is none before it to make it one with"
+                    )));
+                }
+                steps.push((step, *id))
+            }
+            if steps.is_empty() {
+                return Err(
+                    Error::invalid("no commit is left in the list, so nothing was done")
+                        .named("usage")
+                        .next(
+                            "to take the branch back to where it starts",
+                            format!("dvn reset --hard {name}"),
+                        ),
+                );
+            }
+            todo = steps.iter().map(|(_, id)| *id).collect();
+            how = steps.iter().map(|(step, _)| *step).collect();
+        }
         let Some(first) = todo.first() else {
             // The branch has nothing of its own.
             if tip == onto {
@@ -406,7 +491,7 @@ impl Repo {
             self.move_head(self.state.head.clone(), Some(onto), false)?;
             return Ok(self.sequenced(true, SequenceEnd::Forward, Vec::new()));
         };
-        if straight && self.commit_obj(*first)?.parent == Some(onto) {
+        if !told && straight && self.commit_obj(*first)?.parent == Some(onto) {
             return Ok(self.sequenced(true, SequenceEnd::UpToDate, Vec::new()));
         }
         let sequence = Sequence {
@@ -414,7 +499,10 @@ impl Repo {
             rebase: Some((self.state.head.clone(), onto)),
             done: 0,
             todo,
-        };
+            how,
+            now: PICK,
+        }
+        .tidy();
         // `HEAD` leaves the branch, which keeps its commits until all are applied.
         let begun = sequence.clone();
         let set = move |state: &mut State| state.sequence = Some(begun.clone());
@@ -452,7 +540,11 @@ impl Repo {
                 from: hex(&merge.theirs),
                 commit,
                 subject: about,
-            })
+            });
+            // It was to wait after this commit.
+            if sequence.now == EDIT {
+                return Ok(self.sequenced(rebase, SequenceEnd::Paused, commits));
+            }
         }
         self.ended(sequence, commits)
     }

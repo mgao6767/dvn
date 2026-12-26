@@ -192,6 +192,7 @@ Usage: dvn status [OPTIONS]
 Options:
       --json          One object of JSON to a line, for programs. The last one has the type "end"
   -s, --short         One line for each file, as git status -s
+  -b, --branch        With -s, a first line with the branch and the one that it follows
       --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
       --exact         Read every tracked file instead of trusting its size and time
       --limit <N>     How many files to list [default: 100]
@@ -498,6 +499,7 @@ Options:
       --json                        One object of JSON to a line, for programs. The last one has the type "end"
       --color <WHEN>                When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
   -D                                Delete the branch NAME, whatever leads to its commits
+  -v, --verbose                     Accepted as in Git. The list always has the commit of each branch
   -m, --move                        Rename the branch OLD, or the one that HEAD names, to NEW
   -a, --all                         List the branches of remotes as well
   -u, --set-upstream-to <UPSTREAM>  Let NAME, or the branch of HEAD, follow the branch UPSTREAM, as origin/main

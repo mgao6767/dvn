@@ -125,11 +125,14 @@ A cherry-pick and a rebase make new commits that do what other commits did: each
 
 **Part 5 of the state, a sequence that is under way.** It is there from the moment a cherry-pick or a rebase has begun until it is ended or undone, so each step of it is one state. It holds, in this order:
 
-- a u8 that is 1 for a cherry-pick and 2 for a rebase,
+- a u8 that is 1 for a cherry-pick, 2 for a rebase, and 3 for a rebase that was told what to do with its commits,
 - for a rebase only: a u8 that is 1 if `HEAD` named a branch when it began and 0 otherwise, then that branch as a string if it did, then the ID of the commit that the new commits are put after,
 - the ID of the commit that `HEAD` stood for when it began,
 - a u64 that counts the commits that were applied or passed over so far,
-- a u64 count and that many IDs: the commits that are still to be applied, in their order.
+- for kind 3 only: a u8, the step of the commit that is in part 3, and 0 if there is no part 3,
+- a u64 count and that many IDs: the commits that are still to be applied, in their order. For kind 3 a u8 comes before each ID, the step of that commit.
+
+A step is 0 to make the commit a commit of its own, 1 to make it one commit with the commit before it under both messages, 2 for the same under the message of the commit before it, and 3 to make it a commit of its own and wait after it. Kind 3 is written only if a step is not 0, so each sequence is written in one way. A commit that is left out, or moved, is only missing from the list or elsewhere in it.
 
 A state with part 5 has a tip. During a rebase `HEAD` names no branch, and the branch of the part still names the commit it named before: only the end of the rebase moves it, in the one state that also takes part 5 away. Undoing puts `HEAD` back on the branch, or on the commit that the part names.
 
@@ -141,9 +144,11 @@ Parts 5 and 6 need `refs-v1`, like every part. A bare repository has neither.
 
 The commits that part 5 and part 6 name are part of the history like the tip: `dvn gc` keeps them with all they need, and `dvn fsck` reads them.
 
-The checked-in hex records are a state of generation 12 at the commit `11…11` on no branch, with the branch `topic` at `22…22`, that rebases `topic` onto `44…44`: one commit is done and `33…33` and `22…22` are to come. And a state of generation 13 with the tip `11…11` that has `33…33` and then `22…22` stashed. [Sequence fixture](dvn-core/tests/fixtures/state-sequence.hex), [stash fixture](dvn-core/tests/fixtures/state-stash.hex)
+The checked-in hex records are a state of generation 12 at the commit `11…11` on no branch, with the branch `topic` at `22…22`, that rebases `topic` onto `44…44`: one commit is done and `33…33` and `22…22` are to come. The same where `33…33` has the step 1 and `22…22` the step 3 ([steps fixture](dvn-core/tests/fixtures/state-steps.hex)). And a state of generation 13 with the tip `11…11` that has `33…33` and then `22…22` stashed. [Sequence fixture](dvn-core/tests/fixtures/state-sequence.hex), [stash fixture](dvn-core/tests/fixtures/state-stash.hex)
 
-**The reflog** is the file `logs/HEAD`. Earlier versions pass it over, and nothing of the history needs it. It is text, one line for each state in which `HEAD` came to name another branch or another commit, the oldest first:
+**The reflog** is the file `logs/HEAD`, and one file in `logs/heads` for each branch of this repository. Earlier versions pass them over, and nothing of the history needs them. The file of a branch is named `=` and then the name of the branch, in which every byte but `a` to `z`, `0` to `9`, `.`, `_` and `-` is written as `%` and two hexadecimal digits in capitals: so `Fix/a` has `=%46ix%2Fa`, no two branches share a file where capitals do not count, and no file has a name that a system keeps for itself. A branch whose file would have a name of more than 200 bytes has no reflog. The file goes when the branch is deleted, as in Git.
+
+Each is text. `logs/HEAD` has one line for each state in which `HEAD` came to name another branch or another commit, and the file of a branch one line for each state in which the branch came to name another commit, the oldest first:
 
 ```
 OLD NEW TIME<tab>WHAT<newline>
@@ -151,7 +156,7 @@ OLD NEW TIME<tab>WHAT<newline>
 
 `OLD` and `NEW` are the commits before and after as 64 hexadecimal digits each, and 64 zeros where there was none. `TIME` is in nanoseconds since 1970 in UTC, as decimal digits. `WHAT` is one line of at most 200 characters without control characters, such as `commit: Add the 2024 wave`. The line is added after the state is published. So a line may be missing after a crash, and then `OLD` of the next one is not `NEW` of the last: a reader takes each line by itself. A last line without its end is no entry. [Reflog fixture](dvn-core/tests/fixtures/reflog.txt)
 
-A commit that a line of the reflog names, and that is still in the repository, is kept with all it needs, like a commit that a name leads to: this is what makes an amended, reset or rebased commit come back. `dvn gc` first removes the lines that are older than 90 days, or than 30 days if the commit of `HEAD` does not come from their `NEW`, as Git does. A version of dvn that passes the file over removes such commits when its `gc` runs, and afterwards the lines name commits that are gone, which a reader accepts. If the file has a line that is not as above, `dvn gc` and `dvn forget` remove nothing and say so, because what the file keeps cannot be told, and every other command goes on without it. A repository that follows Git, and a bare one, has no reflog.
+A commit that a line of the reflog names, and that is still in the repository, is kept with all it needs, like a commit that a name leads to: this is what makes an amended, reset or rebased commit come back. `dvn gc` first removes the lines that are older than 90 days, or than 30 days if the commit of `HEAD`, or for the file of a branch the commit of that branch, does not come from their `NEW`, as Git does. A version of dvn that passes the file over removes such commits when its `gc` runs, and afterwards the lines name commits that are gone, which a reader accepts. If one of the files has a line that is not as above, `dvn gc` and `dvn forget` remove nothing and say so, because what the file keeps cannot be told, and every other command goes on without it. `NAME@{N}` is the `NEW` of the line that is N lines before the last one, in `logs/HEAD` for `HEAD` and in the file of the branch for a branch. A repository that follows Git, and a bare one, has no reflog.
 
 ## Settings and other repositories
 

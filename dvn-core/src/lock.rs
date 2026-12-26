@@ -462,7 +462,7 @@ impl Repo {
         match self.profile {
             Profile::Gear => Ok(()),
             _ => Err(Error::unsupported(
-                "a repository with the fixed profile gives files other IDs, so it cannot be used with dvn.lock",
+                "dvn.lock needs the default chunk profile. This repository uses the fixed profile",
             )),
         }
     }

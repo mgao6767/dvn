@@ -4,7 +4,7 @@ use crate::{
     format::*,
     found::{DiffItem, Items, Sink, Written},
     guide::{self, Notes},
-    json,
+    identity, json,
     list::{Kept, Pick},
     lock::not_held,
     model::Manifest,
@@ -2044,8 +2044,10 @@ impl Repo {
         // Rows are what is asked for most. The other views are for looking into how a file
         // is stored.
         let plain = opts.plain();
-        // Both sides of a historical summary are committed, so it needs no pack lookups.
-        let store = if stored.is_none() || opts.bytes || plain {
+        // A historical summary needs no pack lookups unless it gives the IDs of
+        // fixed files. Text does not show those IDs.
+        let portable = self.profile == Profile::Fixed && (opts.json || out.each().is_some());
+        let store = if stored.is_none() || opts.bytes || plain || portable {
             Some(self.store()?)
         } else {
             None
@@ -2073,12 +2075,14 @@ impl Repo {
         for p in names {
             let old_id = old.get(&p).copied();
             let mut scanned = None;
+            let mut working_id = None;
             let new_id = if let Some(t) = stored {
                 t.get(&p).copied()
             } else if self.state.tracked.contains_key(&p)
                 && paths::inspect(&self.root, &p)?.is_some()
             {
                 let mut builder = pages::Builder::new(self.profile, None);
+                let mut public = portable.then(identity::FileId::new);
                 let mut chunks = Vec::new();
                 let earlier = old_id.map(|file| scan::Earlier {
                     manifests: &manifests,
@@ -2092,11 +2096,15 @@ impl Repo {
                     shares.both(),
                     earlier,
                     |i, b| {
+                        if let Some(file) = &mut public {
+                            file.push(b)?;
+                        }
                         chunks.push((i, b.len() as u32));
                         builder.push(i, b.len() as u32)
                     },
                 )?;
                 scanned = Some(Manifest { size, chunks });
+                working_id = public.map(identity::FileId::finish).transpose()?;
                 Some(builder.finish()?)
             } else {
                 None
@@ -2125,6 +2133,24 @@ impl Repo {
                 (false, true) => Some("new"),
                 (false, false) => None,
             };
+            // Use the stored IDs for all lookups and comparisons. Only the report
+            // names each version by the ID it would have in a Gear repository.
+            let public = |file, missing: bool| match (file, &store) {
+                (Some(id), _) if portable && missing && self.forgotten.contains(&id) => {
+                    Ok(identity::forgotten(self, id)?.or(file))
+                }
+                (Some(id), Some(store)) if portable && !missing => {
+                    identity::stored(self, store, id).map(Some)
+                }
+                _ => Ok(file),
+            };
+            let ids = (
+                public(old_id, lacks.0)?,
+                match working_id {
+                    Some(id) => Some(id),
+                    None => public(new_id, lacks.1)?,
+                },
+            );
             if not_held.is_some() {
                 let old_size = old_id.map(|id| was.bytes(self, &p, id)).transpose()?;
                 let new_size = match (&scanned, new_id, &now) {
@@ -2135,7 +2161,7 @@ impl Repo {
                 let pair = Pair {
                     kind,
                     names: (None, &p),
-                    ids: (old_id, new_id),
+                    ids,
                     changes: pages::Changes {
                         old_size: old_size.unwrap_or(0),
                         new_size,
@@ -2175,7 +2201,7 @@ impl Repo {
             let pair = Pair {
                 kind,
                 names: (None, &p),
-                ids: (old_id, new_id),
+                ids,
                 changes,
                 places: (None, working),
                 store: store.as_ref(),

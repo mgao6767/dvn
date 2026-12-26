@@ -153,6 +153,53 @@ fn forgotten_content_is_gone_and_the_rest_stays() {
 }
 
 #[test]
+fn fixed_files_keep_their_citations_when_the_bytes_go() {
+    let s = Sandbox::new();
+    s.ok(&["init", "--profile", "fixed"]);
+    let (file, mark) = version(1);
+    fs::write(s.0.join("a.bin"), &file).unwrap();
+    s.ok(&["add", "a.bin"]);
+    s.ok(&["commit", "-m", "first"]);
+    fs::write(s.0.join("a.bin"), b"second").unwrap();
+    s.ok(&["commit", "-a", "-m", "second"]);
+    let log = s.ok(&["log", "--json"]);
+    let first: serde_json::Value = serde_json::from_str(log.lines().nth(1).unwrap()).unwrap();
+    let rev = format!("data:{}", first["data"].as_str().unwrap());
+    let old = || {
+        let diff = s.ok(&["diff", "--json", &rev, "HEAD"]);
+        let file: serde_json::Value = serde_json::from_str(diff.lines().next().unwrap()).unwrap();
+        file["old_id"].as_str().unwrap().to_string()
+    };
+    let id = old();
+    let args = ["forget", "--force", "--", "a.bin"];
+    let db = s.0.join(".dvn");
+    assert!(holds(&db, &mark));
+    for stop in ["forget-ids", "forget-listed"] {
+        let (code, _, error) = run(&s, &args, Some(stop));
+        assert_eq!(code, Some(86), "{error}");
+        assert_eq!(s.ok(&["log", "--json"]), log);
+        assert_eq!(old(), id);
+        let out = run(
+            &s,
+            &["checkout", &rev, "--output", "out", "--", "a.bin"],
+            None,
+        );
+        if stop == "forget-ids" {
+            assert_eq!(out.0, Some(0), "{}", out.2);
+            assert_eq!(fs::read(s.0.join("out")).unwrap(), file);
+            fs::remove_file(s.0.join("out")).unwrap();
+        } else {
+            assert!(out.2.contains("forgotten"), "{}", out.2);
+        }
+    }
+    s.ok(&["gc"]);
+    assert!(!holds(&db, &mark));
+    assert_eq!(s.ok(&["log", "--json"]), log);
+    assert_eq!(old(), id);
+    s.ok(&["fsck"]);
+}
+
+#[test]
 fn a_forgetting_that_was_stopped_is_finished_later() {
     for finish in [&["gc"][..], &["forget", "--force", "--", "data/a.bin"]] {
         let s = Sandbox::new();

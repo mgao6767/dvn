@@ -495,8 +495,71 @@ fn compact_sparse_history_survives_every_gc_publication_phase() {
     }
 }
 #[test]
+fn data_and_file_ids_outlive_the_choice_of_chunks() {
+    // The same file and tree as dvn 0.6.1 wrote with each profile.
+    let file = "e325a1d4bc6d496599d7ffddb2d1b3126e240f4eb01af93d9d6ea45442e5a0fc";
+    let data = "0f20058adaa20bdfab43995e874ab2b336228840c6e76fca36d931bf876885db";
+    let fixed = "a9ac47c3612437a47f40393e5a0c50ffc040c6ab72d65ade7450120f09cd16e1";
+    for profile in ["fixed", "cdc"] {
+        let s = Sandbox::new();
+        s.ok(&["init", "--profile", profile]);
+        s.write("a.csv", b"id,x\n1,2\n");
+        s.ok(&["add", "a.csv"]);
+        s.ok(&["commit", "-m", "first"]);
+        assert_eq!(index::json(&s, &["log"])[0]["data"], data);
+        s.write("a.csv", b"id,x\n1,3\n");
+        let edited = index::json(&s, &["diff"]);
+        assert_eq!(edited[0]["old_id"], file);
+        assert_eq!(
+            edited[0]["new_id"],
+            "768f49ff2acb03eb9b5ee72b646f0275b7ce5fac2854fd8ee01af5b026f84c00"
+        );
+        s.ok(&["add", "a.csv"]);
+        assert_eq!(index::json(&s, &["diff", "--staged"]), edited);
+        s.ok(&["commit", "-m", "second"]);
+        s.ok(&["gc"]);
+        let log = index::json(&s, &["log"]);
+        assert_ne!(log[0]["data"], data);
+        assert_eq!(log[1]["data"], data);
+        let legacy = (profile == "fixed").then_some(fixed);
+        for id in std::iter::once(data).chain(legacy) {
+            let rev = format!("data:{id}");
+            assert_eq!(
+                s.ok(&["checkout", &rev, "--output", "-", "--", "a.csv"]),
+                "id,x\n1,2\n"
+            );
+            assert_eq!(index::json(&s, &["diff", &rev[..13], "HEAD"]), edited);
+        }
+        if profile == "fixed" {
+            s.ok(&["forget", "--force", "--", "a.csv"]);
+            let stored = "a544830eb3b8bfd80ce9eb6577661ca78f5c96dd4c9fb132d300f5f29ac51166";
+            let path = format!(".dvn/forgotten-{stored}");
+            let mut record = s.read(&path);
+            let bytes: String = record.iter().map(|b| format!("{b:02x}")).collect();
+            let check = "4c7c01a6af91f1de3f1f9247decda4c8e568afe158370c3ce31c4abffe82cec4";
+            assert_eq!(
+                bytes,
+                format!("52445600014400004000000000000000{stored}{file}{check}")
+            );
+            record[48] ^= 1;
+            s.write(&path, &record);
+            for command in ["log", "fsck"] {
+                assert_eq!(s.run(&[command]).status.code(), Some(4));
+            }
+            // An older dvn forgot the file without keeping the second ID.
+            s.remove(&path);
+            assert_eq!(index::json(&s, &["log"])[1]["data"], fixed);
+            let diff = index::json(&s, &["diff", &format!("data:{fixed}"), "HEAD"]);
+            assert_eq!(diff[0]["old_id"], stored);
+        }
+        s.ok(&["fsck"]);
+    }
+}
+
+#[test]
 fn hash_workers_and_storage_codecs_preserve_file_ids() {
     let bytes: Vec<u8> = (0..2_000_011u32).map(|n| (n % 241) as u8).collect();
+    let mut data = None;
     for profile in ["fixed", "cdc"] {
         let mut expected = None;
         for (storage, threads) in [
@@ -519,6 +582,9 @@ fn hash_workers_and_storage_codecs_preserve_file_ids() {
                 "-m",
                 "identical",
             ]);
+            let shown = index::json(&s, &["log", "--memory", "32MiB"]);
+            let id = shown[0]["data"].as_str().unwrap();
+            assert_eq!(data.get_or_insert_with(|| id.to_string()), id);
             let mut names: Vec<_> = fs::read_dir(s.0.join(".dvn/manifests"))
                 .unwrap()
                 .map(|e| e.unwrap().file_name())

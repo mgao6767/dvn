@@ -4,6 +4,7 @@ use crate::{
     buffer::Buffer,
     checkout::Plan,
     format::*,
+    identity::DataIds,
     limits::Shares,
     lock::{self, Current, Lock, Version},
     map::{self, Chunks, Look, Map, Near, Old},
@@ -1211,9 +1212,20 @@ impl Repo {
         }
         let prefix = data.to_ascii_lowercase();
         let mut found: Option<(Id, Id)> = None;
+        let mut ids = DataIds::default();
         for i in self.kept(false)? {
             let commit = self.commit_obj(i)?;
-            if hex(&commit.tree).starts_with(&prefix) {
+            // A fixed repository also accepts citations made before the two profiles
+            // shared data IDs. Two names for the same tree are never ambiguous.
+            let mut matches = hex(&commit.tree).starts_with(&prefix);
+            if !matches && self.profile == Profile::Fixed {
+                let tree = load_tree(&self.db.join("manifests"), commit.tree)?;
+                matches = hex(&ids.data(self, commit.tree, tree)?).starts_with(&prefix);
+            }
+            if matches {
+                if prefix.len() == 64 {
+                    return Ok(i);
+                }
                 match found {
                     None => found = Some((i, commit.tree)),
                     Some((_, tree)) if tree != commit.tree => {
@@ -2128,6 +2140,7 @@ impl Repo {
         };
         let mut unseen: BTreeSet<&String> = paths.iter().collect();
         let mut tree: Option<(Id, Tree)> = None;
+        let mut data = DataIds::default();
         let mut tags = self.tags_by_commit()?;
         // With a lock, the branches of Git are named beside the commits, and they lead.
         let free = matches!(self.locked(), Ok(None));
@@ -2138,7 +2151,6 @@ impl Repo {
         let head = self.state.tip.filter(|_| free);
         for i in ids {
             let c = self.commit_obj(i)?;
-            let git = named.remove(&c.tree).unwrap_or_default();
             // Without paths, the rest is only counted.
             if paths.is_empty() && log.all >= limit {
                 log.all += 1;
@@ -2150,10 +2162,17 @@ impl Repo {
             };
             let old = self.tree(c.parent)?;
             unseen.retain(|p| !new.contains_key(*p));
-            if paths.is_empty() || paths.iter().any(|p| old.get(p) != new.get(p)) {
+            let include = paths.is_empty() || paths.iter().any(|p| old.get(p) != new.get(p));
+            let counts = (include && log.all < limit).then(|| count(&old, &new));
+            let key = if counts.is_some() || !named.is_empty() {
+                data.data(self, c.tree, new)?
+            } else {
+                c.tree
+            };
+            let git = named.remove(&key).unwrap_or_default();
+            if include {
                 log.all += 1;
-                if log.all <= limit {
-                    let (added, modified, removed) = count(&old, &new);
+                if let Some((added, modified, removed)) = counts {
                     log.commits.push(Logged {
                         id: hex(&i),
                         parent: c.parent.map(|p| hex(&p)),
@@ -2168,7 +2187,7 @@ impl Repo {
                         head: head == Some(i),
                         git,
                         notes: c.notes.clone(),
-                        data: hex(&c.tree),
+                        data: hex(&key),
                     })
                 }
             }
@@ -2366,6 +2385,11 @@ impl Repo {
     }
     /// Read and check every stored byte.
     pub fn verify(&self) -> Result<Verified> {
+        if self.profile == Profile::Fixed {
+            for &file in &self.forgotten {
+                crate::identity::forgotten(self, file)?;
+            }
+        }
         let store = self.store()?;
         Ok(self.verify_store(&store)?.0)
     }

@@ -22,6 +22,12 @@ This page is for scripts, programs and AI agents that run dvn. It says what they
 
 Before 1.0, a minor version may break a promise, but only with an entry in the change log. The [output of every command](../dvn-cli/tests/contract) is kept with the source and compared byte for byte on Windows, Linux and macOS, so nothing changes by accident.
 
+## Comparing IDs
+
+Compare the full `data` from `dvn log --json` for all paths and their contents, or `old_id` and `new_id` from `dvn diff --json` for the contents of one file. A rename changes the data ID even if the file ID stays the same.
+
+Only the optional fixed profile changes after 0.6.1. Its reported IDs now agree with the default profile for the same bytes. The JSON fields and their types stay the same. Read IDs saved by an older script again before comparing them across profiles. A fixed repository still accepts its original `data:` revisions. The [format](../FORMAT.md#file-and-data-ids) describes the exception for content already forgotten.
+
 ## A part, or all of it
 
 A comparison can have millions of changes. The text shows the first ones and says how to go on:

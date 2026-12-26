@@ -388,6 +388,7 @@ impl Repo {
             return Ok(answer);
         }
         if !gone.is_empty() {
+            crate::identity::remember(self, &gone)?;
             self.forgotten.extend(gone);
             save(&self.db, &self.forgotten)?;
             stop("forget-listed");

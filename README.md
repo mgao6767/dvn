@@ -357,7 +357,9 @@ This is experimental. A commit then reads each new table once more, which takes 
 
 ## Citing a dataset
 
-Every commit has a data ID. Two people who use `dvn init` and save the same bytes under the same paths get the same data ID, whoever committed the files and when. Keep the default profile for data you intend to share. The optional `dvn init --profile fixed` produces different file and data IDs and cannot use `dvn.lock`.
+Every commit has a data ID. Two people who save the same bytes under the same paths get the same data ID, whoever committed the files and when. Use the default `dvn init` if you want to share a history or use `dvn.lock`.
+
+If you chose `dvn init --profile fixed`, dvn 0.6.1 and earlier give different IDs. The development version accepts those old `data:` citations and shows the same IDs as the default profile for files it holds. See [file and data IDs](FORMAT.md#file-and-data-ids) for what happens after `dvn forget`.
 
 ```text
 $ dvn log

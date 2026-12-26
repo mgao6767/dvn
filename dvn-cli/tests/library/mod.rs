@@ -61,6 +61,52 @@ fn same_row(row: &RowDiff, line: &Value) {
     assert_eq!(line.get("line_break").is_some(), row.line_break.is_some());
 }
 #[test]
+fn the_library_reports_the_same_ids_for_both_profiles() {
+    let mut random = super::Random(1778);
+    let bytes: Vec<_> = (0..2_100_013).map(|_| random.next(256) as u8).collect();
+    let sizes = [
+        0,
+        1,
+        65535,
+        65536,
+        65537,
+        262143,
+        262144,
+        262145,
+        1048575,
+        1048576,
+        1048577,
+        bytes.len() - 1,
+    ];
+    let mut expected = None;
+    for profile in ["cdc", "fixed"] {
+        let s = Sandbox::new();
+        s.ok(&["init", "--profile", profile]);
+        for n in sizes {
+            fs::write(s.0.join(format!("{n}.bin")), &bytes[..n]).unwrap();
+        }
+        s.ok(&["add", "."]);
+        s.ok(&["commit", "-m", "first"]);
+        for n in sizes {
+            fs::write(s.0.join(format!("{n}.bin")), &bytes[..=n]).unwrap();
+        }
+        let repo = Repo::open(&s.0, false).unwrap();
+        let data = repo.log(None, &[]).unwrap().commits.remove(0).data;
+        let mut ids = Vec::new();
+        repo.diff_items(&[], &[], &DiffOptions::default(), |item| {
+            if let DiffItem::File(file) = item {
+                ids.push((file.path, file.old_id.unwrap(), file.new_id.unwrap()));
+            }
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        assert_eq!(ids.len(), sizes.len());
+        let got = (data, ids);
+        assert_eq!(expected.get_or_insert_with(|| got.clone()), &got);
+    }
+}
+
+#[test]
 fn rows_as_data_are_the_rows_of_the_lines() {
     let s = Sandbox::new();
     let old = numbers(3000);

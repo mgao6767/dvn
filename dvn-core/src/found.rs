@@ -77,8 +77,8 @@ pub struct FileDiff {
     pub old_bytes: u64,
     pub new_bytes: u64,
     /// `old`, `new` or `both`, if this repository does not hold the content of that side, so
-    /// that nothing is known about its rows. Only versions that got a name with
-    /// [`Repo::name_version`](crate::Repo::name_version) can have such files.
+    /// that nothing is known about its rows. This can happen with a named version
+    /// or when the content was forgotten with [`Repo::forget`](crate::Repo::forget).
     pub not_held: Option<&'static str>,
     /// `csv`, `tsv`, `text`, `sas`, `stata`, `rds`, `parquet`, or None if it is not known.
     pub format: Option<&'static str>,

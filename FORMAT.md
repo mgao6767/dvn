@@ -22,7 +22,7 @@ required=raw,pages,compact-v1
 profile=gear-262144-v1
 ```
 
-All offsets below are zero-based. All integers are little-endian. An ID occupies 32 bytes. Its external representation is 64 lowercase hexadecimal digits. The object ID is BLAKE3 over ASCII `DVN`, a zero byte, byte 1, the one-byte ASCII kind, the payload length as u64, and the canonical payload. Chunk kind B uses the raw bytes. Absolute offsets and codecs do not enter a chunk or file identity.
+All offsets below are zero-based. All integers are little-endian. An ID occupies 32 bytes. Its external representation is 64 lowercase hexadecimal digits. The object ID is BLAKE3 over ASCII `RDV`, a zero byte, byte 1, the one-byte ASCII kind, the payload length as u64, and the canonical payload. Chunk kind B uses the raw bytes. Absolute offsets and codecs do not enter a chunk or file identity.
 
 ## Framed metadata
 
@@ -48,6 +48,7 @@ The reader rejects trailing bytes, truncated records, unsupported headers and ID
 | I, pack index | u64 record count followed by 48-byte entries sorted by full chunk ID |
 | J, checkout journal | old S ID, intended S ID, transaction directory name string, u64 change count, ordered (path string, optional old F ID, optional new F ID) entries |
 | G, forgotten contents | u64 count, F IDs in ascending order |
+| D, IDs of one forgotten fixed file | fixed F ID, Gear F ID |
 | E, seen files | u64 entry count, ordered (path string, four u64 fields of a hint, F ID) entries, 0 or 1, and after a 1 u64 count and ordered (path string, F ID) entries |
 
 The notes of a commit are part of its ID. dvn writes `author` and `email` for who made the commit, and `code` for the hexadecimal ID of the Git commit that was checked out around the data. Each text is one line of at most 200 characters without control characters. A reader shows the names it knows and keeps the others.
@@ -191,6 +192,25 @@ The F payload is 52 bytes. At offset 0 a u32 profile identifies fixed (1) or Gea
 - The CDC table entry for byte b uses the first eight bytes, little-endian, of BLAKE3 over ASCII `rdv-gear-v1` followed by b. After consuming 65536 bytes, start h at zero. For each subsequent byte, update h to twice h plus the table entry, modulo 2^64. Cut after the byte when the low 19 bits are zero for lengths below 262144, or the low 17 bits are zero at larger lengths. Force a cut at 1048576 bytes and emit the final tail at EOF.
 
 The compact compatibility fixture stores two versions of `sample` after garbage collection. Both exports are compared byte for byte on Windows and Linux. [Repository fixture](dvn-cli/tests/fixtures/format-1.hex)
+
+## File and data IDs
+
+The file ID in `diff` is the F ID computed with the Gear profile above. The data ID in `log` is the T ID for the paths of the commit paired with those file IDs. The default profile stores both IDs directly. A fixed repository stores its own F and T records as before. To report the same IDs it can read the fixed blocks in order and compute the Gear chunks and pages in memory. This can take a full read of each distinct version. A reader needs at most one unfinished Gear chunk between blocks.
+
+For example, let the only file be `a.csv` with the nine bytes `69 64 2c 78 0a 31 2c 32 0a`. The following IDs are pinned in [the workflow tests](dvn-cli/tests/workflow.rs).
+
+| ID | Hex |
+|---|---|
+| File (Gear F) | `e325a1d4bc6d496599d7ffddb2d1b3126e240f4eb01af93d9d6ea45442e5a0fc` |
+| Data (Gear T) | `0f20058adaa20bdfab43995e874ab2b336228840c6e76fca36d931bf876885db` |
+| Fixed F | `a544830eb3b8bfd80ce9eb6577661ca78f5c96dd4c9fb132d300f5f29ac51166` |
+| Fixed T | `a9ac47c3612437a47f40393e5a0c50ffc040c6ab72d65ade7450120f09cd16e1` |
+
+Through 0.6.1, a fixed repository reported the last two IDs. It still accepts its stored T ID as a `data:` revision. A prefix that names two different trees is ambiguous, even if one match is an old citation. Commits, transfers and recovery always use the IDs of stored objects. A lock still requires the Gear profile.
+
+Before a fixed repository adds a file to G, `forget` writes a D record to `forgotten-<fixed F ID>` in the repository directory. It checksums the two IDs together. Only a file listed in G uses this record, so a stop before publishing G leaves the original contents in use. The name must agree with the first ID. A reader can check the framing and IDs after deletion, but can no longer recompute the Gear ID from the bytes.
+
+D records are optional and local. Older readers can ignore them. A file forgotten by an older writer or received as an F record alone may have none. In that case report its fixed F ID and the stored T ID of every tree containing it. Never construct a T ID from a mixture of fixed and Gear IDs.
 
 ## Packs
 

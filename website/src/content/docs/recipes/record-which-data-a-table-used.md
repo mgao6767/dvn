@@ -78,7 +78,9 @@ commit 45c2c37f0352  2026-12-25T03:07:20Z  1 added, 0 modified, 0 removed  on: H
 
 The short ID after `data:` matches yours. Compare the full `data` values from `dvn log -n 1 --json` to check every saved path and byte. This covers just the files in the commit. A file left untracked does not enter the ID.
 
-**If the IDs differ**, first check that both of you committed the same paths. If you chose `dvn init --profile fixed` when you started, your co-author needs that same option when starting a fresh repository for this check. The default and fixed profiles give different IDs even for identical files.
+**If the IDs differ**, first check the paths. A commit with `loans.csv` at the top of the folder has a different ID from one with `data/loans.csv`. An extra file in either commit changes the ID too.
+
+If either of you chose `dvn init --profile fixed`, check `dvn --version`. In 0.6.1 and earlier, both of you need the same profile for this check. The development version gives both profiles the same IDs for files you still hold. You can look up an older citation in the original repository with `dvn checkout data:ID --into for-coauthor`. Replace `ID` with the value you recorded.
 
 For two single files, a direct comparison is quicker. See [check whether two data files are identical](/recipes/check-two-files-are-identical/).
 

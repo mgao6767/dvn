@@ -66,6 +66,7 @@ mod found;
 mod gear;
 mod guide;
 mod http;
+mod identity;
 mod index;
 #[doc(hidden)]
 pub mod json;

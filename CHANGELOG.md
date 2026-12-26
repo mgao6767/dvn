@@ -6,6 +6,8 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 
 ## Unreleased
 
+- **File and data IDs agree across chunk profiles.** In repositories made with `dvn init --profile fixed`, `dvn log` now gives the same data ID as in a default repository with the same paths and bytes. `dvn diff --json` and the Rust library give the same file IDs too. In a script that saved IDs from a fixed repository with 0.6.1 or earlier, read them again before comparing. Old `data:` revisions still work. No stored object or commit changes.
+- In a fixed repository, computing these IDs can read the files from history. `dvn forget` keeps the IDs when it removes the content. If an older dvn already removed it or a remote sent only the record of a forgotten file, dvn keeps showing the original ID for that file and for commits containing it.
 - **`dvn rm --cached`** refuses with `pending-changes` if the staged version is missing from both the last commit and the working folder. In 0.6.1, editing or deleting a file after `dvn add` and then untracking it could lose the staged version. The same check applies to `Repo::track` when it stops tracking a file.
 - **`dvn stash pop`** leaves the stash and the working files alone if dropping the stash would lose a version kept only in its index. Use `dvn stash pop --index` to bring back both versions, or `dvn stash apply` to keep the stash.
 

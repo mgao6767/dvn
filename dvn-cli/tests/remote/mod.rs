@@ -4,7 +4,7 @@ use super::Sandbox;
 use serde_json::Value;
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
 
@@ -129,6 +129,240 @@ fn shared(s: &Sandbox, far: bool) -> (Desk, Desk, Desk) {
         desk(s, "ann", ANN),
         desk(s, "bob", BOB),
     )
+}
+/// Flip a byte of the first record in a repository with just one pack.
+fn damage(db: &Path) -> (PathBuf, Vec<u8>) {
+    let path = fs::read_dir(db.join("packs"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|s| s == "pack"))
+        .unwrap();
+    let original = fs::read(&path).unwrap();
+    let mut bytes = original.clone();
+    bytes[44] ^= 1;
+    fs::write(&path, bytes).unwrap();
+    (path, original)
+}
+#[test]
+fn fetch_checks_old_chunks_before_moving_a_remote_branch() {
+    for far in [false, true] {
+        let s = Sandbox::new();
+        let (_, ann, bob) = shared(&s, far);
+        ann.commit("a", "first", "one");
+        ann.ok(&["push"]);
+        bob.ok(&["pull"]);
+        let db = bob.dir.join(".dvn");
+        damage(&db);
+        bob.write("a", "local edit");
+        // A commit of entirely new bytes can still be fetched.
+        ann.commit("a", "second", "two");
+        ann.ok(&["push"]);
+        bob.ok(&["fetch"]);
+        let head = fs::read(db.join("HEAD")).unwrap();
+        ann.commit("a", "first", "three");
+        ann.ok(&["push"]);
+        assert_eq!(bob.failed(&["fetch"]).1, 4);
+        assert_eq!(fs::read(db.join("HEAD")).unwrap(), head);
+        let read = ["checkout", "origin/main", "--output", "-", "--", "a"];
+        assert_eq!(bob.ok(&read), "second");
+        bob.ok(&["fsck", "--repair", "--from", "origin"]);
+        bob.ok(&["fetch"]);
+        assert_eq!(bob.ok(&read), "first");
+        assert_eq!(bob.read("a"), "local edit");
+        bob.ok(&["fsck"]);
+    }
+}
+#[test]
+fn a_push_cannot_move_a_branch_onto_a_damaged_copy() {
+    for far in [false, true] {
+        let s = Sandbox::new();
+        let (hub, ann, _) = shared(&s, far);
+        ann.commit("a", "first", "one");
+        ann.ok(&["push"]);
+        let (pack, original) = damage(&hub.dir);
+        ann.commit("a", "second", "two");
+        ann.ok(&["push"]);
+        let ids = hub.ids();
+        ann.commit("a", "first", "three");
+        assert!(!ann.run(&["push"]).status.success());
+        assert_eq!(hub.ids(), ids);
+        fs::write(pack, original).unwrap();
+        ann.ok(&["push"]);
+        assert_eq!(hub.ids(), ann.ids());
+        hub.ok(&["fsck"]);
+    }
+}
+#[test]
+fn repair_from_a_remote_leaves_every_name_and_working_file_alone() {
+    for far in [false, true] {
+        let s = Sandbox::new();
+        let (hub, ann, bob) = shared(&s, far);
+        ann.commit("a", "original", "one");
+        ann.ok(&["push"]);
+        bob.ok(&["pull"]);
+        fs::remove_file(bob.dir.join("a")).unwrap();
+        let db = bob.dir.join(".dvn");
+        let head = fs::read(db.join("HEAD")).unwrap();
+        let (pack, original) = damage(&db);
+        assert_eq!(bob.failed(&["fsck", "--repair"]).1, 4);
+        assert_eq!(bob.failed(&["fsck", "--from", "origin"]).1, 2);
+        assert_eq!(
+            bob.failed(&["fsck", "--repair", "--from", "missing"]).0,
+            "unknown-remote"
+        );
+        ann.commit("a", "a later version", "two");
+        ann.ok(&["push"]);
+        assert_eq!(
+            bob.end(&["fsck", "--repair", "--from", "origin"])["sound"],
+            true
+        );
+        assert_eq!(fs::read(pack).unwrap(), original);
+        assert_eq!(fs::read(db.join("HEAD")).unwrap(), head);
+        assert!(!bob.dir.join("a").exists());
+        assert_eq!(
+            bob.ok(&["checkout", "HEAD", "--output", "-", "--", "a"]),
+            "original"
+        );
+        assert_eq!(bob.ids().len(), 1);
+        assert_eq!(hub.ids().len(), 2);
+        bob.ok(&["fsck"]);
+        hub.ok(&["fsck"]);
+    }
+}
+#[test]
+fn remote_repair_preserves_a_patch_even_when_its_base_id_was_damaged() {
+    for far in [false, true] {
+        let s = Sandbox::new();
+        let (_, ann, bob) = shared(&s, far);
+        let mut bytes = super::noise(109, 60_000);
+        for message in ["one", "two"] {
+            bytes[512] ^= 1;
+            fs::write(ann.dir.join("a"), &bytes).unwrap();
+            ann.ok(&["add", "a"]);
+            ann.ok(&["commit", "-m", message]);
+            ann.ok(&["push"]);
+            bob.ok(&["pull"]);
+        }
+        let db = bob.dir.join(".dvn");
+        let pack = fs::read_dir(db.join("packs"))
+            .unwrap()
+            .map(Result::unwrap)
+            .find(|e| {
+                e.path().extension().is_some_and(|v| v == "pack")
+                    && e.metadata().unwrap().len() < 200
+            })
+            .unwrap()
+            .path();
+        let original = fs::read(&pack).unwrap();
+        let mut broken = original.clone();
+        broken[45] ^= 1;
+        for missing in [false, true] {
+            fs::write(&pack, &broken).unwrap();
+            if missing {
+                fs::remove_file(bob.dir.join("a")).unwrap();
+            }
+            bob.ok(&["fsck", "--repair", "--from", "origin"]);
+            assert_eq!(fs::read(&pack).unwrap(), original);
+            bob.ok(&["fsck"]);
+        }
+    }
+}
+#[test]
+fn a_repair_combines_working_and_remote_bytes_without_publishing_the_index() {
+    let s = Sandbox::new();
+    let (_, ann, _) = shared(&s, true);
+    ann.commit("a", "original", "one");
+    ann.ok(&["push"]);
+    let db = ann.dir.join(".dvn");
+    let (remote, first) = damage(&db);
+    fs::remove_file(ann.dir.join("a")).unwrap();
+    ann.write("local", "only staged");
+    ann.ok(&["add", "local"]);
+    let other = fs::read_dir(db.join("packs"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|s| s == "pack") && *p != remote)
+        .unwrap();
+    let staged = fs::read(&other).unwrap();
+    let mut broken = staged.clone();
+    broken[44] ^= 1;
+    fs::write(&other, broken).unwrap();
+    let head = fs::read(db.join("HEAD")).unwrap();
+    // The remote has never seen "local". Asking for that chunk would fail.
+    ann.ok(&["fsck", "--repair", "--from", "origin"]);
+    assert_eq!(fs::read(remote).unwrap(), first);
+    assert_eq!(fs::read(other).unwrap(), staged);
+    assert_eq!(fs::read(db.join("HEAD")).unwrap(), head);
+    assert_eq!(fs::read_dir(db.join("tmp")).unwrap().count(), 0);
+    assert_eq!(ann.read("local"), "only staged");
+    assert!(!ann.dir.join("a").exists());
+    ann.ok(&["commit", "-m", "two"]);
+    ann.ok(&["fsck"]);
+}
+#[test]
+fn a_bare_repository_can_be_repaired_from_another_copy() {
+    let s = Sandbox::new();
+    let (hub, ann, _) = shared(&s, false);
+    ann.commit("a", "first", "one");
+    ann.ok(&["push"]);
+    hub.ok(&["remote", "add", "backup", "../ann"]);
+    let (pack, original) = damage(&hub.dir);
+    let head = fs::read(hub.dir.join("HEAD")).unwrap();
+    hub.ok(&["verify", "--repair", "--from", "backup"]);
+    assert_eq!(fs::read(pack).unwrap(), original);
+    assert_eq!(fs::read(hub.dir.join("HEAD")).unwrap(), head);
+    hub.ok(&["fsck"]);
+}
+#[test]
+fn gc_recognises_only_the_packs_left_by_an_interrupted_repair() {
+    let s = Sandbox::new();
+    let (_, ann, _) = shared(&s, false);
+    ann.commit("a", "first", "one");
+    ann.ok(&["push"]);
+    let db = ann.dir.join(".dvn");
+    let (pack, original) = damage(&db);
+    let broken = fs::read(&pack).unwrap();
+    fs::remove_file(ann.dir.join("a")).unwrap();
+    let args = ["fsck", "--repair", "--from", "origin"];
+    ann.crash(&args, "repair-received");
+    assert_eq!(fs::read(&pack).unwrap(), broken);
+    let tmp = db.join("tmp");
+    let left = fs::read_dir(&tmp).unwrap().next().unwrap().unwrap().path();
+    assert!(left.is_dir());
+    let held = left.join("keep");
+    fs::write(&held, "something else").unwrap();
+    ann.crash(&args, "repair-received");
+    ann.ok(&args);
+    assert_eq!(fs::read(&pack).unwrap(), original);
+    ann.ok(&["gc"]);
+    assert_eq!(fs::read_dir(&tmp).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&left).unwrap().count(), 3);
+    fs::remove_file(held).unwrap();
+    ann.ok(&["gc"]);
+    assert_eq!(fs::read_dir(tmp).unwrap().count(), 0);
+    ann.ok(&["fsck"]);
+}
+#[test]
+fn a_damaged_remote_cannot_replace_a_local_pack() {
+    for far in [false, true] {
+        let s = Sandbox::new();
+        let (hub, ann, _) = shared(&s, far);
+        ann.commit("a", "first", "one");
+        ann.ok(&["push"]);
+        ann.write("a", "local edits");
+        let db = ann.dir.join(".dvn");
+        let (pack, original) = damage(&db);
+        let broken = fs::read(&pack).unwrap();
+        let (there, good) = damage(&hub.dir);
+        let args = ["fsck", "--repair", "--from", "origin"];
+        assert!(!ann.run(&args).status.success());
+        assert_eq!(fs::read(&pack).unwrap(), broken);
+        assert_eq!(fs::read_dir(db.join("tmp")).unwrap().count(), 0);
+        fs::write(there, good).unwrap();
+        ann.ok(&args);
+        assert_eq!(fs::read(pack).unwrap(), original);
+        assert_eq!(ann.read("a"), "local edits");
+    }
 }
 /// Text that takes more than one chunk, and differs with `seed`.
 fn big(seed: u64) -> String {

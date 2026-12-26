@@ -15,7 +15,7 @@ use crate::{
     json::{self, Object},
     model::*,
     names,
-    pack::Store,
+    pack::{Check, Repairs, Store},
     pages::{self, Level, Profile},
     paint::{Paint, Tone},
     repo::OpenOptions,
@@ -1187,6 +1187,46 @@ impl Repo {
         };
         pages::visit(&dir, self.profile, file, None, |_| {}, here).is_ok()
     }
+    /// Bring what a batch of incoming files lacks. Every chunk must then be
+    /// here, at the length the file says. Sealing checked the incoming packs.
+    /// Read reused chunks once before a branch can point to the new commits.
+    fn take_chunks(
+        &self,
+        source: &mut dyn Source,
+        store: &mut Store,
+        batch: &mut Vec<(Id, u32)>,
+        used: &mut [Vec<u64>],
+        copied: &mut Copied,
+    ) -> Result<()> {
+        let mut wanted = Vec::new();
+        for (id, _) in batch.iter() {
+            if !store.contains(id)? {
+                wanted.push(*id);
+            }
+        }
+        if !wanted.is_empty() {
+            let (packs, tmp) = (self.db.join("packs"), self.db.join("tmp"));
+            let (new, chunks, bytes) = source.chunks(store, &wanted, &packs, &tmp)?;
+            copied.packs.extend(new);
+            copied.chunks += chunks;
+            copied.bytes += bytes;
+        }
+        let (recent, limits) = store.shared(self.shares().both());
+        crate::parallel::ordered(
+            limits,
+            |check: &Check| check.cost(store),
+            |check| check.run(store, &recent),
+            |()| Ok(()),
+            |push| {
+                for (id, len) in batch.drain(..) {
+                    if let Some(check) = store.first_use(id, len, used)? {
+                        push(check)?;
+                    }
+                }
+                Ok(())
+            },
+        )
+    }
     /// Copy into this repository what the commits `tips` of a source need and what is
     /// not here. Nothing of it has a name here afterwards: the caller adds the new packs
     /// to the state and moves the names, in one step.
@@ -1267,23 +1307,12 @@ impl Repo {
         source.files(&asked)?;
         let mut copied = Copied::default();
         let mut kept_out = 0;
-        let (packs, tmp) = (self.db.join("packs"), self.db.join("tmp"));
         let records = Records::new(&self.db.join("manifests"));
         let mut store = self.store()?;
         let mut newly = BTreeSet::new();
-        let mut wanted: Vec<Id> = Vec::new();
-        let mut take =
-            |source: &mut dyn Source, store: &mut Store, wanted: &mut Vec<Id>| -> Result<()> {
-                if wanted.is_empty() {
-                    return Ok(());
-                }
-                let (new, chunks, bytes) = source.chunks(store, wanted, &packs, &tmp)?;
-                copied.packs.extend(new);
-                copied.chunks += chunks;
-                copied.bytes += bytes;
-                wanted.clear();
-                Ok(())
-            };
+        let mut used = vec![Vec::new(); self.state.packs.len()];
+        let mut batch = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for (file, all) in asked {
             if !all {
                 // Its record says how long it was, and that stays known.
@@ -1304,16 +1333,25 @@ impl Repo {
                 continue;
             }
             let mut lists = Vec::new();
-            let mut seen = std::collections::HashSet::new();
             pages::visit(
                 &theirs,
                 self.profile,
                 file,
                 None,
                 |page| lists.push(page),
-                |chunk, _| {
-                    if seen.insert(chunk) && !store.contains(&chunk)? {
-                        wanted.push(chunk)
+                |chunk, len| {
+                    if seen.insert((chunk, len)) {
+                        batch.push((chunk, len));
+                        if batch.len() >= BATCH {
+                            seen.clear();
+                            self.take_chunks(
+                                source,
+                                &mut store,
+                                &mut batch,
+                                &mut used,
+                                &mut copied,
+                            )?;
+                        }
                     }
                     Ok(())
                 },
@@ -1322,11 +1360,11 @@ impl Repo {
                 carry(&theirs, &records, page, b"LN")?
             }
             carry(&theirs, &records, file, b"F")?;
-            if wanted.len() >= BATCH {
-                take(source, &mut store, &mut wanted)?
-            }
         }
-        take(source, &mut store, &mut wanted)?;
+        drop(seen);
+        if !batch.is_empty() {
+            self.take_chunks(source, &mut store, &mut batch, &mut used, &mut copied)?;
+        }
         drop(store);
         stop("receive-chunks");
         for tree in trees {
@@ -1446,6 +1484,39 @@ impl Repo {
             tags,
             copied,
         })
+    }
+    /// Repair from working files and ask a named remote for the remaining chunks.
+    /// No commit or branch is brought along. This also works in a bare repository.
+    pub fn repair_from(&mut self, remote: &str) -> Result<crate::Verified> {
+        let (_, address) = self.remote(Some(remote))?;
+        self.repair_with(Some(&address))
+    }
+    pub(crate) fn remote_repairs(
+        &self,
+        address: &str,
+        store: &Store,
+        chunks: Vec<(Id, u32)>,
+        repairs: &mut Repairs,
+    ) -> Result<()> {
+        let mut other = self.reach(address, false)?;
+        let tmp = self.db.join("tmp");
+        // A normal fetch skips chunks in the index, including damaged ones.
+        // Hide just those chunks and keep incoming packs apart from the ones in use.
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("repair-{}", unique()))
+            .rand_bytes(0)
+            .tempdir_in(&tmp)?;
+        let wanted: Vec<_> = chunks.iter().map(|&(key, _)| key).collect();
+        let mut incoming = repairs.receiving(store, dir.path(), &wanted);
+        other
+            .source()?
+            .chunks(&mut incoming, &wanted, dir.path(), &tmp)?;
+        other.end();
+        stop("repair-received");
+        for (key, len) in chunks {
+            repairs.take(store, &tmp, &incoming, key, len)?;
+        }
+        Ok(())
     }
     /// Bring what the branches of a remote lead to, and note where they are. No working
     /// file and no branch of this repository changes.

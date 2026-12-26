@@ -12,7 +12,7 @@ use crate::{
 };
 use std::{
     cell::LazyCell,
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs::{self, File},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -201,6 +201,7 @@ pub struct Store {
     dir: PathBuf,
     // Only a trial repair reads a pack from somewhere else.
     replacements: BTreeMap<Id, PathBuf>,
+    incoming: Option<Box<Incoming>>,
     segments: Vec<Arc<Segment>>,
     cache: Mutex<IndexCache>,
     pack_files: Mutex<VecDeque<Handle>>,
@@ -210,6 +211,15 @@ pub struct Store {
     dense: bool,
     limits: Limits,
     benches: Arc<Benches>,
+}
+/// While asking for replacement records, hide their damaged copies in the
+/// original packs. The other chunks can still serve as bases for a patch.
+#[derive(Clone)]
+struct Incoming {
+    first: usize,
+    missing: BTreeSet<Id>,
+    dir: PathBuf,
+    packs: BTreeSet<Id>,
 }
 const INDEX_PAGE: usize = 256;
 const OPEN_PACKS: usize = 8;
@@ -286,6 +296,7 @@ impl Store {
         let mut s = Self {
             dir: dir.to_owned(),
             replacements: BTreeMap::new(),
+            incoming: None,
             segments: Vec::new(),
             cache: Mutex::default(),
             pack_files: Mutex::default(),
@@ -373,9 +384,15 @@ impl Store {
             _ => BLOCK,
         }
     }
+    fn directory(&self, pack: &Id) -> &Path {
+        match &self.incoming {
+            Some(incoming) if incoming.packs.contains(pack) => &incoming.dir,
+            _ => &self.dir,
+        }
+    }
     fn page(&self, segment: &Segment, page: u32, cache: &mut IndexCache) -> Result<Arc<[u8]>> {
         let most = self.limits.index_pages(INDEX_PAGE * 48);
-        segment.page(&self.dir, page, cache, most)
+        segment.page(self.directory(&segment.pack), page, cache, most)
     }
     fn include(&mut self, dir: &Path, i: Id) -> Result<()> {
         let raw = read_small(&dir.join(format!("{}.idx", hex(&i))))?;
@@ -434,6 +451,14 @@ impl Store {
         for b in 1..257 {
             buckets[b] += buckets[b - 1]
         }
+        if let Some(incoming) = &mut self.incoming {
+            incoming.packs.insert(i);
+            // A single incoming pack can reproduce an old pack ID exactly.
+            self.pack_files
+                .get_mut()
+                .unwrap()
+                .retain(|((id, _), _)| *id != i);
+        }
         self.segments.push(Arc::new(Segment {
             pack: i,
             buckets,
@@ -444,9 +469,13 @@ impl Store {
         Ok(())
     }
     fn find(&self, id: &Id) -> Result<Option<Entry>> {
+        let first = match &self.incoming {
+            Some(incoming) if incoming.missing.contains(id) => incoming.first,
+            _ => 0,
+        };
         let mut cache = self.cache.lock().unwrap();
         let bucket = usize::from(id[0]);
-        for (index, segment) in self.segments.iter().enumerate().rev() {
+        for (index, segment) in self.segments.iter().enumerate().skip(first).rev() {
             let (mut low, mut high) = (segment.buckets[bucket], segment.buckets[bucket + 1]);
             while low < high {
                 let mid = low + (high - low) / 2;
@@ -555,10 +584,12 @@ impl Store {
         })
     }
     fn open_pack(&self, dir: &Path, pack: Id) -> Result<File> {
-        match self.replacements.get(&pack) {
-            Some(path) => open_record(path),
-            None => open_record(&dir.join(format!("{}.pack", hex(&pack)))),
+        if dir == self.dir
+            && let Some(path) = self.replacements.get(&pack)
+        {
+            return open_record(path);
         }
+        open_record(&dir.join(format!("{}.pack", hex(&pack))))
     }
     // Keep the patch pack and its base packs open across alternating reads.
     fn pack_file(&self, pack: Id) -> Result<Arc<File>> {
@@ -567,7 +598,7 @@ impl Store {
         let entry = if let Some(index) = handles.iter().position(|(key, _)| *key == wanted) {
             handles.remove(index).unwrap()
         } else {
-            let file = self.open_pack(&self.dir, pack)?;
+            let file = self.open_pack(self.directory(&pack), pack)?;
             if handles.len() == OPEN_PACKS * LANES {
                 handles.pop_back();
             }
@@ -582,6 +613,7 @@ impl Store {
         Self {
             dir: self.dir.clone(),
             replacements: self.replacements.clone(),
+            incoming: self.incoming.clone(),
             segments: self.segments.clone(),
             cache: Mutex::default(),
             pack_files: Mutex::default(),
@@ -1783,6 +1815,19 @@ impl Replacement {
     }
 }
 impl Repairs {
+    pub fn receiving(&self, store: &Store, dir: &Path, wanted: &[Id]) -> Store {
+        let mut view = store.share();
+        for (&id, copy) in &self.0 {
+            view.replacements.insert(id, copy.path.0.clone());
+        }
+        view.incoming = Some(Box::new(Incoming {
+            first: view.segments.len(),
+            missing: wanted.iter().copied().collect(),
+            dir: dir.to_owned(),
+            packs: BTreeSet::new(),
+        }));
+        view
+    }
     // Even the tag and base ID may be damaged. They are only hints. The
     // original pack checksum decides whether the proposed encoding is right.
     fn compressed(
@@ -1812,7 +1857,37 @@ impl Repairs {
         }
         Ok(codec::independent(bytes).filter(fits))
     }
-    /// The caller has hashed these working bytes and found a damaged chunk with that ID.
+    /// A copy from another repository may have been packed another way.
+    /// Use its record when it fits, or try the local encoding of the same bytes.
+    pub fn take(
+        &mut self,
+        store: &Store,
+        tmp: &Path,
+        incoming: &Store,
+        key: Id,
+        len: u32,
+    ) -> Result<()> {
+        let entry = store.entry(&key, Some(len), (store.segments.len(), 0))?;
+        let other = incoming.entry(&key, Some(len), (incoming.segments.len(), 0))?;
+        if entry.stored == other.stored {
+            // The receiver checked this record against its ID when sealing the
+            // pack. The trial checks it again with the local bases and index.
+            let mut bytes = Buffer::new(other.stored as usize);
+            crate::watch::read(bytes.len())?;
+            read_at(
+                &*incoming.pack_file(other.pack)?,
+                &mut bytes,
+                other.offset + 36,
+            )?;
+            return self.write(store, tmp, entry, key, &bytes);
+        }
+        let bytes = incoming.read(key, len)?;
+        self.supply(store, tmp, key, &bytes, || Tables::shape(None, 0, &bytes))
+            .map(drop)
+    }
+    /// The caller has hashed these bytes and found a damaged chunk with that ID.
+    /// Return false if only the header could be restored. A remote may still
+    /// have the original payload, for example a patch whose base ID was lost.
     pub fn supply(
         &mut self,
         store: &Store,
@@ -1820,7 +1895,7 @@ impl Repairs {
         key: Id,
         bytes: &[u8],
         shape: impl FnOnce() -> Option<Shape>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let entry = store.entry(&key, Some(bytes.len() as u32), (store.segments.len(), 0))?;
         let encoded;
         let payload = if entry.stored == entry.len {
@@ -1830,6 +1905,17 @@ impl Repairs {
             // A damaged header or base alone can make a sound payload unreadable.
             encoded.as_deref().unwrap_or_default()
         };
+        self.write(store, tmp, entry, key, payload)?;
+        Ok(!payload.is_empty())
+    }
+    fn write(
+        &mut self,
+        store: &Store,
+        tmp: &Path,
+        entry: Entry,
+        key: Id,
+        payload: &[u8],
+    ) -> Result<()> {
         let copy = match self.0.entry(entry.pack) {
             std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::btree_map::Entry::Vacant(e) => {

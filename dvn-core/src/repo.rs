@@ -2456,6 +2456,9 @@ impl Repo {
     /// exact repair is installed. Neither the index nor any working file changes.
     pub fn repair(&mut self) -> Result<Verified> {
         self.worktree()?;
+        self.repair_with(None)
+    }
+    pub(crate) fn repair_with(&mut self, address: Option<&str>) -> Result<Verified> {
         self.mutation()?;
         let store = self.checked_store()?;
         let failure = match self.verify_store(&store) {
@@ -2473,6 +2476,24 @@ impl Repo {
             return Err(failure);
         }
         let mut repairs = crate::pack::Repairs::default();
+        if !self.bare() {
+            self.working_repairs(&store, damage, &mut chunks, &mut repairs)?;
+        }
+        if let Some(address) = address
+            && !chunks.is_empty()
+        {
+            self.remote_repairs(address, &store, chunks.into_keys().collect(), &mut repairs)?;
+        }
+        repairs.install(store, |trial| self.verify_store(trial).map(drop))?;
+        self.verify()
+    }
+    fn working_repairs(
+        &self,
+        store: &Store,
+        damage: Damage,
+        chunks: &mut BTreeMap<(Id, u32), bool>,
+        repairs: &mut crate::pack::Repairs,
+    ) -> Result<()> {
         let tmp = self.db.join("tmp");
         let names: BTreeSet<_> = damage.files.into_iter().map(|f| f.path).collect();
         for path in names {
@@ -2495,17 +2516,19 @@ impl Repo {
             let mut offset = 0;
             scan::stream(file, self.profile, |key, bytes| {
                 crate::watch::read(bytes.len())?;
-                if chunks.remove(&(key, bytes.len() as u32)).is_some() {
-                    repairs.supply(&store, &tmp, key, bytes, || {
+                let chunk = (key, bytes.len() as u32);
+                if chunks.contains_key(&chunk)
+                    && repairs.supply(store, &tmp, key, bytes, || {
                         Tables::shape(layout.as_ref(), offset, bytes)
-                    })?;
+                    })?
+                {
+                    chunks.remove(&chunk);
                 }
                 offset += bytes.len() as u64;
                 Ok(())
             })?;
         }
-        repairs.install(store, |trial| self.verify_store(trial).map(drop))?;
-        self.verify()
+        Ok(())
     }
     /// Find every version of a file that cannot be restored, after `verify` failed.
     pub fn damage(&self) -> Result<Damage> {

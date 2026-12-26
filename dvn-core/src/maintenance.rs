@@ -8,6 +8,11 @@ fn generated_name(s: &str) -> bool {
             .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
     }) && pieces.next().is_none()
 }
+fn packed(s: &str) -> bool {
+    s.strip_suffix(".pack")
+        .or_else(|| s.strip_suffix(".idx"))
+        .is_some_and(|v| parse(v).is_ok())
+}
 impl Repo {
     pub fn gc(&mut self, dry: bool) -> Result<Reclaimed> {
         if !dry {
@@ -138,30 +143,32 @@ impl Repo {
                 let path = item.path();
                 let filename = item.file_name();
                 let s = filename.to_string_lossy();
-                if dir == "transactions"
-                    && s.strip_prefix("txn-").is_some_and(generated_name)
+                let checkout =
+                    dir == "transactions" && s.strip_prefix("txn-").is_some_and(generated_name);
+                let repair = dir == "tmp" && s.strip_prefix("repair-").is_some_and(generated_name);
+                if (checkout || repair)
                     && item.file_type()?.is_dir()
                     && !crate::paths::link(&item.metadata()?)
                 {
-                    // Orphan staging directories contain only new-N. A backup, link or
-                    // unrecognised entry pins the entire directory for manual recovery.
+                    // A backup, link or unrecognised entry pins the entire
+                    // directory for manual recovery.
                     let mut staged = Vec::new();
                     let mut recognised = true;
                     for file in fs::read_dir(&path)? {
                         let file = file?;
-                        let folder = file.file_name() == crate::checkout::FOLDER;
-                        if folder && file.file_type()?.is_file() {
-                            staged.push((file.path(), file.metadata()?.len()));
-                            continue;
-                        }
-                        if !file.file_type()?.is_file()
-                            || !file
-                                .file_name()
-                                .to_string_lossy()
-                                .strip_prefix("new-")
-                                .is_some_and(|n| {
+                        let name = file.file_name();
+                        let name = name.to_string_lossy();
+                        let known = if repair {
+                            packed(&name) || name.strip_prefix("tmp-").is_some_and(generated_name)
+                        } else {
+                            name == crate::checkout::FOLDER
+                                || name.strip_prefix("new-").is_some_and(|n| {
                                     !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
                                 })
+                        };
+                        if !known
+                            || !file.file_type()?.is_file()
+                            || crate::paths::link(&file.metadata()?)
                         {
                             recognised = false;
                             break;
@@ -177,11 +184,6 @@ impl Repo {
                     }
                     continue;
                 }
-                let packed = |s: &str| {
-                    s.strip_suffix(".pack")
-                        .or_else(|| s.strip_suffix(".idx"))
-                        .is_some_and(|v| parse(v).is_ok())
-                };
                 let owned = s.strip_prefix("tmp-").is_some_and(generated_name)
                     || match dir {
                         "packs" => packed(&s),

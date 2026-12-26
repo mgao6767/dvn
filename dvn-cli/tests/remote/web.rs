@@ -329,6 +329,39 @@ fn spoil(path: &Path) {
     fs::write(path, bytes).unwrap()
 }
 
+#[test]
+fn repair_from_a_web_server_asks_only_for_what_is_missing() {
+    for smart in [false, true] {
+        let s = Sandbox::new();
+        let (_, ann, bob) = shared(&s, false);
+        ann.commit("data.csv", &big(7), "one");
+        ann.ok(&["push"]);
+        bob.ok(&["pull"]);
+        let server = if smart {
+            Server::with_dvn(&s.0, &[])
+        } else {
+            Server::start(&s.0)
+        };
+        through(&server, &[&bob]);
+        let args = ["fsck", "--repair", "--from", "origin"];
+        bob.ok(&args);
+        assert!(server.asked().is_empty());
+        let db = bob.dir.join(".dvn");
+        let (pack, original) = super::damage(&db);
+        fs::remove_file(bob.dir.join("data.csv")).unwrap();
+        bob.ok(&args);
+        let asked = server.asked();
+        assert!(!asked.is_empty());
+        assert!(
+            asked
+                .iter()
+                .all(|p| !p.contains("/commits/") && !p.contains("/manifests/"))
+        );
+        assert_eq!(fs::read(pack).unwrap(), original);
+        assert!(!bob.dir.join("data.csv").exists());
+        bob.ok(&["fsck"]);
+    }
+}
 /// A clone, a fetch, a pull that merges, and a push that is refused, from a bare
 /// repository that a web server gives out. Of a pack, only what is lacking is asked for.
 #[test]

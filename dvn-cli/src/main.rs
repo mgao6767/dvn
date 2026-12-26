@@ -678,6 +678,9 @@ enum Command {
         /// Restore damaged records from matching bytes in working files
         #[arg(long)]
         repair: bool,
+        /// Ask this remote for chunks that working files cannot supply
+        #[arg(long, requires = "repair", value_name = "REMOTE")]
+        from: Option<String>,
     },
     /// Finish or undo a checkout that was interrupted
     Recover,
@@ -1540,7 +1543,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         | Command::Log { .. }
         | Command::Diff(_)
         | Command::SymbolicRef { .. }
-        | Command::Verify { repair: false } => false,
+        | Command::Verify { repair: false, .. } => false,
         _ => true,
     };
     // Two names of files without --files are a likely slip.
@@ -2295,16 +2298,23 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 &|| answer::staged_json(&staged, done.json()),
             )
         }
-        Command::Verify { repair } => match if repair { repo.repair() } else { repo.verify() } {
-            Ok(done) => say(&|paint| done.painted(paint), &|| done.json()),
-            Err(e) if e.code == 4 => {
-                // The answer is what is lost, and the error says why.
-                let damage = repo.damage()?;
-                say(&|paint| damage.painted(paint), &|| damage.json())?;
-                Err(e)
+        Command::Verify { repair, from } => {
+            let checked = match from {
+                Some(name) => repo.repair_from(&name),
+                None if repair => repo.repair(),
+                None => repo.verify(),
+            };
+            match checked {
+                Ok(done) => say(&|paint| done.painted(paint), &|| done.json()),
+                Err(e) if e.code == 4 => {
+                    // The answer is what is lost, and the error says why.
+                    let damage = repo.damage()?;
+                    say(&|paint| damage.painted(paint), &|| damage.json())?;
+                    Err(e)
+                }
+                Err(e) => Err(e),
             }
-            Err(e) => Err(e),
-        },
+        }
         Command::UpdateServerInfo => {
             let tags = repo.update_server_info()?;
             say(&|_| String::new(), &|| {

@@ -70,7 +70,7 @@ NOT_COVERED = [
     ("SAS transport (.xpt) with several tables", "dvn says it does not read them"),
     ("R save() files (.RData)", "dvn says it does not read them, only saveRDS files"),
     ("R files packed with xz or bzip2", "dvn says it does not read them"),
-    ("Long strings of Stata (strL)", "dvn says it does not read them: their cells count as not read"),
+    ("Binary and oversized Stata strL sections", "only long strings stored as text within the reader's limits are generated"),
     ("Parquet packed with Brotli, and nested columns", "dvn says it does not read them: their cells count as not read"),
     ("Excel .xlsb", "no Python library writes it"),
     ("Formulas in Excel", "openpyxl and xlwt write no cached result for dvn to show"),
@@ -1357,6 +1357,8 @@ def run_stata(ctx):
     })
     by_pandas("pandas_117_strl.dta", long.assign(lengthy=["x" * 3000, "y" * 70000, "", "short"]), version=117, convert_strl=["lengthy"])
     by_pandas("pandas_118_strl.dta", long, version=118, convert_strl=["lengthy"])
+    shared = long.assign(other=["short", "x" * 3000, "", "short"])
+    by_pandas("pandas_119_strl.dta", shared, version=119, convert_strl=["lengthy", "other"])
     by_pyreadstat("readstat_strl.dta", long)
     # Other units of time, which Stata counts from 1960 in weeks, months, quarters and years.
     units = pd.DataFrame({
@@ -1401,13 +1403,6 @@ def run_stata(ctx):
         except Broken as error:
             ctx.broken("stata", name, error)
             continue
-        # Rule: the guide lists the long strings (strL) of Stata as not read. Such a
-        # column has the format %9s and the type strL in the file.
-        types = [column.get("type") for column in head["columns"]]
-        for n, kind in enumerate(types):
-            if kind not in ("number", "text", "date", "datetime", "time") and meta.readstat_variable_types[names[n]] == "string":
-                for row in rows:
-                    row[n] = NESTED
         rules = Rules(zero_sign=True, time_in_1960=True, legacy=encoding)
         check_table(ctx.tally, "stata", name, head, got, [spelled(n) for n in names], rows, rules, ctx.self_test)
 
@@ -2370,7 +2365,8 @@ def run_native(ctx):
             rules = Rules(zero_sign=True, time_in_1960=True, legacy=encoding, family=family)
         else:
             rules = Rules(zero_sign=True, seconds_in_double=10**6, legacy=encoding, family=family)
-        # Rule: the guide lists the long strings (strL) of Stata as not read.
+        # A native file may hold binary or oversized strL sections. The generated
+        # files above must give every value, including references across columns.
         types = [column.get("type") for column in head["columns"]]
         for n, column in enumerate(types[: len(names)]):
             if column not in ("number", "text", "date", "datetime", "time") and meta.readstat_variable_types[names[n]] == "string":

@@ -63,6 +63,14 @@ You can run this comparison without Stata or a dvn repository. dvn reads both fi
 
 Dates are written out, and numbers are shown as they are stored, not as their value labels. A Stata file also holds labels and the time when it was written. dvn says when these differ and does not compare them.
 
+If dvn says it skipped a [long string](/guide/stata-sas-r-python/#which-format-to-keep), `0 changed` can still mean that the text changed. In a script, use `--exit-code` to check whether the two files are identical byte for byte.
+
+```sh
+dvn diff --exit-code --no-index patients_old.dta patients_new.dta
+```
+
+The exit code is `0` for identical files and `1` for different files. Any other code means the comparison failed.
+
 ## Keep a copy before editing
 
 In a new folder with the sample files, save the version you received.

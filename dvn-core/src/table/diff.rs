@@ -12,6 +12,7 @@
 use super::{
     layout::{self, Column, Format, Kind, Layout, uint},
     show::{self, Both, Cell, Left, Mark, Shown, Table, VALUE},
+    stata::Long,
 };
 pub(crate) use crate::Value;
 use crate::{
@@ -81,8 +82,12 @@ pub(crate) trait Rows {
     /// Rows of the whole table.
     fn count(&self) -> u64;
     /// The format and whether numbers are big-endian. Where this, the kind and the width of
-    /// a column agree in two versions, equal bytes are equal values.
+    /// a column agree in two versions, equal bytes are equal values unless they are references.
     fn coding(&self) -> (Format, bool);
+    /// Whether the cell refers to a value elsewhere in this version alone.
+    fn indirect(&self, _column: usize) -> bool {
+        false
+    }
     /// Replace what is in `into` by whole rows, one after another. False if they are not
     /// where they should be or their bytes make no sense.
     fn read(&mut self, rows: Range<u64>, into: &mut Vec<u8>) -> Result<bool>;
@@ -192,13 +197,17 @@ pub(crate) fn describe<T: Text>(
     readers: Option<&Readers<'_, T>>,
     report: &mut Report<'_>,
 ) -> Result<Answer<()>> {
-    let (mut old, mut new) = (Version::new(old.0, old.1), Version::new(new.0, new.1));
+    let (mut old, mut new) = (Version::open(old.0, old.1)?, Version::open(new.0, new.1)?);
     if let Err(why) = filled(&old, &new) {
         return Ok(Err(why));
     }
     if !old.sound() || !new.sound() {
         return Ok(Err(ASTRAY));
     }
+    // A worker opening another view would need its own index of the long strings.
+    let indexed = old.long.is_some() || new.long.is_some();
+    let readers = readers.filter(|_| !indexed);
+    let memory = if indexed { memory / 2 } else { memory };
     // With deleted rows left out, a row is not where its number puts it in the other
     // version, so equal bytes at a place are not equal rows of a number.
     let apart = !old.layout.gone.is_empty() || !new.layout.gone.is_empty();
@@ -267,14 +276,30 @@ pub(crate) struct Version<'a, T> {
     layout: &'a Layout,
     text: &'a mut T,
     marked: bool,
+    long: Option<Box<Long>>,
 }
 impl<'a, T: Text> Version<'a, T> {
-    pub fn new(layout: &'a Layout, text: &'a mut T) -> Self {
+    fn new(layout: &'a Layout, text: &'a mut T) -> Self {
         Self {
             layout,
             text,
             marked: false,
+            long: None,
         }
+    }
+    pub fn open(layout: &'a Layout, text: &'a mut T) -> Result<Self> {
+        let mut version = Self::new(layout, text);
+        version.long = Long::read(layout, version.text)?.map(Box::new);
+        Ok(version)
+    }
+    fn cell<'b>(&'b self, column: usize, cell: &'b [u8]) -> &'b [u8] {
+        if self.layout.columns[column].kind == Kind::Other
+            && let Some(long) = &self.long
+        {
+            // Every reference was checked when the row was read.
+            return long.get(cell).expect("a checked Stata reference");
+        }
+        cell
     }
     /// Whether every cell is within its row, and all rows are within the file.
     pub fn sound(&self) -> bool {
@@ -349,7 +374,18 @@ impl<'a, T: Text> Version<'a, T> {
 }
 impl<T: Text> Rows for Version<'_, T> {
     fn columns(&self) -> &[Column] {
-        &self.layout.columns
+        match &self.long {
+            Some(long) => &long.columns,
+            None => &self.layout.columns,
+        }
+    }
+    fn indirect(&self, column: usize) -> bool {
+        self.long.is_some() && self.layout.columns[column].kind == Kind::Other
+    }
+    fn batch(&self) -> usize {
+        self.long
+            .as_ref()
+            .map_or(report::BATCH, |long| long.batch.min(report::BATCH))
     }
     fn width(&self) -> usize {
         self.layout.row as usize
@@ -387,23 +423,38 @@ impl<T: Text> Rows for Version<'_, T> {
             }
             row += n;
         }
+        if let Some(long) = &self.long {
+            for column in self.layout.columns.iter().filter(|c| c.kind == Kind::Other) {
+                let mut cells = into.chunks_exact(self.width());
+                if cells.any(|row| long.get(&row[place(column)]).is_none()) {
+                    return Ok(false);
+                }
+            }
+        }
         Ok(true)
     }
     fn value(&self, column: usize, cell: &[u8]) -> Vec<u8> {
-        self.layout.value(&self.layout.columns[column], cell)
+        self.layout
+            .value(&self.columns()[column], self.cell(column, cell))
     }
     fn amount(&self, column: usize, cell: &[u8]) -> Option<Number> {
         let number = self.layout.number(&self.layout.columns[column], cell);
         number.map(Number::Real)
     }
     fn show(&mut self, _: u64, column: usize, cell: &[u8]) -> Result<String> {
-        Ok(self.layout.show(&self.layout.columns[column], cell))
+        Ok(self
+            .layout
+            .show(&self.columns()[column], self.cell(column, cell)))
     }
     fn exact(&mut self, _: u64, column: usize, cell: &[u8]) -> Result<String> {
-        Ok(self.layout.exact(&self.layout.columns[column], cell))
+        Ok(self
+            .layout
+            .exact(&self.columns()[column], self.cell(column, cell)))
     }
     fn full(&mut self, _: u64, column: usize, cell: &[u8]) -> Result<Value> {
-        Ok(self.layout.full(&self.layout.columns[column], cell))
+        Ok(self
+            .layout
+            .full(&self.columns()[column], self.cell(column, cell)))
     }
     fn offset(&mut self, row: u64) -> Result<Option<u64>> {
         Ok(self.layout.block(row, 1).map(|block| block.offset))
@@ -506,8 +557,7 @@ struct Columns {
     /// only their width.
     types: Vec<usize>,
     widths: Vec<usize>,
-    /// Columns of both versions that hold references to long strings. Those are kept
-    /// elsewhere, and a reference changes when a row before it comes or goes.
+    /// Shared columns whose long strings could not be read in one or both versions.
     skipped: Vec<usize>,
     /// Those of `places` that have two names.
     renamed: Vec<(usize, usize)>,
@@ -575,7 +625,11 @@ impl Columns {
                 found.skipped.push(j);
                 continue;
             }
-            let same = alike && a.width == b.width && a.kind == b.kind;
+            let same = alike
+                && a.width == b.width
+                && a.kind == b.kind
+                && !old.indirect(i)
+                && !new.indirect(j);
             found.still &= same && a.start == b.start;
             // A layout does not tell whether a Stata date of four bytes is an integer.
             let stata = matches!(
@@ -716,10 +770,14 @@ fn outside<T: Text>(old: &mut Version<'_, T>, new: &mut Version<'_, T>) -> Resul
         return Ok((true, true));
     };
     let ends = (old.layout.size, new.layout.size);
+    let after = match (&old.long, &new.long) {
+        (Some(old), Some(new)) => (old.end, new.end),
+        _ => (a.end, b.end),
+    };
     let mut differ = |x: Range<u64>, y: Range<u64>| differ(old.text, new.text, x, y);
     Ok((
         differ(0..a.start, 0..b.start)?,
-        differ(a.end..ends.0, b.end..ends.1)?,
+        differ(after.0..ends.0, after.1..ends.1)?,
     ))
 }
 /// Whether two stretches hold other bytes.
@@ -1363,7 +1421,12 @@ impl Tables<'_> {
         let matching = kept.matching;
         // The first numbers may show that the tables cannot be compared after all.
         let mut reading = kept.list.read()?;
-        let batch = self.old.batch();
+        let batch = self.old.batch().min(self.new.batch());
+        let batch = if condensed {
+            batch.max(EXAMPLES)
+        } else {
+            batch
+        };
         let mut next = |most: usize| -> Result<Answer<Batch>> {
             let mut entries = reading.next(batch)?;
             entries.truncate(most);

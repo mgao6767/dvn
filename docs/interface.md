@@ -131,6 +131,8 @@ These rows are exact. Take the rows of the old version, remove and add what they
 
 `end` counts the `files` that differ and those that were `compared`. `different` says whether anything differs. `complete` is `false` if a filter or a limit left something out.
 
+`complete` describes the output. It can be `true` even when dvn cannot read a column. For example, a Stata file can hold binary data in a long string. Check the file's `compared` and `notes` before relying on row counts. To catch any change to the bytes, use `different` or `--exit-code`.
+
 With `--stat`, `--regions` or `--bytes` there are no rows, and the `file` line has these fields instead:
 
 | Option | Fields |

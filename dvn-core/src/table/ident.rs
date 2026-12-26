@@ -128,8 +128,6 @@ pub(crate) fn of(rows: &mut dyn Rows, workers: usize) -> Result<Answer<String>> 
         {
             return Ok(Err(ASTRAY));
         }
-        input.clear();
-        ends.clear();
         for at in next.clone() {
             let row = &bytes[(at - next.start) as usize * width..][..width];
             let hash = &mut input;
@@ -172,30 +170,12 @@ pub(crate) fn of(rows: &mut dyn Rows, workers: usize) -> Result<Answer<String>> 
                     sized(hash, &value)
                 }
             }
-            ends.push(input.len())
-        }
-        let share = ends.len().div_ceil(workers.max(1)).max(SHARE);
-        let shares: Vec<Range<usize>> = (0..ends.len())
-            .step_by(share)
-            .map(|from| from..ends.len().min(from + share))
-            .collect();
-        let parts = crate::parallel::map(workers, &shares, |share| {
-            let mut part = vec![0u64; WORDS];
-            let mut spread = vec![0u8; 8 * WORDS];
-            for row in share.clone() {
-                let from = row.checked_sub(1).map_or(0, |before| ends[before]);
-                let mut hash = blake3::Hasher::new_derive_key("dvn table ID t1: a row");
-                hash.update(&input[from..ends[row]]);
-                hash.finalize_xof().fill(&mut spread);
-                for (word, bytes) in part.iter_mut().zip(spread.as_chunks::<8>().0) {
-                    *word = word.wrapping_add(u64::from_le_bytes(*bytes))
-                }
-            }
-            part
-        });
-        for part in parts {
-            for (word, more) in sum.iter_mut().zip(part) {
-                *word = word.wrapping_add(more)
+            ends.push(input.len());
+            // References can expand to much more text than fits in the rows themselves.
+            if input.len() >= BATCH || at + 1 == next.end {
+                add_rows(&mut sum, &input, &ends, workers);
+                input.clear();
+                ends.clear()
             }
         }
         at = next.end
@@ -220,6 +200,34 @@ pub(crate) fn of(rows: &mut dyn Rows, workers: usize) -> Result<Answer<String>> 
 }
 const UNREAD: &str = "the table has values that dvn does not read";
 const MARKED: &str = "the file marks rows as deleted, and dvn cannot tell which";
+
+/// Add the hashes of a batch of whole rows, whatever its size.
+fn add_rows(sum: &mut [u64], input: &[u8], ends: &[usize], workers: usize) {
+    let share = ends.len().div_ceil(workers.max(1)).max(SHARE);
+    let shares: Vec<Range<usize>> = (0..ends.len())
+        .step_by(share)
+        .map(|from| from..ends.len().min(from + share))
+        .collect();
+    let parts = crate::parallel::map(workers, &shares, |share| {
+        let mut part = vec![0u64; WORDS];
+        let mut spread = vec![0u8; 8 * WORDS];
+        for row in share.clone() {
+            let from = row.checked_sub(1).map_or(0, |before| ends[before]);
+            let mut hash = blake3::Hasher::new_derive_key("dvn table ID t1: a row");
+            hash.update(&input[from..ends[row]]);
+            hash.finalize_xof().fill(&mut spread);
+            for (word, bytes) in part.iter_mut().zip(spread.as_chunks::<8>().0) {
+                *word = word.wrapping_add(u64::from_le_bytes(*bytes))
+            }
+        }
+        part
+    });
+    for part in parts {
+        for (word, more) in sum.iter_mut().zip(part) {
+            *word = word.wrapping_add(more)
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

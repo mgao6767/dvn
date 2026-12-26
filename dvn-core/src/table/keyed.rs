@@ -488,7 +488,10 @@ impl Rows for Ahead<'_> {
     }
     fn batch(&self) -> usize {
         let cells = (1 << 18) / self.columns().len().max(1);
-        cells.min((16 << 20) / self.width().max(1)).clamp(1, BATCH)
+        cells
+            .min((16 << 20) / self.width().max(1))
+            .clamp(1, BATCH)
+            .min(self.rows.batch())
     }
     fn ahead(&mut self, rows: &[u64], columns: &[usize], full: bool) -> Result<bool> {
         (self.shown, self.full, self.lines) = Default::default();

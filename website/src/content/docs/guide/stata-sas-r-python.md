@@ -24,6 +24,8 @@ dvn works on the files that your programs write. Close a dataset that is open fo
 
 Every file can be kept and comes back exactly. The table says what else you get.
 
+**Stata long strings.** In 0.6.1 and earlier, dvn skips `strL` variables when comparing observations. Newer builds read [long strings stored as text](/developers/reference/#tables) within the reader's limits. If dvn names a variable it skipped, the row counts cover only the values it compared.
+
 **Why compressed files take more room.** After a small change, a compressed file looks different almost everywhere, so each version costs about as much as a full copy. dvn compresses what it stores by itself, so keep your files uncompressed if you can.
 
 - **SAS:** `options compress=no;` before you write the dataset.

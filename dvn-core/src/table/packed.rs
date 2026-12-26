@@ -532,7 +532,7 @@ pub(crate) fn single<'a, T: Text>(
 ) -> Result<Answer<Box<dyn Rows + 'a>>> {
     let packed = match laid {
         Laid::Plain(layout) => {
-            let rows = Version::new(layout, text);
+            let rows = Version::open(layout, text)?;
             return Ok(match layout.rows == 0 || rows.sound() {
                 true => Ok(Box::new(rows)),
                 false => Err(ASTRAY),
@@ -569,11 +569,11 @@ enum Source<'a, T> {
     Packed(Reader<'a, T>),
 }
 impl<'a, T: Text> Source<'a, T> {
-    fn new((laid, text): (&'a Laid, &'a mut T)) -> Self {
-        match laid {
-            Laid::Plain(layout) => Self::Plain(Version::new(layout, text)),
+    fn new((laid, text): (&'a Laid, &'a mut T)) -> Result<Self> {
+        Ok(match laid {
+            Laid::Plain(layout) => Self::Plain(Version::open(layout, text)?),
             Laid::Packed(packed) => Self::Packed(Reader::new(packed, text)),
-        }
+        })
     }
     fn rows(&mut self) -> &mut dyn Rows {
         match self {
@@ -603,7 +603,7 @@ pub(crate) fn describe<T: Text>(
         Some((a, b)) => outside((a, &mut *old.1), (b, &mut *new.1))?,
         None => (true, true),
     };
-    let (mut old, mut new) = (Source::new(old), Source::new(new));
+    let (mut old, mut new) = (Source::new(old)?, Source::new(new)?);
     if let Err(why) = diff::filled(old.rows(), new.rows()) {
         return Ok(Err(why));
     }

@@ -162,7 +162,7 @@ A commit that a line of the reflog names, and that is still in the repository, i
 - a u64 count and that many (remote string, address string) entries in the byte order of the remotes, each once,
 - a u64 count and that many (branch string, remote string, branch string) entries in the byte order of the first branch, each once: the branch here, and the remote and its branch that it follows.
 
-The name and the address are each one line of at most 200 characters without control characters. A remote is named as `REMOTE` is in a [name](#names). Its address has 1 to 4096 bytes and no control character: it is the path of a folder, or `file://` and a path, or `ssh://[USER@]HOST[:PORT]/PATH` or `[USER@]HOST:PATH` for a repository on another machine, which [docs/protocol.md](docs/protocol.md) is about. A branch follows only a remote that has an entry. Part 4 is not written if nothing is set, and it needs `refs-v1`, like every part.
+The name and the address are each one line of at most 200 characters without control characters. A remote is named as `REMOTE` is in a [name](#names). Its address has 1 to 4096 bytes and no control character: it is the path of a folder, or `file://` and a path, or `ssh://[USER@]HOST[:PORT]/PATH` or `[USER@]HOST:PATH` for a repository on another machine, which [docs/protocol.md](docs/protocol.md) is about, or `https://HOST[:PORT]/PATH` or `http://` and the same for one that a web server gives out, without a login, `?` or `#`. A branch follows only a remote that has an entry. Part 4 is not written if nothing is set, and it needs `refs-v1`, like every part.
 
 **A bare repository** is the folder that `.dvn` is elsewhere, under any name and by itself, with the u8 set. It has no working folder, so its state tracks no file, has no part 2 and no part 3, and it has no `seen` and no `dvn.lock`. Its header has `refs-v1` from the start. Its `HEAD` names the branch that a clone starts on. A folder `.dvn` in a working folder never has the u8 set.
 
@@ -274,10 +274,18 @@ A journal in `transactions/active` references an exclusively created transaction
 
 ## Tags, seen files and the lock
 
-A repository may have three things that earlier versions of dvn pass over. None of them is needed to read the history.
+A repository may have four things that earlier versions of dvn pass over. None of them is needed to read the history.
 
 A fourth is different. `forgotten` is a G record with the F IDs whose content was taken out on purpose. Trees still name these IDs, and their F records stay, so the size is known. Their pages are gone, and so is every chunk that no other file is made of. A chunk that was stored as a difference from such a chunk stands alone since. An ID that the tree of the last commit names is not forgotten, whatever the list says: the commit holds it again. A reader that does not know the list finds these versions damaged, and reads all others.
 
 - `tags/NAME` contains exactly the hexadecimal C ID of a commit. A tag keeps its commit and those before it in the history, as a branch does. The name has 1 to 100 of the characters `A-Z a-z 0-9 . _ -`.
+- `info/tags` lists the tags for a reader that cannot list a folder, which is every reader [over HTTPS](docs/protocol.md#over-https-the-files-themselves). It is text with one line for each tag, in the byte order of the names: the 64 hexadecimal digits of the C ID in lower case, one space, the name, and a line feed. Two tags `first` and `v2` of one commit give exactly
+
+  ```
+  7d4a5d238150f08c491e44c2972b52a03f025db2dd386b430228b63432419a70 first
+  7d4a5d238150f08c491e44c2972b52a03f025db2dd386b430228b63432419a70 v2
+  ```
+
+  dvn makes the file agree with `tags/` after every change of a tag and every new state, by writing a new file and renaming it over the old one, and only if the bytes differ. A repository without tags has no such file. `tags/` is what counts in the repository itself: the list is for others, and `dvn update-server-info` writes it where an earlier version changed a tag. A reader over HTTPS takes a missing list as no tags, and refuses a list with any line that is not as above or not in order.
 - `seen` is an E record. It says what working files held when they were last read, if that is not what the last commit holds, and spares reading them again. Its second list has the files of the lock that the working files last followed, by which dvn notices that Git changed the lock since. If the record is damaged or missing, nothing is known about the files, and the last commit stands for the second list.
 - `dvn.lock` lies in the working folder. It is TOML with `version = 1` and one table for each path, in the order of the paths, with the F ID as `id` and the length as `bytes`. A path `version` is written `./version`. F IDs of the Gear profile are therefore part of what must never change. A lock that keeps the IDs of tables has `version = 2` and after it the line `tables = "t1"`, which names the definition of [table IDs](#table-ids). A table of a path may then have `table`, the ID of the table in that content; it has none if the content holds no table that dvn reads, or if nobody with the content has written the lock since. A path `tables` is written `./tables` there. Nothing else differs from version 1, and a version 1 lock has no line `tables`. dvn 0.4.0 and before refuse a lock of version 2.

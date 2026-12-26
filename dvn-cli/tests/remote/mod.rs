@@ -8,6 +8,8 @@ use std::{
     process::{Command, Output},
 };
 
+mod web;
+
 /// One folder in which one person runs dvn.
 struct Desk {
     dir: PathBuf,
@@ -383,7 +385,7 @@ fn a_bare_repository_has_no_working_files() {
         ("not-a-repository".into(), 2)
     );
     assert_eq!(
-        root.failed(&["clone", "https://example.org/data.dvn"]),
+        root.failed(&["clone", "ftp://example.org/data.dvn"]),
         ("unsupported".into(), 5)
     );
     assert!(!s.0.join("data").exists() && !s.0.join("nowhere").exists());
@@ -632,7 +634,7 @@ fn remotes_and_settings_are_kept_with_the_names() {
         "bad-name"
     );
     assert_eq!(
-        bob.failed(&["remote", "add", "far", "https://example.org/x"]),
+        bob.failed(&["remote", "add", "far", "ftp://example.org/x"]),
         ("unsupported".into(), 5)
     );
     assert_eq!(
@@ -943,7 +945,7 @@ fn another_machine_is_named_and_reached() {
         );
     }
     assert_eq!(
-        root.failed(&["clone", "https://example.org/data.dvn", "late"])
+        root.failed(&["clone", "ftp://example.org/data.dvn", "late"])
             .1,
         5
     );

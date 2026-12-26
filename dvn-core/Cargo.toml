@@ -36,6 +36,10 @@ unicode-width = "0.2"
 zip = { version = "9.10", default-features = false, features = ["deflate"] }
 zstd-safe = { version = "8.4", default-features = false, features = ["std"] }
 ignore = "0.4"
+# Reads a repository that a web server gives out. With ring and not aws-lc, which needs
+# more than a C compiler to build, and with the certificates that the system trusts.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [features]
 # Experimental. Loads the CUDA driver at run time and only when a commit asks for it.

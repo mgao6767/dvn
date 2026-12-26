@@ -880,6 +880,9 @@ impl Repo {
         self.moved(was);
         self.lower();
         self.prune_states(previous);
+        // The state is published, so a list of tags that could not be written waits for
+        // the next one.
+        let _ = self.note_tags();
         self.reconcile()
     }
     // HEAD is durable here. Keep one superseded generation and drop older ones. The

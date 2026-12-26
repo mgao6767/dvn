@@ -39,8 +39,11 @@ pub(crate) fn load(db: &Path) -> Result<BTreeSet<Id>> {
     if !path.is_file() {
         return Ok(BTreeSet::new());
     }
-    let raw = read_small(&path)?;
-    let mut r = Reader(unframe(&raw, KIND, None)?);
+    parse(&read_small(&path)?)
+}
+/// The list from the bytes of its file.
+pub(crate) fn parse(raw: &[u8]) -> Result<BTreeSet<Id>> {
+    let mut r = Reader(unframe(raw, KIND, None)?);
     let mut all = BTreeSet::new();
     for _ in 0..r.u64()? {
         let id = r.id()?;

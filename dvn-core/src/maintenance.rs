@@ -177,13 +177,16 @@ impl Repo {
                     }
                     continue;
                 }
+                let packed = |s: &str| {
+                    s.strip_suffix(".pack")
+                        .or_else(|| s.strip_suffix(".idx"))
+                        .is_some_and(|v| parse(v).is_ok())
+                };
                 let owned = s.strip_prefix("tmp-").is_some_and(generated_name)
                     || match dir {
-                        "packs" => s
-                            .strip_suffix(".pack")
-                            .or_else(|| s.strip_suffix(".idx"))
-                            .is_some_and(|v| parse(v).is_ok()),
-                        "tmp" => generated_name(&s),
+                        "packs" => packed(&s),
+                        // Also the packs that a fetch over HTTPS gathers there.
+                        "tmp" => generated_name(&s) || packed(&s),
                         "" | "transactions" => false,
                         _ => parse(&s).is_ok(),
                     };

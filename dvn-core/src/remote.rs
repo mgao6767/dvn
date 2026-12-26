@@ -19,6 +19,7 @@ use crate::{
     paint::{Paint, Tone},
     repo::OpenOptions,
     rows::group,
+    web::Web,
     wire::{Far, Session},
 };
 use std::{
@@ -38,7 +39,7 @@ const BATCH: usize = 1 << 20;
 
 fn elsewhere(address: &str) -> Error {
     Error::unsupported(format!(
-        "{address} is no address that dvn reaches. A repository is in a folder, given by its path or by file:// and the path, or on another machine, given as ssh://HOST/PATH or HOST:PATH"
+        "{address} is no address that dvn reaches. A repository is in a folder, given by its path or by file:// and the path, on another machine, given as ssh://HOST/PATH or HOST:PATH, or at a web server, given as https://HOST/PATH"
     ))
 }
 /// `%20` and the like in an address.
@@ -74,6 +75,8 @@ pub(crate) struct Ssh {
 pub(crate) enum Where {
     Folder(PathBuf),
     Ssh(Ssh),
+    /// A web server gives its files out, to read: `https://HOST/PATH`.
+    Web(String),
 }
 /// The machine of an address, which `ssh` gets as one argument: never an option.
 fn machine(name: &str, address: &str) -> Result<String> {
@@ -85,9 +88,14 @@ fn machine(name: &str, address: &str) -> Result<String> {
     }
     Ok(name.to_string())
 }
-/// What an address names: a folder, by a path or `file://` and a path, or a repository
-/// on another machine, as `ssh://[USER@]HOST[:PORT]/PATH` or `[USER@]HOST:PATH`.
+/// What an address names: a folder, by a path or `file://` and a path, a repository on
+/// another machine, as `ssh://[USER@]HOST[:PORT]/PATH` or `[USER@]HOST:PATH`, or one
+/// that a web server gives out, as `https://HOST/PATH`.
 pub(crate) fn place(address: &str) -> Result<Where> {
+    if address.starts_with("https://") || address.starts_with("http://") {
+        crate::web::address(address)?;
+        return Ok(Where::Web(address.to_string()));
+    }
     if let Some(rest) = address.strip_prefix("file://") {
         let rest = rest.strip_prefix("localhost").unwrap_or(rest);
         if !rest.starts_with('/') {
@@ -231,6 +239,9 @@ pub(crate) trait Source {
     fn manifests(&self) -> &Path;
     /// Have the commits that lead to `tips` there, as far as none of `stops` is passed.
     fn history(&mut self, tips: &[Id], stops: &[Id]) -> Result<()>;
+    /// The commits that are at the receiving side already, for a source that looks for
+    /// the commits itself and can leave these out. It is told before `history`.
+    fn have(&mut self, _commits: &BTreeSet<Id>) {}
     fn trees(&mut self, ids: &[Id]) -> Result<()>;
     /// Have the record of each file there, and with true its pages as well.
     fn files(&mut self, ids: &[(Id, bool)]) -> Result<()>;
@@ -244,6 +255,38 @@ pub(crate) trait Source {
         dir: &Path,
         tmp: &Path,
     ) -> Result<(Vec<Id>, u64, u64)>;
+}
+impl<S: Source + ?Sized> Source for &mut S {
+    fn commits(&self) -> &Path {
+        (**self).commits()
+    }
+    fn manifests(&self) -> &Path {
+        (**self).manifests()
+    }
+    fn history(&mut self, tips: &[Id], stops: &[Id]) -> Result<()> {
+        (**self).history(tips, stops)
+    }
+    fn have(&mut self, commits: &BTreeSet<Id>) {
+        (**self).have(commits)
+    }
+    fn trees(&mut self, ids: &[Id]) -> Result<()> {
+        (**self).trees(ids)
+    }
+    fn files(&mut self, ids: &[(Id, bool)]) -> Result<()> {
+        (**self).files(ids)
+    }
+    fn forgotten(&self, id: &Id) -> bool {
+        (**self).forgotten(id)
+    }
+    fn chunks(
+        &mut self,
+        store: &mut Store,
+        wanted: &[Id],
+        dir: &Path,
+        tmp: &Path,
+    ) -> Result<(Vec<Id>, u64, u64)> {
+        (**self).chunks(store, wanted, dir, tmp)
+    }
 }
 /// A repository in a folder of this machine: all of it is there already.
 pub(crate) struct Local<'a> {
@@ -295,11 +338,19 @@ impl Source for Local<'_> {
 enum Other {
     Near(Box<Repo>),
     Far(Box<Session>),
+    Web(Box<Web>),
 }
 impl Other {
     fn reach(address: &str, writable: bool, limits: crate::Limits) -> Result<Self> {
         let path = match place(address)? {
             Where::Ssh(ssh) => return Ok(Self::Far(Box::new(Session::open(&ssh, writable)?))),
+            Where::Web(_) if writable => {
+                return Err(Error::unsupported(format!(
+                    "{address} is given out by a web server, which gives files out and takes none. Push to a folder or through ssh"
+                ))
+                .named("read-only"));
+            }
+            Where::Web(address) => return Ok(Self::Web(Box::new(Web::open(&address, limits)?))),
             Where::Folder(path) => path,
         };
         let path = path.to_str().ok_or_else(|| elsewhere(address))?;
@@ -325,12 +376,14 @@ impl Other {
         match self {
             Self::Near(repo) => repo.info(),
             Self::Far(session) => session.info.clone(),
+            Self::Web(web) => web.info.clone(),
         }
     }
     fn source(&mut self) -> Result<Box<dyn Source + '_>> {
         Ok(match self {
             Self::Near(repo) => Box::new(Local::new(repo)?),
             Self::Far(session) => Box::new(Far::new(&mut session.pipe)?),
+            Self::Web(web) => Box::new(&mut **web),
         })
     }
     /// Let go of it in good order.
@@ -1142,6 +1195,7 @@ impl Repo {
     fn receive(&mut self, source: &mut dyn Source, tips: &[Id], whole: &[Id]) -> Result<Copied> {
         self.mutation()?;
         let have: BTreeSet<Id> = self.reached()?.into_iter().collect();
+        source.have(&have);
         source.history(tips, &self.starts())?;
         let (theirs, their_commits) = (
             source.manifests().to_path_buf(),
@@ -1617,6 +1671,9 @@ impl Repo {
             match other {
                 Other::Near(repo) => repo.accept_push(&mut Local::new(this)?, ask),
                 Other::Far(session) => session.push(this, ask),
+                Other::Web(_) => {
+                    Err(Error::unsupported("a web server takes no push").named("read-only"))
+                }
             }
         };
         let Some(local) = local else {
@@ -1763,6 +1820,11 @@ impl Repo {
         let last = match place(&address)? {
             Where::Folder(path) => locate(path.to_str().ok_or_else(|| elsewhere(source))?)?.0,
             Where::Ssh(ssh) => PathBuf::from(ssh.path.trim_end_matches('/')),
+            Where::Web(address) => {
+                let path = crate::web::address(&address)?.1.trim_end_matches('/');
+                let path = path.strip_suffix("/.dvn").unwrap_or(path);
+                PathBuf::from(unescaped(path).unwrap_or_else(|_| path.to_string()))
+            }
         };
         let named = || {
             let name = last.file_name()?.to_str()?;

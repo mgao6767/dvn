@@ -83,6 +83,10 @@ dvn clone ann@server.example.org:data/loans.dvn loans
 
 `dvn push` and `dvn pull` work as before. dvn uses your `ssh` login and starts its own program on the server for the length of one command. Nothing keeps running there, and nobody gets in who could not log in already.
 
+## A repository that everybody may read
+
+A repository can also be on a website, for readers who only take from it. They clone it by its web address, and `dvn pull` brings what you publish later. See [Publish a dataset with its history on a website](/recipes/publish-a-dataset-on-a-website/).
+
 ## If you use Git for your code
 
 In a project with `dvn git on`, the branches are those of Git, and `git push` and `git pull` take the code and `dvn.lock` to your co-authors. dvn does not send the data there: you share the files as you do now, for example on a university drive, and dvn says whether everybody has the right ones.

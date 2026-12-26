@@ -159,6 +159,7 @@ A range is `[first, end]`, counted from 0, without the byte at `end`.
 | `push` | A `tag` with `name` for each tag that was sent | `remote`, `address`, `branch`, `old` and `new` (the commit of the branch there before and now, or `null`), `change` (`new`, `forward`, `forced`, `same` or `deleted`), `tags`, `follows` (whether the branch follows the one there since this push), and what was copied, as for `fetch`, counted in the other repository |
 | `remote` | A `remote` with `name` and `address` for each | `remotes` |
 | `remote get-url` | | `name` and `address` |
+| `update-server-info` | | `done` (`updated`) and `tags`, the number of tags in `info/tags` |
 | `remote add`, `remove`, `rename`, `set-url` | | `done` (`added`, `removed`, `renamed` or `changed`), `name`, `address` if it has one, and `old` after a rename |
 | `config KEY`, `config KEY VALUE`, `config --unset KEY` | | `key` and `value`, which is `null` if it is not set. Asking for a setting that is not set ends with exit code 1 |
 | `config --list` | A `config` with `key` and `value` for each setting | `settings` |
@@ -227,7 +228,7 @@ A warning has the type `warning` and no `exit`, and the command does its work. `
 | 4 | Stored data is damaged | `damaged-data` |
 | 5 | Input, output, or not supported | `input-output`, `permission-denied`, `no-space`, `cancelled`, `unsupported`, `newer-repository`, `git-not-found`, `git-failed`, `ssh-not-found`, `remote-failed`, `read-only` |
 
-With a remote on another machine, an error that the dvn there met has the name and the exit code that it has there, and its message starts with `the other repository says:`. `read-only` means that the other machine lets this login fetch and not push. `remote-failed` means that the connection ended or that the other end does not answer as dvn; what `ssh` itself printed is on the error output before it. [protocol.md](protocol.md) describes the exchange, which is a promise like this interface.
+With a remote on another machine, an error that the dvn there met has the name and the exit code that it has there, and its message starts with `the other repository says:`. `read-only` means that the other machine lets this login fetch and not push, or that the remote is a web address, which only gives files out. `remote-failed` means that the connection ended or that the other end does not answer as dvn; what `ssh` itself printed is on the error output before it. For a web address it means that the server was not reached, did not answer as asked, asks for a login, or lacks a file that the repository names. [protocol.md](protocol.md) describes the exchange, which is a promise like this interface.
 
 Act on the name. It says more than the code, and for `file-not-found`, `not-a-file` and `unsupported-path` the code depends on where dvn noticed it. `repository-busy` and `cancelled` come only from the library. If a reader such as `head` closes the pipe early, dvn stops and exits with 0.
 

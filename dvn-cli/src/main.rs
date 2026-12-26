@@ -189,13 +189,13 @@ enum Command {
     },
     /// Make a repository from another one, with its commits and its files
     #[command(
-        long_about = "Make a repository from another one.\n\nThe new repository gets every commit that the branches of the other lead to, and the files of the branch that the other is on. It knows the other as the remote `origin`, and its branch follows the branch there, so `dvn pull` and `dvn push` need no names.\n\nPATH is the folder of a repository, bare or with working files, or `file://` and its path. A repository on another machine is `ssh://HOST/PATH` or `HOST:PATH`: dvn reaches it through `ssh`, and dvn has to be installed there. Without DIR the clone goes into a folder of the same name below the current one."
+        long_about = "Make a repository from another one.\n\nThe new repository gets every commit that the branches of the other lead to, and the files of the branch that the other is on. It knows the other as the remote `origin`, and its branch follows the branch there, so `dvn pull` and `dvn push` need no names.\n\nPATH is the folder of a repository, bare or with working files, or `file://` and its path. A repository on another machine is `ssh://HOST/PATH` or `HOST:PATH`: dvn reaches it through `ssh`, and dvn has to be installed there. One that a web server gives out is `https://HOST/PATH`: dvn reads its files, and can fetch from it and not push to it. Without DIR the clone goes into a folder of the same name below the current one."
     )]
     Clone {
         /// Make a clone without working files, which has the branches of the other as its own
         #[arg(long)]
         bare: bool,
-        /// The repository to clone: a folder, or ssh://HOST/PATH or HOST:PATH
+        /// The repository to clone: a folder, ssh://HOST/PATH or HOST:PATH, or https://HOST/PATH
         #[arg(value_name = "PATH")]
         source: String,
         /// The folder for the clone, which is new or empty
@@ -646,6 +646,11 @@ enum Command {
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<String>,
     },
+    /// Write what a web server needs to give this repository out, as in Git
+    #[command(
+        long_about = "Write what a web server needs to give this repository out, as in Git.\n\nA repository can be cloned and fetched from over HTTPS wherever a web server gives out its files: `dvn clone https://HOST/PATH`. Such a server lists no folder, so the tags are also in one file with a fixed name, `info/tags`. dvn keeps that file by itself whenever a tag or a branch changes, and this command writes it for a repository whose tags a dvn from before 0.6 has changed. It prints nothing."
+    )]
+    UpdateServerInfo,
 }
 #[derive(Subcommand)]
 enum StashCommand {
@@ -716,7 +721,7 @@ enum RemoteCommand {
     Add {
         #[arg(value_name = "NAME")]
         name: String,
-        /// A folder, or ssh://HOST/PATH or HOST:PATH for another machine
+        /// A folder, ssh://HOST/PATH or HOST:PATH, or https://HOST/PATH to fetch from
         #[arg(value_name = "PATH")]
         address: String,
     },
@@ -742,7 +747,7 @@ enum RemoteCommand {
     SetUrl {
         #[arg(value_name = "NAME")]
         name: String,
-        /// A folder, or ssh://HOST/PATH or HOST:PATH for another machine
+        /// A folder, ssh://HOST/PATH or HOST:PATH, or https://HOST/PATH to fetch from
         #[arg(value_name = "PATH")]
         address: String,
     },
@@ -2040,6 +2045,14 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             }
             Err(e) => Err(e),
         },
+        Command::UpdateServerInfo => {
+            let tags = repo.update_server_info()?;
+            say(&|_| String::new(), &|| {
+                let mut end = json::end();
+                end.text("done", "updated").number("tags", tags);
+                format!("{}\n", end.line())
+            })
+        }
         Command::Recover => {
             let done = repo.recovery();
             say(&|paint| done.painted(paint), &|| done.json())

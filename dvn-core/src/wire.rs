@@ -294,7 +294,7 @@ impl Accepted {
 }
 
 /// A folder of this machine that only this user reads, for records on their way.
-fn scratch() -> Result<PathBuf> {
+pub(crate) fn scratch() -> Result<PathBuf> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos());
@@ -1009,9 +1009,16 @@ mod tests {
             "ssh://host:port/srv",
             "ssh://ho st/srv",
             "host:",
-            "https://example.org/data.dvn",
+            "ftp://example.org/data.dvn",
+            "https://ann@example.org/data.dvn",
+            "https:///data.dvn",
+            "https://example.org/data.dvn?x=1",
         ] {
             assert!(place(wrong).is_err(), "{wrong}")
+        }
+        // What a web server gives out.
+        for web in ["https://example.org/data.dvn", "http://127.0.0.1:8080/a/b/"] {
+            assert!(matches!(place(web), Ok(Where::Web(_))), "{web}")
         }
         assert_eq!(word("/srv/my data/50%.dvn"), "/srv/my%20data/50%25.dvn");
         assert_eq!(unescaped(&word("C:\\a b\\é")).unwrap(), "C:\\a b\\é");

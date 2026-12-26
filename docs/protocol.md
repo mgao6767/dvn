@@ -142,6 +142,59 @@ that the commit needs is stored and read back. A connection that breaks before `
 leaves the repository there as it was, or with the branch moved and everything in
 place: the same command again completes it.
 
+## Over HTTPS: the files themselves
+
+A repository can also be read where a web server gives out its files, as Git reads over
+its "dumb" HTTP transport. No dvn runs there and none of the messages above is sent:
+the client asks for the files that [FORMAT.md](../FORMAT.md) describes, by their names,
+with `GET`. That works for clone, fetch and pull. Nothing is ever sent to such a server
+but the requests, so a push answers `read-only`.
+
+The address is `https://HOST[:PORT]/PATH`, or `http://` and the same. It names the
+folder of a bare repository, or a working folder, whose repository is in `.dvn` below
+it: the client asks for `PATH/FORMAT`, and if that is not there for `PATH/.dvn/FORMAT`.
+If neither is there, the address holds no repository. An address with a login, `?` or
+`#` is refused before anything is asked.
+
+What the client asks for, below that folder:
+
+| File | When |
+|---|---|
+| `FORMAT` | first. The header says the profile and the storage, as for any remote |
+| `HEAD`, then `states/ID` | the state that the 64 digits in `HEAD` name, for the branches. If the state is gone because the repository moved on between the two, both are asked for again |
+| `info/tags` | the tags. Missing means none |
+| `forgotten` | the list of what was forgotten there. Missing means nothing |
+| `commits/ID` | each commit that is not here, from the tips back to one that is |
+| `manifests/ID` | trees, file records and pages, level by level, each only if it is not here |
+| `packs/ID.idx` | the index of a pack that the state names, starting with the newest, until every chunk that is wanted was found |
+| `packs/ID.pack` | with `Range: bytes=FROM-TO`, the records of the chunks that are wanted and of those that they are stored as a difference from, if those are not here |
+
+Records that lie closer than 64 KiB in a pack are asked for as one range, and one
+request has one range. A server that answers a range with the whole file (200 and not
+206) is asked once more for all of it, which then goes to a file, and the records are
+read from there. An answer 206 has to say `Content-Range: bytes FROM-TO/...` with the
+numbers that were asked for.
+
+Nothing that arrives is believed, as with a second dvn. A record is filed only if its
+frame is whole and its ID is the one in its name. An index is checked as the index of
+a pack in the repository is, against its digest and the ID of its pack. The records of
+chunks are gathered in a pack in `tmp`, and the chunks go from there into the
+repository as from any remote: each is read back and compared with its ID before the
+state names it. A file is damage (exit code 4) if its bytes are not what its name
+says, and `remote-failed` (5) if it is missing though the repository named it.
+
+The client follows redirects, uses the proxy that the environment names (`https_proxy`
+and the like) and the certificates that the system trusts. It sends no login, no
+cookie and no other header about the user: over HTTPS dvn reads only what anyone may
+read. An answer 401 or 403 says so. A request that fails by its connection, or with
+429 or a 5xx, is made up to three times. Up to 8 requests run at a time, fewer with a
+lower `--threads`.
+
+The server needs nothing but to give those files out unchanged, which every web server
+and every store of objects with a web address does. Ranges make a fetch small. The
+state is the one file that makes a new history visible, so a copy to the server that
+puts `HEAD` there last is whole at every moment for those who read.
+
 ## What neither side believes
 
 - Every record is filed under the ID of the bytes that came.

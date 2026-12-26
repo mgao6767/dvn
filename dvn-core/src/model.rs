@@ -658,7 +658,11 @@ impl Commit {
                 Err(_) => return Err(first),
             },
         };
-        let mut r = Reader(&raw);
+        Self::parse(&raw, merge)
+    }
+    /// A commit from what its record holds: a C record, or with `merge` an M record.
+    pub fn parse(raw: &[u8], merge: bool) -> Result<Self> {
+        let mut r = Reader(raw);
         let (parent, merged) = match merge {
             false => (r.opt()?, Vec::new()),
             true => {

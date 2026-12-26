@@ -41,7 +41,81 @@ fn check(name: &str) -> Result<()> {
         Err(_) => wrong("Windows uses this name for a device"),
     }
 }
+/// The list of the tags, for a reader that cannot list a folder: a web server gives out
+/// files by their names and says nothing of what a folder holds.
+pub(crate) const LIST: &str = "info/tags";
+/// The bytes of the list: a line `ID NAME` for each tag, in the byte order of the names.
+pub(crate) fn listing(tags: &[(String, Id)]) -> Vec<u8> {
+    let mut tags: Vec<&(String, Id)> = tags.iter().collect();
+    tags.sort();
+    let mut out = String::new();
+    for (name, id) in tags {
+        out += &format!("{} {name}\n", hex(id))
+    }
+    out.into_bytes()
+}
+/// The tags that a list names. Each line is as `listing` writes it, or the list is damaged.
+pub(crate) fn listed(raw: &[u8]) -> Result<Vec<(String, Id)>> {
+    let wrong = || bad("the list of tags is not as dvn writes it");
+    let text = std::str::from_utf8(raw).map_err(|_| wrong())?;
+    let mut all: Vec<(String, Id)> = Vec::new();
+    for line in text.split_inclusive('\n') {
+        let (id, name) = line
+            .strip_suffix('\n')
+            .and_then(|line| line.split_once(' '))
+            .ok_or_else(wrong)?;
+        if id.len() != 64
+            || check(name).is_err()
+            || all.last().is_some_and(|(last, _)| last.as_str() >= name)
+        {
+            return Err(wrong());
+        }
+        all.push((name.to_string(), parse(id).map_err(|_| wrong())?))
+    }
+    Ok(all)
+}
 impl Repo {
+    /// Make the list of the tags say what the folder of the tags holds. It is written
+    /// only if it says something else, and a repository without tags has none.
+    pub(crate) fn note_tags(&self) -> Result<()> {
+        let path = self.db.join(LIST);
+        let want = listing(&self.tag_list());
+        let have = match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e.into()),
+            Ok(_) => read_small(&path)?,
+        };
+        if have == want {
+            return Ok(());
+        }
+        let info = self.db.join("info");
+        if want.is_empty() {
+            fs::remove_file(&path)?;
+            return sync_dir(&info);
+        }
+        if !info.try_exists()? {
+            fs::create_dir(&info)?;
+            sync_dir(&self.db)?
+        }
+        // Whole under another name first, so that a reader finds the old list or the new.
+        let tmp = self.db.join("tmp").join(unique());
+        let written = synced_new(&tmp, &want).and_then(|()| Ok(rename_entry(&tmp, &path, true)?));
+        if let Err(e) = written {
+            let _ = fs::remove_file(tmp);
+            return Err(e);
+        }
+        sync_dir(&info)
+    }
+    /// What `dvn update-server-info` does, as in Git: write what a web server needs
+    /// beside the repository itself to give it out, which is the list of the tags. dvn
+    /// keeps the list by itself, so this is for a repository whose tags a dvn from
+    /// before the list has changed.
+    /// Returns how many tags the list has.
+    pub fn update_server_info(&mut self) -> Result<u64> {
+        self.mutation()?;
+        self.note_tags()?;
+        Ok(self.tag_list().len() as u64)
+    }
     fn tag_dir(&self) -> PathBuf {
         self.db.join("tags")
     }
@@ -170,7 +244,9 @@ impl Repo {
             let _ = fs::remove_file(tmp);
             return Err(e);
         }
-        sync_dir(&dir)
+        sync_dir(&dir)?;
+        stop("tag-listed");
+        self.note_tags()
     }
     /// Remove a tag, and say what it named. The commit stays.
     pub fn untag(&mut self, name: &str) -> Result<Tag> {
@@ -185,6 +261,8 @@ impl Repo {
         let tag = id.and_then(|id| self.tag_of(name.to_string(), id).ok());
         fs::remove_file(self.tag_dir().join(name))?;
         sync_dir(&self.tag_dir())?;
+        stop("tag-listed");
+        self.note_tags()?;
         Ok(tag.unwrap_or_else(|| Tag {
             name: name.to_string(),
             commit: id.map(|id| hex(&id)).unwrap_or_default(),

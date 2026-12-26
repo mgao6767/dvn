@@ -276,6 +276,16 @@ $ dvn push
 
 That machine needs dvn and your account, and nothing else: for the length of one command, `ssh` starts a second dvn there and the two talk, so no service runs and no port is opened. As with Git, a fetch starts `dvn upload-pack` there, which only reads, and a push starts `dvn receive-pack`, so the server can give a key that may fetch and not push. Everything else is the same as between two folders. If the program there is not on the path, `DVN_REMOTE_DVN` names it. `DVN_SSH_COMMAND` gives the `ssh` command with its options, such as `ssh -i KEYFILE`, as `GIT_SSH_COMMAND` does for Git, and `DVN_SSH` names another program alone. [docs/protocol.md](docs/protocol.md) describes what the two sides say to each other. HTTPS is not built.
 
+To publish a dataset with its history, put a repository where a web server gives out files: a folder of a university web space, a static host or a bucket with a web address. Anyone then clones it and later fetches what is new, and nobody can push there:
+
+```console
+$ dvn clone --bare . ../loans.dvn                          # the folder to upload, once
+$ rsync -a ../loans.dvn/ ann@www.example.org:public_html/loans.dvn/
+$ dvn clone https://www.example.org/~ann/loans.dvn         # everybody else
+```
+
+No dvn runs on that server, as with Git's "dumb" HTTP transport: dvn asks for the files of the repository by name, for the parts of the packs that it lacks, and checks every record against its ID. It sends no login, so this is for data that anyone may read. To publish a newer version, `dvn push` to the folder and upload it again.
+
 ## With Git
 
 Git keeps the code, dvn keeps the data, and `dvn.lock` ties them together. It is a small text file in Git that names every data file by its content. The data itself stays out of Git.

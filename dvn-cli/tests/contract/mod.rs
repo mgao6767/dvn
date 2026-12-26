@@ -651,7 +651,7 @@ fn remotes(mut r: Record) {
     r.run("clone --bare shared.dvn mirror.dvn --json");
     r.run("clone shared.dvn");
     r.run("clone nowhere");
-    r.run("clone https://example.org/loans.dvn");
+    r.run("clone ftp://example.org/loans.dvn");
     r.say("Both change the same row");
     r.write("ann/loans.csv", b"id,amount\n1,100\n2,300\n");
     r.run_in("ann", "commit -a -m \"Ann changes row 2\"");
@@ -711,7 +711,7 @@ fn remotes(mut r: Record) {
     r.run_in("bob", "remote --json");
     r.run_in("bob", "remote add second ../ann");
     r.run_in("bob", "remote add second ../ann");
-    r.run_in("bob", "remote add far https://example.org/loans.dvn");
+    r.run_in("bob", "remote add far ftp://example.org/loans.dvn");
     r.run_in("bob", "remote add a/b ../ann");
     r.run_in("bob", "fetch --all");
     r.run_in("bob", "switch -c second/mine");

@@ -981,6 +981,101 @@ impl Store {
         }
         Ok((packs, depths.len() as u64, bytes))
     }
+    /// The entries of the index of a pack as another repository gives it out, checked as
+    /// `include` checks an index of this one: the chunk, where its record starts, and its
+    /// stored and its own length. The pack itself is not looked at.
+    pub(crate) fn listed(
+        raw: &[u8],
+        pack: Id,
+        profile: Profile,
+        compact: bool,
+    ) -> Result<Vec<(Id, u64, u32, u32)>> {
+        let longest = match profile {
+            Profile::Gear => crate::pages::CDC_MAX,
+            _ => BLOCK,
+        };
+        let kind = if compact { b'K' } else { b'I' };
+        let mut r = Reader(unframe(raw, kind, Some(pack))?);
+        if compact {
+            r.id()?;
+        }
+        let count = r.u64()?;
+        if count > TARGET_ENTRIES as u64 || count * 48 != r.0.len() as u64 {
+            return Err(bad("invalid index size"));
+        }
+        let mut entries: Vec<(Id, u64, u32, u32)> = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let (object, offset, stored, len) = (r.id()?, r.u64()?, r.u32()?, r.u32()?);
+            if stored == 0
+                || stored > len
+                || (!compact && stored != len)
+                || len as usize > longest
+                || entries.last().is_some_and(|last| last.0 >= object)
+            {
+                return Err(bad("invalid index entry"));
+            }
+            entries.push((object, offset, stored, len))
+        }
+        let mut intervals: Vec<(u64, u32)> = entries.iter().map(|e| (e.1, e.2)).collect();
+        intervals.sort_unstable();
+        let mut end = 8u64;
+        for (offset, stored) in intervals {
+            if offset != end {
+                return Err(bad("overlapping or missing pack record"));
+            }
+            end = end
+                .checked_add(36 + u64::from(stored))
+                .ok_or_else(|| bad("pack length overflow"))?;
+        }
+        Ok(entries)
+    }
+    /// A store in `dir` of records as another repository holds them, each once, for
+    /// `adopt` to take over from. Nothing in it is believed: no record is read back, and
+    /// one may build on a chunk that is not in it. `adopt` compares with its ID whatever
+    /// it takes.
+    pub(crate) fn gather(
+        dir: &Path,
+        tmp: &Path,
+        (profile, compact): (Profile, bool),
+        limits: Limits,
+        feed: impl FnOnce(&mut dyn FnMut(Id, u32, Buffer) -> Result<()>) -> Result<()>,
+    ) -> Result<Self> {
+        let mut store = Self::load(dir, &[], profile, compact)?
+            .with_dense(compact)
+            .limited(limits);
+        let shares = limits.writing(dir);
+        let lanes = Lanes::from(shares).in_order();
+        let mut writer = Writer::new(dir, tmp, &mut store, (shares.workers, shares.room), lanes);
+        writer.checked = false;
+        let mut seen = std::collections::HashSet::new();
+        let mut done = feed(&mut |key, len, payload| match seen.insert(key) {
+            true => writer.append(key, len, payload),
+            false => Ok(()),
+        });
+        if done.is_ok() {
+            done = writer.seal()
+        }
+        drop(writer);
+        match done {
+            Ok(()) => Ok(store),
+            Err(e) => {
+                store.discard();
+                Err(e)
+            }
+        }
+    }
+    /// Remove the packs of a store that `gather` made.
+    pub(crate) fn discard(self) {
+        let packs: Vec<Id> = self.segments.iter().map(|s| s.pack).collect();
+        let dir = self.dir.clone();
+        // Its files are open until it is gone.
+        drop(self);
+        for pack in packs {
+            for ext in ["pack", "idx"] {
+                let _ = fs::remove_file(dir.join(format!("{}.{ext}", hex(&pack))));
+            }
+        }
+    }
     /// What the records of these chunks build on, without the chunks themselves.
     pub(crate) fn bases_outside(&self, wanted: &[Id]) -> Result<Vec<Id>> {
         let inside: std::collections::HashSet<Id> = wanted.iter().copied().collect();
@@ -1688,6 +1783,8 @@ pub struct Writer<'a> {
     pub reused_pending: u64,
     threads: usize,
     room: usize,
+    /// Whether sealing reads every new chunk back and compares it with its ID.
+    checked: bool,
 }
 impl<'a> Writer<'a> {
     pub fn new(
@@ -1713,6 +1810,7 @@ impl<'a> Writer<'a> {
             reused_pending: 0,
             threads,
             room,
+            checked: true,
         }
     }
     pub fn add(&mut self, key: Id, bytes: Buffer, encoded: Encoded) -> Result<()> {
@@ -1819,6 +1917,9 @@ impl<'a> Writer<'a> {
         }
         // Known before they are checked: whoever removes packs after an error finds them.
         self.packs.extend(finished.iter().map(|(key, _)| *key));
+        if !self.checked {
+            return Ok(());
+        }
         let store = &*self.store;
         let (recent, limits) = store.shared((self.threads, self.room));
         crate::parallel::ordered(

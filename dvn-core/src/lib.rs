@@ -101,6 +101,7 @@ mod tags;
 mod tests;
 mod tree;
 mod watch;
+mod web;
 mod wire;
 
 pub use answer::{

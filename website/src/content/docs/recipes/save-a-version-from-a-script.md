@@ -57,6 +57,8 @@ dvn log --oneline -n 3
 
 `dvn status -sb` shows the branch and any files still to save. `??` marks a new file that dvn has yet to track. The log shows the latest versions on the current line of history. If nothing changed, `commit` says `unchanged` and the log stays the same.
 
+If your script preserves file times, use `dvn status --exact` to read the bytes. In 0.6.1 and earlier, `add` could miss an edit that preserved both size and time. Use the [single-file commit below](#save-just-one-file) on those versions to read the saved file at commit time.
+
 For example, after the first run of the Python and R scripts above, the log starts like this.
 
 ```text title="dvn answers"

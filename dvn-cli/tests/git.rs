@@ -1946,6 +1946,24 @@ fn a_pull_from_another_clone_names_data_that_is_not_held() {
 }
 
 #[test]
+fn checking_a_lock_reads_the_file_even_if_its_size_and_time_match() {
+    let w = World::new();
+    let p = project(&w);
+    let path = p.dir.join("data/a.csv");
+    let time = fs::metadata(&path).unwrap().modified().unwrap();
+    assert_eq!(A1.len(), PRECIOUS.len());
+    p.write("data/a.csv", PRECIOUS);
+    let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(time).unwrap();
+    drop(file);
+    let exact = p.json(&["status", "--lock", "--exact"]);
+    assert_eq!(exact[0]["state"], "changed");
+    assert_eq!(p.json(&["status", "--lock"]), exact);
+    assert_eq!(p.run(&["status", "--lock", "--exit-code"]).code, Some(1));
+    assert_eq!(p.read("data/a.csv"), PRECIOUS);
+}
+
+#[test]
 fn a_clone_is_checked_without_a_repository() {
     let w = World::new();
     let p = project(&w);

@@ -24,6 +24,8 @@ Before 1.0, a minor version may break a promise, but only with an entry in the c
 
 ## Comparing IDs
 
+Use `dvn status --lock --exact --exit-code` to check a replication package in a script. A match exits with 0, a difference with 1. The JSON `data` field is the ID in the lock even on a mismatch. Check `same` before relying on it. Through 0.6.1, `--exact` matters inside a repository. Later versions always read the files for `--lock`.
+
 Compare the full `data` from `dvn log --json` for all paths and their contents, or `old_id` and `new_id` from `dvn diff --json` for the contents of one file. A rename changes the data ID even if the file ID stays the same.
 
 Only the optional fixed profile changes after 0.6.1. Its reported IDs now agree with the default profile for the same bytes. The JSON fields and their types stay the same. Read IDs saved by an older script again before comparing them across profiles. A fixed repository still accepts its original `data:` revisions. The [format](../FORMAT.md#file-and-data-ids) describes the exception for content already forgotten.

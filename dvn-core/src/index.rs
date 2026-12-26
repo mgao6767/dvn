@@ -294,21 +294,9 @@ impl Repo {
             }
             paths::outside_git(p)?;
         }
-        // A file that looks as it did when the index took it is not read again.
-        let known = self.known()?;
-        let mut unchanged = 0;
-        let mut files = Vec::new();
-        for p in present {
-            let same = match (was.get(&p), scan::stamp(&self.root, &p)?) {
-                (Some(id), Some(stamp)) => known.id(&p, stamp.hint()) == Some(*id),
-                _ => false,
-            };
-            match same {
-                true => unchanged += 1,
-                false => files.push(p),
-            }
-        }
-        drop(known);
+        // A program can keep the time and length when it rewrites a dataset.
+        // Count unchanged files by the IDs from the same scan that stores them.
+        let files: Vec<_> = present.into_iter().collect();
         // Avoid writing another copy of forgotten content even to an unused
         // pack. The stash also checks the IDs it actually got before publishing.
         if stash && !self.forgotten.is_empty() {
@@ -344,6 +332,7 @@ impl Repo {
         let stored_bytes = stored?;
         let now = state.index(&head);
         let mut staged = Vec::new();
+        let mut unchanged = 0;
         for p in files.iter().chain(&gone) {
             match (was.get(p), now.get(p)) {
                 (None, Some(_)) => staged.push((p.clone(), FileState::Added)),

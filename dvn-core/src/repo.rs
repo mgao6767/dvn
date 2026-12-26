@@ -1552,12 +1552,13 @@ impl Repo {
             false => Tree::new(),
         };
         let whole = locked && files.is_empty();
+        let chosen: BTreeSet<&String> = files.iter().collect();
         let mut names: BTreeSet<String> = self.state.tracked.keys().cloned().collect();
         // A file that came with the lock and was put here since. Nobody left it out, so it is
         // not one that was removed.
         for (p, id) in base.tree.iter().filter(|_| locked) {
             let came = !names.contains(p) && followed.get(p) != Some(id);
-            if came && (whole || files.contains(p)) && paths::inspect(&self.root, p)?.is_some() {
+            if came && (whole || chosen.contains(p)) && paths::inspect(&self.root, p)?.is_some() {
                 names.insert(p.clone());
             }
         }
@@ -1572,7 +1573,7 @@ impl Repo {
         let mut gone = Vec::new();
         if !locked {
             for p in &names {
-                if (files.is_empty() || files.contains(p))
+                if (files.is_empty() || chosen.contains(p))
                     && paths::inspect(&self.root, p)?.is_none()
                 {
                     gone.push(p.clone())
@@ -1586,7 +1587,6 @@ impl Repo {
         // one that is, and the lock goes on naming the other.
         let mut elsewhere = Tree::new();
         if !files.is_empty() {
-            let chosen: BTreeSet<&String> = files.iter().collect();
             let known = |p| previous.contains_key(p) || self.state.tracked.contains_key(p);
             if let Some(p) = chosen.iter().find(|p| !known(**p)) {
                 let e = Error::invalid(format!("{p} is not tracked"))

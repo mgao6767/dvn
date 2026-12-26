@@ -3,7 +3,7 @@ title: Check that a data file is the one the code was run with
 description: You cloned a Git project and received the data separately. One command says whether each data file is exactly the one the code expects.
 ---
 
-You cloned a co-author's Git project, or you replicate a paper. The data came on another way, such as a shared drive. Before you run anything, you want to know whether these are the files that the code was run with.
+You cloned a co-author's Git project and received the data separately, perhaps on a shared drive. Before running the code, check that you have the files your co-author used.
 
 The project must hold a file `dvn.lock`, which the author made with [dvn and Git](/recipes/track-data-alongside-a-git-repository/). You need no `dvn init`.
 
@@ -12,7 +12,7 @@ The project must hold a file `dvn.lock`, which the author made with [dvn and Git
 2. Open a terminal in the folder of the project and ask.
 
    ```sh
-   dvn status --lock
+   dvn status --lock --exact
    ```
 
    ```text title="dvn answers"
@@ -20,7 +20,19 @@ The project must hold a file `dvn.lock`, which the author made with [dvn and Git
      data of the lock: a03314ce03731185f141d38d180ae4ee072c2c4be665d8b030403538c20c2f02
    ```
 
-   `same` means that every file is exactly the one that belongs to this code. The second line is the data ID. If the paper cites a data ID, it is this one.
+   `same` means that every file matches the lock byte for byte. Compare the full ID on the second line with the one cited in the paper. The ID describes the lock even when a file differs, so check both lines.
+
+   In 0.6.1 and earlier, `--exact` makes dvn read the files even inside a repository where the size and modification time look unchanged.
+
+## Check before running a script
+
+Use `--exit-code` to run the analysis only when the files match.
+
+```sh
+dvn status --lock --exact --exit-code && python analysis.py
+```
+
+The check exits with 0 for a match and 1 for a difference. An error also stops the line before Python runs.
 
 ## What else it can say
 

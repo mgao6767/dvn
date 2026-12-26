@@ -368,7 +368,9 @@ commit 4be0a9d27c11  2026-03-02T10:15:00Z  0 added, 1 modified, 0 removed  on: H
     Add 2024
 ```
 
-`dvn log --json` and `dvn status --lock` give it in full. Put it in the paper, and ship `dvn.lock` with the replication package. The lock is written in a project that uses Git, by `dvn git on`. A reader then runs `dvn status --lock` in the folder with the data, which needs no repository and no Git: `same` and that ID mean they hold exactly the cited data. For you, `data:7c1d0e94` is a revision like any other: `dvn checkout data:7c1d0e94 --into package`.
+Copy the full `data` value from `dvn log -n 1 --json` into the paper. In a Git project, `dvn git on` writes `dvn.lock`. Ship it with the replication package. A reader can run `dvn status --lock --exact` in the folder with the files, even without a repository or Git. Check both the word `same` and the ID. The ID always describes the lock, even when a file differs.
+
+To export a cited version from your own history, run `dvn checkout data:7c1d0e94 --into package`, using the start of your data ID.
 
 **Which ID is which.** dvn works with the first three. The table ID is an extra, and it replaces none of them.
 
@@ -390,7 +392,7 @@ dvn add data/loans.dta
 dvn commit -m "Update loans"
 ```
 
-`add` stages the current file, even on the first run. `commit` saves what is staged. If nothing changed, dvn makes no new version. See the [Stata, R and Python examples](https://mgao6767.github.io/dvn/guide/stata-sas-r-python/#save-a-version-at-the-end-of-a-script).
+`add` stages the current file, even on the first run. `commit` saves what is staged. Repeating `add` reads the file again. If the bytes are unchanged, dvn stores no duplicate and makes no new version. See the [Stata, R and Python examples](https://mgao6767.github.io/dvn/guide/stata-sas-r-python/#save-a-version-at-the-end-of-a-script).
 
 With `--json`, every command writes one object to a line and ends with one of the type `end`:
 

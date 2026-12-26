@@ -199,7 +199,7 @@ Options:
       --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
       --exact         Read every tracked file instead of trusting its size and time
       --limit <N>     How many files to list [default: 100]
-      --lock          Compare with dvn.lock file by file. This needs no repository
+      --lock          Check the bytes of each file against dvn.lock. This needs no repository
       --exit-code     Exit with 1 if a file is not as the lock says
   -h, --help          Print help
 

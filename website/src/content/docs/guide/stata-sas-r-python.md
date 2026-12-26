@@ -45,7 +45,9 @@ shell dvn commit -m "Unique firms"
 
 Save first. Commands such as `keep` and `drop` change the data in memory. dvn reads the file on disk.
 
-You can run `dvn add` every time. It stages the file as it is now, even if you staged an earlier copy. `dvn commit` records everything staged. If nothing changed, dvn makes no new version. A new timestamp in a Stata file can change the file even when the observations are the same.
+You can run `dvn add` every time. It stages the file as it is now, even if you staged an earlier copy. `dvn commit` records everything staged. If nothing changed, dvn makes no new version. Stata can write a new timestamp inside a file even when the observations are the same. That changes its bytes.
+
+These examples use dvn's own index. With [`dvn git on`](/recipes/track-data-alongside-a-git-repository/), `add` tracks the file and `commit` reads all tracked files by default.
 
 The same steps work in R and Python. These examples assume the `data` folder exists.
 

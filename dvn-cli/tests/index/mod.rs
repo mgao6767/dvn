@@ -296,6 +296,59 @@ fn one_commit() -> Sandbox {
 }
 
 #[test]
+fn add_takes_the_saved_bytes_even_when_size_and_time_stay_the_same() {
+    for args in [
+        &["add", "a"][..],
+        &["add", "."],
+        &["add", "-u"],
+        &["add", "-A"],
+    ] {
+        let s = one_commit();
+        let path = s.0.join("a");
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        let save = |text: &[u8]| {
+            s.write("a", text);
+            let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_modified(time).unwrap();
+        };
+        save(b"a, value");
+        assert_eq!(json(&s, args).last().unwrap()["staged"], 1, "{args:?}");
+        save(b"a, other");
+        s.ok(&["commit", "-m", "the staged version"]);
+        let get = ["checkout", "HEAD", "--output", "-", "--", "a"];
+        assert_eq!(s.ok(&get), "a, value");
+        assert_eq!(s.read("a"), b"a, other");
+        s.ok(args);
+        s.ok(&["commit", "-m", "the next run"]);
+        assert_eq!(s.ok(&get), "a, other");
+        let before = s.read(".dvn/HEAD");
+        let again = json(&s, args);
+        assert_eq!(again.last().unwrap()["staged"], 0);
+        assert_eq!(again.last().unwrap()["stored_bytes"], 0);
+        s.ok(&["commit", "-m", "same inputs"]);
+        assert_eq!(s.read(".dvn/HEAD"), before);
+        s.ok(&["fsck"]);
+    }
+}
+
+#[test]
+fn stash_keeps_an_edit_with_the_same_size_and_time() {
+    let s = one_commit();
+    let path = s.0.join("a");
+    let time = fs::metadata(&path).unwrap().modified().unwrap();
+    s.write("a", b"a, other");
+    let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(time).unwrap();
+    drop(file);
+    s.ok(&["stash"]);
+    assert_eq!(s.read("a"), b"a, first");
+    s.ok(&["gc"]);
+    s.ok(&["stash", "pop"]);
+    assert_eq!(s.read("a"), b"a, other");
+    s.ok(&["fsck"]);
+}
+
+#[test]
 fn commit_all_warns_even_before_the_first_add() {
     let s = Sandbox::new();
     s.ok(&["init"]);

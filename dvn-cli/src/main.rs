@@ -254,7 +254,7 @@ enum Command {
         /// How many files to list [default: 100]
         #[arg(long, value_name = "N")]
         limit: Option<u64>,
-        /// Compare with dvn.lock file by file. This needs no repository
+        /// Check the bytes of each file against dvn.lock. This needs no repository
         #[arg(long)]
         lock: bool,
         /// Exit with 1 if a file is not as the lock says
@@ -1872,15 +1872,15 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             say(&|paint| done.painted(false, paint), &|| done.json(false))
         }
         Command::Status {
-            exact,
             limit,
             lock: true,
             exit_code,
             ..
         } => {
-            // This fails without a lock that can be used.
+            // A lock is used to verify a citation. Give the same answer as a
+            // reader with just the files and the lock, even with cached hints.
             let status = answer::LockStatus {
-                files: repo.lock_status(exact)?,
+                files: repo.lock_status(true)?,
                 tracked: Some(repo.tracked()),
             };
             let lock = repo.lock().cloned().unwrap_or_default();

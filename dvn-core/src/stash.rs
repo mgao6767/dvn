@@ -193,6 +193,14 @@ impl Repo {
                 dropped: 0,
             });
         }
+        // Both versions must be readable, even when only the index differs.
+        // The stash can reuse old chunks alongside packs that the add just wrote.
+        let saved = index
+            .iter()
+            .chain(&work)
+            .chain(&loose)
+            .filter_map(|(p, id)| (head.get(p) != Some(id)).then_some((p.as_str(), *id)));
+        self.check_saved(&self.store_for(&staged)?, saved)?;
         let on = match &self.state.head {
             Some(branch) => branch.clone(),
             None => "(no branch)".into(),

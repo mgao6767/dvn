@@ -35,6 +35,8 @@ pub(crate) enum Goal<'a> {
     Revision(&'a str),
     /// Those that the lock names.
     Lock,
+    /// Take the named files out of the index and the working folder.
+    Remove,
     /// A new commit with this tree, which undoes this commit.
     Revert(Id, Id),
     /// `HEAD` on this branch and commit, with the files of the commit.
@@ -536,7 +538,7 @@ impl Repo {
             Goal::Revision(rev) | Goal::Worktree(rev) => Some(rev),
             Goal::Lock => Some("--lock"),
             Goal::Revert(..) | Goal::Switch(..) | Goal::Merge(..) | Goal::Abort => None,
-            Goal::Pick(..) | Goal::Stash(..) | Goal::With(..) => None,
+            Goal::Pick(..) | Goal::Stash(..) | Goal::Remove | Goal::With(..) => None,
         };
         let word = crate::word(p);
         let force = |rev| format!("dvn checkout --force {rev} -- {word}");
@@ -622,7 +624,7 @@ impl Repo {
             .collect();
         let found = self.working_ids(&files);
         // Without a lock the files have the content of the last commit, or it is an error.
-        let held = match locked {
+        let held = match locked && !matches!(goal, Goal::Remove) {
             true => {
                 let at_stake = names.iter().zip(&found).filter_map(|(p, found)| {
                     let (id, _) = found.as_ref().ok()?.as_ref()?;
@@ -698,8 +700,12 @@ impl Repo {
                     lost || taken_out || added || staged || tracked && actual != base
                 }
             };
-            if !force && pending {
-                return Err(self.pending(&p, tracked && actual.is_none(), goal));
+            if !force {
+                if matches!(goal, Goal::Remove) {
+                    self.check_removal(&p, head.get(&p).copied(), actual, false)?;
+                } else if pending {
+                    return Err(self.pending(&p, tracked && actual.is_none(), goal));
+                }
             }
             if only_worktree {
                 // The index is not touched. The file differs from it now, or may.
@@ -813,6 +819,12 @@ impl Repo {
             return Ok(Vec::new());
         }
         let store = self.store()?;
+        if !force {
+            let replaced = changes
+                .iter()
+                .filter_map(|c| Some((c.path.as_str(), c.old?)));
+            self.check_saved(&store, replaced)?;
+        }
         let name = format!("txn-{}", unique());
         let dir = self.db.join("transactions").join(&name);
         let key = self.stage_state(&mut state)?;

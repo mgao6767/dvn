@@ -5,6 +5,7 @@
 //! files and a commit takes them as they are, as it did before there was an index.
 use crate::{
     Committed, Error, FileState, Repo, Result, bad,
+    checkout::Goal,
     format::*,
     lock,
     model::{State, Tree, save_tree},
@@ -528,47 +529,56 @@ impl Repo {
     }
     /// Even when the working file stays, removing the entry can lose the only copy of
     /// what was staged. Check the whole list before changing anything.
-    pub(crate) fn check_removal(&self, names: &[String], cached: bool) -> Result<()> {
-        let indexing = self.indexing()?;
+    pub(crate) fn check_untrack(&self, names: &[String]) -> Result<()> {
         let staged = &self.state.staged;
-        if cached && (!indexing || staged.is_empty()) {
+        if !self.indexing()? || staged.is_empty() {
             return Ok(());
         }
         let head = self.tree(self.state.tip)?;
         let files: Vec<_> = names
             .iter()
-            .filter(|p| !cached || staged.contains_key(*p))
+            .filter(|p| staged.contains_key(*p))
             .map(|p| (p.as_str(), head.get(p).copied()))
             .collect();
         for (&(p, committed), found) in files.iter().zip(self.working_ids(&files)) {
             let actual = found?.map(|(id, _)| id);
-            let staged = staged.get(p).copied().filter(|_| indexing);
-            if staged.is_some() && staged != committed && staged != actual {
-                let word = crate::word(p);
-                return Err(
-                    Error::conflict(format!("the staged version of {p} would be lost"))
-                        .named("pending-changes")
-                        .about(p)
-                        .next("see what is staged", format!("dvn diff --staged -- {word}"))
-                        .next(
-                            "discard that version and stop tracking the file",
-                            format!("dvn rm -f --cached -- {word}"),
-                        ),
-                );
-            }
-            if !cached && (staged.is_some() || actual.is_some() && actual != committed) {
-                let word = crate::word(p);
-                return Err(
-                    Error::conflict(format!("{p} has content that no commit has"))
-                        .named("pending-changes")
-                        .about(p)
-                        .next(
-                            "keep the file and stop tracking it",
-                            format!("dvn rm --cached -- {word}"),
-                        )
-                        .next("delete it all the same", format!("dvn rm -f -- {word}")),
-                );
-            }
+            self.check_removal(p, committed, actual, true)?;
+        }
+        Ok(())
+    }
+    pub(crate) fn check_removal(
+        &self,
+        p: &str,
+        committed: Option<Id>,
+        actual: Option<Id>,
+        cached: bool,
+    ) -> Result<()> {
+        let staged = self.state.staged.get(p).copied();
+        if staged.is_some() && staged != committed && staged != actual {
+            let word = crate::word(p);
+            return Err(
+                Error::conflict(format!("the staged version of {p} would be lost"))
+                    .named("pending-changes")
+                    .about(p)
+                    .next("see what is staged", format!("dvn diff --staged -- {word}"))
+                    .next(
+                        "discard that version and stop tracking the file",
+                        format!("dvn rm -f --cached -- {word}"),
+                    ),
+            );
+        }
+        if !cached && (staged.is_some() || actual.is_some() && actual != committed) {
+            let word = crate::word(p);
+            return Err(
+                Error::conflict(format!("{p} has content that no commit has"))
+                    .named("pending-changes")
+                    .about(p)
+                    .next(
+                        "keep the file and stop tracking it",
+                        format!("dvn rm --cached -- {word}"),
+                    )
+                    .next("delete it all the same", format!("dvn rm -f -- {word}")),
+            );
         }
         Ok(())
     }
@@ -617,30 +627,31 @@ impl Repo {
             names.extend(found)
         }
         let names: Vec<String> = names.into_iter().collect();
-        if !force {
-            self.check_removal(&names, cached)?;
-        }
-        let mut state = self.state.clone();
-        for p in &names {
-            state.tracked.remove(p);
-            state.staged.remove(p);
-        }
-        if let Some(merge) = &mut state.merge {
-            merge
-                .conflicts
-                .retain(|p, _| !names.contains(p) && !settled.contains(p))
-        }
-        let key = self.stage_state(&mut state)?;
-        self.switch(key, state)?;
-        if !cached {
-            // The index is published. A file that is still there after a failure is one
-            // that is not tracked, which `status` shows.
+        let settle = |state: &mut State| {
+            if let Some(merge) = &mut state.merge {
+                merge.conflicts.retain(|p, _| !settled.contains(p))
+            }
+        };
+        if cached || names.is_empty() {
+            if !force {
+                self.check_untrack(&names)?;
+            }
+            let mut state = self.state.clone();
             for p in &names {
-                paths::outside_git(p)?;
-                if paths::inspect(&self.root, p)?.is_some() {
-                    fs::remove_file(self.root.join(p))?
+                state.tracked.remove(p);
+                state.staged.remove(p);
+                if let Some(merge) = &mut state.merge {
+                    merge.conflicts.remove(p);
                 }
             }
+            settle(&mut state);
+            let key = self.stage_state(&mut state)?;
+            self.switch(key, state)?;
+        } else {
+            // A removal is a checkout that leaves none of these files. Keep
+            // the backups until the index that omits them is published.
+            let target = lock::Version::committed(String::new(), Tree::new());
+            self.install(&target, &names, force, Goal::With(&Goal::Remove, &settle))?;
         }
         Ok(crate::Tracked {
             changed: names,

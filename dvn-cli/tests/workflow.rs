@@ -670,6 +670,35 @@ fn interrupted_multifile_restore_converges_on_published_generation() {
     }
 }
 #[test]
+fn an_interrupted_rm_keeps_the_files_and_index_together() {
+    for point in ["plan", "backup-0", "backup-1", "before-head", "after-head"] {
+        let s = two_versions();
+        s.write("c", b"staged");
+        s.ok(&["add", "c"]);
+        let head = s.read(".dvn/HEAD");
+        crash(&s, &["rm", "a", "b"], point);
+        s.ok(&["recover"]);
+        s.ok(&["recover"]);
+        let published = point == "after-head";
+        assert_eq!(s.read(".dvn/HEAD") != head, published, "{point}");
+        for p in ["a", "b"] {
+            if published {
+                assert!(!s.0.join(p).exists(), "{point} {p}");
+            } else {
+                assert_eq!(s.read(p), b"updated", "{point} {p}");
+            }
+        }
+        s.ok(&["commit", "-m", "what stayed staged"]);
+        assert_eq!(
+            s.ok(&["checkout", "HEAD", "--output", "-", "--", "c"]),
+            "staged"
+        );
+        let out = s.run(&["checkout", "HEAD", "--output", "-", "--", "a"]);
+        assert_eq!(out.status.success(), !published, "{point}");
+        s.ok(&["verify"]);
+    }
+}
+#[test]
 fn unexpected_external_edit_during_recovery_preserves_backups() {
     let s = two_versions();
     crash(&s, &["checkout", "HEAD~1", "--", "."], "install-0");
@@ -1442,16 +1471,15 @@ fn diff_compares_lines_longer_than_chunks() {
         }
     }
 }
-#[test]
-fn corrupt_payload_is_reported_and_never_installed() {
+/// Damage the first chunk of the pack with this many bytes of payload.
+fn damage_pack(s: &Sandbox, chunks: u64, bytes: u64) {
     use std::io::{Read, Seek, SeekFrom, Write};
-    let s = two_versions();
     let pack = fs::read_dir(s.0.join(".dvn/packs"))
         .unwrap()
         .map(Result::unwrap)
         .find(|e| {
             e.path().extension().is_some_and(|v| v == "pack")
-                && e.metadata().unwrap().len() == 8 + 36 * 2 + 2 + 48
+                && e.metadata().unwrap().len() == 8 + 36 * chunks + bytes + 48
         })
         .unwrap();
     let mut f = fs::File::options()
@@ -1464,7 +1492,11 @@ fn corrupt_payload_is_reported_and_never_installed() {
     f.read_exact(&mut byte).unwrap();
     f.seek(SeekFrom::Start(44)).unwrap();
     f.write_all(&[byte[0] ^ 1]).unwrap();
-    drop(f);
+}
+#[test]
+fn corrupt_payload_is_reported_and_never_installed() {
+    let s = two_versions();
+    damage_pack(&s, 2, 2);
     // The summary needs no content. Rows are read from it, so they find the damage.
     assert!(
         s.ok(&["diff", "--stat", "HEAD~1", "HEAD"])
@@ -1484,6 +1516,77 @@ fn corrupt_payload_is_reported_and_never_installed() {
         Some(4)
     );
     assert!(!s.0.join("export").exists());
+}
+#[test]
+fn a_stash_must_be_readable_before_the_working_files_go() {
+    for profile in ["fixed", "cdc"] {
+        let s = Sandbox::new();
+        s.ok(&["init", "--profile", profile]);
+        s.write("a", b"first");
+        s.ok(&["add", "a"]);
+        s.ok(&["commit", "-m", "first"]);
+        s.write("a", b"second");
+        s.ok(&["commit", "-am", "second"]);
+        // The stash reuses an old chunk, and writes a new one as well.
+        s.write("a", b"first");
+        s.write("b", b"staged");
+        s.ok(&["add", "b"]);
+        s.write("b", b"edited");
+        s.write("c", b"untracked");
+        damage_pack(&s, 1, 5);
+        let head = s.read(".dvn/HEAD");
+        let out = s.run(&["stash", "push", "-u"]);
+        assert_eq!(out.status.code(), Some(4), "{out:?}");
+        assert_eq!(s.read(".dvn/HEAD"), head);
+        assert_eq!(s.read("a"), b"first");
+        assert_eq!(s.read("b"), b"edited");
+        assert_eq!(s.read("c"), b"untracked");
+        assert!(s.ok(&["stash", "list"]).trim().is_empty());
+        // What is sound can still be stashed on its own.
+        s.ok(&["stash", "push", "-u", "b", "c"]);
+        s.ok(&["stash", "pop", "--index"]);
+        assert_eq!(s.read("b"), b"edited");
+        assert_eq!(s.read("c"), b"untracked");
+        s.ok(&["restore", "b"]);
+        assert_eq!(s.read("b"), b"staged");
+    }
+}
+#[test]
+fn an_unreadable_index_cannot_be_put_aside_in_a_stash() {
+    let s = two_versions();
+    s.write("a", b"only staged");
+    s.ok(&["add", "a"]);
+    s.write("a", b"updated");
+    damage_pack(&s, 1, 11);
+    let head = s.read(".dvn/HEAD");
+    let out = s.run(&["stash", "push", "a"]);
+    assert_eq!(out.status.code(), Some(4), "{out:?}");
+    assert_eq!(s.read(".dvn/HEAD"), head);
+    assert_eq!(s.read("a"), b"updated");
+    assert!(s.ok(&["stash", "list"]).trim().is_empty());
+}
+#[test]
+fn an_unreadable_commit_cannot_replace_the_working_copy() {
+    for args in [
+        &["checkout", "HEAD~1", "--", "."][..],
+        &["switch", "first"],
+        &["revert", "HEAD"],
+        &["rm", "a", "b"],
+    ] {
+        let s = two_versions();
+        s.ok(&["branch", "first", "HEAD~1"]);
+        damage_pack(&s, 1, 7);
+        let head = s.read(".dvn/HEAD");
+        let out = s.run(args);
+        assert_eq!(out.status.code(), Some(4), "{args:?}: {out:?}");
+        assert_eq!(s.read(".dvn/HEAD"), head);
+        assert!(!s.0.join(".dvn/transactions/active").exists());
+        for p in ["a", "b"] {
+            assert_eq!(s.read(p), b"updated");
+        }
+        s.ok(&["rm", "--cached", "a"]);
+        assert_eq!(s.read("a"), b"updated");
+    }
 }
 #[test]
 fn subdirectory_paths_revision_prefixes_and_format_rejection() {

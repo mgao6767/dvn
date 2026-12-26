@@ -1007,7 +1007,7 @@ impl Repo {
         }
         crate::paths::names(state.tracked.keys())?;
         if !add {
-            self.check_removal(&done.changed, true)?;
+            self.check_untrack(&done.changed)?;
         }
         if state.tracked != self.state.tracked {
             let key = self.stage_state(&mut state)?;
@@ -1040,9 +1040,12 @@ impl Repo {
         Ok(Manifest { size, chunks })
     }
     pub(crate) fn store(&self) -> Result<Store> {
+        self.store_for(&self.state)
+    }
+    pub(crate) fn store_for(&self, state: &State) -> Result<Store> {
         Ok(Store::load(
             &self.db.join("packs"),
-            &self.state.packs,
+            &state.packs,
             self.profile,
             self.compact,
         )?
@@ -2375,6 +2378,23 @@ impl Repo {
                 pages::visit(&manifests, self.profile, key, loaded, |_| {}, chunk).map(drop)
             },
         )
+    }
+    /// Before giving up a working or staged copy, make sure the stored one can
+    /// be read. A matching file ID alone says nothing about damage to a pack.
+    pub(crate) fn check_saved<'a>(
+        &self,
+        store: &Store,
+        files: impl Iterator<Item = (&'a str, Id)>,
+    ) -> Result<()> {
+        let mut checked = BTreeSet::new();
+        for (path, id) in files.filter(|(_, id)| checked.insert(*id)) {
+            self.restore(store, id, self.shares().both(), None, std::io::sink())
+                .map_err(|e| {
+                    e.told(|why| format!("the stored copy of {path} cannot be read: {why}"))
+                        .about(path)
+                })?;
+        }
+        Ok(())
     }
     /// Stream validated chunks of a historical file to the caller's writer.
     /// A failing writer may already have received a prefix of the file.

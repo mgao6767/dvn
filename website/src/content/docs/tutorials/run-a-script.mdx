@@ -1,0 +1,109 @@
+---
+title: Save the output of a script
+description: Build a sample of loans in Stata, SAS, R or Python and save the result with the same commands on every run.
+sidebar:
+  label: 1. Save a script's output
+prev:
+  link: /tutorials/
+  label: Choose a tutorial
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+import TutorialScript from '../../../components/TutorialScript.astro';
+
+Your sample should include every loan from **2022 onwards**. Tomorrow you might change the code. How will you check whether it still selects the same loans?
+
+## Set up once
+
+[Install dvn](/start/install/). Make an empty folder called `loan-script` outside any other project. Download <a href="/samples/loans.csv" download>loans.csv</a> into it. [Open a terminal there](/start/install/#go-to-your-folder) and run
+
+```sh
+dvn init
+```
+
+Leave the terminal open. Choose one language below and put its script beside `loans.csv`.
+
+## Run the script
+
+<Tabs syncKey="analysis">
+<TabItem label="Stata">
+
+<TutorialScript file="eligible.do" lang="stata" />
+
+Use a fresh Stata session. `clear` discards the data in memory and `replace` overwrites the output. Change Stata's working directory to `loan-script`. Check with `pwd`, then run this in Stata.
+
+```stata
+do eligible.do
+```
+
+The order matters. `keep` changes the data in memory. `save` writes the file that dvn reads. Check the results of both `shell` commands in Stata, then run this in the terminal.
+
+```sh
+dvn show HEAD:eligible.dta
+```
+
+</TabItem>
+<TabItem label="SAS">
+
+<TutorialScript file="eligible.sas" lang="sas" />
+
+Use a local SAS session with `loan-script` as its current folder. Run the program and check the log. The table `OUT.ELIGIBLE` should have five observations. If the step failed, stop here.
+
+Run these lines in the terminal after each successful run. This also works when SAS has disabled shell commands.
+
+```sh
+dvn add eligible.sas7bdat
+dvn commit -m "Build the loan sample"
+dvn show HEAD:eligible.sas7bdat
+```
+
+</TabItem>
+<TabItem label="R">
+
+<TutorialScript file="eligible.R" lang="r" />
+
+Run these two lines in the terminal. The script uses base R. `stopifnot` stops the script if either dvn command fails.
+
+```sh
+Rscript --vanilla eligible.R
+dvn show HEAD:eligible.rds
+```
+
+If you use RStudio, you can set the working directory to `loan-script` and source `eligible.R` instead of running `Rscript`. Run `dvn show` in the terminal.
+
+</TabItem>
+<TabItem label="Python">
+
+<TutorialScript file="eligible.py" lang="python" />
+
+Run these two lines in the terminal. Use `python3` if that is what you call Python on your computer. The script uses the standard library. `check=True` stops it if a dvn command fails.
+
+```sh
+python eligible.py
+dvn show HEAD:eligible.csv
+```
+
+</TabItem>
+</Tabs>
+
+## Check what you saved
+
+Each `add` takes a copy of the output. This is called staging. `commit` saves that copy with a note. `HEAD` refers to the version you just saved.
+
+`dvn show` read the output from that saved version. Look for **five loans, 1004 through 1008**. Three are from 2022 and two from 2023.
+
+If the terminal finds dvn but your program cannot, restart the program after installing dvn. If the output is missing, check the program's working folder and the messages from the write step before you try again.
+
+If you see those five, give this version a name. Run this line only once.
+
+```sh
+dvn tag baseline
+```
+
+## What stays in the script?
+
+Keep `add` and `commit` every time. The first `add` starts tracking the output. Later calls stage the latest file. If the file is identical, a repeated run adds no commit. `commit -a` skips new files, so it would miss the output on the first run.
+
+Here the output is the only file you staged. `dvn status -sb` can still list the input and script with `??`. In a larger project, [choose exactly what the script commits](/recipes/save-a-version-from-a-script/#save-just-one-file) if other files are staged.
+
+Next, [change one character in the filter](/tutorials/test-a-filter/) and find out which loans it costs you.

@@ -13,6 +13,8 @@ dvn diff --no-index loans_v1.csv loans_v2.csv
 
 The old file comes first. dvn only reads the two files and changes nothing. [See what changed](/guide/see-changes/) explains the answer, and all options there work here too, such as `--limit 0` for the summary.
 
+To try it, [compare two files with eight loans each](/tutorials/check-a-delivery/).
+
 ## Which files go together
 
 | Pair | Rows compared? |

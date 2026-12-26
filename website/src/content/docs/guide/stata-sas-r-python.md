@@ -33,6 +33,8 @@ Every file can be kept and comes back exactly. The table says what else you get.
 
 ## Save a version at the end of a script
 
+For a complete example, [run a script in Stata, SAS, R or Python](/tutorials/run-a-script/) and check whether a change in the code dropped any observations.
+
 Run the script from the project folder. If the project is new, run `dvn init` there once.
 
 Leave these lines at the end of your Stata do-file, from the first run on.

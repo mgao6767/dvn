@@ -103,6 +103,7 @@ Everybody who can see the Git project can see the names, the sizes and the IDs o
 
 ## Related
 
+- [Try it with a short report and a Git tag](/tutorials/git-lock/)
 - [Check that a data file is the one the code was run with](/recipes/check-data-matches-the-code/)
 - [Compare the data of two Git branches](/recipes/compare-data-between-git-branches/)
 - [Work with co-authors](/guide/coauthors/)

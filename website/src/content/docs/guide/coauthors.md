@@ -7,6 +7,8 @@ sidebar:
 
 There are two ways. If the data has a repository of its own, dvn takes versions from one person to the next, with `push` and `pull` as in Git. If you use Git for the code, Git does that for the code, and dvn ties the data to it.
 
+You can [try both sides on one computer](/tutorials/share-changes/) before setting up a shared folder.
+
 ## Share a repository
 
 Put one shared repository where everybody can reach it, such as the drive of your group. It holds the versions and no working files:

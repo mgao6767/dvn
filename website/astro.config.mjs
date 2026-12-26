@@ -1,7 +1,6 @@
 import starlight from '@astrojs/starlight';
 import { defineConfig } from 'astro/config';
 import starlightLlmsTxt from 'starlight-llms-txt';
-import { dvnColours } from './scripts/colours.mjs';
 import links from './scripts/links.mjs';
 import { base, site } from './site.mjs';
 
@@ -27,17 +26,18 @@ export default defineConfig({
 				'./src/styles/docs.css',
 			],
 			components: { Pagination: './src/components/Pagination.astro' },
-			expressiveCode: {
-				plugins: [dvnColours()],
-				themes: ['github-dark-default', 'github-light-default'],
-				defaultProps: { overridesByLang: { 'sh,powershell,md': { frame: 'none', wrap: true } } },
-				styleOverrides: {
-					borderRadius: '10px', borderColor: 'var(--line)', codeBackground: 'var(--panel)',
-					frames: { shadowColor: 'transparent', editorTabBarBackground: 'var(--panel)', editorTabBarBorderBottomColor: 'var(--line)', editorActiveTabBackground: 'var(--panel)', editorActiveTabIndicatorTopColor: 'transparent', editorActiveTabForeground: 'var(--muted)', editorBackground: 'var(--panel)', terminalBackground: 'var(--panel)', terminalTitlebarBackground: 'var(--panel)', terminalTitlebarBorderBottomColor: 'var(--line)' },
-				},
-			},
 			sidebar: [
 				{ label: 'Start here', items: ['start/what-is-dvn', 'start/install', 'start/first-project'] },
+				{
+					label: 'Tutorials',
+					items: [
+						'tutorials',
+						{ label: 'From a spreadsheet', collapsed: true, items: ['tutorials/check-a-delivery', 'tutorials/save-a-correction'] },
+						{ label: 'From a script', collapsed: true, items: ['tutorials/run-a-script', 'tutorials/test-a-filter'] },
+						{ label: 'With Git', collapsed: true, items: ['tutorials/git-lock', 'tutorials/git-tag'] },
+						{ label: 'With co-authors', collapsed: true, items: ['tutorials/share-changes', 'tutorials/merge-corrections'] },
+					],
+				},
 				{
 					label: 'Everyday tasks',
 					items: ['guide/see-changes', 'guide/go-back', 'guide/branches', 'guide/merging', 'guide/staging', 'guide/compare-two-files', 'guide/papers', 'guide/coauthors', 'guide/stata-sas-r-python', 'guide/keep-it-safe'],
@@ -82,10 +82,10 @@ export default defineConfig({
 						`- [All commands](${at('help/commands/index.md')}): one line for each`,
 					].join('\n'),
 					customSets: [
-						{ label: 'Guide', description: 'usage guide for people who analyse data', paths: ['start/**', 'guide/**', 'recipes/**', 'help/**'] },
+						{ label: 'Guide', description: 'usage guide for people who analyse data', paths: ['start/**', 'tutorials/**', 'guide/**', 'recipes/**', 'help/**'] },
 						{ label: 'Interface', description: 'what programs can rely on', paths: ['ai', 'developers/interface', 'developers/git'] },
 					],
-					promote: ['start/what-is-dvn', 'ai', 'start/**', 'guide/**', 'recipes/**', 'help/**'],
+					promote: ['start/what-is-dvn', 'ai', 'start/**', 'tutorials/**', 'guide/**', 'recipes/**', 'help/**'],
 					demote: ['developers/format', 'developers/protocol', 'developers/measurements', 'developers/changes'],
 					exclude: ['developers/format', 'developers/protocol', 'developers/measurements', 'developers/changes', 'developers/how-it-works', 'developers/reference', 'help/questions'],
 					customSelectors: { all: ['.sl-anchor-link'] },

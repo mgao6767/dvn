@@ -15,7 +15,7 @@ use crate::{
     format::*,
     json::{self, Object},
     lock::not_held,
-    model::load_tree,
+    model::{State, Tree, load_tree},
     paint::{Paint, Tone},
     rows::{self, group},
 };
@@ -82,11 +82,13 @@ pub struct Forgotten {
     /// Other files that held the same content in some commit. It goes there too.
     pub also: Vec<String>,
     /// Files with an older version that stays, and where its content is still needed: a
-    /// file of the last commit, or `dvn.lock`.
+    /// file of the last commit, a branch, the index or `dvn.lock`.
     pub stays: Vec<(String, String)>,
     /// Files of which a version that goes is named elsewhere, as by a branch of Git, and by
     /// what.
     pub named: Vec<(String, Vec<String>)>,
+    /// Files that would be lost from the stash, with the revisions that hold them.
+    pub stashed: Vec<(String, Vec<String>)>,
     /// Bytes that the repository takes less on the disk.
     pub freed: u64,
     /// The names that were given, for the command that does it.
@@ -100,16 +102,7 @@ impl Forgotten {
     pub fn painted(&self, paint: Paint) -> String {
         let mut out = String::new();
         if self.files.is_empty() {
-            let _ = writeln!(
-                out,
-                "nothing to forget: these files have no version but that of the last commit"
-            );
-            if !self.done {
-                let _ = writeln!(
-                    out,
-                    "  to forget that one too, take the file out first: dvn rm --cached, then dvn commit"
-                );
-            }
+            out.push_str("nothing to forget\n");
         }
         let head = match self.done {
             true => paint.head(Tone::Bad, "forgotten:"),
@@ -142,6 +135,12 @@ impl Forgotten {
                 label(holder)
             );
         }
+        for (path, by) in &self.stashed {
+            let action = if self.done { "lost" } else { "would lose" };
+            for name in by {
+                let _ = writeln!(out, "  {name} {action} its copy of {}", label(path));
+            }
+        }
         for (path, by) in &self.named {
             let goes = match self.done {
                 true => "is gone",
@@ -166,7 +165,7 @@ impl Forgotten {
                 let names: Vec<String> = self.asked.iter().map(|p| crate::word(p)).collect();
                 let _ = writeln!(
                     out,
-                    "nothing is forgotten yet. The version that HEAD or a branch has stays, the others cannot come back.\n  forget them for good: dvn forget --force -- {}",
+                    "nothing is forgotten yet. HEAD, local branches, the index and dvn.lock keep their copies.\n  forget them for good: dvn forget --force -- {}",
                     names.join(" ")
                 );
             }
@@ -188,11 +187,13 @@ impl Forgotten {
             line.text("path", path).text("content_of", holder);
             let _ = writeln!(out, "{}", line.line());
         }
-        for (path, by) in &self.named {
-            let mut line = Object::new("named");
-            line.text("path", path)
-                .raw("by", &json::list(by.iter().map(|name| json::quote(name))));
-            let _ = writeln!(out, "{}", line.line());
+        for (kind, paths) in [("stashed", &self.stashed), ("named", &self.named)] {
+            for (path, by) in paths {
+                let mut line = Object::new(kind);
+                line.text("path", path)
+                    .raw("by", &json::list(by.iter().map(|name| json::quote(name))));
+                let _ = writeln!(out, "{}", line.line());
+            }
         }
         let mut end = json::end();
         end.flag("forgotten", self.done)
@@ -208,21 +209,18 @@ impl Forgotten {
 }
 
 impl Repo {
-    /// The contents that the last commit of `HEAD` and of each branch has. None of them is
-    /// forgotten.
-    pub(crate) fn tips(&self) -> Result<BTreeSet<Id>> {
-        let mut all: BTreeSet<Id> = self.tree(self.state.tip)?.into_values().collect();
-        // What is staged is the next version, and stays like the last one.
-        all.extend(self.state.staged.values());
-        let heads = self
-            .state
-            .refs
-            .iter()
-            .filter(|(name, _)| name.starts_with(HEADS));
-        for (_, id) in heads.filter(|(_, id)| Some(**id) != self.state.tip) {
-            all.extend(self.tree(Some(*id))?.into_values())
+    /// In addition to HEAD, the next version and the tips of other local branches
+    /// keep their content. A remote tracking branch can have missing files.
+    fn other_tips(&self, mut visit: impl FnMut(&str, &Tree)) -> Result<()> {
+        visit(crate::index::INDEX, &self.state.staged);
+        for (name, &id) in &self.state.refs {
+            if let Some(branch) = name.strip_prefix(HEADS)
+                && Some(id) != self.state.tip
+            {
+                visit(branch, &self.tree(Some(id))?);
+            }
         }
-        Ok(all)
+        Ok(())
     }
     /// A commit that holds a content again ends its being forgotten. The commit comes
     /// first, so this is also what puts things right after one that was stopped in between.
@@ -231,7 +229,17 @@ impl Repo {
             return Ok(());
         }
         let before = self.forgotten.len();
-        for id in self.tips()? {
+        let mut back = BTreeSet::new();
+        let mut held = |_: &str, tree: &Tree| {
+            back.extend(
+                tree.values()
+                    .filter(|id| self.forgotten.contains(*id))
+                    .copied(),
+            );
+        };
+        held("HEAD", &self.tree(self.state.tip)?);
+        self.other_tips(held)?;
+        for id in back {
             self.forgotten.remove(&id);
         }
         if self.forgotten.len() != before && self.writable {
@@ -252,6 +260,32 @@ impl Repo {
         }
         Ok(())
     }
+    /// A change of names cannot bring bytes back. Once the state is published,
+    /// reconcile treats the index and the tips of local branches as whole.
+    pub(crate) fn check_tips(&self, state: &State) -> Result<()> {
+        if self.forgotten.is_empty() {
+            return Ok(());
+        }
+        for (path, &file) in &state.staged {
+            if self.forgotten.contains(&file) {
+                return Err(self.lacking(Some(file), path, "the proposed index"));
+            }
+        }
+        if let Some(tip) = state.tip
+            && state.tip != self.state.tip
+        {
+            self.whole_at(tip)?;
+        }
+        for (name, &tip) in &state.refs {
+            if name.starts_with(HEADS)
+                && Some(tip) != state.tip
+                && self.state.refs.get(name) != Some(&tip)
+            {
+                self.whole_at(tip)?;
+            }
+        }
+        Ok(())
+    }
     /// The error for a content that is not here: it was forgotten, or it never came.
     pub(crate) fn lacking(&self, id: Option<Id>, path: &str, from: &str) -> Error {
         if !id.is_some_and(|id| self.forgotten.contains(&id)) {
@@ -268,7 +302,7 @@ impl Repo {
         .about(path)
     }
     /// Take out of the history every version of these files, or of the files in these
-    /// folders, that the last commit does not hold. What `dvn.lock` names stays as well.
+    /// folders, except what HEAD, local branches, the index or `dvn.lock` hold.
     /// The working files are left alone.
     ///
     /// Without `really` nothing changes, and the answer is what would be forgotten.
@@ -288,9 +322,25 @@ impl Repo {
             self.mutation()?
         }
         let last = self.tree(self.state.tip)?;
-        let mut keep: BTreeSet<Id> = self.tips()?;
+        let mut keep: BTreeMap<Id, Vec<String>> = BTreeMap::new();
+        for (path, &id) in &last {
+            keep.entry(id).or_default().push(path.clone());
+        }
+        self.other_tips(|name, tree| {
+            for (path, &id) in tree {
+                let holder = match name {
+                    crate::index::INDEX => format!("staged {path}"),
+                    _ => format!("{name}:{path}"),
+                };
+                keep.entry(id).or_default().push(holder);
+            }
+        })?;
         if let Some(lock) = self.locked()? {
-            keep.extend(lock.tree()?.into_values())
+            for id in lock.tree()?.into_values() {
+                keep.entry(id)
+                    .or_default()
+                    .push(crate::Lock::NAME.to_string());
+            }
         }
         let under = |path: &str, name: &str| {
             let rest = path.strip_prefix(name);
@@ -311,7 +361,7 @@ impl Repo {
         let trees = trees()?;
         let mut found: BTreeMap<String, BTreeSet<Id>> = BTreeMap::new();
         let mut known = vec![false; selected.len()];
-        let mut stays = BTreeMap::new();
+        let mut stays = BTreeSet::new();
         for tree in &trees {
             for (path, id) in load_tree(&manifests, *tree)? {
                 let mut chosen = false;
@@ -323,12 +373,12 @@ impl Repo {
                 if !chosen || self.forgotten.contains(&id) {
                     continue;
                 }
-                if !keep.contains(&id) {
+                if let Some(holders) = keep.get(&id) {
+                    if last.get(&path) != Some(&id) {
+                        stays.extend(holders.iter().map(|h| (path.clone(), h.clone())));
+                    }
+                } else {
                     found.entry(path).or_default().insert(id);
-                } else if last.get(&path) != Some(&id) {
-                    let holder = last.iter().find(|(_, held)| **held == id);
-                    let holder = holder.map_or(crate::Lock::NAME, |(name, _)| name.as_str());
-                    stays.insert(path, holder.to_string());
                 }
             }
         }
@@ -375,8 +425,28 @@ impl Repo {
                 }
             }
         }
+        // The working copy, the index and any untracked files have separate
+        // commits in a stash. Forget can remove a version held only there.
+        let mut stashed: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        if !gone.is_empty() {
+            for (n, &id) in self.state.stash.iter().enumerate() {
+                let commit = self.commit_obj(id)?;
+                for (i, rev) in std::iter::once(id).chain(commit.merged).enumerate() {
+                    let mut name = format!("stash@{{{n}}}");
+                    if i != 0 {
+                        let _ = write!(name, "^{}", i + 1);
+                    }
+                    for (path, file) in self.tree(Some(rev))? {
+                        if gone.contains(&file) {
+                            stashed.entry(path).or_default().push(name.clone());
+                        }
+                    }
+                }
+            }
+        }
         let mut answer = Forgotten {
             done: false,
+            stashed: stashed.into_iter().collect(),
             named: named.into_iter().collect(),
             files,
             also: also.into_iter().collect(),

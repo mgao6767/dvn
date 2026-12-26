@@ -691,7 +691,10 @@ impl Repo {
             if matches!(goal, Goal::Stash(..)) && tracked && actual != before.indexed(head, &p) {
                 return Err(scan::changed(&p));
             }
-            if actual != new && target.lacks(new) {
+            // Matching bytes on disk suffice for the working file alone. They
+            // do not supply the stored version that the index or a branch needs.
+            let only_worktree = matches!(goal, Goal::Worktree(_));
+            if target.lacks(new) && (actual != new || !locked && !only_worktree) {
                 return Err(self.lacking(new, &p, &target.from));
             }
             let taken = to_lock && actual == new;
@@ -710,7 +713,6 @@ impl Repo {
             let taken_out =
                 !tracked && base.is_some() && (!locked || head.get(&p) == base.as_ref());
             // What is staged and in no commit would be gone with the index entry.
-            let only_worktree = matches!(goal, Goal::Worktree(_));
             let staged = !locked && !only_worktree && before.staged.contains_key(&p);
             let pending = match goal {
                 Goal::Lock => lost,

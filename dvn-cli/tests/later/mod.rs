@@ -587,6 +587,161 @@ fn a_stash_of_one_file_leaves_the_others_alone_even_if_only_the_index_differs() 
 }
 
 #[test]
+fn forgetting_names_the_branches_and_staged_files_that_keep_old_versions() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    commit(&s, &[("a", "one")], "one");
+    s.ok(&["branch", "old"]);
+    commit(&s, &[("a", "two")], "two");
+    commit(&s, &[("a", "three")], "three");
+    s.write("b", b"two");
+    s.ok(&["add", "b"]);
+    let held = json(&s, &["forget", "a"]);
+    let names: Vec<_> = held
+        .iter()
+        .filter(|l| l["type"] == "stays")
+        .map(|l| l["content_of"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["old:a", "staged b"]);
+    assert_eq!(end(&held)["versions"], 0);
+    let said = s.ok(&["forget", "a"]);
+    assert!(!said.contains("dvn.lock"), "{said}");
+    assert!(!said.contains("rm --cached"), "{said}");
+    s.ok(&["forget", "--force", "a"]);
+    assert_eq!(
+        s.ok(&["checkout", "old", "--output", "-", "--", "a"]),
+        "one"
+    );
+    s.ok(&["fsck"]);
+}
+
+#[test]
+fn a_stopped_forget_stays_in_force_until_bytes_are_published_again() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    commit(&s, &[("a", "one")], "one");
+    commit(&s, &[("a", "two")], "two");
+    assert!(crashed(&s, &["forget", "--force", "a"], "forget-listed"));
+    let old = ["checkout", "HEAD~1", "--output", "-", "--", "a"];
+    assert_eq!(failed(&s, &old).0, "forgotten");
+    assert_eq!(failed(&s, &["reset", "HEAD~1", "--", "a"]).0, "forgotten");
+    s.ok(&["gc"]);
+    s.write("a", b"one");
+    assert!(crashed(&s, &["add", "a"], "before-head"));
+    assert_eq!(failed(&s, &old).0, "forgotten");
+    s.ok(&["gc"]);
+    assert!(crashed(&s, &["add", "a"], "after-head"));
+    assert_eq!(s.ok(&old), "one");
+    s.ok(&["gc"]);
+    s.ok(&["fsck"]);
+    s.ok(&["stash"]);
+    assert_eq!(s.read("a"), b"two");
+    s.ok(&["stash", "pop", "--index"]);
+    assert_eq!(s.read("a"), b"one");
+}
+
+#[test]
+fn a_forgotten_version_cannot_enter_the_index_or_become_head() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    commit(&s, &[("a", "gone"), ("b", "before")], "one");
+    commit(&s, &[("a", "here"), ("b", "after")], "two");
+    s.ok(&["forget", "--force", "a"]);
+    // Matching bytes on disk cannot replace missing pages and chunks.
+    s.write("a", b"gone");
+    let head = s.read(".dvn/HEAD");
+    let before = files(&s);
+    for args in [
+        &["restore", "--staged", "--source", "HEAD~1", "--", "a", "b"][..],
+        &["reset", "HEAD~1", "--", "a"],
+        &["checkout", "--force", "HEAD~1", "--", "a"],
+        &["reset", "--hard", "HEAD~1"],
+    ] {
+        assert_eq!(failed(&s, args), ("forgotten".into(), 2), "{args:?}");
+        assert_eq!(s.read(".dvn/HEAD"), head);
+        assert_eq!(files(&s), before);
+    }
+    // Taking a different file from the same commit works.
+    s.ok(&["restore", "--staged", "--source", "HEAD~1", "--", "b"]);
+    s.ok(&["restore", "b"]);
+    assert_eq!(s.read("b"), b"before");
+    s.ok(&["fsck"]);
+    // An explicit add stores the bytes again. They survive a collection.
+    s.ok(&["add", "a"]);
+    s.ok(&["gc"]);
+    s.ok(&["reset", "--hard", "HEAD~1"]);
+    assert_eq!(s.read("a"), b"gone");
+    s.ok(&["fsck"]);
+}
+
+#[test]
+fn a_forgotten_stash_index_cannot_be_applied_or_dropped_by_pop() {
+    for other in [false, true] {
+        let s = Sandbox::new();
+        s.ok(&["init"]);
+        commit(&s, &[("a", "base"), ("b", "base")], "one");
+        s.write("a", b"forgotten");
+        s.ok(&["add", "a"]);
+        s.write("a", b"base");
+        if other {
+            s.write("b", b"keep me");
+        }
+        s.ok(&["stash"]);
+        let preview = json(&s, &["forget", "a"]);
+        let stashed = preview.iter().find(|l| l["type"] == "stashed").unwrap();
+        assert_eq!(stashed["by"], serde_json::json!(["stash@{0}^2"]));
+        assert!(s.ok(&["forget", "a"]).contains("stash@{0}^2"));
+        s.ok(&["forget", "--force", "a"]);
+        let head = s.read(".dvn/HEAD");
+        let before = files(&s);
+        assert_eq!(failed(&s, &["stash", "pop"]), ("forgotten".into(), 2));
+        for args in [
+            ["stash", "apply", "--index"],
+            ["stash", "pop", "--index"],
+            ["stash", "branch", "back"],
+        ] {
+            assert_eq!(failed(&s, &args), ("forgotten".into(), 2), "{args:?}");
+            assert_eq!(s.read(".dvn/HEAD"), head);
+            assert_eq!(files(&s), before);
+        }
+        if other {
+            s.ok(&["stash", "apply"]);
+            assert_eq!(s.read("b"), b"keep me");
+        }
+        assert_eq!(end(&json(&s, &["stash", "list"]))["stashes"], 1);
+        s.ok(&["gc"]);
+        s.ok(&["fsck"]);
+    }
+}
+
+#[test]
+fn a_stash_cannot_take_the_only_copy_of_forgotten_content() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    commit(&s, &[("a", "gone"), ("b", "base")], "one");
+    commit(&s, &[("a", "changed")], "two");
+    s.ok(&["forget", "--force", "a"]);
+    for name in ["a", "untracked"] {
+        s.write(name, b"gone");
+        s.write("b", b"keep");
+        let before = files(&s);
+        let head = s.read(".dvn/HEAD");
+        assert_eq!(failed(&s, &["stash", "-u"]), ("forgotten".into(), 2));
+        assert_eq!(s.read(".dvn/HEAD"), head);
+        s.ok(&["gc"]);
+        assert_eq!(files(&s), before);
+        s.ok(&["stash", "push", "b"]);
+        assert_eq!(s.read(name), b"gone");
+        s.ok(&["stash", "pop"]);
+        assert_eq!(files(&s), before);
+        if name == "a" {
+            s.ok(&["restore", "a"]);
+        }
+    }
+    s.ok(&["fsck"]);
+}
+
+#[test]
 fn pop_keeps_a_version_that_was_only_in_the_stashed_index() {
     for later in [Some("base"), Some("edited"), None] {
         let s = Sandbox::new();

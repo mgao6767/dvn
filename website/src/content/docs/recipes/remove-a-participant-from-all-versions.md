@@ -35,11 +35,13 @@ A participant asks you to delete their answers. Deleting the row from `data/surv
 
    ```text title="dvn answers"
    would forget: 2 versions of data/survey.csv, 17,876 bytes
-   nothing is forgotten yet. The version that HEAD or a branch has stays, the others cannot come back.
+   nothing is forgotten yet. HEAD, local branches, the index and dvn.lock keep their copies.
      forget them for good: dvn forget --force -- data/survey.csv
    ```
 
-4. Read the preview before continuing. A copy held by `HEAD`, the tip of another branch or `dvn.lock` can survive. Check those copies for the participant and correct them as needed, then preview again. Identical content under another name can be removed too. A tag alone does not protect a copy.
+4. Check which copies will stay. Review `dvn branch` and `dvn diff --staged`. A local branch, a staged file or the current `dvn.lock` can keep an older copy. Check those copies for the participant, correct them as needed and preview again. In 0.6.1 and earlier the preview can say `dvn.lock` for a copy kept by a branch or a staged file.
+
+   Check `dvn stash list` too. A stash or a tag alone does not protect a copy. Identical content can disappear from other paths and stashes even if you name just one file.
 
    Only when the preview covers what you intend to remove, run the irreversible step.
 

@@ -43,7 +43,7 @@ No. A version is saved when you run `dvn commit`. Add each new file with `dvn ad
 
 ### Can I delete old versions?
 
-Run `dvn forget FILE` to preview the affected versions and paths. The current commit, branch tips and `dvn.lock` can keep copies. Other paths with identical content can be affected too. Read the preview before using `--force`. [Free disk space](/recipes/free-disk-space/) explains what can be removed and what cannot be undone.
+Run `dvn forget FILE` to preview the affected versions and paths. The current commit, local branch tips, staged files and `dvn.lock` can keep copies. Stashes and files under other names can lose identical content. Read the preview before using `--force`. [Free disk space](/recipes/free-disk-space/) explains what can be removed and what cannot be undone.
 
 ### Can I move or rename the project folder?
 

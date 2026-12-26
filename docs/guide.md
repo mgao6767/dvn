@@ -93,8 +93,9 @@ Review the preview, including other paths with identical contents and versions t
 
 - Commits keep their IDs, and they keep the name, the ID and the size of what was forgotten. `dvn log` is unchanged. Asking for the content gives the error `forgotten`, and `dvn fsck` counts such versions apart.
 - What goes is the content that only these versions had. Rows that a later version still holds are part of that version and stay. Newer versions that were stored as differences from a forgotten one are stored again on their own.
-- If another file held exactly the same content in some commit, it is forgotten there too, and `forget` names that file. If a file of the commit of `HEAD`, of the commit of a branch or of `dvn.lock` still holds it, that version stays, and `forget` says so. A version that a branch or a tag of Git names in its lock goes like any other, and `forget` lists those branches and tags first.
-- A commit of the same content brings it back for every commit that names it.
+- If another file held exactly the same content in some commit, it is forgotten there too. The current commit, local branch tips, staged files and the current `dvn.lock` keep their copies. Check the preview for other paths, stash entries and Git branches or tags that would lose a version.
+- A stash alone cannot keep a version. In the preview, `stash@{0}` is the latest stash, `stash@{0}^2` is its index and `stash@{0}^3` holds any untracked files it took. If the index loses a file, `dvn stash apply` can still bring back the working files when those are intact.
+- Adding or committing the same bytes again makes them available to every commit that names them. Only do this if you mean to keep those data again.
 - The working files are never touched. If `forget` is stopped, the versions count as forgotten from then on, and `dvn gc` or the same command removes what is left.
 - dvn deletes its own files. It cannot wipe the drive, and it does not reach backups, copies or `dvn.lock` files in Git, which keep the ID and the size but no content.
 - A version of dvn before this one takes a forgotten version for damage.

@@ -685,7 +685,7 @@ enum Command {
     },
     /// Take old versions of files out of the history for good
     #[command(
-        long_about = "Take out of the history every version of these files that neither the commit of HEAD nor the commit of a branch holds.\n\nThis is for data that must be destroyed: a licence that ended, or a person who asked to be removed. Commit the file as it should stay, or take it out with `dvn rm --cached` and commit, and then forget the rest. The commits keep their IDs and the names and sizes of what was there. The content cannot come back.\n\nWithout --force this only lists what would be forgotten. The working files are never touched."
+        long_about = "Remove old versions of these files from the history for good. The current commit, local branch tips, staged files and dvn.lock keep their content. Tags and stashes do not protect it.\n\nCommit the file as it should stay, or take it out with `dvn rm --cached` and commit. Then preview what would go, including copies under other names and in the stash. Commits keep their IDs and the names and sizes of the files.\n\nWithout --force this only lists what would be forgotten. The working files are never touched."
     )]
     Forget {
         /// Do it. Without this, only say what would be forgotten

@@ -821,6 +821,12 @@ impl Repo {
         paths::relative(&self.root, cwd, input)
     }
     pub(crate) fn stage_state(&self, state: &mut State) -> Result<Id> {
+        self.check_tips(state)?;
+        self.stage_stored(state)
+    }
+    /// Only add, a commit of working files and an incoming push can supply the
+    /// missing bytes of a forgotten version. All other writers use stage_state.
+    pub(crate) fn stage_stored(&self, state: &mut State) -> Result<Id> {
         self.mutation()?;
         state.generation = self
             .state
@@ -1961,7 +1967,7 @@ impl Repo {
         state.set_tip(Some(tip));
         let seen = locked
             .then(|| self.settle(&mut state, (&head, &tree), &tree, &stamps, followed.clone()));
-        let key = self.stage_state(&mut state)?;
+        let key = self.stage_stored(&mut state)?;
         self.switch(key, state)?;
         let lock_written = match seen {
             Some(seen) => self.follow(&named, Some(tip), seen, follows)?,

@@ -55,6 +55,22 @@ impl Stashed {
     }
 }
 impl Repo {
+    /// Unlike add, a stash does not make the working version a tip. The next
+    /// collection would remove it again if it was forgotten here.
+    pub(crate) fn can_stash(&self, path: &str, file: Id) -> Result<()> {
+        if self.forgotten.contains(&file) {
+            return Err(Error::invalid(format!(
+                "{path} holds content removed by dvn forget. A stash cannot keep it"
+            ))
+            .named("forgotten")
+            .about(path)
+            .next(
+                "if you intend to keep this content again, stage it first",
+                format!("dvn add -- {}", crate::word(path)),
+            ));
+        }
+        Ok(())
+    }
     /// The commit of `stash@{n}`.
     pub(crate) fn stashed(&self, n: u64) -> Result<Id> {
         let all = &self.state.stash;
@@ -152,6 +168,7 @@ impl Repo {
         let index = side(&index);
         let (mut work, mut loose) = (Tree::new(), Tree::new());
         for (p, id) in side(&full) {
+            self.can_stash(&p, id)?;
             match tracked.contains(&p) || head.contains_key(&p) {
                 true => work.insert(p, id),
                 false => loose.insert(p, id),
@@ -265,6 +282,13 @@ impl Repo {
         };
         let head = self.tree(self.state.tip)?;
         let name = format!("stash@{{{n}}}");
+        if (index || pop) && !self.forgotten.is_empty() {
+            for (path, &id) in &staged {
+                if base.get(path) != Some(&id) && self.forgotten.contains(&id) {
+                    return Err(self.lacking(Some(id), path, &format!("{name}^2")));
+                }
+            }
+        }
         let (result, conflicts) = three_way(std::slice::from_ref(&base), &head, &work);
         if let Some(p) = conflicts.keys().next() {
             let word = crate::word(p);
@@ -456,6 +480,14 @@ impl Repo {
     /// the stash back with its index. There it always fits.
     pub fn stash_branch(&mut self, name: &str, n: u64) -> Result<Stashed> {
         let (base, _) = self.stash_revs(n)?;
+        // Check the working files and both extra parents before moving HEAD.
+        if !self.forgotten.is_empty() {
+            let stash = self.stashed(n)?;
+            self.whole_at(stash)?;
+            for id in self.commit_obj(stash)?.merged {
+                self.whole_at(id)?;
+            }
+        }
         self.switch_to(Start::New(name, Some(&base)), false)?;
         self.stash_apply(n, true, true)
     }

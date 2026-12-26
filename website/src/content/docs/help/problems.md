@@ -129,7 +129,9 @@ These come up in a project with Git, when a co-author changed the data and your 
 
 ### `forgotten`
 
-You asked for a version that someone took out of the history on purpose with `dvn forget`, because the data had to be destroyed. The history still knows that it existed, but the content is gone and can't come back. Other files of the same commit are still there: name them, as in `dvn checkout REV -- data/other.csv`.
+Someone removed this content with `dvn forget`. You can still take out a file that remains in the same commit with `dvn checkout REV --output copy.csv -- data/other.csv`.
+
+If the missing version was staged in a stash, `dvn stash apply` can bring back the working files when those are still available. It keeps the stash. In 0.6.1 and earlier, avoid restoring a forgotten version into the index with `--staged`, `reset` or `stash pop --index`. Those commands could record a file whose bytes were gone.
 
 ### `bad-lock`
 

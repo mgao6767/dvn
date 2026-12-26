@@ -740,6 +740,23 @@ fn an_interrupted_checkout_of_the_lock_is_undone() {
     assert_eq!(s.read("a.csv"), "1\n");
 }
 #[test]
+fn a_named_version_cannot_stage_files_never_stored_here() {
+    let s = Sandbox::with(&[("a.csv", "one\n")]);
+    let mut repo = s.open();
+    let far = Lock::parse(&lock_of(&[("a.csv", "two\n")])).unwrap();
+    repo.name_version("git:far", &far).unwrap();
+    let before = repo.state_id;
+    let path = paths_of(&["a.csv"]);
+    let error = repo.unstage(Some("git:far"), &path).unwrap_err();
+    assert_eq!(error.name, "not-held");
+    s.write("a.csv", "two\n");
+    let error = repo.checkout("git:far", &path, true).unwrap_err();
+    assert_eq!(error.name, "not-held");
+    assert_eq!(repo.state_id, before);
+    repo.verify().unwrap();
+}
+
+#[test]
 fn a_named_version_works_like_a_revision() {
     let (s, one, _) = branches();
     let mut repo = s.open();

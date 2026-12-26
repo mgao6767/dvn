@@ -29,11 +29,11 @@ The preview changes nothing. Before running `dvn gc`, check `dvn reflog`. Old en
 
    ```text title="dvn answers"
    would forget: 2 versions of data/payments.csv, 10,629,502 bytes
-   nothing is forgotten yet. The version that HEAD or a branch has stays, the others cannot come back.
+   nothing is forgotten yet. HEAD, local branches, the index and dvn.lock keep their copies.
      forget them for good: dvn forget --force -- data/payments.csv
    ```
 
-2. Read the preview. The current commit, branch tips and `dvn.lock` can keep versions. A tag alone gives no protection. Other paths with identical contents can lose those contents too. Only continue if you can lose everything listed.
+2. Read the preview. The current commit, local branch tips, staged files and `dvn.lock` can keep versions. A tag or a stash alone gives no protection. Check `dvn stash list` and other paths with the same contents. Only continue if you can lose those copies too.
 
    ```sh
    dvn forget --force -- data/payments.csv

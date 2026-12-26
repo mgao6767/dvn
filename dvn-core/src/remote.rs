@@ -1575,7 +1575,7 @@ impl Repo {
             false => _ = state.refs.insert(full, tip),
         }
         if state.packs != self.state.packs || state.refs != self.state.refs {
-            let key = self.stage_state(&mut state)?;
+            let key = self.stage_stored(&mut state)?;
             self.switch(key, state)?
         }
         stop("push-tags");

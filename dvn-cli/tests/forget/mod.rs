@@ -75,7 +75,7 @@ fn forgotten_content_is_gone_and_the_rest_stays() {
     let packs = s.packs();
     let asked = s.ok(&["forget", "--", "data/a.bin"]);
     let expected = "would forget: 2 versions of data/a.bin, 4,000,000 bytes\n\
-        nothing is forgotten yet. The version that HEAD or a branch has stays, the others cannot come back.\n\
+        nothing is forgotten yet. HEAD, local branches, the index and dvn.lock keep their copies.\n\
         \x20 forget them for good: dvn forget --force -- data/a.bin\n";
     assert_eq!(asked, expected);
     assert_eq!(s.packs(), packs);
@@ -244,7 +244,7 @@ fn the_same_content_under_other_names_is_told() {
     let expected = "would forget: 1 version of data/a.bin, 5,000 bytes\n\
         \x20 data/twin.bin held the same content, which goes there too\n\
         \x20 an older version of data/a.bin stays: it is the content of data/copy.bin now\n\
-        nothing is forgotten yet. The version that HEAD or a branch has stays, the others cannot come back.\n\
+        nothing is forgotten yet. HEAD, local branches, the index and dvn.lock keep their copies.\n\
         \x20 forget them for good: dvn forget --force -- data/a.bin\n";
     assert_eq!(asked, expected);
     let lines = s.ok(&["forget", "--json", "--", "data/a.bin"]);

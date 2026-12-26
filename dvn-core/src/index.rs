@@ -192,7 +192,7 @@ impl Repo {
             || state.packs != self.state.packs
             || state.merge != self.state.merge
         {
-            let key = self.stage_state(&mut state)?;
+            let key = self.stage_stored(&mut state)?;
             self.switch(key, state)?;
         }
         Ok(done)
@@ -309,6 +309,15 @@ impl Repo {
             }
         }
         drop(known);
+        // Avoid writing another copy of forgotten content even to an unused
+        // pack. The stash also checks the IDs it actually got before publishing.
+        if stash && !self.forgotten.is_empty() {
+            for p in &files {
+                if let Some(id) = self.working_id(p, was.get(p).copied())? {
+                    self.can_stash(p, id)?;
+                }
+            }
+        }
         let gone: Vec<String> = gone.into_iter().collect();
         let before = self.state.clone();
         for p in &files {
@@ -432,10 +441,8 @@ impl Repo {
         self.mutation()?;
         self.no_index()?;
         let head = self.tree(self.state.tip)?;
-        let source = match rev {
-            None => head.clone(),
-            Some(rev) => self.version(rev)?.tree,
-        };
+        let version = rev.map(|rev| self.version(rev)).transpose()?;
+        let source = version.as_ref().map_or(&head, |v| &v.tree);
         let was = self.state.index(&head);
         let mut index = was.clone();
         let mut changed = Vec::new();
@@ -470,7 +477,13 @@ impl Repo {
                     .about(p.clone())
                     .next("go back to before the merge", "dvn merge --abort"));
                 }
-                match source.get(&p) {
+                let file = source.get(&p);
+                if let Some(version) = &version
+                    && version.lacks(file.copied())
+                {
+                    return Err(self.lacking(file.copied(), &p, &version.from));
+                }
+                match file {
                     Some(id) => index.insert(p, *id),
                     None => index.remove(&p),
                 };

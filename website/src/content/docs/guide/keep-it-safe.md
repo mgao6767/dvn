@@ -47,11 +47,11 @@ dvn forget -- data/survey.csv
 
 ```text
 would forget: 6 versions of data/survey.csv, 48,112,930 bytes
-nothing is forgotten yet. The version that HEAD or a branch has stays, the others cannot come back.
+nothing is forgotten yet. HEAD, local branches, the index and dvn.lock keep their copies.
   forget them for good: dvn forget --force -- data/survey.csv
 ```
 
-Read the preview before you use `--force`. The current commit, branch tips and `dvn.lock` can keep copies. A tag alone does not protect a file. Identical copies at other paths can be forgotten too. Check every path and any versions that dvn says will stay.
+Read the preview before you use `--force`. The current commit, local branch tips, staged files and the current `dvn.lock` keep their copies. A tag or a stash alone cannot protect a file. Check `dvn diff --staged`, `dvn branch` and `dvn stash list` as well as other paths that may hold the same bytes.
 
 `dvn forget` leaves working files and commit messages in place. Removing a file with `dvn rm --cached` and committing that change takes it out of future versions on this branch. Check other branches and [review what would be forgotten](/recipes/remove-a-participant-from-all-versions/) before deleting older content.
 

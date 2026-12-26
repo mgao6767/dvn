@@ -128,6 +128,39 @@ fn paged_tree_depth_sharing_and_corruption() {
 }
 
 #[test]
+fn a_sparse_csv_diff_reads_only_near_the_change() {
+    use crate::{DiffOptions, Profile, Repo, Watch};
+    let dir = tempfile::tempdir().unwrap();
+    Repo::init_with_profile(dir.path(), Profile::Fixed).unwrap();
+    let mut repo = Repo::open(dir.path(), true).unwrap();
+    let path = dir.path().join("loans.csv");
+    let row = "1234,4.89,\"checked, OK\"\n";
+    let mut data = String::from("loan,rate,note\n");
+    data.push_str(&row.repeat(64_000));
+    let at = data.len() + 5;
+    data.push_str(&row.repeat(200_000));
+    std::fs::write(&path, &data).unwrap();
+    repo.track(&["loans.csv".into()], true).unwrap();
+    repo.commit("first").unwrap();
+    data.replace_range(at..at + 4, "4.98");
+    std::fs::write(&path, &data).unwrap();
+    repo.commit("correction").unwrap();
+    // A summary needs neither line numbers nor portable IDs for the two files.
+    let opts = DiffOptions {
+        limit: Some(0),
+        ..Default::default()
+    };
+    let watch = Watch::new();
+    let mut out = Vec::new();
+    watch
+        .run(|| repo.diff(&["HEAD~1".into(), "HEAD".into()], &[], &opts, &mut out))
+        .unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.contains("0 added, 0 removed, 1 changed"), "{out}");
+    assert!(watch.bytes() < 4 << 20, "{} bytes read", watch.bytes());
+}
+
+#[test]
 fn gc_keeps_no_chunk_that_no_file_is_made_of() {
     use crate::{Profile, Repo};
     use std::fs;

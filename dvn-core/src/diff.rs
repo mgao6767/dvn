@@ -866,17 +866,26 @@ fn table_of<'a>(
     if size(old) == 0 || size(new) == 0 {
         return Ok(Table::Other);
     }
-    if let Some(told) = workbook(old, new, now, limits, report)? {
-        return Ok(told);
-    }
-    let Some(format) = known(Side::after(now, 0, size(new))?) else {
-        return Ok(Table::Other);
-    };
     let mut was = old.side()?.pair();
-    match known(Side::after(&mut was, 0, size(old))?) {
-        Some(other) if other == format || !other.alone() && !format.alone() => {}
-        _ => return Ok(Table::Other),
+    let before = Side::after(&mut was, 0, size(old))?;
+    let after = Side::after(now, 0, size(new))?;
+    let book = |head: &[u8]| table::excel::zipped(head) || table::excel::old(head);
+    if book(before) && book(after) {
+        drop(was);
+        return workbook(old, new, limits, report);
     }
+    if report.opts.sheet.is_some() {
+        return Err(no_workbook());
+    }
+    let format = match (known(before), known(after)) {
+        (None, None) => return Ok(Table::Other),
+        (Some(a), Some(b)) if a == b || !a.alone() && !b.alone() => b,
+        _ => {
+            return Ok(Table::Refused(
+                "the versions are in different formats".into(),
+            ));
+        }
+    };
     if format.alone() {
         // Every worker reads for itself.
         let open = |which: bool| Ok(if which { new } else { old }.side()?.pair());
@@ -962,30 +971,15 @@ fn listed(names: &[&String]) -> String {
     all.join(", ")
 }
 /// Describe two versions of an Excel workbook: the rows of one sheet, and which other
-/// sheets differ. None if they are no workbooks.
-fn workbook<'a>(
-    old: &'a Source<'_>,
-    new: &'a Source<'_>,
-    now: &mut Side<'a>,
+/// sheets differ. Other files can have the same first bytes as a workbook.
+fn workbook(
+    old: &Source<'_>,
+    new: &Source<'_>,
     limits: (usize, usize),
     report: &mut Report<'_>,
-) -> Result<Option<Table>> {
+) -> Result<Table> {
     use table::excel::{self, Held, Opened};
     let opts = report.opts;
-    let none = || match opts.sheet {
-        Some(_) => Err(no_workbook()),
-        None => Ok(None),
-    };
-    let books = {
-        let mut was = old.side()?;
-        let before = Side::after(&mut was, 0, size(old))?;
-        let after = Side::after(now, 0, size(new))?;
-        let book = |head: &[u8]| excel::zipped(head) || excel::old(head);
-        book(before) && book(after)
-    };
-    if !books {
-        return none();
-    }
     let room = excel::room(limits.1);
     let books = crate::parallel::map(limits.0, &[false, true], |&which| {
         let source = if which { new } else { old };
@@ -996,19 +990,20 @@ fn workbook<'a>(
     let mut next = || books.next().unwrap_or(Ok(Opened::Not));
     let (a, b) = match (next()?, next()?) {
         (Opened::Book(a), Opened::Book(b)) => (a, b),
-        (Opened::Not, Opened::Not) => return none(),
+        (Opened::Not, Opened::Not) if opts.sheet.is_some() => return Err(no_workbook()),
+        (Opened::Not, Opened::Not) => return Ok(Table::Other),
         (Opened::Refused(a), Opened::Refused(b)) if a == b => {
-            return Ok(Some(Table::Refused(a.into())));
+            return Ok(Table::Refused(a.into()));
         }
         (Opened::Refused(why), _) => {
-            return Ok(Some(Table::Refused(format!("the old version: {why}"))));
+            return Ok(Table::Refused(format!("the old version: {why}")));
         }
         (_, Opened::Refused(why)) => {
-            return Ok(Some(Table::Refused(format!("the new version: {why}"))));
+            return Ok(Table::Refused(format!("the new version: {why}")));
         }
         _ => {
             let why = "only one version is an Excel workbook";
-            return Ok(Some(Table::Refused(why.into())));
+            return Ok(Table::Refused(why.into()));
         }
     };
     let shown = |name: &str| rows::show(name.as_bytes(), usize::MAX);
@@ -1068,10 +1063,10 @@ fn workbook<'a>(
         same,
     };
     let told = table::csv::tables(sizes, &open, (TABLE, &readers), Some(&book), report)?;
-    Ok(Some(match told {
+    Ok(match told {
         Ok(()) => Table::Told,
         Err(why) => Table::Refused(why),
-    }))
+    })
 }
 /// The layout of a table, or why there is none. That the file cannot be read, or that it
 /// changed, is an error and no reason.
@@ -1559,17 +1554,10 @@ impl Pair<'_> {
         let why = match table_of(&left, &right, &mut now, ranges, (limits, most), report)? {
             Table::Told => return Ok(()),
             Table::Refused(why) => why,
-            Table::Other if formats_differ(&left, &right)? => {
-                "the versions are in different formats".into()
-            }
             Table::Other => 'text: {
+                let sizes = (size(&left), size(&right));
                 let records = opts.pairs()
-                    || rows::multiline(&mut now, size(&right), ranges.iter().map(|r| r.1.clone()))?
-                    || rows::multiline(
-                        &mut left.side()?,
-                        size(&left),
-                        ranges.iter().map(|r| r.0.clone()),
-                    )?;
+                    || rows::multiline(&mut left.side()?.pair(), &mut now, sizes, ranges)?;
                 if records {
                     let open = |new: bool| Ok(if new { &right } else { &left }.side()?.pair());
                     let readers = table::diff::Readers {
@@ -1580,7 +1568,6 @@ impl Pair<'_> {
                             left.store.pair_cost(longest)
                         },
                     };
-                    let sizes = (size(&left), size(&right));
                     match table::csv::describe(sizes, &open, (TABLE, &readers), report)? {
                         Ok(()) => return Ok(()),
                         Err(why) if opts.pairs() => break 'text why,
@@ -1742,17 +1729,6 @@ impl Pair<'_> {
         }
         Ok(())
     }
-}
-/// Whether two files are tables that are no text in different formats, or only one is.
-fn formats_differ(old: &Source<'_>, new: &Source<'_>) -> Result<bool> {
-    let read = |source: &Source<'_>| match size(source) {
-        0 => Ok::<_, Error>(None),
-        size => Ok(Some(known(Side::after(&mut source.side()?, 0, size)?))),
-    };
-    Ok(match (read(old)?, read(new)?) {
-        (Some(old), Some(new)) => old != new,
-        _ => false,
-    })
 }
 /// Compare two files that are not stored, by their paths. No repository is needed. The
 /// result tells whether they differ.

@@ -495,14 +495,8 @@ fn line_start<T: Text>(side: &mut T, at: u64, floor: u64, frame: &Frame) -> Resu
     }
     Ok(Seek::End(back))
 }
-/// A change may lie entirely inside a quoted field. In that case at least one of
-/// its closing or opening quotes is within one record of the change. Start at a
-/// line boundary and look forward for a line with an odd number of quotes.
-pub(crate) fn multiline<T: Text>(
-    side: &mut T,
-    size: u64,
-    ranges: impl Iterator<Item = Range<u64>>,
-) -> Result<bool> {
+/// Whether the first line could name the columns of delimited text.
+fn delimited<T: Text>(side: &mut T, size: u64) -> Result<bool> {
     if size == 0 {
         return Ok(false);
     }
@@ -511,40 +505,86 @@ pub(crate) fn multiline<T: Text>(
         return Ok(false);
     }
     let first = head.split(|&b| b == b'\n').next().unwrap_or_default();
-    if first.len() < head.len() && !open(first) && !first.iter().any(|c| b",\t;|".contains(c)) {
-        return Ok(false);
-    }
-    let mut at = 0;
+    Ok(first.len() == head.len() || open(first) || first.iter().any(|c| b",\t;|".contains(c)))
+}
+
+/// A line break between a pair of quotes. The range starts and ends at line
+/// boundaries, but a quote and its partner may come from different chunks.
+fn crosses<T: Text>(side: &mut T, range: Range<u64>) -> Result<bool> {
+    let mut at = range.start;
     let mut quoted = false;
-    for range in ranges {
-        if range.is_empty() {
-            continue;
-        }
-        if at < range.start
-            && let Seek::At(back) = line_start(side, range.start, at, &FRAME)?
-        {
-            at = range.start - back;
-            quoted = false;
-        }
-        let end = size.min(range.end.saturating_add(FRAME.most as u64));
-        while at < end {
-            let part = side.after(at, end)?;
-            let mut start = 0;
-            for n in memchr::memchr_iter(b'"', part) {
-                if quoted && memchr::memchr(b'\n', &part[start..n]).is_some() {
-                    return Ok(true);
-                }
-                quoted = !quoted;
-                start = n + 1
-            }
-            if quoted
-                && (memchr::memchr(b'\n', &part[start..]).is_some()
-                    || at + part.len() as u64 == size)
-            {
+    while at < range.end {
+        let part = side.after(at, range.end)?;
+        let mut start = 0;
+        for n in memchr::memchr_iter(b'"', part) {
+            if quoted && memchr::memchr(b'\n', &part[start..n]).is_some() {
                 return Ok(true);
             }
-            at += part.len() as u64
+            quoted = !quoted;
+            start = n + 1
         }
+        if quoted && memchr::memchr(b'\n', &part[start..]).is_some() {
+            return Ok(true);
+        }
+        at += part.len() as u64
+    }
+    Ok(quoted)
+}
+
+/// Could the next line start inside a value? Look back in the common text
+/// before it, at most one record. At the beginning of the gap we already know
+/// that the preceding line ends a record.
+fn inside<T: Text>(side: &mut T, gap: Range<u64>) -> Result<bool> {
+    let mut at = gap.end;
+    let floor = gap.start.max(at.saturating_sub(FRAME.most as u64));
+    let mut odd = false;
+    while at > floor {
+        let part = side.before(at, floor)?;
+        let mut end = part.len();
+        for n in memchr::memrchr_iter(b'"', part) {
+            if odd && memchr::memchr(b'\n', &part[n + 1..end]).is_some() {
+                return Ok(true);
+            }
+            // A quote after an ordinary character cannot open a field.
+            // Immediately before it we are inside, even if this is the
+            // first half of a doubled quote. Each quote reverses the state.
+            // A byte order mark before the first field ends in 0xbf.
+            if n > 0 && !b",\t;|\r\n\"\xbf".contains(&part[n - 1]) {
+                return Ok(odd);
+            }
+            odd = !odd;
+            end = n
+        }
+        if odd && memchr::memchr(b'\n', &part[..end]).is_some() {
+            return Ok(true);
+        }
+        at -= part.len() as u64;
+    }
+    Ok(odd)
+}
+
+/// A change can lie entirely inside a quoted value, with both quotes in
+/// unchanged chunks. Between changed lines the two versions are identical,
+/// so that only one copy needs to be checked.
+pub(crate) fn multiline<T: Text>(
+    old: &mut T,
+    new: &mut T,
+    sizes: (u64, u64),
+    ranges: &[Span],
+) -> Result<bool> {
+    if !delimited(new, sizes.1)? && !delimited(old, sizes.0)? {
+        return Ok(false);
+    }
+    let Some(lines) = settle(old, ranges, sizes.0, &FRAME)? else {
+        return Ok(true);
+    };
+    let mut from = 0;
+    for (x, y) in lines {
+        let end = y.end;
+        if inside(new, from..y.start)? || crosses(old, x)? || crosses(new, y)? {
+            return Ok(true);
+        }
+        from = end
     }
     Ok(false)
 }
@@ -2396,6 +2436,32 @@ mod tests {
     /// Pieces of a fixed length, which an insertion shifts.
     fn blocks(_: &[u8], at: usize) -> bool {
         at.is_multiple_of(37)
+    }
+
+    #[test]
+    fn a_change_inside_a_record_is_found_at_every_chunk_boundary() {
+        // The changed line closes one field and opens another. It has an even
+        // number of quotes and looks like a complete row on its own.
+        let before = "id,note,n,other\n1,\"a\"\"b\nold\",";
+        let after = ",\"new\nlast\"\n2,x,7,y\n";
+        for (was, now) in [("5", "6"), ("", "5"), ("5", "")] {
+            let a = format!("{before}{was}{after}");
+            let b = format!("{before}{now}{after}");
+            let sizes = (a.len() as u64, b.len() as u64);
+            let start = before.len() as u64;
+            let x = start..start + was.len() as u64;
+            let y = start..start + now.len() as u64;
+            for width in 1..=a.len() {
+                let cut = |_: &[u8], at: usize| at.is_multiple_of(width);
+                let mut old = Mem::new(a.as_bytes(), cut);
+                let mut new = Mem::new(b.as_bytes(), cut);
+                let spans = [(x.clone(), y.clone())];
+                assert!(
+                    multiline(&mut old, &mut new, sizes, &spans).unwrap(),
+                    "{width}"
+                );
+            }
+        }
     }
     /// Pieces that end where the content says, so they survive an insertion.
     fn content_cut(bytes: &[u8], at: usize) -> bool {

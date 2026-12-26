@@ -138,6 +138,8 @@ impl Folder {
         }
         let empty = self.home.join("empty");
         command
+            .env_remove("NO_COLOR")
+            .env_remove("CLICOLOR_FORCE")
             .env("PATH", &self.path)
             .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", &self.home)
@@ -2200,6 +2202,7 @@ fn colours_change_no_word() {
     let always = [&["-c", "color.diff=always"], &shown[..]].concat();
     assert_eq!(bare(&p.git(&always).out), p.git(&shown).out);
     assert!(p.git(&always).out.contains('\x1b'));
+    assert_eq!(p.with("NO_COLOR", "1").git(&always).out, p.git(&shown).out);
     assert!(painted.ok(&["git", "off"]).out.starts_with("\x1b[1moff:"));
     same(&["git", "off"]);
     let on = painted.ok(&["git", "on"]).out;

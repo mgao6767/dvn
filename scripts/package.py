@@ -126,9 +126,12 @@ WHEEL_PLATFORMS = {
 WHEEL_NAME = "dvn"
 
 
+LINK = re.compile(r'(\]\(|src(?:set)?=")([^")]+)')
+
+
 def check_links(text, source, root=None):
     """PyPI has no source tree. The archive must carry the files its guides name."""
-    for link in re.findall(r'(?:\]\(|src(?:set)?=")([^")]+)', text):
+    for _, link in LINK.findall(text):
         if link.startswith(("https://", "http://", "#", "mailto:")):
             continue
         if root is None:
@@ -138,18 +141,32 @@ def check_links(text, source, root=None):
             raise RuntimeError(f"{source} links to a missing file: {link}")
 
 
+def wheel_readme(version):
+    """Use the repository README. Relative links on PyPI need the release they came from."""
+    def address(match):
+        start, path = match.groups()
+        if path.startswith(("https://", "http://", "#", "mailto:")):
+            return match.group()
+        if start == "](":
+            return f"{start}https://github.com/mgao6767/dvn/blob/v{version}/{path}"
+        return f"{start}https://raw.githubusercontent.com/mgao6767/dvn/v{version}/{path}"
+
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    readme = LINK.sub(address, text)
+    check_links(readme, "README.md")
+    return readme
+
+
 def wheel(binary, version, host, output, scratch):
     """A wheel with the program alone, so that `pip install dvn` puts `dvn` on the PATH.
     It has no Python in it. The same input gives the same bytes."""
     tag = f"py3-none-{WHEEL_PLATFORMS[host]}"
     info = f"{WHEEL_NAME}-{version}.dist-info"
-    readme = (ROOT / "scripts" / "pypi.md").read_text(encoding="utf-8")
-    check_links(readme, "scripts/pypi.md")
     metadata = "\n".join([
         "Metadata-Version: 2.1",
         "Name: dvn",
         f"Version: {version}",
-        "Summary: Version control for datasets with row and column diffs",
+        "Summary: Version control for large data files",
         "Home-page: https://github.com/mgao6767/dvn",
         "Project-URL: Documentation, https://mgao6767.github.io/dvn/",
         "Project-URL: Source, https://github.com/mgao6767/dvn",
@@ -161,7 +178,7 @@ def wheel(binary, version, host, output, scratch):
         "Requires-Python: >=3.7",
         "Description-Content-Type: text/markdown",
         "",
-        readme,
+        wheel_readme(version),
     ])
     files = [
         (f"{WHEEL_NAME}-{version}.data/scripts/{binary.name}", binary.read_bytes(), 0o755),
@@ -192,12 +209,12 @@ def wheel(binary, version, host, output, scratch):
     said = run(str(bin / binary.name), "--version").strip()
     if said != f"dvn {version}":
         raise RuntimeError(f"the wheel installed a program that says {said!r}")
-    # The first command on the package page, with the same files the website offers.
+    # Compare the two Stata files linked from the README.
     samples = ROOT / "website" / "public" / "samples"
     diff = run(str(bin / binary.name), "diff", "--no-index", "patients_old.dta", "patients_new.dta",
                cwd=samples)
     if "1 added, 1 removed, 1 changed" not in diff or "1380->138" not in diff:
-        raise RuntimeError(f"unexpected result for the example on PyPI: {diff}")
+        raise RuntimeError(f"unexpected result for the Stata example: {diff}")
     path.replace(output / path.name)
     print(output / path.name)
 
@@ -226,6 +243,11 @@ def main():
                     "fuzz/README.md", "dvn-cli/tests/workflow.rs"):
             (folder / doc).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / doc, folder / doc)
+        # The README links to this guide. Its own links start at the root of the site.
+        recipe = Path("website/src/content/docs/recipes/share-a-repository-over-https.md")
+        (folder / recipe).parent.mkdir(parents=True, exist_ok=True)
+        text = (ROOT / recipe).read_bytes()
+        (folder / recipe).write_bytes(text.replace(b"](/", b"](https://mgao6767.github.io/dvn/"))
         for tree in ("benchmarks", "docs/images", "dvn-core/tests/fixtures", "dvn-cli/tests/fixtures"):
             shutil.copytree(ROOT / tree, folder / tree)
         contract = Path("dvn-cli/tests/contract")

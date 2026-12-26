@@ -1,8 +1,8 @@
-//! The rows of delimited text as cells of one width, for comparisons by a key, under other
-//! names or within a tolerance.
+//! The rows of delimited text as cells of one width for the table walker.
 //!
-//! A row is a line, or several where a quoted value holds line breaks. Values are compared
-//! without the quotes around them. A file in which any row has another number of fields is
+//! A row is a line, or several where a quoted value holds line breaks. Ordinary diffs keep
+//! quotes as written. Comparisons by key, under other names or within a tolerance take
+//! the value without its quotes. A file in which any row has another number of fields is
 //! refused, because nobody could say which column a value belongs to.
 use super::{
     diff::{self, Crew, Number, Plan, Readers, Rows, Value},
@@ -135,19 +135,18 @@ fn number(text: &[u8]) -> Option<Number> {
             .map(Number::Real),
     }
 }
-fn cell(field: &[u8], into: &mut Vec<u8>) {
-    let value = unquoted(field);
+fn cell(value: &[u8], into: &mut Vec<u8>) {
     let from = into.len();
     into.resize(from + CELL, 0);
     let cell = &mut into[from..];
     if value.len() < CELL {
         cell[0] = value.len() as u8;
-        cell[1..=value.len()].copy_from_slice(&value);
+        cell[1..=value.len()].copy_from_slice(value);
         return;
     }
     cell[0] = FAR;
-    cell[1..17].copy_from_slice(&blake3::hash(&value).as_bytes()[..16]);
-    let number = number(&value).map_or(f64::NAN, |n| n.real());
+    cell[1..17].copy_from_slice(&blake3::hash(value).as_bytes()[..16]);
+    let number = number(value).map_or(f64::NAN, |n| n.real());
     cell[17..25].copy_from_slice(&number.to_le_bytes())
 }
 
@@ -155,6 +154,8 @@ fn cell(field: &[u8], into: &mut Vec<u8>) {
 struct Sheet {
     size: u64,
     table_id: bool,
+    /// Compare the same bytes as the line walker, including the outer quotes.
+    verbatim: bool,
     comma: u8,
     names: Vec<String>,
     /// Whether the first row holds the names.
@@ -214,6 +215,7 @@ impl Sheet {
         let mut sheet = Self {
             size: lines.size,
             table_id: lines.table_id,
+            verbatim: false,
             comma: start.comma,
             names: match named {
                 true => start
@@ -392,7 +394,11 @@ impl<T: Text> Rows for Side<'_, T> {
             let (row, _) = self.take()?;
             let from = into.len();
             for field in fields(content(&self.lines.buffer[row]), self.sheet.comma) {
-                cell(field, into)
+                if self.sheet.verbatim {
+                    cell(field, into)
+                } else {
+                    cell(&unquoted(field), into)
+                }
             }
             if into.len() - from != self.width() {
                 return Err(bad("a row cannot be read again"));
@@ -425,7 +431,7 @@ impl<T: Text> Rows for Side<'_, T> {
     /// Without its quotes. A short value is in the cell, and a long one is read again.
     fn written(&mut self, row: u64, column: usize, cell: &[u8]) -> Result<Option<Vec<u8>>> {
         Ok(Some(match cell {
-            [n, rest @ ..] if *n != FAR => rest[..usize::from(*n)].to_vec(),
+            [n, rest @ ..] if *n != FAR && !self.sheet.verbatim => rest[..usize::from(*n)].to_vec(),
             _ => unquoted(&self.field(row, column)?).into_owned(),
         }))
     }
@@ -536,6 +542,7 @@ pub(crate) fn tables<T: Text + Send>(
     for (sheet, which) in sheets.into_iter().zip(["old", "new"]) {
         match sheet? {
             Ok(mut sheet) => {
+                sheet.verbatim = book.is_none() && !opts.pairs();
                 sheet.book = book.map(|book| match which {
                     "old" => book.formats.0,
                     _ => book.formats.1,

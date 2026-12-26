@@ -117,7 +117,7 @@ impl DiffOptions {
         !(self.stat || self.regions || self.bytes)
     }
     /// Whether something says how rows or columns belong together, or what is equal.
-    fn pairs(&self) -> bool {
+    pub(crate) fn pairs(&self) -> bool {
         !(self.key.is_empty() && self.rename.is_empty() && self.tolerance.is_none())
     }
     /// These options for a command, after a blank.

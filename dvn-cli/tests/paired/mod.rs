@@ -85,6 +85,46 @@ fn a_quote_inside_a_word_does_not_join_two_rows() {
 }
 
 #[test]
+fn a_quoted_line_break_elsewhere_does_not_hide_edits_to_quotes() {
+    for profile in ["fixed", "cdc"] {
+        let s = Sandbox::new();
+        s.ok(&["init", "--profile", profile]);
+        // The unchanged note starts beyond the first fixed chunk. A change
+        // in the first row can then be compared by lines or by records.
+        let mut data = String::from("id,a,b,note\n1,\"11\",22,n\n");
+        data.push_str(&"34,12,17,ok\n".repeat(29_000));
+        data.push_str("2,77,88,\"line one\nline two\"\n");
+        let path = s.0.join("table.csv");
+        fs::write(&path, &data).unwrap();
+        s.ok(&["add", "table.csv"]);
+        s.ok(&["commit", "-m", "first"]);
+        fs::write(&path, data.replace("\"11\",22", "11,\"22\"")).unwrap();
+        s.ok(&["commit", "-am", "move quotes"]);
+        let found = s.ok(&["diff", "HEAD~1", "HEAD", "--json"]);
+        assert!(
+            found.contains(r#""old_line":2,"new_line":2,"differs":[1,2]"#),
+            "{profile}: {found}"
+        );
+        let values = s.ok(&["diff", "HEAD~1", "HEAD", "--tolerance", "0", "--json"]);
+        assert!(values.contains(r#""changed":0,"matching":0"#), "{values}");
+    }
+}
+
+#[test]
+fn quotes_around_a_long_value_matter_only_in_an_ordinary_diff() {
+    let long = "x".repeat(90);
+    let old = format!("id,note\n1,\"a\nb\"\n2,\"{long}\"\n");
+    let new = format!("id,note\n1,\"a\nb\"\n2,{long}\n");
+    let (plain, _) = texts(&old, &new, &["--json"]);
+    assert!(
+        plain.contains(r#""old_line":4,"new_line":4,"differs":[1]"#),
+        "{plain}"
+    );
+    let (keyed, _) = texts(&old, &new, &["--key", "id", "--json"]);
+    assert!(keyed.contains(r#""changed":0,"matching":0"#), "{keyed}");
+}
+
+#[test]
 fn a_line_inside_a_quoted_field_can_be_the_only_chunk_that_changed() {
     let s = Sandbox::new();
     s.ok(&["init", "--profile", "fixed"]);

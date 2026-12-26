@@ -5,6 +5,8 @@ description: List the observations and variables that differ between two Stata d
 
 Both files have eight observations. Did the same eight people come back? One command shows who is missing, who is new and which value changed.
 
+[Watch the 30-second example](/samples/dvn-stata.mp4) or try it below.
+
 [Install dvn](/start/install/), then download these two small files into the same folder. The observations are fictional.
 
 - [patients_old.dta](/samples/patients_old.dta) (4.6 KB)
@@ -60,6 +62,22 @@ You can run this comparison without Stata or a dvn repository. dvn reads both fi
    ```
 
 Dates are written out, and numbers are shown as they are stored, not as their value labels. A Stata file also holds labels and the time when it was written. dvn says when these differ and does not compare them.
+
+## Keep a copy before editing
+
+In a new folder with the sample files, save the version you received.
+
+```sh
+dvn init
+dvn add patients_new.dta
+dvn commit -m "As received"
+```
+
+After editing `patients_new.dta`, you can take out the version you committed beside the file you edited. Choose a name that does not exist yet.
+
+```sh
+dvn checkout HEAD --output old.dta -- patients_new.dta
+```
 
 ## Related
 

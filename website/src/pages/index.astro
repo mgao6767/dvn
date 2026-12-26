@@ -10,6 +10,7 @@ import Versions from '../components/Versions.astro';
 
 const title = 'dvn: data versioning for datasets';
 const description = 'Data versioning for research data. Keep every version of your data files, see which rows and columns changed, and get any version back. For CSV, SAS, Stata, R, Parquet and Excel files.';
+const share = new URL('dvn-share.png', new URL(import.meta.env.BASE_URL, Astro.site)).href;
 const github = 'https://github.com/mgao6767/dvn';
 const questions = [
 	{ q: 'The provider sent two files. What changed?', a: 'See the rows and columns that changed, also among millions of rows.', c: 'dvn diff --no-index old.csv new.csv', to: '/guide/compare-two-files/' },
@@ -27,6 +28,12 @@ const questions = [
 		<meta name="description" content={description} />
 		<meta property="og:title" content={title} />
 		<meta property="og:description" content={description} />
+		<meta property="og:image" content={share} />
+		<meta property="og:image:width" content="1200" />
+		<meta property="og:image:height" content="630" />
+		<meta property="og:image:alt" content="Same row count, different data. dvn shows one patient removed, one changed and one added." />
+		<meta name="twitter:card" content="summary_large_image" />
+		<meta name="twitter:image" content={share} />
 		<meta property="og:type" content="website" />
 		<meta property="og:url" content={Astro.site && new URL(Astro.url.pathname, Astro.site).href} />
 		<link rel="canonical" href={Astro.site && new URL(Astro.url.pathname, Astro.site).href} />

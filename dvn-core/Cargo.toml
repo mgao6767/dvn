@@ -40,6 +40,8 @@ ignore = "0.4"
 # more than a C compiler to build, and with the certificates that the system trusts.
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# Writes the login that a web server asks for as the header that carries it.
+base64 = "0.23"
 
 [features]
 # Experimental. Loads the CUDA driver at run time and only when a commit asks for it.

@@ -7,6 +7,8 @@
 //! the side that receives. That side runs the same code as between two folders, and
 //! believes nothing that it has not compared with an ID.
 //!
+//! Over HTTP the same messages travel in requests, one exchange at a time: `http.rs`.
+//!
 //! docs/protocol.md has every byte.
 use crate::{
     Error, Limits, Repo, Result, bad,
@@ -24,6 +26,7 @@ use std::{
     io::{BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::Arc,
 };
 
 /// What each side says first. The digit is the version of the protocol.
@@ -31,46 +34,66 @@ pub(crate) const MAGIC: &[u8; 6] = b"DVNP1\n";
 /// The longest message. A record of metadata has at most 64 MiB.
 const MOST: usize = (64 << 20) + 4096;
 /// IDs in one request.
-const MANY: usize = 1 << 16;
+pub(crate) const MANY: usize = 1 << 16;
 
 const OPEN: u8 = b'o';
-const INFO: u8 = b'i';
-const HISTORY: u8 = b'h';
-const TREES: u8 = b't';
-const FILES: u8 = b'f';
-const CHUNKS: u8 = b'k';
-const DEPTHS: u8 = b'd';
+pub(crate) const INFO: u8 = b'i';
+pub(crate) const HISTORY: u8 = b'h';
+pub(crate) const TREES: u8 = b't';
+pub(crate) const FILES: u8 = b'f';
+pub(crate) const CHUNKS: u8 = b'k';
+pub(crate) const DEPTHS: u8 = b'd';
 const PUSH: u8 = b'p';
-const RECORD: u8 = b'r';
-const FORGOTTEN: u8 = b'g';
-const BASES: u8 = b'q';
-const CHUNK: u8 = b'c';
-const END: u8 = b'.';
-const DONE: u8 = b'w';
+pub(crate) const RECORD: u8 = b'r';
+pub(crate) const FORGOTTEN: u8 = b'g';
+pub(crate) const BASES: u8 = b'q';
+pub(crate) const CHUNK: u8 = b'c';
+pub(crate) const END: u8 = b'.';
+pub(crate) const DONE: u8 = b'w';
 const BYE: u8 = b'x';
-const FAILED: u8 = b'e';
+pub(crate) const FAILED: u8 = b'e';
+/// Over HTTP alone: the depths of chunks by their IDs, and a push with the commit that
+/// the client saw the branch at.
+pub(crate) const DEPTHS_NAMED: u8 = b'D';
+pub(crate) const PUSH_SEEN: u8 = b'P';
 
-fn lost() -> Error {
+pub(crate) fn lost() -> Error {
     Error::unsupported("the connection to the other repository ended before its answer")
         .named("remote-failed")
 }
-fn confused() -> Error {
+pub(crate) fn confused() -> Error {
     Error::unsupported("the other side answered what the protocol of dvn does not allow here")
         .named("remote-failed")
+}
+/// Why reading failed. What reads for a connection over HTTP says so in an error of dvn,
+/// which is passed on as it is.
+fn broke(e: std::io::Error) -> Error {
+    e.downcast::<Error>().unwrap_or_else(|_| lost())
 }
 /// The two directions of a connection.
 pub(crate) struct Pipe {
     r: Box<dyn Read + Send>,
     w: Box<dyn Write + Send>,
+    /// Whether what is written goes out as one request and what is read is the answer to
+    /// it, as over HTTP, where the two sides cannot talk in the middle of an answer.
+    turns: bool,
 }
 impl Pipe {
     pub(crate) fn new(r: impl Read + Send + 'static, w: impl Write + Send + 'static) -> Self {
         Self {
             r: Box::new(BufReader::with_capacity(1 << 16, r)),
             w: Box::new(BufWriter::with_capacity(1 << 16, w)),
+            turns: false,
         }
     }
-    fn send(&mut self, tag: u8, body: &[u8]) -> Result<()> {
+    /// A connection that is one request and one answer at a time.
+    pub(crate) fn turns(r: impl Read + Send + 'static, w: impl Write + Send + 'static) -> Self {
+        Self {
+            turns: true,
+            ..Self::new(r, w)
+        }
+    }
+    pub(crate) fn send(&mut self, tag: u8, body: &[u8]) -> Result<()> {
         if body.len() > MOST {
             return Err(Error::unsupported(
                 "a message is longer than the protocol allows",
@@ -81,38 +104,60 @@ impl Pipe {
             self.w.write_all(&(body.len() as u32).to_le_bytes())?;
             self.w.write_all(body)
         })();
-        sent.map_err(|_| lost())
+        sent.map_err(broke)
     }
-    fn flush(&mut self) -> Result<()> {
-        self.w.flush().map_err(|_| lost())
+    pub(crate) fn flush(&mut self) -> Result<()> {
+        self.w.flush().map_err(broke)
+    }
+    /// Say what each side says first, without waiting for the same.
+    pub(crate) fn say(&mut self) -> Result<()> {
+        self.w.write_all(MAGIC).map_err(broke)
     }
     /// The next message. What was written goes out first.
-    fn next(&mut self) -> Result<(u8, Vec<u8>)> {
+    pub(crate) fn next(&mut self) -> Result<(u8, Vec<u8>)> {
+        self.maybe_next()?.ok_or_else(lost)
+    }
+    /// The next message, or none where the other side ended between two messages: that
+    /// is how a request and an answer end over HTTP.
+    pub(crate) fn maybe_next(&mut self) -> Result<Option<(u8, Vec<u8>)>> {
         self.flush()?;
         let mut head = [0; 5];
-        self.r.read_exact(&mut head).map_err(|_| lost())?;
+        let mut got = 0;
+        while got < head.len() {
+            match self.r.read(&mut head[got..]) {
+                Ok(0) if got == 0 => return Ok(None),
+                Ok(0) => return Err(lost()),
+                Ok(n) => got += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(broke(e)),
+            }
+        }
         let len = u32::from_le_bytes(head[1..].try_into().unwrap()) as usize;
         if len > MOST {
             return Err(confused());
         }
         let mut body = vec![0; len];
-        self.r.read_exact(&mut body).map_err(|_| lost())?;
-        Ok((head[0], body))
+        self.r.read_exact(&mut body).map_err(broke)?;
+        Ok(Some((head[0], body)))
     }
-    fn greet(&mut self) -> Result<()> {
-        self.w.write_all(MAGIC).map_err(|_| lost())?;
+    pub(crate) fn greet(&mut self) -> Result<()> {
+        self.say()?;
         self.flush()?;
-        let mut theirs = [0; 6];
-        let read = self.r.read_exact(&mut theirs);
-        if read.is_err() || &theirs != MAGIC {
-            return Err(Error::unsupported(
-                "the other side did not answer as dvn does. Is dvn installed there, in this version or a later one?",
-            )
-            .named("remote-failed"));
-        }
-        Ok(())
+        self.hear()
     }
-    fn fail(&mut self, e: &Error) {
+    /// Read what the other side says first.
+    pub(crate) fn hear(&mut self) -> Result<()> {
+        let mut theirs = [0; 6];
+        match self.r.read_exact(&mut theirs) {
+            Ok(()) if &theirs == MAGIC => Ok(()),
+            Ok(()) => Err(unlike()),
+            Err(e) => Err(match e.downcast::<Error>() {
+                Ok(e) => e,
+                Err(_) => unlike(),
+            }),
+        }
+    }
+    pub(crate) fn fail(&mut self, e: &Error) {
         let mut body = (e.code as u32).to_le_bytes().to_vec();
         text(&mut body, e.name);
         text(&mut body, &e.message);
@@ -125,26 +170,50 @@ impl Pipe {
         let _ = self.flush();
     }
 }
+pub(crate) fn unlike() -> Error {
+    Error::unsupported(
+        "the other side did not answer as dvn does. Is dvn installed there, in this version or a later one?",
+    )
+    .named("remote-failed")
+}
 fn text(body: &mut Vec<u8>, text: &str) {
     body.extend((text.len() as u32).to_le_bytes());
     body.extend(text.as_bytes())
 }
-fn ids(all: &[Id]) -> Vec<u8> {
+pub(crate) fn ids(all: &[Id]) -> Vec<u8> {
     all.concat()
 }
-fn read_ids(body: &[u8]) -> Result<Vec<Id>> {
+pub(crate) fn read_ids(body: &[u8]) -> Result<Vec<Id>> {
     let (all, rest) = body.as_chunks::<32>();
     if !rest.is_empty() {
         return Err(confused());
     }
     Ok(all.to_vec())
 }
+/// The question for the commits that lead to `tips`, not past `stops`.
+pub(crate) fn history(tips: &[Id], stops: &[Id]) -> Vec<u8> {
+    // More stops than a message holds only cost commits that come twice.
+    let stops = &stops[..stops.len().min(MOST / 64)];
+    let mut body = (tips.len() as u32).to_le_bytes().to_vec();
+    body.extend(ids(tips));
+    body.extend(ids(stops));
+    body
+}
+/// The question for the records of files, and with true for their pages as well.
+pub(crate) fn files(part: &[(Id, bool)]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(part.len() * 33);
+    for (id, whole) in part {
+        body.extend(id);
+        body.push(*whole as u8)
+    }
+    body
+}
 /// A name that an error keeps for as long as the program runs.
 fn kept(name: String) -> &'static str {
     Box::leak(name.into_boxed_str())
 }
 /// The error that the other side met, as it said it.
-fn failure(body: &[u8]) -> Error {
+pub(crate) fn failure(body: &[u8]) -> Error {
     let read = || -> Result<Error> {
         let mut r = Reader(body);
         let code = r.u32()? as i32;
@@ -158,7 +227,7 @@ fn failure(body: &[u8]) -> Error {
     read().unwrap_or_else(|_| confused())
 }
 impl Info {
-    fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         let profile = match self.profile {
             Profile::Fixed => 1,
             Profile::Gear => 2,
@@ -188,7 +257,7 @@ impl Info {
         }
         body
     }
-    fn decode(body: &[u8]) -> Result<Self> {
+    pub(crate) fn decode(body: &[u8]) -> Result<Self> {
         let mut r = Reader(body);
         let flags = r.take(4)?;
         let profile = match flags[0] {
@@ -243,8 +312,32 @@ impl PushAsk {
         }
         body
     }
-    fn decode(body: &[u8]) -> Result<Self> {
+    /// A push over HTTP: this, and the commit that the client saw the branch at.
+    pub(crate) fn encode_seen(&self, seen: Option<Id>) -> Vec<u8> {
+        let mut body = self.encode();
+        match seen {
+            Some(seen) => {
+                body.push(1);
+                body.extend(seen)
+            }
+            None => body.push(0),
+        }
+        body
+    }
+    pub(crate) fn decode_seen(body: &[u8]) -> Result<(Self, Option<Id>)> {
         let mut r = Reader(body);
+        let ask = Self::read(&mut r)?;
+        let seen = match r.take(1)?[0] {
+            0 => None,
+            1 => Some(r.id()?),
+            _ => return Err(confused()),
+        };
+        Ok((ask, seen))
+    }
+    fn decode(body: &[u8]) -> Result<Self> {
+        Self::read(&mut Reader(body))
+    }
+    fn read(r: &mut Reader) -> Result<Self> {
         let branch = r.string()?;
         let tip = match r.take(1)?[0] {
             0 => None,
@@ -264,7 +357,7 @@ impl PushAsk {
     }
 }
 impl Accepted {
-    fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         let copied = &self.copied;
         let mut body = Vec::new();
         for n in [
@@ -282,7 +375,7 @@ impl Accepted {
         }
         body
     }
-    fn decode(body: &[u8]) -> Result<Self> {
+    pub(crate) fn decode(body: &[u8]) -> Result<Self> {
         let mut r = Reader(body);
         let copied = Copied::counted([r.u64()?, r.u64()?, r.u64()?, r.u64()?, r.u64()?]);
         let mut tags = Vec::new();
@@ -375,12 +468,7 @@ impl Source for Far<'_> {
         &self.manifests
     }
     fn history(&mut self, tips: &[Id], stops: &[Id]) -> Result<()> {
-        // More stops than a message holds only cost commits that come twice.
-        let stops = &stops[..stops.len().min(MOST / 64)];
-        let mut body = (tips.len() as u32).to_le_bytes().to_vec();
-        body.extend(ids(tips));
-        body.extend(ids(stops));
-        self.pipe.send(HISTORY, &body)?;
+        self.pipe.send(HISTORY, &history(tips, stops))?;
         self.records(b"CM")
     }
     fn trees(&mut self, all: &[Id]) -> Result<()> {
@@ -392,12 +480,7 @@ impl Source for Far<'_> {
     }
     fn files(&mut self, all: &[(Id, bool)]) -> Result<()> {
         for part in all.chunks(MANY) {
-            let mut body = Vec::with_capacity(part.len() * 33);
-            for (id, whole) in part {
-                body.extend(id);
-                body.push(*whole as u8)
-            }
-            self.pipe.send(FILES, &body)?;
+            self.pipe.send(FILES, &files(part))?;
             self.records(b"FLN")?
         }
         Ok(())
@@ -420,10 +503,24 @@ impl Source for Far<'_> {
                 (FAILED, body) => return Err(failure(&body)),
                 _ => return Err(confused()),
             };
-            // 255 says that a chunk is not here.
             let depths = store.depths(&bases)?;
-            let depths: Vec<u8> = depths.iter().map(|d| d.unwrap_or(255)).collect();
-            self.pipe.send(DEPTHS, &depths)?;
+            if self.pipe.turns {
+                // The answer ended with the bases. The question goes again, and with it
+                // the chunks that are here, by their IDs.
+                let mut named = Vec::new();
+                for (base, depth) in bases.iter().zip(&depths) {
+                    if let Some(depth) = depth {
+                        named.extend(base);
+                        named.push(*depth)
+                    }
+                }
+                self.pipe.send(CHUNKS, &ids(part))?;
+                self.pipe.send(DEPTHS_NAMED, &named)?
+            } else {
+                // 255 says that a chunk is not here.
+                let depths: Vec<u8> = depths.iter().map(|d| d.unwrap_or(255)).collect();
+                self.pipe.send(DEPTHS, &depths)?
+            }
             let pipe = &mut *self.pipe;
             let wanted: BTreeSet<&Id> = part.iter().collect();
             let got = store.accept(dir, tmp, |take| {
@@ -452,8 +549,39 @@ impl Source for Far<'_> {
     }
 }
 
+/// The depths that the other side said, for the chunks that it has.
+pub(crate) fn known(bases: Vec<Id>, depths: &[u8]) -> Result<HashMap<Id, u8>> {
+    if bases.len() != depths.len() {
+        return Err(confused());
+    }
+    let both = bases.into_iter().zip(depths.iter().copied());
+    Ok(both.filter(|(_, depth)| *depth != 255).collect())
+}
+/// Send the records of chunks, in an order and a form in which the other side can append
+/// each as it comes. `known` says how deep the chunks are there that these build on.
+pub(crate) fn give(
+    store: &Store,
+    wanted: &[Id],
+    known: &HashMap<Id, u8>,
+    mut send: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<()> {
+    let mut message = Vec::new();
+    store.offer(wanted, known, |key, len, payload| {
+        message.clear();
+        message.extend(key);
+        message.extend(len.to_le_bytes());
+        message.extend(payload);
+        send(&message)
+    })
+}
 /// Answer one request of the side that receives, from this repository.
-fn answer(repo: &Repo, store: &Store, pipe: &mut Pipe, tag: u8, body: &[u8]) -> Result<()> {
+pub(crate) fn answer(
+    repo: &Repo,
+    store: &Store,
+    pipe: &mut Pipe,
+    tag: u8,
+    body: &[u8],
+) -> Result<()> {
     let record = |pipe: &mut Pipe, dir: &str, id: Id, kinds: &[u8]| -> Result<()> {
         let raw = read_small(&repo.db.join(dir).join(hex(&id)))?;
         let kind = *raw.get(5).ok_or_else(|| bad("a record is cut short"))?;
@@ -523,23 +651,11 @@ fn answer(repo: &Repo, store: &Store, pipe: &mut Pipe, tag: u8, body: &[u8]) -> 
             let wanted = read_ids(body)?;
             let bases = store.bases_outside(&wanted)?;
             pipe.send(BASES, &ids(&bases))?;
-            let depths = match pipe.next()? {
-                (DEPTHS, body) if body.len() == bases.len() => body,
+            let known = match pipe.next()? {
+                (DEPTHS, body) => known(bases, &body)?,
                 _ => return Err(confused()),
             };
-            let known: HashMap<Id, u8> = bases
-                .into_iter()
-                .zip(depths)
-                .filter(|(_, depth)| *depth != 255)
-                .collect();
-            let mut message = Vec::new();
-            store.offer(&wanted, &known, |key, len, payload| {
-                message.clear();
-                message.extend(key);
-                message.extend(len.to_le_bytes());
-                message.extend(payload);
-                pipe.send(CHUNK, &message)
-            })?
+            give(store, &wanted, &known, |chunk| pipe.send(CHUNK, chunk))?
         }
         _ => return Err(confused()),
     }
@@ -551,6 +667,8 @@ pub(crate) struct Session {
     child: Option<Child>,
     pub(crate) pipe: Pipe,
     pub(crate) info: Info,
+    /// The web server that starts the other dvn, where that is how it is reached.
+    web: Option<Arc<crate::web::Client>>,
 }
 /// A path as one word that every shell passes on as it is.
 fn word(path: &str) -> String {
@@ -566,6 +684,15 @@ fn word(path: &str) -> String {
     out
 }
 impl Session {
+    /// A dvn that a web server starts for each request. `pipe` asks it what a fetch asks.
+    pub(crate) fn over(web: Arc<crate::web::Client>, pipe: Pipe, info: Info) -> Self {
+        Self {
+            child: None,
+            pipe,
+            info,
+            web: Some(web),
+        }
+    }
     /// Have `ssh` start the dvn there for the repository, to read it or to push to it.
     pub(crate) fn open(to: &Ssh, writable: bool) -> Result<Self> {
         let path = word(&to.path);
@@ -625,6 +752,7 @@ impl Session {
             child: Some(child),
             pipe: Pipe::new(output.ok_or_else(lost)?, input.ok_or_else(lost)?),
             info: Info::default(),
+            web: None,
         };
         if let Err(e) = session.pipe.greet() {
             return Err(session.unanswered(&to.host, e));
@@ -670,6 +798,9 @@ impl Session {
     /// Ask the other side to take a branch, and give it what it asks for until it has
     /// moved the branch or refused.
     pub(crate) fn push(&mut self, repo: &Repo, ask: &PushAsk) -> Result<Accepted> {
+        if let Some(web) = &self.web {
+            return crate::http::push(web, &self.info, repo, ask);
+        }
         self.pipe.send(PUSH, &ask.encode())?;
         let store = repo.store()?;
         loop {
@@ -688,6 +819,10 @@ impl Session {
     }
     /// Say that nothing more comes, and let the other program end.
     pub(crate) fn end(mut self) {
+        // Over HTTP every request has ended already.
+        if self.web.is_some() {
+            return;
+        }
         let _ = self.pipe.send(BYE, &[]);
         let _ = self.pipe.flush();
         if let Some(mut child) = self.child.take() {
@@ -948,6 +1083,70 @@ mod tests {
             hex,
             include_str!("../tests/fixtures/protocol-v1.hex").trim()
         );
+    }
+    /// The two messages that only HTTP has, byte for byte, and how a request ends.
+    #[test]
+    fn the_messages_over_http_are_pinned() {
+        let (a, b, c) = ([0x11; 32], [0x22; 32], [0x33; 32]);
+        let ask = PushAsk {
+            branch: "main".into(),
+            tip: Some(c),
+            force: true,
+            tags: Vec::new(),
+        };
+        let mut pushed = Vec::new();
+        put(&mut pushed, "main");
+        pushed.push(1);
+        pushed.extend(c);
+        pushed.push(1);
+        pushed.extend(0u32.to_le_bytes());
+        let mut seen = pushed.clone();
+        seen.push(1);
+        seen.extend(a);
+        let mut unseen = pushed.clone();
+        unseen.push(0);
+        assert_eq!(ask.encode_seen(Some(a)), seen);
+        assert_eq!(ask.encode_seen(None), unseen);
+        for (body, saw) in [(&seen, Some(a)), (&unseen, None)] {
+            let (read, was) = PushAsk::decode_seen(body).unwrap();
+            assert_eq!((read.encode_seen(was), was), (body.clone(), saw));
+        }
+        assert!(PushAsk::decode_seen(&pushed).is_err());
+        let mut depths = a.to_vec();
+        depths.push(0);
+        depths.extend(b);
+        depths.push(3);
+        // A request as a client writes it, which the reader takes apart again.
+        let sent = Sent::default();
+        let mut pipe = Pipe::turns(std::io::empty(), sent.clone());
+        let mut written = MAGIC.to_vec();
+        pipe.say().unwrap();
+        for (tag, body) in [(b'P', &seen), (b'k', &c.to_vec()), (b'D', &depths)] {
+            pipe.send(tag, body).unwrap();
+            written.extend(message(tag, body))
+        }
+        pipe.flush().unwrap();
+        assert_eq!(*sent.0.lock().unwrap(), written);
+        let hex: String = written.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex,
+            include_str!("../tests/fixtures/protocol-v1-http.hex").trim()
+        );
+        let mut pipe = Pipe::new(std::io::Cursor::new(written), std::io::sink());
+        pipe.hear().unwrap();
+        let mut kinds = Vec::new();
+        while let Some((tag, _)) = pipe.maybe_next().unwrap() {
+            kinds.push(tag)
+        }
+        assert_eq!(kinds, b"PkD");
+        // A request that ends inside a message is none.
+        let mut pipe = Pipe::new(&b"k\x20\0\0"[..], std::io::sink());
+        assert_eq!(pipe.maybe_next().unwrap_err().name, "remote-failed");
+        assert_eq!(
+            known(vec![a, b], &[255, 2]).unwrap(),
+            HashMap::from([(b, 2)])
+        );
+        assert!(known(vec![a], &[]).is_err());
     }
     /// Whatever the other side sends, it is an error and nothing else.
     #[test]

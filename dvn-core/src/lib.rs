@@ -65,6 +65,7 @@ mod format;
 mod found;
 mod gear;
 mod guide;
+mod http;
 mod index;
 #[doc(hidden)]
 pub mod json;
@@ -115,6 +116,7 @@ pub use forget::{Forgotten, ForgottenFile};
 pub use found::{
     ColumnDiff, DiffItem, FileDiff, FileInfo, Row, RowCounts, RowDiff, ShowItem, Value,
 };
+pub use http::backend as http_backend;
 pub use index::{AddOptions, IGNORE, Moved, Reset, Staged};
 #[doc(hidden)]
 pub use index::{EMPTY as EMPTY_REV, HEAD as HEAD_REV, INDEX as INDEX_REV};

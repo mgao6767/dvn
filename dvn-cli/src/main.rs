@@ -478,6 +478,10 @@ enum Command {
         #[arg(value_name = "PATH")]
         path: String,
     },
+    /// Answer one request that a web server passes on, and end. The web server starts this
+    /// as a CGI program, as it starts git http-backend, and not people
+    #[command(hide = true)]
+    HttpBackend,
     /// Apply what commits changed, each as a new commit here
     #[command(
         long_about = "Apply what commits changed, each as a new commit after HEAD with the message and the author of its commit.\n\nA commit is applied by file: a file that it changed and that is here as it was before that commit becomes what the commit made of it. A commit whose changes are here already is passed over. If a commit changed a file that was changed here as well, the cherry-pick stops there: the file stays as it is here, and `dvn status` lists it as unmerged. Settle it as in a merge, with `dvn add`, and go on with --continue."
@@ -1298,6 +1302,13 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         Command::ReceivePack { path } => Some((path, true)),
         _ => None,
     };
+    if let Command::HttpBackend = command {
+        // The request is in the variables of CGI and on the input, and the answer is
+        // bytes for the web server.
+        let var = |name: &str| std::env::var(name).ok();
+        dvn_core::http_backend(&var, io::stdin(), io::stdout(), limits)?;
+        return Ok(0);
+    }
     if let Some((path, write)) = asked {
         // The answers are bytes for the program at the other end, and nothing else is
         // written to them.
@@ -1495,6 +1506,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         | Command::Clone { .. }
         | Command::UploadPack { .. }
         | Command::ReceivePack { .. }
+        | Command::HttpBackend
         | Command::Show(_) => {
             unreachable!("they were done before")
         }

@@ -275,7 +275,17 @@ $ cd loans
 $ dvn push
 ```
 
-That machine needs dvn and your account, and nothing else: for the length of one command, `ssh` starts a second dvn there and the two talk, so no service runs and no port is opened. As with Git, a fetch starts `dvn upload-pack` there, which only reads, and a push starts `dvn receive-pack`, so the server can give a key that may fetch and not push. Everything else is the same as between two folders. If the program there is not on the path, `DVN_REMOTE_DVN` names it. `DVN_SSH_COMMAND` gives the `ssh` command with its options, such as `ssh -i KEYFILE`, as `GIT_SSH_COMMAND` does for Git, and `DVN_SSH` names another program alone. [docs/protocol.md](docs/protocol.md) describes what the two sides say to each other. HTTPS is not built.
+That machine needs dvn and your account, and nothing else: for the length of one command, `ssh` starts a second dvn there and the two talk, so no service runs and no port is opened. As with Git, a fetch starts `dvn upload-pack` there, which only reads, and a push starts `dvn receive-pack`, so the server can give a key that may fetch and not push. Everything else is the same as between two folders. If the program there is not on the path, `DVN_REMOTE_DVN` names it. `DVN_SSH_COMMAND` gives the `ssh` command with its options, such as `ssh -i KEYFILE`, as `GIT_SSH_COMMAND` does for Git, and `DVN_SSH` names another program alone. [docs/protocol.md](docs/protocol.md) describes what the two sides say to each other.
+
+A group without `ssh` accounts on one machine can push over HTTPS instead, as with Git's smart HTTP. A web server that the group already has, Apache or nginx, checks the logins and starts `dvn http-backend` for each request:
+
+```console
+$ dvn clone https://data.example.org/dvn/loans.dvn loans
+$ cd loans
+$ dvn push                                                 # asks Git for the login when the server wants one
+```
+
+`dvn http-backend` is a CGI program like `git http-backend`: it answers one request and ends, so no service of dvn runs and dvn opens no port. Everybody who reaches it may fetch, and it takes a push only from a login that the web server has checked. dvn has no passwords of its own: when the server answers 401, it asks `git credential` for the login, which is what Git itself does, and sends it over `https` only. [The recipe](website/src/content/docs/recipes/share-a-repository-over-https.md) has the lines for nginx and for Apache.
 
 To publish a dataset with its history, put a repository where a web server gives out files: a folder of a university web space, a static host or a bucket with a web address. Anyone then clones it and later fetches what is new, and nobody can push there:
 
@@ -285,7 +295,7 @@ $ rsync -a ../loans.dvn/ ann@www.example.org:public_html/loans.dvn/
 $ dvn clone https://www.example.org/~ann/loans.dvn         # everybody else
 ```
 
-No dvn runs on that server, as with Git's "dumb" HTTP transport: dvn asks for the files of the repository by name, for the parts of the packs that it lacks, and checks every record against its ID. It sends no login, so this is for data that anyone may read. To publish a newer version, `dvn push` to the folder and upload it again.
+No dvn runs on that server, as with Git's "dumb" HTTP transport: dvn asks for the files of the repository by name, for the parts of the packs that it lacks, and checks every record against its ID. Nothing is ever sent to such a server but requests for files. To publish a newer version, `dvn push` to the folder and upload it again.
 
 ## With Git
 

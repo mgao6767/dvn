@@ -3,7 +3,9 @@
 This is how two dvn programs exchange commits when the repositories are on two
 machines. It is a promise in the same way as [FORMAT.md](../FORMAT.md): a program of
 any later version still speaks version 1. The test `the_messages_are_pinned` holds one
-of each message byte for byte, in `dvn-core/tests/fixtures/protocol-v1.hex`.
+of each message byte for byte, in `dvn-core/tests/fixtures/protocol-v1.hex`, and
+`the_messages_over_http_are_pinned` holds the two that only HTTP has, in
+`protocol-v1-http.hex` beside it.
 
 Nothing here stores anything new. What travels are the records that both repositories
 hold in the same bytes under the same IDs, as FORMAT.md describes them.
@@ -150,6 +152,9 @@ the client asks for the files that [FORMAT.md](../FORMAT.md) describes, by their
 with `GET`. That works for clone, fetch and pull. Nothing is ever sent to such a server
 but the requests, so a push answers `read-only`.
 
+A client first asks whether a dvn answers at the address, with the one request that
+the next part describes. If none does, it reads the files as follows.
+
 The address is `https://HOST[:PORT]/PATH`, or `http://` and the same. It names the
 folder of a bare repository, or a working folder, whose repository is in `.dvn` below
 it: the client asks for `PATH/FORMAT`, and if that is not there for `PATH/.dvn/FORMAT`.
@@ -184,9 +189,9 @@ state names it. A file is damage (exit code 4) if its bytes are not what its nam
 says, and `remote-failed` (5) if it is missing though the repository named it.
 
 The client follows redirects, uses the proxy that the environment names (`https_proxy`
-and the like) and the certificates that the system trusts. It sends no login, no
-cookie and no other header about the user: over HTTPS dvn reads only what anyone may
-read. An answer 401 or 403 says so. A request that fails by its connection, or with
+and the like) and the certificates that the system trusts. It sends no cookie and no header about
+the user, and a login only to a server that asks for one with 401, as the next part
+describes. An answer 403 says that the server gives the file to nobody. A request that fails by its connection, or with
 429 or a 5xx, is made up to three times. Up to 8 requests run at a time, fewer with a
 lower `--threads`.
 
@@ -195,10 +200,163 @@ and every store of objects with a web address does. Ranges make a fetch small. T
 state is the one file that makes a new history visible, so a copy to the server that
 puts `HEAD` there last is whole at every moment for those who read.
 
+## Over HTTPS: a program that the web server starts
+
+A web server can do more than give files out: it can start a dvn for one request, as
+it starts `git http-backend` for Git. Then a push works over HTTPS too, and whoever
+runs the server decides with the logins of the web server who may read and who may
+push. This is what Git calls its smart HTTP, and dvn follows it step by step.
+
+`dvn http-backend` is that program. It is a CGI program: the web server starts it for
+one request, gives it the request in environment variables and on its input, and sends
+on what it writes. It ends with the request. Nothing of dvn runs between two requests,
+no port is opened by dvn, and nothing is kept in memory from one request to the next.
+
+| Variable | What |
+|---|---|
+| `DVN_PROJECT_ROOT` | the folder below which the repositories are. Nothing outside it is reached |
+| `PATH_INFO` | `/REPOSITORY/info/refs`, `/REPOSITORY/dvn-upload-pack` or `/REPOSITORY/dvn-receive-pack` |
+| `REQUEST_METHOD` | `GET` for the first, `POST` for the other two |
+| `QUERY_STRING` | for the first: `service=dvn-upload-pack` or `service=dvn-receive-pack` |
+| `CONTENT_TYPE`, `CONTENT_LENGTH` | of a `POST`. The length has to be there |
+| `REMOTE_USER` | the login that the web server has checked, if it checked one |
+| `DVN_HTTP_RECEIVE` | `1` lets everyone push who gets this far, for a server that checks in another way |
+
+`REPOSITORY` is the path of a bare repository below the root, or of a working folder
+with its `.dvn`. Each part of it is a name: an empty part, a part that starts with a
+dot, and a part with `\` or `:` are refused, so no request leaves the root. Whoever may
+read the address may fetch. A push is taken only if `REMOTE_USER` is set, which is the
+rule of `git http-backend`, or if `DVN_HTTP_RECEIVE` is `1`.
+
+What is wrong with the request itself is an answer of HTTP with one line of text:
+
+| Status | When |
+|---|---|
+| 400 | a `GET` without a service that dvn has |
+| 403 | a push without a login that the web server checked |
+| 404 | no repository at that path, or a path that is none |
+| 405 | another method than the address takes |
+| 411 | a `POST` without a length |
+| 413 | a request of more than 1 GiB |
+| 415 | another content type than the one below |
+| 500 | `DVN_PROJECT_ROOT` is not set |
+
+Everything else is an answer 200 whose body is messages, and what goes wrong then is
+the message `e`, as over ssh.
+
+### The requests
+
+| Request | Content type of the request | of the answer |
+|---|---|---|
+| `GET REPOSITORY/info/refs?service=dvn-upload-pack` | | `application/x-dvn-upload-pack-advertisement` |
+| `GET REPOSITORY/info/refs?service=dvn-receive-pack` | | `application/x-dvn-receive-pack-advertisement` |
+| `POST REPOSITORY/dvn-upload-pack` | `application/x-dvn-upload-pack-request` | `application/x-dvn-upload-pack-result` |
+| `POST REPOSITORY/dvn-receive-pack` | `application/x-dvn-receive-pack-request` | `application/x-dvn-receive-pack-result` |
+
+Every body starts with the six bytes `DVNP1\n`, and messages follow, the same as over
+ssh. There is no `o` and no `x`: the address says what a request is for, and a request
+ends where its body ends.
+
+The answer to `GET` is `i`. A client asks this first. An answer 200 with that content
+type and those six bytes says that a dvn answers here, and everything else that the
+client reads the files instead, as the part before this one describes. Then it cannot push:
+the error is `read-only`.
+
+A request stands for itself. The server opens the repository, answers, and ends, and
+the next request may reach another process on another machine that has the same
+files. So two things differ from ssh, where one program stays for the whole exchange.
+
+### Fetch and clone
+
+The body of `POST REPOSITORY/dvn-upload-pack` is questions, `h`, `t`, `f` and `k`, and the answer
+has the answer to each in their order, as over ssh. The server only reads.
+
+Chunks take two requests, because the two sides cannot talk in the middle of one:
+
+1. `k` alone, as the last message. The answer is `q`.
+2. The same `k` again, followed by `D`. The answer is `c` for each chunk, and `.`.
+
+| kind | body |
+|---|---|
+| `D` | for each chunk of `q` that the client has: its ID, and one byte, how deep it is in the store of the client |
+
+`D` names its chunks, where `d` goes by the order of `q`: the repository may have
+changed between the two requests. A chunk that `D` does not name counts as not there.
+
+### Push
+
+All requests of a push go to `POST REPOSITORY/dvn-receive-pack`, and the first message says which
+of three it is.
+
+**The push itself** starts with `P`. After it come the questions that the server asked
+in its earlier answers, each exactly as it was asked and each followed by its answer:
+`h`, `t` or `f`, then `r` and `g` as over ssh, then `.`. The first request has `P` alone.
+
+| kind | body |
+|---|---|
+| `P` | the body of `p`; then 1 and the ID of the commit at which the client saw the branch in `i`, or 0 if it saw no such branch |
+
+The server takes the lock of the repository, waits up to 30 seconds for it, and does
+what it does for `p`. Where it would ask over ssh, it looks for the question among those
+of the request. If it is there, it goes on with the answer. If not, its answer to the
+request is that question, and all others of the same kind that it can tell it lacks,
+and the request ends without anything having a name. The client adds the answers and
+sends the request again. So the answer to a push request is one of:
+
+- `h`, `t` or `f`, one or more of one kind: records that the server needs.
+- `k`, one or more: chunks that the server needs. They go in requests of their own,
+  below, and then the same push request is sent again.
+- `w`: the branch was moved and the tags were written, all in this one request and
+  under the lock.
+- `e`.
+
+Nothing is held between two requests, also no lock. So the request that moves the
+branch decides everything again from what the repository is at that moment: what it
+lacks, whether the branch only moves forward, whether a tag is free. With force, or to
+remove a branch, the branch has to be where `P` says the client saw it, or where the
+push wants it. Otherwise somebody else pushed in between, and the answer is `e` with
+the name `remote-changed`: force destroys only what the one who used it has seen.
+
+**Depths** starts with `q`: the chunks that the client would build on. The answer is
+`d`, as over ssh. The server only reads.
+
+**Chunks** starts with `c`: any number of them, and `.`. The server takes the lock,
+checks each record as it does over ssh, reads each chunk back and compares it with its
+ID, and names the new pack in the state of the repository. The branches stay where
+they are. The answer is `w` with the chunks and the stored bytes that were new, and
+zero for the rest. A client sends at most about 64 MiB of chunks in one request, in
+the order in which each builds on those before it.
+
+Chunks that arrive and that no commit names yet are in the repository as what a
+removed branch leaves: `dvn gc` takes them away, and a push that is run again sends
+again only what is not there. A push that ends early at any request has moved no
+branch and no tag.
+
+### Who may come in
+
+The web server decides, before dvn is started. dvn has no list of users and stores no
+password. When an answer is 401, the client asks Git for the login, as Git does for
+itself:
+
+```
+git credential fill       with protocol=https and host=HOST[:PORT] on its input
+git credential approve    after the server took the login
+git credential reject     after the server answered 401 to it
+```
+
+So the credential helper that keeps the logins for Git keeps them for dvn. The login
+goes as `Authorization: Basic`, and only over `https`: over `http` it goes to
+`localhost`, `127.0.0.1` and `[::1]` and to no other machine. It is not sent on when
+the server redirects to another one. Without Git on the client the error is
+`login-required`, and it names the 401. A login that the server refuses is
+`login-refused`. Neither prints the login.
+
 ## What neither side believes
 
 - Every record is filed under the ID of the bytes that came.
 - Every chunk is read back and compared with its ID before its pack has a name.
 - A length beyond the limit ends the connection.
+- A request over HTTP of more than 1 GiB is not read, and what comes back for one file
+  of a web server is not taken beyond the length that the repository gives for it.
 - The name of the machine in an address has only letters, digits and `. - _ @`, and
   does not start with `-`, so `ssh` never reads it as an option.

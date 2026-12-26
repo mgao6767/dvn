@@ -11,6 +11,7 @@
 use crate::{
     Error, FileState, Head, MergeOptions, Merged, Repo, Result, bad,
     format::*,
+    http::Reached,
     json::{self, Object},
     model::*,
     names,
@@ -344,13 +345,15 @@ impl Other {
     fn reach(address: &str, writable: bool, limits: crate::Limits) -> Result<Self> {
         let path = match place(address)? {
             Where::Ssh(ssh) => return Ok(Self::Far(Box::new(Session::open(&ssh, writable)?))),
-            Where::Web(_) if writable => {
-                return Err(Error::unsupported(format!(
-                    "{address} is given out by a web server, which gives files out and takes none. Push to a folder or through ssh"
-                ))
-                .named("read-only"));
+            // A dvn that the server starts for each request, or the files alone.
+            Where::Web(address) => {
+                return Ok(match crate::http::reach(&address, writable)? {
+                    Reached::Dvn(session) => Self::Far(session),
+                    Reached::Files(client) => {
+                        Self::Web(Box::new(Web::open(client, &address, limits)?))
+                    }
+                });
             }
-            Where::Web(address) => return Ok(Self::Web(Box::new(Web::open(&address, limits)?))),
             Where::Folder(path) => path,
         };
         let path = path.to_str().ok_or_else(|| elsewhere(address))?;

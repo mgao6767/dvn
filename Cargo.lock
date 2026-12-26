@@ -511,6 +511,7 @@ dependencies = [
  "arrow-buffer",
  "arrow-ipc",
  "arrow-schema",
+ "base64",
  "blake3",
  "bytes",
  "calamine",

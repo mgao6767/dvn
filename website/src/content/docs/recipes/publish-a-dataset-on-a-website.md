@@ -5,7 +5,7 @@ description: Put a dataset and all its versions on any web host, so that readers
 
 You want others to use your data: readers of a paper, a class, another group. A file on a website gives them one version. A dvn repository on the same website gives them every version, the notes that say what changed, and updates that download only the difference. The website only has to give files out, as every web space of a university, every static host and every storage bucket with a web address does. Nothing is installed there.
 
-Publish this way only data that anyone may read. dvn sends no password to a website.
+Publish this way data that anyone may read. For a group that pushes to the same repository, see [Share a repository over HTTPS](/recipes/share-a-repository-over-https/).
 
 1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and make the folder that goes on the website. It holds the history and no working files.
 
@@ -90,7 +90,7 @@ Readers get the names with their next `dvn pull`, and `dvn checkout v1 -- .` giv
 
 **dvn says `not-a-repository`.** The address does not lead to the folder. Open the address followed by `/FORMAT` in a browser: if the browser does not get a small file, the folder is somewhere else on the site, or the upload left files out.
 
-**dvn says that the server asks for a login.** The web space is protected. dvn reads over the web only what anyone may read. For a group that logs in, use [a shared repository on a server](/guide/coauthors/#a-shared-repository-on-a-server).
+**dvn says `login-required`.** The web space is protected, and dvn has no login to send. dvn gets the login from Git: install Git, and the next command asks for the user name and the password as Git would. Readers of public data should not need one, so check whether the folder is really open.
 
 **dvn says `read-only` after `dvn push`.** A reader cannot send versions to a website, and neither can you. Push to the folder on your own computer, as above, and upload it.
 
@@ -100,4 +100,5 @@ Readers get the names with their next `dvn pull`, and `dvn checkout v1 -- .` giv
 
 - [Name the data version before you submit a paper](/recipes/name-a-version-before-submitting/)
 - [Put the data of a paper into a folder for a replication package](/recipes/replication-package-folder/)
+- [Share a repository over HTTPS](/recipes/share-a-repository-over-https/)
 - [Work with co-authors on the same data](/guide/coauthors/)

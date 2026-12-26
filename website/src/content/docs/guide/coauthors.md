@@ -83,6 +83,16 @@ dvn clone ann@server.example.org:data/loans.dvn loans
 
 `dvn push` and `dvn pull` work as before. dvn uses your `ssh` login and starts its own program on the server for the length of one command. Nothing keeps running there, and nobody gets in who could not log in already.
 
+## A shared repository behind a web server
+
+A group whose members have no `ssh` login on one machine can use a web address instead, with a user name and a password for each person. Whoever runs the web server sets this up once: see [Share a repository over HTTPS](/recipes/share-a-repository-over-https/). For everybody else it is a clone as any other:
+
+```sh
+dvn clone https://data.example.org/dvn/loans.dvn loans
+```
+
+When the server wants to know who you are, dvn asks Git for the login, so you type it once and Git keeps it as it keeps the one for your code.
+
 ## A repository that everybody may read
 
 A repository can also be on a website, for readers who only take from it. They clone it by its web address, and `dvn pull` brings what you publish later. See [Publish a dataset with its history on a website](/recipes/publish-a-dataset-on-a-website/).

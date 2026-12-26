@@ -502,9 +502,54 @@ impl Repo {
         }
         Ok(changed)
     }
-    /// Take files out of the index, and with `cached` leave the working files. Without
-    /// it they are deleted, which is refused for a file with content that no commit has,
-    /// unless `force` says so.
+    /// Even when the working file stays, removing the entry can lose the only copy of
+    /// what was staged. Check the whole list before changing anything.
+    pub(crate) fn check_removal(&self, names: &[String], cached: bool) -> Result<()> {
+        let indexing = self.indexing()?;
+        let staged = &self.state.staged;
+        if cached && (!indexing || staged.is_empty()) {
+            return Ok(());
+        }
+        let head = self.tree(self.state.tip)?;
+        let files: Vec<_> = names
+            .iter()
+            .filter(|p| !cached || staged.contains_key(*p))
+            .map(|p| (p.as_str(), head.get(p).copied()))
+            .collect();
+        for (&(p, committed), found) in files.iter().zip(self.working_ids(&files)) {
+            let actual = found?.map(|(id, _)| id);
+            let staged = staged.get(p).copied().filter(|_| indexing);
+            if staged.is_some() && staged != committed && staged != actual {
+                let word = crate::word(p);
+                return Err(
+                    Error::conflict(format!("the staged version of {p} would be lost"))
+                        .named("pending-changes")
+                        .about(p)
+                        .next("see what is staged", format!("dvn diff --staged -- {word}"))
+                        .next(
+                            "discard that version and stop tracking the file",
+                            format!("dvn rm -f --cached -- {word}"),
+                        ),
+                );
+            }
+            if !cached && (staged.is_some() || actual.is_some() && actual != committed) {
+                let word = crate::word(p);
+                return Err(
+                    Error::conflict(format!("{p} has content that no commit has"))
+                        .named("pending-changes")
+                        .about(p)
+                        .next(
+                            "keep the file and stop tracking it",
+                            format!("dvn rm --cached -- {word}"),
+                        )
+                        .next("delete it all the same", format!("dvn rm -f -- {word}")),
+                );
+            }
+        }
+        Ok(())
+    }
+    /// Take files out of the index, and with `cached` leave the working files.
+    /// Refuse to lose uncommitted content unless `force` says so.
     pub fn remove(
         &mut self,
         specs: &[String],
@@ -514,7 +559,6 @@ impl Repo {
     ) -> Result<crate::Tracked> {
         self.worktree()?;
         self.mutation()?;
-        let indexing = self.indexing()?;
         let mut names = BTreeSet::new();
         // An unmerged file that is not here is settled as removed.
         let mut settled = Vec::new();
@@ -549,30 +593,8 @@ impl Repo {
             names.extend(found)
         }
         let names: Vec<String> = names.into_iter().collect();
-        let head = self.tree(self.state.tip)?;
-        if !cached && !force {
-            // What only the working file or the index holds would be gone for good.
-            let files: Vec<_> = names
-                .iter()
-                .map(|p| (p.as_str(), head.get(p).copied()))
-                .collect();
-            for ((p, committed), found) in files.iter().zip(self.working_ids(&files)) {
-                let actual = found?.map(|(id, _)| id);
-                let staged = indexing && self.state.staged.contains_key(*p);
-                if staged || actual.is_some_and(|id| Some(id) != *committed) {
-                    let word = crate::word(p);
-                    return Err(
-                        Error::conflict(format!("{p} has content that no commit has"))
-                            .named("pending-changes")
-                            .about(p.to_string())
-                            .next(
-                                "keep the file and stop tracking it",
-                                format!("dvn rm --cached -- {word}"),
-                            )
-                            .next("delete it all the same", format!("dvn rm -f -- {word}")),
-                    );
-                }
-            }
+        if !force {
+            self.check_removal(&names, cached)?;
         }
         let mut state = self.state.clone();
         for p in &names {

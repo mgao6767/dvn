@@ -481,6 +481,10 @@ fn index(mut r: Record) {
     r.run("rm raw");
     r.run("rm -r raw");
     r.run("rm -r raw");
+    r.write("b.csv", b"id,y\n1,7\n");
+    r.run("rm --cached b.csv");
+    r.run("rm --cached b.csv --json");
+    r.run("rm b.csv");
     r.run("rm -f b.csv --json");
     r.run("status");
     r.run("commit -m fourth");

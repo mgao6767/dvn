@@ -4,6 +4,11 @@ dvn follows [semantic versioning](https://semver.org). Before 1.0, a minor versi
 
 Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: where it says `dvn` for 0.3.0 or before, the command of that release was `rdv`, its folder `.rdv`, its lock `rdv.lock` and its variables `RDV_...`.
 
+## Unreleased
+
+- **`dvn rm --cached`** refuses with `pending-changes` if the staged version is missing from both the last commit and the working folder. In 0.6.1, editing or deleting a file after `dvn add` and then untracking it could lose the staged version. The same check applies to `Repo::track` when it stops tracking a file.
+- **`dvn stash pop`** leaves the stash and the working files alone if dropping the stash would lose a version kept only in its index. Use `dvn stash pop --index` to bring back both versions, or `dvn stash apply` to keep the stash.
+
 ## 0.6.1 (2026-12-26)
 
 This release fixes cases where a stash, restore or interrupted cherry-pick could lose work. If you use 0.6.0, upgrade before using these commands.

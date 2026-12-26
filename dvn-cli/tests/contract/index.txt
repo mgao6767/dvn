@@ -266,6 +266,22 @@ stderr: error[unknown-path]: raw is not tracked
 stderr:   list the files: dvn status --json
 exit: 2
 
+$ dvn rm --cached b.csv
+stderr: error[pending-changes]: the staged version of b.csv would be lost
+stderr:   see what is staged:                              dvn diff --staged -- b.csv
+stderr:   discard that version and stop tracking the file: dvn rm -f --cached -- b.csv
+exit: 3
+
+$ dvn rm --cached b.csv --json
+stderr: {"type":"error","error":"pending-changes","message":"the staged version of b.csv would be lost","path":"b.csv","next":[{"purpose":"see what is staged","command":"dvn diff --staged -- b.csv"},{"purpose":"discard that version and stop tracking the file","command":"dvn rm -f --cached -- b.csv"}],"exit":3}
+exit: 3
+
+$ dvn rm b.csv
+stderr: error[pending-changes]: the staged version of b.csv would be lost
+stderr:   see what is staged:                              dvn diff --staged -- b.csv
+stderr:   discard that version and stop tracking the file: dvn rm -f --cached -- b.csv
+exit: 3
+
 $ dvn rm -f b.csv --json
 {"type":"file","path":"b.csv","tracked":false}
 {"type":"end","schema":2,"files":1,"already_tracked":0,"skipped":0}

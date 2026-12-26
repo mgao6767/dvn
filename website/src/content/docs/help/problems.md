@@ -17,7 +17,16 @@ The terminal is in the wrong folder, or you haven't run `dvn init` in this one y
 
 ### `pending-changes`
 
-A file has changes that you haven't saved, and the command would write over them. Check `dvn status` and save the work you want to keep. If you make a new commit, use the original target ID when you retry. `HEAD` has moved. [Go back](/guide/go-back/) explains the other way, `--force`, which destroys them.
+A file has changes that you haven't saved, and the command would lose them. Check `dvn status` and save the work you want to keep. If you make a new commit, use the original target ID when you retry. `HEAD` has moved. [Go back](/guide/go-back/) explains the other way, `--force`, which destroys them.
+
+If `dvn rm --cached` says the staged version would be lost, you may have changed the file again after `dvn add`. [Check both versions before you stop tracking it](/recipes/stop-tracking-a-file/#if-you-edited-the-file-again).
+
+If you staged a file and then edited it again, `dvn stash` kept both versions. Choose how to bring them back.
+
+- `dvn stash pop --index` puts the staged version back in the index and the later edit in the working folder. It drops the entry on success.
+- `dvn stash apply` brings back the working files and keeps the entry. You can then take out the staged version of one file beside your working copy. For the latest stash, use `dvn checkout "stash@{0}^2" --output staged.csv -- data/loans.csv`.
+
+In dvn 0.6.1 and earlier, `dvn stash pop` without `--index` could drop the only copy of the staged version.
 
 ### `nothing-staged`
 

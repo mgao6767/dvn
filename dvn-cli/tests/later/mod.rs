@@ -579,10 +579,78 @@ fn a_stash_of_one_file_leaves_the_others_alone_even_if_only_the_index_differs() 
     s.ok(&["stash", "push", "a.csv"]);
     assert_eq!(s.read("b.csv"), b"staged b\n");
     assert_eq!(short(&s), ["M  b.csv"]);
+    assert_eq!(failed(&s, &["stash", "pop"]).0, "pending-changes");
     s.ok(&["stash", "pop", "--index"]);
     assert_eq!(short(&s), ["M  b.csv", "MM a.csv"]);
     s.ok(&["restore", "a.csv"]);
     assert_eq!(s.read("a.csv"), b"staged a\n");
+}
+
+#[test]
+fn pop_keeps_a_version_that_was_only_in_the_stashed_index() {
+    for later in [Some("base"), Some("edited"), None] {
+        let s = Sandbox::new();
+        s.ok(&["init"]);
+        commit(&s, &[("a", "base"), ("b", "base")], "base");
+        s.write("a", b"staged");
+        s.ok(&["add", "a"]);
+        match later {
+            Some(text) => s.write("a", text.as_bytes()),
+            None => s.remove("a"),
+        }
+        s.write("b", b"other");
+        let dirty = (files(&s), short(&s));
+        s.ok(&["stash"]);
+        let clean = (files(&s), short(&s));
+        let list = json(&s, &["stash", "list"]);
+        let (name, exit) = failed(&s, &["stash", "pop"]);
+        assert_eq!((name.as_str(), exit), ("pending-changes", 3));
+        assert_eq!((files(&s), short(&s)), clean);
+        assert_eq!(json(&s, &["stash", "list"]), list);
+        s.ok(&["gc"]);
+        s.ok(&["stash", "pop", "--index"]);
+        assert_eq!((files(&s), short(&s)), dirty);
+        s.ok(&["restore", "a"]);
+        assert_eq!(s.read("a"), b"staged");
+        s.ok(&["fsck"]);
+    }
+}
+
+#[test]
+fn pop_can_drop_a_version_already_in_the_current_commit() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    commit(&s, &[("a", "base")], "base");
+    s.write("a", b"staged");
+    s.ok(&["add", "a"]);
+    s.write("a", b"base");
+    s.ok(&["stash"]);
+    commit(&s, &[("a", "staged")], "same edit");
+    s.ok(&["stash", "pop"]);
+    assert!(short(&s).is_empty());
+    assert_eq!(s.read("a"), b"staged");
+    assert_eq!(end(&json(&s, &["stash", "list"]))["stashes"], 0);
+}
+
+#[test]
+fn apply_can_leave_the_staged_version_in_the_stash() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    commit(&s, &[("a", "base")], "base");
+    s.write("new", b"staged");
+    s.ok(&["add", "new"]);
+    s.write("new", b"edited");
+    s.ok(&["stash"]);
+    s.write("a", b"another");
+    s.ok(&["stash"]);
+    assert_eq!(failed(&s, &["stash", "pop", "1"]).0, "pending-changes");
+    s.ok(&["stash", "apply", "1"]);
+    assert_eq!(s.read("new"), b"edited");
+    assert_eq!(end(&json(&s, &["stash", "list"]))["stashes"], 2);
+    assert_eq!(
+        s.ok(&["checkout", "stash@{1}^2", "--output", "-", "--", "new"]),
+        "staged"
+    );
 }
 
 #[test]

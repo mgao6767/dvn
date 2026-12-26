@@ -1005,6 +1005,9 @@ impl Repo {
             done.changed.push(p.clone())
         }
         crate::paths::names(state.tracked.keys())?;
+        if !add {
+            self.check_removal(&done.changed, true)?;
+        }
         if state.tracked != self.state.tracked {
             let key = self.stage_state(&mut state)?;
             self.switch(key, state)?;

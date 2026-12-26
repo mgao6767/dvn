@@ -200,6 +200,25 @@ fn tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
     all
 }
 #[test]
+fn untracking_cannot_drop_the_only_copy_of_a_staged_file() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    let file = s.0.join("data.csv");
+    fs::write(&file, b"staged").unwrap();
+    s.ok(&["add", "data.csv"]);
+    fs::write(&file, b"edited").unwrap();
+    {
+        let mut repo = Repo::open(&s.0, true).unwrap();
+        let error = repo.track(&["data.csv".into()], false).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Conflict);
+    }
+    assert_eq!(fs::read(&file).unwrap(), b"edited");
+    s.ok(&["gc"]);
+    s.ok(&["restore", "data.csv"]);
+    assert_eq!(fs::read(&file).unwrap(), b"staged");
+}
+
+#[test]
 fn a_watch_follows_and_stops_everything_slow() {
     let s = Sandbox::new();
     let (big, small) = (s.0.join("big"), s.0.join("small"));

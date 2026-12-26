@@ -242,7 +242,8 @@ impl Repo {
     /// Bring what `stash@{n}` holds into the working files: each file that was changed
     /// when it was stashed, and that no commit changed since, is again what it was then.
     /// The changes are not staged, but a file that the stash added is. With `index`, what
-    /// was staged then is staged again. With `pop`, the entry leaves the stash.
+    /// was staged then is staged again. With `pop`, the entry leaves the stash, unless
+    /// that would lose a version kept only in its index.
     ///
     /// A file that changed in the stash and in the commits since refuses it all: nothing
     /// in a data file can show two versions at once.
@@ -344,6 +345,28 @@ impl Repo {
                         format!("dvn restore --staged -- {}", crate::word(p)),
                     ),
             );
+        }
+        // An edit after add can leave the stash with two versions of a file.
+        // Even when the working file went back to the base, the staged one matters.
+        if pop && !index {
+            for (p, id) in &staged {
+                if base.get(p) == Some(id) || work.get(p) == Some(id) || head.get(p) == Some(id) {
+                    continue;
+                }
+                return Err(Error::conflict(format!(
+                    "dropping {name} would lose the staged version of {p}"
+                ))
+                .named("pending-changes")
+                .about(p.clone())
+                .next(
+                    "bring back both versions",
+                    format!("dvn stash pop --index {n}"),
+                )
+                .next(
+                    "bring back the working files and keep the stash",
+                    format!("dvn stash apply {n}"),
+                ));
+            }
         }
         let added: Vec<(String, Id)> = result
             .iter()

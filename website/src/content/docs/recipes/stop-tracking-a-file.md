@@ -5,6 +5,8 @@ description: Take a file out of future versions without deleting it. The file st
 
 A file no longer belongs to the project, or you added one by mistake. You want dvn to leave it out from now on.
 
+If you edited or deleted the file after `dvn add`, check [what you staged](#if-you-edited-the-file-again) first.
+
 1. Tell dvn to stop tracking the file. `--cached` says that the file on your disk stays. Without it, `dvn rm` deletes the file as well.
 
    ```sh
@@ -16,7 +18,7 @@ A file no longer belongs to the project, or you added one by mistake. You want d
      data/survey.csv
    ```
 
-2. Save a version, which is what `commit` does. From this version on the file is not part of the history.
+2. If you added the file by mistake and never committed it, you are done. Otherwise commit the removal. Earlier commits still have the file.
 
    ```sh
    dvn commit -m "Stop keeping the survey"
@@ -54,6 +56,25 @@ wrote 8,938 bytes to survey-old.csv
 ```
 
 To remove the earlier versions too, see [delete a participant's data from every saved version](/recipes/remove-a-participant-from-all-versions/).
+
+## If you edited the file again
+
+Suppose you staged Monday's survey and then saved Tuesday's survey under the same name. Only the index might still have Monday's survey. Check both changes before you stop tracking the file.
+
+```sh
+dvn diff --staged -- data/survey.csv
+dvn diff -- data/survey.csv
+```
+
+The first command compares the staged survey with the last commit. The second compares your working file with the staged survey.
+
+To keep Monday's survey in the history, check `dvn status` and commit what is staged. This saves **all** staged changes. Leave out `-a` so that Tuesday's survey stays on disk and out of this commit.
+
+```sh
+dvn commit -m "Keep Monday's survey"
+```
+
+Now follow the steps above. In dvn 0.6.1 and earlier, `rm --cached` could discard the staged survey without warning.
 
 ## Related
 

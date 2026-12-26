@@ -518,6 +518,52 @@ fn a_commit_of_named_files_or_of_all_leaves_out_what_is_gone() {
 }
 
 #[test]
+fn rm_cached_keeps_what_only_the_index_has() {
+    for missing in [false, true] {
+        let s = one_commit();
+        s.write("b", b"b, staged");
+        s.ok(&["add", "b"]);
+        if missing {
+            s.remove("b");
+        } else {
+            // Even putting the committed bytes back leaves the staged ones at risk.
+            s.write("b", b"b, first");
+        }
+        let before = short(&s);
+        let (name, exit) = failed(&s, &["rm", "-r", "--cached", "."]);
+        assert_eq!((name.as_str(), exit), ("pending-changes", 3));
+        assert_eq!(short(&s), before);
+        if missing {
+            assert!(!s.0.join("b").exists());
+        } else {
+            assert_eq!(s.read("b"), b"b, first");
+        }
+        s.ok(&["restore", "b"]);
+        assert_eq!(s.read("b"), b"b, staged");
+        // Now the working file holds those bytes too.
+        s.ok(&["rm", "--cached", "b"]);
+        assert_eq!(s.read("b"), b"b, staged");
+        s.ok(&["fsck"]);
+    }
+}
+
+#[test]
+fn rm_cached_before_the_first_commit() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    s.write("a", b"staged");
+    s.write("b", b"new");
+    s.ok(&["add", "a", "b"]);
+    s.write("a", b"edited");
+    assert_eq!(failed(&s, &["rm", "--cached", "a"]).0, "pending-changes");
+    s.ok(&["rm", "--cached", "b"]);
+    s.ok(&["rm", "-f", "--cached", "a"]);
+    assert_eq!(short(&s), ["?? a", "?? b"]);
+    assert_eq!(s.read("a"), b"edited");
+    assert_eq!(s.read("b"), b"new");
+}
+
+#[test]
 fn what_is_only_staged_is_not_lost_to_a_checkout_or_a_switch() {
     let s = one_commit();
     s.write("a", b"a, second");

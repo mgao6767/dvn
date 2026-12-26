@@ -12,14 +12,14 @@ Every saved version has a data ID. It follows from the names and the contents of
 Save a version first with `dvn commit -a -m "..."`. `commit` is the word dvn uses for saving a version. Then look at the latest one:
 
 ```sh
-dvn log --limit 1
+dvn log -n 1
 ```
 
 ```text title="dvn answers"
-commit 09d6e1a19424  2026-12-25T03:07:20Z  0 added, 1 modified, 0 removed
+commit 09d6e1a19424  2026-12-25T03:07:20Z  0 added, 1 modified, 0 removed  on: HEAD, main
   data: 925adef9f610
     Correct the rate of loan 1004
-1 of 2 commits listed. All of them: --limit 2
+1 of 2 commits listed. All of them: -n 2
 ```
 
 Write the ID after `data:` into the notes of the table or the log of your analysis.
@@ -33,7 +33,7 @@ Write the ID after `data:` into the notes of the table or the log of your analys
    ```
 
    ```text title="dvn answers"
-   commit 84c9531865d8  2026-12-25T03:07:20Z  0 added, 1 modified, 0 removed
+   commit 84c9531865d8  2026-12-25T03:07:20Z  0 added, 1 modified, 0 removed  on: HEAD, main
      data: 23e195d96a2d
        Drop loan 1007, add loan 1013 and loan-to-value
    commit 09d6e1a19424  2026-12-25T03:07:20Z  0 added, 1 modified, 0 removed
@@ -68,7 +68,7 @@ dvn log
 ```
 
 ```text title="dvn answers"
-commit 45c2c37f0352  2026-12-25T03:07:20Z  1 added, 0 modified, 0 removed
+commit 45c2c37f0352  2026-12-25T03:07:20Z  1 added, 0 modified, 0 removed  on: HEAD, main
   data: 925adef9f610
     Data from my co-author
 ```

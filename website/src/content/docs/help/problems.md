@@ -61,7 +61,23 @@ The two repositories were made with different `--profile` or `--storage` options
 
 ### `remote-failed`
 
-dvn could not talk to the repository on the other machine. Read the lines above the error: `ssh` says there if the login failed or the machine was not found. If `ssh` works by itself, check that dvn is installed on that machine: `ssh HOST dvn --version`. Nothing was changed, so run the command again when it works.
+dvn could not talk to the repository on the other machine. Read the lines above the error: `ssh` says there if the login failed or the machine was not found. If `ssh` works by itself, check that dvn is installed on that machine: `ssh HOST dvn --version`. Nothing was changed, so run the command again when it works. For a web address: the server was not reached, or the address does not lead to a repository.
+
+### `read-only`
+
+From `dvn push`: you may fetch from this repository and not push to it. The login allows only that, or the web address gives out files and starts no dvn.
+
+### `login-required`
+
+The web server asked for a login and dvn had none to send. dvn gets the login from Git: install Git, and use an address with `https`.
+
+### `login-refused`
+
+The user name or the password is wrong. Git forgets the login that did not work, and the next command asks again.
+
+### `remote-changed`
+
+From `dvn push --force` or `--delete` to a web address: somebody else pushed while yours was under way, and nothing was changed. Run `dvn fetch`, look at what came, and push again.
 
 ### `ssh-not-found`
 

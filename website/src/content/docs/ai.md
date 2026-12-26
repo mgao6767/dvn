@@ -3,7 +3,7 @@ title: For AI agents
 description: How an agent uses dvn safely, a text for AGENTS.md, and all pages as plain text.
 ---
 
-dvn is a command-line program without prompts or a pager. An agent that can run commands can use it to find out what a script or a person did to a dataset, without reading the data into its context.
+dvn is a command-line program without a pager, and without a prompt except `stash -p`, `rebase -i` and a login for a web server. An agent that can run commands can use it to find out what a script or a person did to a dataset, without reading the data into its context.
 
 ## Give your agent the documentation
 

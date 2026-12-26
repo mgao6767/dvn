@@ -56,7 +56,7 @@ Your folder holds `loans.csv`, `loans_v2.csv` and `loans_final.csv`, and you are
    ```
 
    ```text title="dvn answers"
-   commit 2e2774a9ee6c  2026-12-25T03:07:09Z  0 added, 1 modified, 0 removed
+   commit 2e2774a9ee6c  2026-12-25T03:07:09Z  0 added, 1 modified, 0 removed  on: HEAD, main
      data: 23e195d96a2d
        Drop loan 1007, add loan 1013 and loan-to-value
    commit b30580198273  2026-12-25T03:07:09Z  0 added, 1 modified, 0 removed

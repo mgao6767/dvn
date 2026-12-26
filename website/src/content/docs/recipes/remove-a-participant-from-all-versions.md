@@ -35,7 +35,7 @@ A participant asks you to delete their answers. Deleting the row from `data/surv
 
    ```text title="dvn answers"
    would forget: 2 versions of data/survey.csv, 17,876 bytes
-   nothing is forgotten yet. The version of the last commit stays, the others cannot come back.
+   nothing is forgotten yet. The version that HEAD or a branch has stays, the others cannot come back.
      forget them for good: dvn forget --force -- data/survey.csv
    ```
 

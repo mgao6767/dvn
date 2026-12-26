@@ -39,6 +39,6 @@ If you know Git, you know these already. If you don't, you don't need to learn i
 
 dvn is made for tables that change a little at a time: a new delivery, corrected values, a filter, one more variable. It can keep other files too.
 
-It is less useful for files that change completely each time, such as zip archives, and it is not a way to share data or to back it up. [Keep your data safe](/guide/keep-it-safe/) explains the difference.
+It is less useful for files that change completely each time, such as zip archives, and it is not a backup. [Keep your data safe](/guide/keep-it-safe/) explains the difference. Co-authors can exchange versions with `dvn push` and `dvn pull`: see [work with co-authors](/guide/coauthors/).
 
 **Next:** [install dvn](/start/install/), then follow [your first project](/start/first-project/).

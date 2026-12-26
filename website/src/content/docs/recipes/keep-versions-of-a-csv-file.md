@@ -62,7 +62,7 @@ You need [dvn installed](/start/install/). The example uses a project folder wit
    ```
 
    ```text title="dvn answers"
-   commit 03423149594d  2026-12-25T03:07:08Z  0 added, 1 modified, 0 removed
+   commit 03423149594d  2026-12-25T03:07:08Z  0 added, 1 modified, 0 removed  on: HEAD, main
      data: 925adef9f610
        Correct the rate of loan 1004
    commit acbee3f7e30c  2026-12-25T03:07:08Z  1 added, 0 modified, 0 removed

@@ -58,7 +58,7 @@ dvn log
 ```
 
 ```text title="dvn answers"
-commit 79b851d1e74d  2026-12-25T03:07:12Z  0 added, 1 modified, 0 removed
+commit 79b851d1e74d  2026-12-25T03:07:12Z  0 added, 1 modified, 0 removed  on: HEAD, main
   data: 12caf310144a
     Keep 2022 and later
 commit 6d0324ff564d  2026-12-25T03:07:11Z  0 added, 1 modified, 0 removed

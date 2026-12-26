@@ -27,17 +27,20 @@ to a line and ends with one of the type \"end\". Errors go to stderr with a name
 and what can be done. Exit codes: 0 done, 1 differences (diff --exit-code), 2 wrong usage,
 3 conflict, 4 damaged data, 5 input, output or unsupported.
 
-A revision is HEAD, a tag, the first 8 or more digits of a commit ID, or HEAD~N or TAG~N for
-the Nth commit before it. After \"dvn git on\", git:REV is the data that belongs to a commit of
-Git, such as git:main. data:ID is the newest commit with the data that \"dvn log\" shows this
-ID for, by its first 8 or more digits.
+A revision is HEAD, a branch, REMOTE/BRANCH, a tag, or the first 8 or more digits of a commit
+ID. ~N after it goes N commits back, and ^2 to the second parent of a merge. HEAD@{N} and
+BRANCH@{N} are where it was N moves ago, and stash@{N} is an entry of the stash. After
+\"dvn git on\", git:REV is the data that belongs to a commit of Git, such as git:main. data:ID
+is the newest commit with the data that \"dvn log\" shows this ID for, by its first 8 or more
+digits.
 Only file bytes and relative UTF-8 paths are versioned. Filesystem metadata, ACLs,
 timestamps, alternate streams, hard-link topology, sparse layout and xattrs are excluded.
 Close programs that write to tracked files before commit or checkout.
 Deleted bytes remain in history. Keep a separate backup for device loss.";
 const DIFF: &str = "\
-In files of lines and in SAS, Stata, R and Parquet files, diff shows the rows that differ
-as a table: +++ added, --- removed, -> changed, with old->new in each cell that changed.
+In files of lines and in SAS, Stata, SPSS, R, Parquet, Feather and Excel files, diff shows
+the rows that differ as a table: +++ added, --- removed, -> changed, with old->new in each
+cell that changed.
 Above the names of the columns, ! marks a row that says which ones were added (+++),
 removed (---) or moved (:). Columns that do not fit are left out as ..., those without
 changes first. Lines are numbered from 1, or given by their byte if counting them would
@@ -63,7 +66,7 @@ Rows are paired in the order of the files. These options say what else belongs t
 A name in a list that holds a comma goes between double quotes, as in a CSV file, and its
 number does as well: --columns 'loan,\"rate, adjusted\"' or --columns 1,4.
 
-  dvn diff --files old.csv new.csv               two files on the disk
+  dvn diff --no-index old.csv new.csv            two files on the disk
   dvn diff HEAD~3:prices.csv HEAD:prices_v2.csv  two files in the history
   dvn diff git:main                              the data of a commit of Git";
 const CHECKOUT: &str = "\
@@ -93,7 +96,8 @@ data. Then every commit of Git says which data belongs to it:
   dvn diff git:v1                   what changed in the data since the Git tag v1
   dvn status --lock                 whether the files are those of dvn.lock";
 const SHOW: &str = "\
-Shows CSV and other text, SAS, Stata, R, Parquet and Excel files, from the disk or from history:
+Shows CSV and other text, SAS, Stata, SPSS, R, Parquet, Feather and Excel files, from the disk
+or from history:
 
   dvn show loans.dta
   dvn show HEAD~3:loans.sas7bdat --rows 501:520 --columns loan,rate
@@ -190,7 +194,7 @@ enum Command {
     },
     /// Make a repository from another one, with its commits and its files
     #[command(
-        long_about = "Make a repository from another one.\n\nThe new repository gets every commit that the branches of the other lead to, and the files of the branch that the other is on. It knows the other as the remote `origin`, and its branch follows the branch there, so `dvn pull` and `dvn push` need no names.\n\nPATH is the folder of a repository, bare or with working files, or `file://` and its path. A repository on another machine is `ssh://HOST/PATH` or `HOST:PATH`: dvn reaches it through `ssh`, and dvn has to be installed there. One that a web server gives out is `https://HOST/PATH`: dvn reads its files, and can fetch from it and not push to it. Without DIR the clone goes into a folder of the same name below the current one."
+        long_about = "Make a repository from another one.\n\nThe new repository gets every commit that the branches of the other lead to, and the files of the branch that the other is on. It knows the other as the remote `origin`, and its branch follows the branch there, so `dvn pull` and `dvn push` need no names.\n\nPATH is the folder of a repository, bare or with working files, or `file://` and its path. A repository on another machine is `ssh://HOST/PATH` or `HOST:PATH`: dvn reaches it through `ssh`, and dvn has to be installed there. One on a web server is `https://HOST/PATH`. Where the server starts `dvn http-backend`, dvn fetches from it and pushes to it. Where it only gives out the files, dvn reads them and cannot push. Without DIR the clone goes into a folder of the same name below the current one."
     )]
     Clone {
         /// Make a clone without working files, which has the branches of the other as its own
@@ -552,7 +556,7 @@ enum Command {
     },
     /// List where HEAD was, the newest first
     #[command(
-        long_about = "List where HEAD was, the newest first.\n\nEvery commit, switch, reset, merge, cherry-pick and rebase moves HEAD, and each move is written down. `HEAD@{N}` is a revision: the commit that HEAD was at N moves ago. A commit that no branch leads to any more stays in the repository while an entry names it, so `dvn reset --hard HEAD@{1}` undoes the last move.\n\n`dvn gc` lets entries go that are older than 90 days, or than 30 days if the commit of HEAD does not come from theirs. A repository that follows Git keeps no reflog: Git's own says where the project was."
+        long_about = "List where HEAD was, the newest first.\n\nEvery commit, switch, reset, merge, cherry-pick and rebase moves HEAD, and each move is written down. `HEAD@{N}` is a revision: the commit that HEAD was at N moves ago. A commit that no branch leads to any more stays in the repository while an entry names it, so `dvn reset --hard HEAD@{1}` undoes the last move. `dvn reflog BRANCH` lists where a branch was, and `BRANCH@{N}` is the commit that it was at N moves ago.\n\n`dvn gc` lets entries go that are older than 90 days, or than 30 days if the commit of HEAD does not come from theirs. A repository that follows Git keeps no reflog: Git's own says where the project was."
     )]
     Reflog {
         #[command(subcommand)]
@@ -589,7 +593,7 @@ enum Command {
     },
     /// Fetch from a remote and merge its branch into this one
     #[command(
-        long_about = "Fetch from a remote and merge its branch into the branch of HEAD.\n\nWithout names it is the branch that this one follows, which `dvn clone` and `dvn push -u` set. A pull merges as `dvn merge` does, and never rebases: a file that both sides changed is unmerged, and stays as it is here until it is settled."
+        long_about = "Fetch from a remote and merge its branch into the branch of HEAD.\n\nWithout names it is the branch that this one follows, which `dvn clone` and `dvn push -u` set. A pull merges as `dvn merge` does, or with `--rebase` puts the commits of this branch after those that came. A file that both sides changed is unmerged, and stays as it is here until it is settled."
     )]
     Pull {
         /// Only move the branch forward, and refuse if that takes a new commit
@@ -749,7 +753,7 @@ enum ReflogCommand {
         /// How old an entry has to be: now, or a number of days as 30.days.ago [default: as gc does it]
         #[arg(long, value_name = "TIME")]
         expire: Option<String>,
-        /// Accepted as in Git. HEAD has the one reflog there is
+        /// Accepted as in Git. The reflogs of HEAD and of every branch are always taken together
         #[arg(long)]
         all: bool,
     },
@@ -760,7 +764,7 @@ enum RemoteCommand {
     Add {
         #[arg(value_name = "NAME")]
         name: String,
-        /// A folder, ssh://HOST/PATH or HOST:PATH, or https://HOST/PATH to fetch from
+        /// A folder, ssh://HOST/PATH or HOST:PATH, or https://HOST/PATH
         #[arg(value_name = "PATH")]
         address: String,
     },
@@ -786,7 +790,7 @@ enum RemoteCommand {
     SetUrl {
         #[arg(value_name = "NAME")]
         name: String,
-        /// A folder, ssh://HOST/PATH or HOST:PATH, or https://HOST/PATH to fetch from
+        /// A folder, ssh://HOST/PATH or HOST:PATH, or https://HOST/PATH
         #[arg(value_name = "PATH")]
         address: String,
     },

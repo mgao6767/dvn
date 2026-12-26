@@ -59,7 +59,7 @@ dvn log -- data/loans.csv
 ```
 
 ```text title="dvn answers"
-commit dd6d66ce4fc6  2026-12-25T03:07:21Z  1 added, 0 modified, 1 removed
+commit dd6d66ce4fc6  2026-12-25T03:07:21Z  1 added, 0 modified, 1 removed  on: HEAD, main
   data: 629e75fa9a5e
     Rename loans.csv to mortgages.csv
 commit 93dac0935d0c  2026-12-25T03:07:21Z  1 added, 0 modified, 0 removed

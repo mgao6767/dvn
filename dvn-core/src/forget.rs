@@ -166,7 +166,7 @@ impl Forgotten {
                 let names: Vec<String> = self.asked.iter().map(|p| crate::word(p)).collect();
                 let _ = writeln!(
                     out,
-                    "nothing is forgotten yet. The version of the last commit stays, the others cannot come back.\n  forget them for good: dvn forget --force -- {}",
+                    "nothing is forgotten yet. The version that HEAD or a branch has stays, the others cannot come back.\n  forget them for good: dvn forget --force -- {}",
                     names.join(" ")
                 );
             }

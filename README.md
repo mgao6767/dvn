@@ -45,7 +45,7 @@ Git LFS and DVC keep large files out of Git and move them between computers and 
 | Needs a server or remote storage | yes | for sharing | no: a shared folder or an `ssh` login is enough |
 | Copies data to co-authors | yes | yes | yes, with `dvn push` and `dvn pull` |
 
-They also work together: let dvn keep the history of the data on your disk, and use the other tool, or a shared folder, to pass files on.
+They also work together: dvn keeps the history and shows what changed, and the other tool can still move the files where your group already uses it.
 
 ### Beside Delta Lake, Iceberg and lakeFS
 
@@ -196,7 +196,7 @@ dvn diff --no-index loans_v1.csv loans_v2.csv
 **Any two versions:**
 
 ```sh
-dvn diff                                       # the files on the disk with the last commit
+dvn diff                                       # the files on the disk with what is staged, or else the last commit
 dvn diff HEAD~3 HEAD                           # two commits
 dvn diff HEAD~3:prices.csv HEAD:prices_v2.csv  # two files in the history
 ```
@@ -352,7 +352,7 @@ Every commit has a data ID. It follows from the names and the contents of the fi
 
 ```text
 $ dvn log
-commit 4be0a9d27c11  2026-03-02T10:15:00Z  0 added, 1 modified, 0 removed
+commit 4be0a9d27c11  2026-03-02T10:15:00Z  0 added, 1 modified, 0 removed  on: HEAD, main
   author: Ada Lovelace <ada@example.org>  data: 7c1d0e94a2f3
     Add 2024
 ```
@@ -384,7 +384,7 @@ $ dvn diff --changed-in rate --columns loan,rate --json
 - Counts are exact, and an answer says what it left out and which option shows it.
 - The same question gives the same answer, for any number of threads and any memory limit.
 - Errors have a name, such as `pending-changes`, and an exit code: 1 differences (with `--exit-code`), 2 wrong usage, 3 conflict, 4 damaged data, 5 input, output or unsupported.
-- There are no prompts and no pager.
+- There is no pager, and no prompt except `stash -p`, `rebase -i` and a login for a web server.
 
 [The interface](docs/interface.md) lists all fields and says what stays stable. Rust programs can use the `dvn-core` library.
 
@@ -426,7 +426,7 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 > [!IMPORTANT]
 > dvn is young. Keep a separate backup of data that you cannot replace. A repository on the same disk does not protect against losing the disk.
 
-- Branches, merges and remotes are new, and remotes over `ssh` are the newest part. They are tested like the rest, and less used.
+- Branches, merges, rebase, stash and remotes are new, and remotes over HTTPS are the newest part. They are tested like the rest, and less used.
 - A history keeps everything. For data that must be destroyed, `dvn forget` takes old versions out for good. It cannot wipe the drive or your backups.
 - Close programs that write to your files before a commit or checkout.
 - Not tested in folders that Dropbox, OneDrive, iCloud Drive or a similar service copies to other computers, and `init` warns there. Such a service copies the history file by file. Use the project from one computer at a time, let the copying finish in between, and run `dvn fsck` after it.
@@ -438,7 +438,7 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 | Command | What it does |
 |---|---|
 | `dvn init [DIR]` | Start a repository in this folder, or in DIR. `--bare` makes one without working files, for others to push to |
-| `dvn clone [-b BRANCH] PATH [DIR]` | Make a repository from another one, with its commits and files, on its branch or on the one you name. `HOST:PATH` or `ssh://HOST/PATH` is one on another machine |
+| `dvn clone [-b BRANCH] PATH [DIR]` | Make a repository from another one, with its commits and files, on its branch or on the one you name. `HOST:PATH` or `ssh://HOST/PATH` is one on another machine, and `https://HOST/PATH` one behind a web server |
 | `dvn fetch`, `dvn pull`, `dvn push` | Bring the commits of a remote, bring and merge them, or send yours. `push -u REMOTE BRANCH` the first time, `push --all` for every branch, and `pull --rebase` to put your commits after theirs without a merge |
 | `dvn remote [-v]` | List the other repositories that this one knows. `add NAME PATH`, `remove`, `rename`, `set-url`, `get-url` |
 | `dvn config user.name NAME` | Say who makes the commits here, also `user.email`. `--list` shows every setting |
@@ -477,9 +477,10 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 | `dvn fsck` | Check every stored byte |
 | `dvn recover` | Finish or undo an interrupted checkout. The next command does this by itself |
 | `dvn gc` | Remove what is no longer needed |
+| `dvn update-server-info` | Write the list of tags that a web server needs. dvn does this by itself |
 | `dvn forget [--force] PATH...` | Take all versions but the latest of each branch out of the history, for data that must be destroyed |
 
-A revision is `HEAD`, `HEAD~N`, a branch, `REMOTE/BRANCH`, a tag, the first 8 or more digits of a commit ID, `git:REV`, or `data:ID`. `--threads`, `--memory` and `--drive` limit what dvn uses. `dvn COMMAND --help` explains each command, and the [guide](docs/guide.md) covers options, limits and recovery.
+A revision is `HEAD`, a branch, `REMOTE/BRANCH`, a tag, the first 8 or more digits of a commit ID, `git:REV`, or `data:ID`. `~N` after it goes N commits back, and `^2` to the second parent of a merge. `HEAD@{N}` and `BRANCH@{N}` are where it was N moves ago, and `stash@{N}` is an entry of the stash. `--threads`, `--memory` and `--drive` limit what dvn uses. `dvn COMMAND --help` explains each command, and the [guide](docs/guide.md) covers options, limits and recovery.
 
 ## How it works
 

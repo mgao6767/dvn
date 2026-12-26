@@ -63,6 +63,11 @@ A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn st
 | `dvn stash push FILE` | Put aside only that file. `dvn stash -p` asks for each changed file |
 | `dvn reflog` | List every place you were, the newest first. `dvn reflog main` lists where a branch was |
 | `dvn reset --hard HEAD@{1}` | Undo the last move, whatever it was: a reset, an amend, a rebase |
+
+## Branches
+
+| Command | What it does |
+|---|---|
 | `dvn switch -c NAME` | Start a branch, to try something beside the main line |
 | `dvn switch NAME` | Go to a branch. Its files are put in place. `dvn switch -` goes back to the one before |
 | `dvn merge NAME` | Bring the versions of another branch into this one |
@@ -75,8 +80,15 @@ A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn st
 | `dvn rebase -i main` | The same, with a list in your editor: join versions with `squash` or `fixup`, leave one out with `drop`, change one with `edit`, or put them in another order |
 | `dvn rebase --continue` | Go on once a file that both sides changed is settled with `dvn add PATH`. `--skip` leaves that version out, `--abort` goes back. The same for `cherry-pick` |
 | `dvn branch` | List the branches |
+| `dvn branch -d NAME` | Remove a branch whose versions the branch you are on has. `-D` removes any |
+
+## Share
+
+| Command | What it does |
+|---|---|
 | `dvn init --bare FOLDER` | Make a shared repository without files of its own, for a group to send versions to |
-| `dvn clone FOLDER` | Make your own copy of a repository, with its versions and files. `HOST:FOLDER` names one on a server that you reach with `ssh`, and `https://...` one that is published on a website |
+| `dvn clone FOLDER` | Make your own copy of a repository, with its versions and files. `HOST:FOLDER` names one on a server that you reach with `ssh`, and `https://...` one behind a web server or published on a website. `-b NAME` starts on another branch |
+| `dvn remote add NAME ADDRESS` | Give another repository a name, to push to it and pull from it |
 | `dvn push` | Send your versions to the repository that you cloned |
 | `dvn pull` | Bring the versions of the others and merge them into yours |
 | `dvn pull --rebase` | Bring them and put your versions after theirs, without a merge |
@@ -85,8 +97,14 @@ A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn st
 | `dvn remote -v` | List the repositories that this one exchanges versions with |
 | `dvn update-server-info` | Write the list of names that a website needs. dvn does this by itself, so you need it only for a repository that an older dvn changed |
 | `dvn config user.name "NAME"` | Say who makes the versions here. Also `user.email` |
+
+## Names
+
+| Command | What it does |
+|---|---|
 | `dvn tag NAME` | Give the latest version a name |
 | `dvn tag` | List the names |
+| `dvn tag -d NAME` | Delete a name. The version stays |
 
 ## With Git
 
@@ -104,7 +122,8 @@ With `dvn git on`, Git has the staging area of the project. `dvn add` only track
 | Command | What it does |
 |---|---|
 | `dvn fsck` | Check every stored version |
-| `dvn gc` | Remove what is no longer needed. No version is lost |
+| `dvn gc` | Remove what is no longer needed. No version that a branch, a name or `dvn reflog` still leads to is lost |
+| `dvn forget FILE` | List the old versions of a file that would be taken out for good. `--force` does it |
 | `dvn recover` | Put things in order after an interruption. The next command does this by itself |
 
 ## How to name a version
@@ -115,6 +134,9 @@ With `dvn git on`, Git has the staging area of the project. `dvn add` only track
 | `HEAD~1`, `HEAD~2` | One or two before it |
 | `34a2a329` | The one whose ID begins like this. Use at least 8 characters |
 | `submitted` | The one with this tag |
+| `main`, `winsorised` | The latest version of that branch |
+| `HEAD@{1}`, `main@{1}` | Where you, or a branch, were one move ago |
+| `data:7c1d0e94` | The version with this data ID |
 | `git:main` | The data that belongs to this branch, tag or commit of Git |
 
 ## What the colours mean

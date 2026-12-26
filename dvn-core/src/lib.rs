@@ -1,4 +1,4 @@
-//! Version control for large data files on one machine, for programs. The command `dvn` is
+//! Version control for large data files, for programs. The command `dvn` is
 //! built on it.
 //!
 //! ```

@@ -76,7 +76,7 @@ dvn branch -m winsorised robustness     # another name
 dvn branch -d robustness                # remove the name
 ```
 
-`-d` removes a branch only if the branch you are on already leads to all its versions. If it has versions of its own, dvn says so, and `dvn branch -D` removes it all the same. Versions that no branch and no tag leads to are deleted by the next `dvn gc`.
+`-d` removes a branch only if the branch you are on already leads to all its versions. If it has versions of its own, dvn says so, and `dvn branch -D` removes it all the same. Versions that no branch and no tag leads to stay while `dvn reflog` still lists them, 30 days or more, and `dvn gc` deletes them after that.
 
 ## Look at an old version without a branch
 

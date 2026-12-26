@@ -17,7 +17,7 @@ dvn checkout git:v1-submitted --into package   # the data of that tag, in a fold
 dvn status --lock                # is this the data that the code was committed with?
 ```
 
-dvn copies no data between computers. A colleague gets the code and the lock from Git, and the data from where you usually put it.
+With `dvn git on`, dvn copies no data between computers. A colleague gets the code and the lock from Git, and the data from where you usually put it.
 
 ## The lock
 

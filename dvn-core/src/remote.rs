@@ -1776,7 +1776,7 @@ impl Repo {
         Ok(pushed)
     }
     /// Fetch from a remote and merge its branch into the branch of `HEAD`. Without names:
-    /// the branch that this one follows. It merges, and never rebases.
+    /// the branch that this one follows. It merges: a pull that rebases is a fetch and then a rebase.
     pub fn pull(
         &mut self,
         remote: Option<&str>,

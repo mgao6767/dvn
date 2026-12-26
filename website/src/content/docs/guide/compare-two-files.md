@@ -33,7 +33,7 @@ dvn show loans.dta
 dvn show loans.dta --rows 501:520 --columns loan,rate
 ```
 
-It works for CSV, Stata, SAS, R (`.rds`) and Parquet files of any size, and for Excel workbooks: `dvn show book.xlsx --sheet Notes`.
+It works for CSV, Stata, SAS, SPSS, R (`.rds`), Parquet and Feather files of any size, and for Excel workbooks: `dvn show book.xlsx --sheet Notes`.
 
 `dvn show loans.dta --table-id` gives the table an ID instead of rows. Two files with the same ID hold the same columns and values, whatever their format and the order of their rows. See [the recipe](/recipes/check-two-files-hold-the-same-table/).
 

@@ -78,10 +78,12 @@ to a line and ends with one of the type "end". Errors go to stderr with a name i
 and what can be done. Exit codes: 0 done, 1 differences (diff --exit-code), 2 wrong usage,
 3 conflict, 4 damaged data, 5 input, output or unsupported.
 
-A revision is HEAD, a tag, the first 8 or more digits of a commit ID, or HEAD~N or TAG~N for
-the Nth commit before it. After "dvn git on", git:REV is the data that belongs to a commit of
-Git, such as git:main. data:ID is the newest commit with the data that "dvn log" shows this
-ID for, by its first 8 or more digits.
+A revision is HEAD, a branch, REMOTE/BRANCH, a tag, or the first 8 or more digits of a commit
+ID. ~N after it goes N commits back, and ^2 to the second parent of a merge. HEAD@{N} and
+BRANCH@{N} are where it was N moves ago, and stash@{N} is an entry of the stash. After
+"dvn git on", git:REV is the data that belongs to a commit of Git, such as git:main. data:ID
+is the newest commit with the data that "dvn log" shows this ID for, by its first 8 or more
+digits.
 Only file bytes and relative UTF-8 paths are versioned. Filesystem metadata, ACLs,
 timestamps, alternate streams, hard-link topology, sparse layout and xattrs are excluded.
 Close programs that write to tracked files before commit or checkout.
@@ -337,7 +339,8 @@ Limits:
           
           [possible values: auto, ssd, hdd]
 
-Shows CSV and other text, SAS, Stata, R, Parquet and Excel files, from the disk or from history:
+Shows CSV and other text, SAS, Stata, SPSS, R, Parquet, Feather and Excel files, from the disk
+or from history:
 
   dvn show loans.dta
   dvn show HEAD~3:loans.sas7bdat --rows 501:520 --columns loan,rate
@@ -455,8 +458,9 @@ Limits:
           
           [possible values: auto, ssd, hdd]
 
-In files of lines and in SAS, Stata, R and Parquet files, diff shows the rows that differ
-as a table: +++ added, --- removed, -> changed, with old->new in each cell that changed.
+In files of lines and in SAS, Stata, SPSS, R, Parquet, Feather and Excel files, diff shows
+the rows that differ as a table: +++ added, --- removed, -> changed, with old->new in each
+cell that changed.
 Above the names of the columns, ! marks a row that says which ones were added (+++),
 removed (---) or moved (:). Columns that do not fit are left out as ..., those without
 changes first. Lines are numbered from 1, or given by their byte if counting them would
@@ -482,7 +486,7 @@ Rows are paired in the order of the files. These options say what else belongs t
 A name in a list that holds a comma goes between double quotes, as in a CSV file, and its
 number does as well: --columns 'loan,"rate, adjusted"' or --columns 1,4.
 
-  dvn diff --files old.csv new.csv               two files on the disk
+  dvn diff --no-index old.csv new.csv            two files on the disk
   dvn diff HEAD~3:prices.csv HEAD:prices_v2.csv  two files in the history
   dvn diff git:main                              the data of a commit of Git
 

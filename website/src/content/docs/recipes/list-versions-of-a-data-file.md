@@ -12,7 +12,7 @@ You want to know what happened to `data/loans.csv` over time: which versions exi
    ```
 
    ```text title="dvn answers"
-   commit 9d677bb9aa13  2026-12-25T03:07:18Z  0 added, 1 modified, 0 removed
+   commit 9d677bb9aa13  2026-12-25T03:07:18Z  0 added, 1 modified, 0 removed  on: HEAD, main
      data: a8f8db9ddcf8
        Drop loan 1007, add loan 1013 and loan-to-value
    commit 1211d2b9e86c  2026-12-25T03:07:18Z  0 added, 1 modified, 0 removed
@@ -25,17 +25,17 @@ You want to know what happened to `data/loans.csv` over time: which versions exi
 
    Each `commit` is one saved version. The line shows its ID, the time in universal time (UTC), and how many files it added, changed or removed. Below it is your note.
 
-2. Leave out the file name to list the versions of all files. dvn shows the latest 20. `--limit` sets another number.
+2. Leave out the file name to list the versions of all files. dvn shows the latest 20. `-n` sets another number.
 
    ```sh
-   dvn log --limit 1
+   dvn log -n 1
    ```
 
    ```text title="dvn answers"
-   commit 9d677bb9aa13  2026-12-25T03:07:18Z  0 added, 1 modified, 0 removed
+   commit 9d677bb9aa13  2026-12-25T03:07:18Z  0 added, 1 modified, 0 removed  on: HEAD, main
      data: a8f8db9ddcf8
        Drop loan 1007, add loan 1013 and loan-to-value
-   1 of 4 commits listed. All of them: --limit 4
+   1 of 4 commits listed. All of them: -n 4
    ```
 
 3. See what the latest version changed. `HEAD` is the latest version and `HEAD~1` the one before it.

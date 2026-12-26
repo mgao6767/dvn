@@ -47,7 +47,7 @@ dvn forget -- data/survey.csv
 
 ```text
 would forget: 6 versions of data/survey.csv, 48,112,930 bytes
-nothing is forgotten yet. The version of the last commit stays, the others cannot come back.
+nothing is forgotten yet. The version that HEAD or a branch has stays, the others cannot come back.
   forget them for good: dvn forget --force -- data/survey.csv
 ```
 

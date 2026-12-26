@@ -43,7 +43,7 @@ dvn does not copy the folder for you, and it sends nothing by itself. It is no b
 **dvn says `not-a-repository` in the new place.** The hidden folder `.dvn` did not come along. Some copy programs leave out hidden folders. Copy the folder again with hidden files included.
 
 :::note
-Keep the project on a disk of your own computer. dvn has not been tested on network drives or in folders that Dropbox, OneDrive or similar programs keep in step.
+Keep the project out of folders that Dropbox, OneDrive or similar programs keep in step: dvn has not been tested there.
 :::
 
 ## Related

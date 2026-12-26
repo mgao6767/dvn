@@ -66,14 +66,14 @@ export default defineConfig({
 			plugins: [
 				starlightLlmsTxt({
 					projectName: 'dvn',
-					description: 'dvn is a command-line program that keeps every version of large data files on the local disk and shows which rows and columns changed between two versions of a CSV, SAS, Stata, R, Parquet or Excel file.',
+					description: 'dvn is a command-line program that keeps every version of large data files and shows which rows and columns changed between two versions of a CSV, SAS, Stata, R, Parquet or Excel file.',
 					details: [
 						'Rules for using it from a program or an agent:',
 						'',
 						'- Add `--json` to any command. It writes one object to a line and ends with one of the type `end`. If that line is missing, the answer is not complete.',
 						'- Begin a comparison with `dvn diff --limit 0`, which only counts, and then ask for a part: `--changes 101:200`, `--only removed`, `--changed-in COLUMN`, `--columns A,B`.',
 						'- Errors go to stderr with a name such as `pending-changes` and commands that can be run next. Never add `--force` without asking the user: it destroys changes that are not committed.',
-						'- There are no prompts and no pager. dvn does not copy data between computers and is no backup.',
+						'- There is no pager, and only `stash -p` and `rebase -i` ask anything. dvn sends data to another repository only with `dvn push`, and it is no backup.',
 						'',
 						`Every page is also there as Markdown: put \`index.md\` behind its address, as in ${at('guide/see-changes/index.md')}.`,
 						'',

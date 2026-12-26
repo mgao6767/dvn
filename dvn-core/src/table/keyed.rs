@@ -187,7 +187,9 @@ impl Tables<'_> {
         } else {
             self.old.count()
         };
-        let mut all = Vec::with_capacity((count / round.1) as usize);
+        // The count can come from a damaged header. Reserve at most a window
+        // until the reader has seen the rows.
+        let mut all = Vec::with_capacity(most.min((count / round.1) as usize));
         let mut sound = true;
         match crew {
             None => sound = self.mark(0..count, (new, most), keys, round, &mut all)?,
@@ -282,8 +284,7 @@ pub(super) fn compare(
     let all = (counts.0 + counts.1) as usize * size_of::<Row>();
     let rounds = all.div_ceil(room).max(1) as u64;
     let (mut added, mut removed, mut differ) = (Vec::new(), Vec::new(), Vec::new());
-    // Where the partner of each old row is, to see whether they keep their order.
-    let mut partners = vec![NONE; counts.0 as usize];
+    let mut partners = Vec::new();
     let mut twice = (Twice::default(), Twice::default());
     for round in 0..rounds {
         let round = (round, rounds);
@@ -293,6 +294,11 @@ pub(super) fn compare(
         let Some(now) = tables.marks((true, most), keys, round, crew)? else {
             return Ok(Err(ASTRAY));
         };
+        // Only once both versions have been read, make room for the partner
+        // of each old row, to see whether they keep their order.
+        if round.0 == 0 {
+            partners.resize(counts.0 as usize, NONE)
+        }
         let (mut a, mut b) = (&was[..], &now[..]);
         loop {
             let order = match (a.first(), b.first()) {

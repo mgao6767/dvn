@@ -130,6 +130,25 @@ fn two_spss_files_are_compared_by_rows_and_by_a_key() {
 /// More rows than the reader keeps its place for, read forwards, from the middle and from
 /// the end.
 #[test]
+fn an_impossible_row_count_is_refused_before_pairing_by_key() {
+    let s = sandbox();
+    for name in ["plain.sav", "new.sav", "new.zsav"] {
+        let mut file = fs::read(s.0.join(name)).unwrap();
+        // Even one byte per row would not fit. Keep the count small enough
+        // that a regression does not exhaust memory in the test itself.
+        file[80..84].copy_from_slice(&10_000i32.to_le_bytes());
+        fs::write(s.0.join("short.sav"), file).unwrap();
+        let told = s.ok(&["diff", "--files", "short.sav", name, "--key", "firm"]);
+        assert!(
+            told.contains(
+                "the old version is an SPSS file that cannot be read: the file ends too early"
+            ),
+            "{name}: {told}"
+        );
+    }
+}
+
+#[test]
 fn rows_far_into_a_packed_spss_file_are_found() {
     let s = sandbox();
     let told = s.ok(&[

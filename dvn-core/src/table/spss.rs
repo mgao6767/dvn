@@ -429,10 +429,15 @@ impl Table {
             let last = feed.blocks.last();
             feed.end = last.map_or(data, |b| b.at + b.len)
         }
-        let rows = match (u64::try_from(cases), packing) {
-            (Ok(cases), 0) => Some(cases.min((feed.end - data) / (cells as u64 * 8))),
-            (Err(_), 0) => Some((feed.end - data) / (cells as u64 * 8)),
-            (cases, _) => cases.ok(),
+        // Even packed, each cell needs at least one command byte. For a zsav
+        // the block list has already given the length of the command stream.
+        let least = cells as u64 * if packing == 0 { 8 } else { 1 };
+        let most = (feed.end - data) / least;
+        let rows = match u64::try_from(cases) {
+            Ok(n) if n > most => return Err(Stop::Why(CUT)),
+            Ok(n) => Some(n),
+            Err(_) if packing == 0 => Some(most),
+            Err(_) => None,
         };
         Ok(Self {
             big,

@@ -189,6 +189,8 @@ dvn reflog                        # where HEAD was, the newest first
 dvn branch rescue "HEAD@{1}"      # keep the previous position without replacing files
 ```
 
+If you staged a file and then edited it again, use `dvn stash pop --index` to get both versions back. The first goes into the index and the second into the working file. To bring back the working files and keep the stash, use `dvn stash apply`.
+
 ## Comparing data
 
 **Any two files.** This needs no repository:
@@ -355,7 +357,7 @@ This is experimental. A commit then reads each new table once more, which takes 
 
 ## Citing a dataset
 
-Every commit has a data ID. It follows from the names and the contents of the files and from nothing else, so the same data has the same ID on every computer, whoever committed it and when.
+Every commit has a data ID. Two people who use `dvn init` and save the same bytes under the same paths get the same data ID, whoever committed the files and when. Keep the default profile for data you intend to share. The optional `dvn init --profile fixed` produces different file and data IDs and cannot use `dvn.lock`.
 
 ```text
 $ dvn log

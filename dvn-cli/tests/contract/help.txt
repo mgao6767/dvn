@@ -20,6 +20,7 @@ Commands:
   log                 List the commits, the newest first
   show                Show the columns and some rows of a file, from the disk or from a commit
   diff                Show what differs between the working files and a commit, two commits, or any two files
+  symbolic-ref        Print the branch that HEAD names. On no branch the command fails
   branch              List the branches, or make, rename or delete one
   switch              Go to another branch, and put its files in place
   restore             Make working files what the index has, or the index what a commit has
@@ -218,7 +219,7 @@ Arguments:
 
 Options:
   -a, --all
-          Take every tracked file as it is now, and leave out those that are gone
+          Take changes and removals of tracked files. New files need dvn add first
 
       --json
           One object of JSON to a line, for programs. The last one has the type "end"
@@ -262,6 +263,13 @@ Limits:
           What kind of drive holds the repository [default: auto] [env: DVN_DRIVE]
           
           [possible values: auto, ssd, hdd]
+
+After a script writes the file, on every run:
+  dvn add loans.dta
+  dvn commit -m "Update loans"
+
+To save changes and removals of all tracked files:
+  dvn commit -am "Correct rates"
 
 $ dvn log --help
 List the commits, the newest first
@@ -782,6 +790,26 @@ Usage: dvn git off [OPTIONS]
 Options:
       --json          One object of JSON to a line, for programs. The last one has the type "end"
       --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+  -h, --help          Print help
+
+Limits:
+      --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
+      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+      --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
+
+$ dvn symbolic-ref --help
+Print the branch that HEAD names. On no branch the command fails
+
+Usage: dvn symbolic-ref [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The name to read [possible values: HEAD]
+
+Options:
+      --json          One object of JSON to a line, for programs. The last one has the type "end"
+      --short         Leave off refs/heads/
+      --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+  -q, --quiet         On no branch, say nothing and exit with 1
   -h, --help          Print help
 
 Limits:

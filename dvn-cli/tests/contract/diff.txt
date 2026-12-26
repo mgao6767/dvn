@@ -11,7 +11,7 @@ staged 6 files; N bytes stored
   added  words.txt
 
 $ dvn commit -m first
-committed COMMIT-1  6 added, 0 modified, 0 removed; N bytes stored
+committed COMMIT-1  6 added, 0 modified, 0 removed; N bytes stored  on main
 
 $ dvn add new.csv
 staged 1 file; N bytes stored
@@ -432,7 +432,7 @@ $ dvn diff --json -- same.csv
 {"type":"end","schema":2,"files":0,"compared":1,"different":false,"complete":true}
 
 $ dvn commit -a -m second
-committed COMMIT-2  1 added, 5 modified, 0 removed; N bytes stored
+committed COMMIT-2  1 added, 5 modified, 0 removed; N bytes stored  on main
 
 $ dvn diff
 identical: 7 files

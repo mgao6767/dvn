@@ -309,7 +309,7 @@ pub fn staged_json(files: &[String], lines: String) -> String {
     out + &lines[end..]
 }
 /// The first of some names, and how many more there are.
-fn some(all: &[String]) -> String {
+pub fn some(all: &[String]) -> String {
     let first = all.iter().take(NAMED);
     let mut out = first
         .map(|name| dvn_core::visible(name))

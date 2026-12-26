@@ -262,8 +262,11 @@ enum Command {
         exit_code: bool,
     },
     /// Record what is staged, or with -a every tracked file as it is
+    #[command(
+        after_long_help = "After a script writes the file, on every run:\n  dvn add loans.dta\n  dvn commit -m \"Update loans\"\n\nTo save changes and removals of all tracked files:\n  dvn commit -am \"Correct rates\""
+    )]
     Commit {
-        /// Take every tracked file as it is now, and leave out those that are gone
+        /// Take changes and removals of tracked files. New files need dvn add first
         #[arg(short, long)]
         all: bool,
         /// What this version is, for the log
@@ -308,6 +311,18 @@ enum Command {
     /// Show what differs between the working files and a commit, two commits, or any two files
     #[command(after_long_help = DIFF)]
     Diff(DiffArgs),
+    /// Print the branch that HEAD names. On no branch the command fails
+    SymbolicRef {
+        /// Leave off refs/heads/
+        #[arg(long)]
+        short: bool,
+        /// On no branch, say nothing and exit with 1
+        #[arg(short, long)]
+        quiet: bool,
+        /// The name to read
+        #[arg(value_parser = ["HEAD"])]
+        name: String,
+    },
     /// List the branches, or make, rename or delete one
     Branch {
         /// Delete the branch NAME, if HEAD leads to its commits
@@ -1184,6 +1199,39 @@ fn stashed(word: Option<&str>) -> Result<u64> {
 fn follows_git(why: &str) -> Error {
     Error::invalid(format!("this repository follows Git: {why}")).named("follows-git")
 }
+/// A commit can succeed and still leave the work of a script off the branch or out
+/// of the history altogether. Say so while the person can still put it right.
+fn commit_advice(repo: &Repo, done: &dvn_core::Committed, all: bool, json: bool) {
+    let Some(head) = &done.head else { return };
+    if head.branch.is_none() {
+        let e = Error::invalid(format!(
+            "HEAD is detached at {}, on no branch",
+            &done.id[..12]
+        ))
+        .named("detached-head");
+        let e = match repo.sequencing() {
+            Some(_) => e.next("see what is under way", "dvn status"),
+            None => e.next("keep the work on a new branch", "dvn switch -c NAME"),
+        };
+        git::warn(&e, json)
+    }
+    // Also catch a first commit of no files. A failure to list files after
+    // publication cannot make the commit fail.
+    if all && (!done.new || done.added + done.modified + done.removed == 0) {
+        match repo.untracked() {
+            Ok(files) if !files.is_empty() => {
+                let names = answer::some(&files);
+                let e = Error::invalid(format!("-a takes only tracked files. Left out: {names}"))
+                    .named("untracked-files")
+                    .next("see what is untracked", "dvn status -s")
+                    .next("stage a new file", "dvn add -- PATH");
+                git::warn(&e, json)
+            }
+            Err(e) => git::warn(&e, json),
+            _ => {}
+        }
+    }
+}
 /// The names of files and folders, where the top folder of the repository is the empty
 /// name and stands for every file.
 fn specs(repo: &Repo, cwd: &Path, raw: &[String]) -> Result<Vec<String>> {
@@ -1478,7 +1526,11 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         Command::Config { value, unset, .. } => value.is_some() || *unset,
         Command::Reflog { command, .. } => matches!(command, Some(ReflogCommand::Expire { .. })),
         Command::Stash { command, .. } => !matches!(command, Some(StashCommand::List)),
-        Command::Status { .. } | Command::Log { .. } | Command::Diff(_) | Command::Verify => false,
+        Command::Status { .. }
+        | Command::Log { .. }
+        | Command::Diff(_)
+        | Command::SymbolicRef { .. }
+        | Command::Verify => false,
         _ => true,
     };
     // Two names of files without --files are a likely slip.
@@ -1883,6 +1935,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 let mut done = repo.commit_staged(&message)?;
                 done.amended = replaced;
                 git::upgraded(&repo, json);
+                commit_advice(&repo, &done, false, json);
                 return say(&|paint| done.painted(paint), &|| done.json());
             }
             repo.set_device(match device {
@@ -1911,6 +1964,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             })?;
             done.amended = replaced;
             git::upgraded(&repo, json);
+            commit_advice(&repo, &done, all, json);
             let new = git::keep_ignored(&repo, json);
             let staged = git::stage(&repo, json);
             say(
@@ -1926,6 +1980,27 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 tell(|paint| paint.soft(&time) + "\n")
             }
             Ok(0)
+        }
+        Command::SymbolicRef { short, quiet, .. } => {
+            let branch = match repo.symbolic_head() {
+                Ok(branch) => branch,
+                Err(e) if quiet && e.name == "detached-head" => {
+                    if json {
+                        say(&|_| String::new(), &|| {
+                            json::end().raw("branch", "null").line() + "\n"
+                        })?;
+                    }
+                    return Ok(1);
+                }
+                Err(e) => return Err(e),
+            };
+            say(
+                &|_| match short {
+                    true => format!("{branch}\n"),
+                    false => format!("refs/heads/{branch}\n"),
+                },
+                &|| json::end().text("branch", branch).line() + "\n",
+            )
         }
         Command::Branch {
             delete,

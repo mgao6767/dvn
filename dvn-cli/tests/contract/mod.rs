@@ -261,8 +261,10 @@ fn commands(mut r: Record) {
     r.run("rm --cached -- sub/notes.txt");
     r.run("rm --cached --json -- sub/notes.txt");
     r.run("commit -a -m third --json");
+    r.write("gvkey.dta", b"new");
     r.run("commit -a -m again");
     r.run("commit -a -m again --json");
+    fs::remove_file(r.s.0.join("gvkey.dta")).unwrap();
     r.run("log");
     r.run("log --json");
     r.run("log -n 1");
@@ -313,6 +315,8 @@ fn branches(mut r: Record) {
     r.run("init");
     r.run("branch");
     r.run("branch --json");
+    r.run("symbolic-ref HEAD");
+    r.run("symbolic-ref --short HEAD --json");
     r.run("branch early");
     r.write("a.csv", b"id,x\n1,2\n");
     r.write("b.csv", b"id,y\n1,5\n");
@@ -361,6 +365,9 @@ fn branches(mut r: Record) {
     r.run("branch -D fix");
     r.say("A commit and no branch");
     r.run("switch --detach work~1");
+    r.run("symbolic-ref --short HEAD");
+    r.run("symbolic-ref -q HEAD --json");
+    r.run("commit -a -m again --json");
     r.run("branch");
     r.run("branch --json");
     r.run("checkout main");
@@ -965,6 +972,7 @@ fn help(mut r: Record) {
     ] {
         r.run(&format!("{name} --help"))
     }
+    r.run("symbolic-ref --help");
     r.run("nonsense");
     r.run("nonsense --json");
     r.run("diff --limit few --json");

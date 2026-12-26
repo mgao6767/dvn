@@ -6,6 +6,9 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 
 ## Unreleased
 
+- **`dvn commit`** says which branch has the version. On no branch it warns and tells how to keep the work. If `-a` finds no changes and there are untracked files, it names them and suggests `dvn add`.
+- **`dvn symbolic-ref --short HEAD`** prints the branch and fails on no branch, so a script can check before it stages and commits a file.
+
 - **`dvn restore DIR`** leaves unmerged files alone. In 0.6.0, if every file in the folder was unmerged, it could restore every file in the repository, losing edits inside and outside the folder.
 - **`dvn stash`** keeps the index as it was until the entry is saved. In 0.6.0, if a file was staged and then changed again, a stash that was refused or interrupted could leave the later version staged in place of the earlier one.
 - **`dvn stash`** takes a staged removal even when the file was the last one tracked or the only one named.

@@ -7,6 +7,12 @@ $ dvn branch
 $ dvn branch --json
 {"type":"end","schema":2,"branches":0,"head":"main","commit":null}
 
+$ dvn symbolic-ref HEAD
+refs/heads/main
+
+$ dvn symbolic-ref --short HEAD --json
+{"type":"end","schema":2,"branch":"main"}
+
 $ dvn branch early
 stderr: error[unknown-revision]: there are no commits yet
 exit: 2
@@ -17,7 +23,7 @@ staged 2 files; N bytes stored
   added  b.csv
 
 $ dvn commit -m first
-committed COMMIT-1  2 added, 0 modified, 0 removed; N bytes stored
+committed COMMIT-1  2 added, 0 modified, 0 removed; N bytes stored  on main
 
 ## Branches
 
@@ -102,10 +108,10 @@ stderr:   list the branches: dvn branch
 exit: 2
 
 $ dvn commit -a -m second
-committed COMMIT-2  0 added, 1 modified, 0 removed; N bytes stored
+committed COMMIT-2  0 added, 1 modified, 0 removed; N bytes stored  on work
 
 $ dvn commit -a -m third
-committed COMMIT-3  0 added, 1 modified, 0 removed; N bytes stored
+committed COMMIT-3  0 added, 1 modified, 0 removed; N bytes stored  on work
 
 $ dvn log --oneline
 COMMIT-3 (HEAD, work) third
@@ -190,6 +196,20 @@ $ dvn switch --detach work~1
 switched to no branch at COMMIT-2: 1 file changed
   modified  a.csv
 Commits made here belong to no branch. To keep them: dvn switch -c NAME
+
+$ dvn symbolic-ref --short HEAD
+stderr: error[detached-head]: HEAD is on no branch
+stderr:   start a branch here: dvn switch -c NAME
+exit: 3
+
+$ dvn symbolic-ref -q HEAD --json
+{"type":"end","schema":2,"branch":null}
+exit: 1
+
+$ dvn commit -a -m again --json
+{"type":"commit","id":"COMMIT-2","new":false,"added":0,"modified":0,"removed":0,"tracked_bytes":18,"stored_bytes":N,"reused_bytes":18,"repeated_bytes":0,"branch":null}
+{"type":"end","schema":2}
+stderr: {"type":"warning","warning":"detached-head","message":"HEAD is detached at COMMIT-2, on no branch","next":[{"purpose":"keep the work on a new branch","command":"dvn switch -c NAME"}]}
 
 $ dvn branch
 * no branch at COMMIT-2
@@ -295,7 +315,7 @@ stderr:   list the commits: dvn log
 exit: 2
 
 $ dvn commit -a -m fifth
-committed COMMIT-5  0 added, 1 modified, 0 removed; N bytes stored
+committed COMMIT-5  0 added, 1 modified, 0 removed; N bytes stored  on paper
 
 $ dvn revert paper~3 --json
 stderr: {"type":"error","error":"conflict","message":"a.csv was changed again after the commit COMMIT-2, so what that commit did to it cannot be undone alone","path":"a.csv","next":[{"purpose":"see the commits that changed it","command":"dvn log -- a.csv"}],"exit":3}
@@ -313,7 +333,9 @@ switched to no branch at COMMIT-5
 Commits made here belong to no branch. To keep them: dvn switch -c NAME
 
 $ dvn commit -a -m sixth
-committed COMMIT-6  0 added, 1 modified, 0 removed; N bytes stored
+committed COMMIT-6  0 added, 1 modified, 0 removed; N bytes stored  on no branch
+stderr: warning[detached-head]: HEAD is detached at COMMIT-6, on no branch
+stderr:   keep the work on a new branch: dvn switch -c NAME
 
 $ dvn switch main
 switched to the branch main at COMMIT-1: 2 files changed

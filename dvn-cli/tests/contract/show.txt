@@ -282,7 +282,7 @@ staged 5 files; N bytes stored
   added  t.sas7bdat
 
 $ dvn commit -m first
-committed COMMIT-1  5 added, 0 modified, 0 removed; N bytes stored
+committed COMMIT-1  5 added, 0 modified, 0 removed; N bytes stored  on main
 
 $ dvn show HEAD:t.dta --limit 1
 HEAD:t.dta  stata  5 rows, 3 columns, 2,578 bytes

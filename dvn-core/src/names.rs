@@ -121,6 +121,15 @@ impl Repo {
             commit: self.state.tip.map(|tip| hex(&tip)),
         }
     }
+    /// The branch that HEAD names, even before the first commit.
+    pub fn symbolic_head(&self) -> Result<&str> {
+        self.leads()?;
+        self.state.head.as_deref().ok_or_else(|| {
+            Error::conflict("HEAD is on no branch")
+                .named("detached-head")
+                .next("start a branch here", "dvn switch -c NAME")
+        })
+    }
     fn branch_of(&self, name: &str, id: Option<Id>) -> Result<Branch> {
         let commit = id.map(|id| self.commit_obj(id)).transpose()?;
         Ok(Branch {

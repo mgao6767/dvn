@@ -635,6 +635,8 @@ impl Tracked {
 pub struct Committed {
     /// The newest commit, in full.
     pub id: String,
+    /// Where the commit is. With a lock the branches are those of Git.
+    pub head: Option<crate::Head>,
     /// False if the files are as they were in it, so that no commit was made.
     pub new: bool,
     pub added: u64,
@@ -663,16 +665,23 @@ impl Committed {
     pub fn painted(&self, paint: Paint) -> String {
         let id = paint.id(&self.id);
         let unchanged = paint.strong("unchanged");
+        let on = match &self.head {
+            Some(head) => format!(
+                "  on {}",
+                paint.strong(head.branch.as_deref().unwrap_or("no branch"))
+            ),
+            None => String::new(),
+        };
         match self.new {
             false if self.lock_written => format!("{unchanged} {id}; dvn.lock is updated\n"),
-            false => format!("{unchanged} {id}\n"),
+            false => format!("{unchanged} {id}{on}\n"),
             true => {
                 let replaced = match &self.amended {
                     Some(old) => format!("It replaces {}.\n", paint.id(old)),
                     None => String::new(),
                 };
                 format!(
-                    "{} {id}  {}; {} bytes stored\n{replaced}",
+                    "{} {id}  {}; {} bytes stored{on}\n{replaced}",
                     paint.head(Tone::Good, "committed"),
                     counts(paint, self.added, self.modified, self.removed),
                     group(self.stored_bytes)
@@ -691,6 +700,9 @@ impl Committed {
             .number("stored_bytes", self.stored_bytes)
             .number("reused_bytes", self.reused_bytes)
             .number("repeated_bytes", self.repeated_bytes);
+        if let Some(head) = &self.head {
+            line.maybe("branch", head.branch.as_deref());
+        }
         if self.lock_written {
             line.flag("lock_written", true);
         }

@@ -1870,6 +1870,7 @@ impl Repo {
                 self.state = state;
                 return Ok(Committed {
                     id: String::new(),
+                    head: None,
                     new: false,
                     added: staged.0,
                     modified: staged.1,
@@ -1927,6 +1928,7 @@ impl Repo {
             };
             return Ok(Committed {
                 id: hex(&same),
+                head: (!locked).then(|| self.head()),
                 new: false,
                 added: 0,
                 modified: 0,
@@ -1953,6 +1955,7 @@ impl Repo {
         let (added, modified, removed) = count(previous, &named);
         Ok(Committed {
             id: hex(&tip),
+            head: (!locked).then(|| self.head()),
             new: true,
             added,
             modified,

@@ -7,7 +7,7 @@ staged 2 files; N bytes stored
   added  b.csv
 
 $ dvn commit -m first
-committed COMMIT-1  2 added, 0 modified, 0 removed; N bytes stored
+committed COMMIT-1  2 added, 0 modified, 0 removed; N bytes stored  on main
 
 $ dvn verify
 damaged: 1 version of a file

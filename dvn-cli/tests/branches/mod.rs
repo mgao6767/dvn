@@ -200,6 +200,72 @@ fn a_switch_keeps_changes_where_the_commits_agree_and_loses_none() {
 }
 
 #[test]
+fn a_script_can_check_the_branch_before_it_adds_a_file() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    assert_eq!(s.ok(&["symbolic-ref", "HEAD"]), "refs/heads/main\n");
+    assert_eq!(s.ok(&["symbolic-ref", "--short", "HEAD"]), "main\n");
+    s.write("a", b"one");
+    s.ok(&["add", "a"]);
+    assert!(s.ok(&["commit", "-m", "first"]).contains("on main"));
+    s.ok(&["switch", "-c", "data/loans"]);
+    assert_eq!(
+        json(&s, &["symbolic-ref", "--short", "HEAD"])[0]["branch"],
+        "data/loans"
+    );
+    s.write("a", b"two");
+    assert_eq!(
+        json(&s, &["commit", "-a", "-m", "next"])[0]["branch"],
+        "data/loans"
+    );
+    s.ok(&["checkout", "HEAD~1"]);
+    let out = s.run(&["symbolic-ref", "-q", "HEAD"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty() && out.stderr.is_empty());
+    assert_eq!(
+        failed(&s, &["symbolic-ref", "--short", "HEAD"]),
+        ("detached-head".into(), 3)
+    );
+    assert!(
+        s.run(&["symbolic-ref", "HEAD", "refs/heads/main"])
+            .status
+            .code()
+            != Some(0)
+    );
+    assert!(head(&s).0.is_none());
+}
+
+#[test]
+fn a_commit_on_no_branch_says_how_to_keep_it() {
+    let s = two_branches();
+    s.ok(&["checkout", "HEAD~1"]);
+    s.write("a", b"from the script");
+    let out = s.run(&["commit", "-a", "-m", "from Stata"]);
+    assert!(out.status.success());
+    assert!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .contains("on no branch")
+    );
+    let warning = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        warning.contains("warning[detached-head]") && warning.contains("dvn switch -c"),
+        "{warning}"
+    );
+    s.write("a", b"another edit");
+    s.ok(&["add", "a"]);
+    let out = s.run(&["commit", "-m", "staged", "--json"]);
+    assert!(out.status.success());
+    let warning: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(warning["warning"], "detached-head");
+    let text = String::from_utf8(out.stdout).unwrap();
+    let commit: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!(commit.get("branch"), Some(&Value::Null));
+    s.ok(&["switch", "-c", "keep"]);
+    assert_eq!(head(&s).1.as_deref(), commit["id"].as_str());
+}
+
+#[test]
 fn head_can_name_a_commit_and_what_is_left_behind_is_told() {
     let s = two_branches();
     let (_, side) = head(&s);

@@ -366,8 +366,9 @@ impl Repo {
         for id in index.values() {
             bytes = bytes.saturating_add(self.file_size(*id)?)
         }
-        let done = |id: Option<Id>, new: bool, (added, modified, removed)| Committed {
+        let done = |repo: &Repo, id: Option<Id>, new: bool, (added, modified, removed)| Committed {
             id: id.map(|id| hex(&id)).unwrap_or_default(),
+            head: Some(repo.head()),
             new,
             added,
             modified,
@@ -392,7 +393,7 @@ impl Repo {
                         |_| std::ops::ControlFlow::Continue(()),
                     );
                 }
-                return Ok(done(self.state.tip, false, (0, 0, 0)));
+                return Ok(done(self, self.state.tip, false, (0, 0, 0)));
             };
             let more = status.unstaged.len() - 1;
             let others = match more {
@@ -418,7 +419,7 @@ impl Repo {
         state.staged.clear();
         let key = self.stage_state(&mut state)?;
         self.switch(key, state)?;
-        Ok(done(Some(tip), true, count(&head, &index)))
+        Ok(done(self, Some(tip), true, count(&head, &index)))
     }
     /// Let the index have files as a commit has them, `HEAD` if none is named. The working
     /// files stay. A file that the commit does not have is not tracked any more.

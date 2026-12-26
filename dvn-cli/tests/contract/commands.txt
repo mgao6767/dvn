@@ -30,7 +30,7 @@ $ dvn status --json
 {"type":"end","schema":2,"branch":"main","files":0,"pending":0,"staged":0,"unstaged":0,"untracked":0,"clean":true}
 
 $ dvn commit -m nothing
-committed COMMIT-1  0 added, 0 modified, 0 removed; N bytes stored
+committed COMMIT-1  0 added, 0 modified, 0 removed; N bytes stored  on main
 
 $ dvn diff
 identical: 0 files
@@ -75,7 +75,7 @@ $ dvn status --json
 {"type":"end","schema":2,"branch":"main","head":"COMMIT-1","files":3,"pending":3,"staged":3,"unstaged":0,"untracked":0,"clean":false}
 
 $ dvn commit -m "first version"
-committed COMMIT-2  3 added, 0 modified, 0 removed; N bytes stored
+committed COMMIT-2  3 added, 0 modified, 0 removed; N bytes stored  on main
 
 $ dvn status
 on main
@@ -120,7 +120,7 @@ not staged: 2 files
   The next commit takes what is staged. To stage these too: dvn add PATH
 
 $ dvn commit -m second
-committed COMMIT-3  1 added, 0 modified, 0 removed; N bytes stored
+committed COMMIT-3  1 added, 0 modified, 0 removed; N bytes stored  on main
 
 $ dvn commit -m second
 stderr: error[nothing-staged]: nothing is staged, and loans.csv and 1 other file changed since the last commit
@@ -160,15 +160,19 @@ stderr: {"type":"error","error":"unknown-path","message":"sub/notes.txt is not t
 exit: 2
 
 $ dvn commit -a -m third --json
-{"type":"commit","id":"COMMIT-4","new":true,"added":0,"modified":1,"removed":1,"tracked_bytes":166,"stored_bytes":N,"reused_bytes":13,"repeated_bytes":0}
+{"type":"commit","id":"COMMIT-4","new":true,"added":0,"modified":1,"removed":1,"tracked_bytes":166,"stored_bytes":N,"reused_bytes":13,"repeated_bytes":0,"branch":"main"}
 {"type":"end","schema":2}
 
 $ dvn commit -a -m again
-unchanged COMMIT-4
+unchanged COMMIT-4  on main
+stderr: warning[untracked-files]: -a takes only tracked files. Left out: gvkey.dta
+stderr:   see what is untracked: dvn status -s
+stderr:   stage a new file:      dvn add -- PATH
 
 $ dvn commit -a -m again --json
-{"type":"commit","id":"COMMIT-4","new":false,"added":0,"modified":0,"removed":0,"tracked_bytes":166,"stored_bytes":N,"reused_bytes":166,"repeated_bytes":0}
+{"type":"commit","id":"COMMIT-4","new":false,"added":0,"modified":0,"removed":0,"tracked_bytes":166,"stored_bytes":N,"reused_bytes":166,"repeated_bytes":0,"branch":"main"}
 {"type":"end","schema":2}
+stderr: {"type":"warning","warning":"untracked-files","message":"-a takes only tracked files. Left out: gvkey.dta","next":[{"purpose":"see what is untracked","command":"dvn status -s"},{"purpose":"stage a new file","command":"dvn add -- PATH"}]}
 
 $ dvn log
 commit COMMIT-4  TIME  0 added, 1 modified, 1 removed  on: HEAD, main

@@ -296,6 +296,65 @@ fn one_commit() -> Sandbox {
 }
 
 #[test]
+fn commit_all_warns_even_before_the_first_add() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    s.write("gvkey.dta", b"new");
+    let out = s.run(&["commit", "-a", "-m", "first"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8(out.stderr).unwrap().contains("gvkey.dta"));
+    assert_eq!(short(&s), ["?? gvkey.dta"]);
+    s.ok(&["add", "gvkey.dta"]);
+    let out = s.run(&["commit", "-a", "-m", "first file"]);
+    assert!(out.status.success() && out.stderr.is_empty());
+    assert!(short(&s).is_empty());
+}
+
+#[test]
+fn commit_all_tells_which_new_files_it_left_out() {
+    let s = one_commit();
+    s.write(".dvnignore", b"private.dta\n");
+    s.write("private.dta", b"private");
+    s.write("new file.dta", b"new");
+    let out = s.run(&["commit", "-a", "-m", "new"]);
+    assert!(out.status.success());
+    assert!(out.stdout.starts_with(b"unchanged "));
+    let warning = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        warning.contains("warning[untracked-files]") && warning.contains("new file.dta"),
+        "{warning}"
+    );
+    assert!(warning.contains("dvn add") && !warning.contains("private.dta"));
+    let out = s.run(&["commit", "-a", "-m", "new", "--json"]);
+    let warning: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(warning["warning"], "untracked-files");
+    assert_eq!(json(&s, &["log"]).len(), 2);
+}
+
+#[test]
+fn a_script_that_names_its_output_leaves_another_staged_file_for_later() {
+    let s = one_commit();
+    s.write("b", b"for later");
+    s.ok(&["add", "b"]);
+    for bytes in ["new", "changed", "changed"] {
+        s.write("new file.dta", bytes.as_bytes());
+        s.ok(&["symbolic-ref", "--short", "HEAD"]);
+        s.ok(&["add", "--", "new file.dta"]);
+        s.ok(&["commit", "-m", "script", "--", "new file.dta"]);
+        assert_eq!(
+            s.ok(&["checkout", "HEAD", "--output", "-", "--", "new file.dta"]),
+            bytes
+        );
+        assert_eq!(
+            s.ok(&["checkout", "HEAD", "--output", "-", "--", "b"]),
+            "b, first"
+        );
+    }
+    assert_eq!(short(&s), ["M  b"]);
+    assert_eq!(json(&s, &["log"]).len(), 4);
+}
+
+#[test]
 fn a_commit_takes_what_was_staged_and_not_what_came_later() {
     let s = one_commit();
     s.write("a", b"a, staged");

@@ -8,7 +8,7 @@ staged 3 files; N bytes stored
   added  c.csv
 
 $ dvn commit -m base
-committed COMMIT-1  3 added, 0 modified, 0 removed; N bytes stored
+committed COMMIT-1  3 added, 0 modified, 0 removed; N bytes stored  on main
 
 $ dvn switch -c topic
 switched to the new branch topic at COMMIT-1
@@ -21,7 +21,7 @@ staged 2 files; N bytes stored
   in the index as they are: 2 files
 
 $ dvn commit -m topic
-committed COMMIT-2  1 added, 1 modified, 0 removed; N bytes stored
+committed COMMIT-2  1 added, 1 modified, 0 removed; N bytes stored  on topic
 
 $ dvn switch main
 switched to the branch main at COMMIT-1: 2 files changed
@@ -87,14 +87,14 @@ $ dvn switch -c side
 switched to the new branch side at COMMIT-2
 
 $ dvn commit -a -m side
-committed COMMIT-3  0 added, 1 modified, 0 removed; N bytes stored
+committed COMMIT-3  0 added, 1 modified, 0 removed; N bytes stored  on side
 
 $ dvn switch main
 switched to the branch main at COMMIT-2: 1 file changed
   modified  a.csv
 
 $ dvn commit -a -m main
-committed COMMIT-4  0 added, 1 modified, 0 removed; N bytes stored
+committed COMMIT-4  0 added, 1 modified, 0 removed; N bytes stored  on main
 
 $ dvn merge --ff-only side
 stderr: error[not-fast-forward]: the branch cannot move forward to side: both have commits that the other lacks
@@ -150,7 +150,7 @@ deleted 1 file
   c.csv
 
 $ dvn commit -m left
-committed COMMIT-6  1 added, 1 modified, 1 removed; N bytes stored
+committed COMMIT-6  1 added, 1 modified, 1 removed; N bytes stored  on left
 
 $ dvn switch main
 switched to the branch main at COMMIT-5: 3 files changed
@@ -169,7 +169,7 @@ stderr:   destroy them: dvn restore -- a.csv
 exit: 3
 
 $ dvn commit -a -m right
-committed COMMIT-7  0 added, 2 modified, 0 removed; N bytes stored
+committed COMMIT-7  0 added, 2 modified, 0 removed; N bytes stored  on main
 
 $ dvn merge left
 stderr: error[pending-changes]: a.csv has changes that are not committed
@@ -378,7 +378,7 @@ staged: 2 files
   added     left.csv
 
 $ dvn merge --continue
-committed COMMIT-8  1 added, 1 modified, 0 removed; N bytes stored
+committed COMMIT-8  1 added, 1 modified, 0 removed; N bytes stored  on main
 
 $ dvn log -n 1
 commit COMMIT-8  TIME  1 added, 1 modified, 0 removed  on: HEAD, main
@@ -397,14 +397,14 @@ $ dvn switch -c up
 switched to the new branch up at COMMIT-8
 
 $ dvn commit -a -m up
-committed COMMIT-9  0 added, 1 modified, 0 removed; N bytes stored
+committed COMMIT-9  0 added, 1 modified, 0 removed; N bytes stored  on up
 
 $ dvn switch main
 switched to the branch main at COMMIT-8: 1 file changed
   modified  a.csv
 
 $ dvn commit -a -m again
-committed COMMIT-10  0 added, 1 modified, 0 removed; N bytes stored
+committed COMMIT-10  0 added, 1 modified, 0 removed; N bytes stored  on main
 
 $ dvn merge up -m "both of them"
 unmerged: 1 file that both sides changed. The merge of COMMIT-9 into main is open
@@ -466,7 +466,7 @@ staged 1 file; N bytes stored
   settled  a.csv
 
 $ dvn commit -m "theirs it is"
-committed COMMIT-11  0 added, 1 modified, 0 removed; N bytes stored
+committed COMMIT-11  0 added, 1 modified, 0 removed; N bytes stored  on main
 
 $ dvn log --oneline
 COMMIT-11 (HEAD, main) theirs it is

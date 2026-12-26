@@ -72,7 +72,7 @@ $ dvn diff --staged --stat
 added  a.csv  0 -> 9 bytes, 0 unchanged, 0 replaced by 9, 1 chunk not in the old version, 0 not stored yet
 
 $ dvn commit -m first
-committed COMMIT-1  1 added, 0 modified, 0 removed; N bytes stored
+committed COMMIT-1  1 added, 0 modified, 0 removed; N bytes stored  on main
 
 $ dvn add -u
 staged 1 file; N bytes stored
@@ -204,10 +204,10 @@ A  .dvnignore
 ## Commits
 
 $ dvn commit -m none
-committed COMMIT-2  1 added, 0 modified, 0 removed; N bytes stored
+committed COMMIT-2  1 added, 0 modified, 0 removed; N bytes stored  on main
 
 $ dvn commit -m none --json
-{"type":"commit","id":"COMMIT-2","new":false,"added":0,"modified":0,"removed":0,"tracked_bytes":15,"stored_bytes":N,"reused_bytes":15,"repeated_bytes":0}
+{"type":"commit","id":"COMMIT-2","new":false,"added":0,"modified":0,"removed":0,"tracked_bytes":15,"stored_bytes":N,"reused_bytes":15,"repeated_bytes":0,"branch":"main"}
 {"type":"end","schema":2}
 
 $ dvn commit -m none
@@ -221,7 +221,7 @@ stderr: error[usage]: -a takes every tracked file, so it goes without names of f
 exit: 2
 
 $ dvn commit -a -m second
-committed COMMIT-3  0 added, 1 modified, 0 removed; N bytes stored
+committed COMMIT-3  0 added, 1 modified, 0 removed; N bytes stored  on main
 
 $ dvn add b.csv raw
 staged 2 files; N bytes stored
@@ -229,7 +229,7 @@ staged 2 files; N bytes stored
   added  raw/c.csv
 
 $ dvn commit -m third --json
-{"type":"commit","id":"COMMIT-4","new":true,"added":2,"modified":0,"removed":0,"tracked_bytes":33,"stored_bytes":N,"reused_bytes":33,"repeated_bytes":0}
+{"type":"commit","id":"COMMIT-4","new":true,"added":2,"modified":0,"removed":0,"tracked_bytes":33,"stored_bytes":N,"reused_bytes":33,"repeated_bytes":0,"branch":"main"}
 {"type":"end","schema":2}
 
 ## Removing
@@ -277,7 +277,7 @@ staged: 2 files
   removed  raw/c.csv
 
 $ dvn commit -m fourth
-committed COMMIT-5  0 added, 0 modified, 2 removed; N bytes stored
+committed COMMIT-5  0 added, 0 modified, 2 removed; N bytes stored  on main
 
 ## Going back
 

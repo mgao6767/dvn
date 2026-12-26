@@ -351,7 +351,7 @@ impl Repo {
         };
         Ok((done, state))
     }
-    /// Commit what the index holds. No working file is read.
+    /// Commit what the index holds. Only an empty stage needs a check for unstaged edits.
     pub fn commit_staged(&mut self, message: &str) -> Result<Committed> {
         self.worktree()?;
         self.mutation()?;
@@ -381,7 +381,7 @@ impl Repo {
         };
         if index == head && !merging && self.amend.is_none() {
             // Nothing is staged. If files changed, the person means them, and has to say so.
-            let status = self.status(false)?;
+            let status = self.status(true)?;
             let changed = status.unstaged.first().map(|(p, _)| p.clone());
             let Some(p) = changed else {
                 if self.state.tip.is_none() {

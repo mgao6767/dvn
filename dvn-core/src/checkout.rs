@@ -614,36 +614,13 @@ impl Repo {
         };
         let names: Vec<String> = names.into_iter().cloned().collect();
         paths::names(names.iter())?;
-        // Going to the lock is what happens at every step in Git. A file that is known to be
-        // right already is not touched then, so it need not be read.
-        let mut right = BTreeMap::new();
-        if to_lock && !force {
-            let look = |p: &String| -> Result<_> {
-                let Some(id) = target.tree.get(p) else {
-                    return Ok(None);
-                };
-                let stamp = scan::stamp(&self.root, p)?;
-                let same = |stamp: &scan::Stamp| known.id(p, stamp.hint()) == Some(*id);
-                Ok(stamp.filter(same).map(|stamp| (*id, stamp)))
-            };
-            let all = crate::parallel::map(self.limits.threads.min(4), &names, look);
-            for (p, found) in names.iter().zip(all) {
-                right.extend(found?.map(|found| (p.clone(), found)))
-            }
-        }
+        // A file that still has its old size and time may hold the only copy
+        // of an edit. Check its bytes before saying that it matches the lock.
         let files: Vec<_> = names
             .iter()
-            .filter(|p| !right.contains_key(*p))
             .map(|p| (p.as_str(), base.get(p).copied()))
             .collect();
-        let mut read = self.working_ids(&files).into_iter();
-        let mut found = Vec::with_capacity(names.len());
-        for p in &names {
-            found.push(match right.remove(p) {
-                Some(right) => Ok(Some(right)),
-                None => read.next().ok_or_else(|| bad("lost a file"))?,
-            })
-        }
+        let found = self.working_ids(&files);
         // Without a lock the files have the content of the last commit, or it is an error.
         let held = match locked {
             true => {

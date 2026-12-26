@@ -1120,11 +1120,10 @@ fn terminal() -> usize {
 fn paths(repo: &Repo, cwd: &Path, raw: &[String]) -> Result<Vec<String>> {
     raw.iter().map(|s| repo.path(cwd, s)).collect()
 }
-/// A refusal of what the index of dvn does, in a repository where Git has the index.
 /// Ask for each file that differs from the last commit whether it is put aside, as
 /// `git stash -p` asks for each hunk. The answers are lines of the standard input.
 fn choose(repo: &Repo, untracked: bool) -> Result<Vec<String>> {
-    let status = repo.status(false)?;
+    let status = repo.status(true)?;
     let mut names: Vec<(String, &str)> = Vec::new();
     for (path, state) in &status.files {
         if *state != dvn_core::FileState::Unchanged {

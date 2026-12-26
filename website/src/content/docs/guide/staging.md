@@ -100,7 +100,7 @@ The version holds what was staged. `data/survey.csv` keeps its changes, and they
 | `dvn commit -a -m "..."` | Every tracked file as it is now. Tracked files that are gone are left out |
 | `dvn commit -m "..." -- FILE` | This file as it is now, and nothing else |
 
-If nothing is staged and a file has changed, `dvn commit -m "..."` stops with `nothing-staged` and names both ways on.
+If nothing is staged, `dvn commit -m "..."` checks the tracked files. If one has changed, it stops with `nothing-staged`. Stage the files you want with `dvn add`, or use `dvn commit -a -m "..."` to take every tracked change.
 
 ## A file under a new name
 

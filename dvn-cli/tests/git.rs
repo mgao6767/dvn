@@ -1960,6 +1960,13 @@ fn checking_a_lock_reads_the_file_even_if_its_size_and_time_match() {
     assert_eq!(exact[0]["state"], "changed");
     assert_eq!(p.json(&["status", "--lock"]), exact);
     assert_eq!(p.run(&["status", "--lock", "--exit-code"]).code, Some(1));
+    p.refused(&["checkout", "--lock"], "pending-changes");
+    p.refused(
+        &["checkout", "--lock", "--", "data/a.csv"],
+        "pending-changes",
+    );
+    let on = p.ok(&["git", "on"]);
+    assert!(on.out.contains("dvn status --lock"), "{}", on.all);
     assert_eq!(p.read("data/a.csv"), PRECIOUS);
 }
 

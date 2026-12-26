@@ -415,7 +415,7 @@ impl Repo {
             Some(onto) => self.resolve(onto)?,
             None => upstream,
         };
-        let status = self.status(false)?;
+        let status = self.status(true)?;
         if let Some((p, _)) = status.staged.first().or(status.unstaged.first()) {
             return Err(Error::conflict(format!(
                 "{p} has changes that are not committed, and a rebase starts from the last commit"

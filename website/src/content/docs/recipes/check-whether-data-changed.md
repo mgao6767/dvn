@@ -8,7 +8,7 @@ You come back to a project after some weeks, or a script has run, and you want t
 1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and ask.
 
    ```sh
-   dvn status
+   dvn status --exact
    ```
 
    ```text title="dvn answers"
@@ -16,7 +16,7 @@ You come back to a project after some weeks, or a script has run, and you want t
    clean: 2 files
    ```
 
-   `clean` means that every file is the same as in the last saved version.
+   `clean` means that every tracked file matches the last saved version.
 
 2. If something changed, dvn names the file.
 
@@ -44,18 +44,9 @@ You come back to a project after some weeks, or a script has run, and you want t
 
 Then either save the change as a new version with `dvn commit -m "Correct survey" -- data/survey.csv`, or [undo it](/recipes/undo-a-change-to-a-stata-dta-file/).
 
-## To be sure
+## When to use the quick check
 
-`dvn status` is fast because it trusts the size and the time of a file that has not been touched. To make it read every file from start to end, add `--exact`:
-
-```sh
-dvn status --exact
-```
-
-```text title="dvn answers"
-on main
-clean: 2 files
-```
+Plain `dvn status` is handy while you work. Suppose a script changes `53` to `35` and keeps the original file time. The size is the same too, so the quick check can miss the edit. Use `--exact` after running a script like that.
 
 ## Related
 

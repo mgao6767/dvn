@@ -1255,16 +1255,7 @@ fn adopt(repo: &mut Repo, json: bool) -> Result<(Vec<String>, u64)> {
         return Ok((Vec::new(), 0));
     };
     let named = |file: &dvn_core::LockedFile| lock.files.contains_key(&file.path);
-    let quick = repo.lock_status(false)?;
-    if quick
-        .iter()
-        .filter(|file| named(file))
-        .all(|file| file.held)
-    {
-        let apart = quick.iter().filter(|file| file.state != LockState::Same);
-        return Ok((Vec::new(), apart.count() as u64));
-    }
-    // Every byte is read: only a file with the content that the lock names is taken.
+    // Even where a commit holds the file, report a working copy that differs.
     let all = repo.lock_status(true)?;
     let same = |file: &&dvn_core::LockedFile| file.state == LockState::Same;
     let taken = all.iter().filter(|file| named(file) && !file.held);

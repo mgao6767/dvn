@@ -210,6 +210,62 @@ fn text(s: &Sandbox, name: &str) -> String {
     String::from_utf8(s.read(name)).unwrap()
 }
 
+fn edit_with_same_time(s: &Sandbox) {
+    let path = s.0.join("a.csv");
+    let time = fs::metadata(&path).unwrap().modified().unwrap();
+    s.write("a.csv", b"2\n");
+    let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(time).unwrap();
+}
+
+#[test]
+fn nothing_staged_even_when_size_and_time_match() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    let first = commit(&s, &[("a.csv", "1\n")], "first");
+    edit_with_same_time(&s);
+    let err = failed(&s, &["commit", "-m", "second"]);
+    assert_eq!(err, ("nothing-staged".into(), 3));
+    assert_eq!(tip(&s), first);
+    assert_eq!(text(&s, "a.csv"), "2\n");
+}
+
+#[test]
+fn stash_asks_even_when_size_and_time_match() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    commit(&s, &[("a.csv", "1\n")], "first");
+    edit_with_same_time(&s);
+    let out = typed(&s, &["stash", "-p"], "y\n");
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Stash a.csv"));
+    assert_eq!(text(&s, "a.csv"), "1\n");
+    s.ok(&["stash", "pop"]);
+    assert_eq!(text(&s, "a.csv"), "2\n");
+}
+
+#[test]
+fn rebase_stops_even_when_size_and_time_match() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    commit(&s, &[("a.csv", "1\n")], "first");
+    s.ok(&["branch", "topic"]);
+    commit(&s, &[("b.csv", "1\n")], "main");
+    s.ok(&["switch", "topic"]);
+    // Neither branch changes a.csv, so switching alone would allow this edit.
+    let before = commit(&s, &[("c.csv", "1\n")], "topic");
+    edit_with_same_time(&s);
+    let err = failed(&s, &["rebase", "main"]);
+    assert_eq!(err, ("pending-changes".into(), 3));
+    assert_eq!(tip(&s), before);
+    assert!(!s.0.join("b.csv").exists());
+    assert_eq!(text(&s, "a.csv"), "2\n");
+    s.ok(&["stash"]);
+    s.ok(&["rebase", "main"]);
+    s.ok(&["stash", "pop"]);
+    assert_eq!(text(&s, "a.csv"), "2\n");
+}
+
 #[test]
 fn a_stash_takes_only_the_files_that_are_named_or_chosen() {
     let s = Sandbox::new();

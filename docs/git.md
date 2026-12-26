@@ -135,6 +135,7 @@ A repository from dvn 0.3.0 or before says nobody until the first commit that do
 
 `dvn checkout --lock` puts the files back that the lock names, and the hooks run it for you.
 
+- The hooks use file sizes and times to decide quickly whether anything needs doing. If a script can preserve both, run `dvn status --lock --exact` before using the data. A checkout checks the content of every selected file before it makes any changes.
 - **It replaces a file only if its content is in a commit of dvn.** Then nothing can be lost. If one file has changes that are not committed, nothing is changed at all, and dvn names the file.
 - A file that the lock does not name is removed if its content is in a commit, and is otherwise left as it is.
 - The data also follows `git reset --hard`, `git stash`, `git stash pop`, `git cherry-pick`, `git revert`, and each step of a rebase. Git tells the hook `post-index-change` that it changed working files, and dvn then compares them with the lock. This needs Git 2.22, of 2019, or later.

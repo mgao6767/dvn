@@ -35,7 +35,7 @@ This works in the same way for a CSV, SAS, SPSS, R, Parquet or Excel file.
 3. Check.
 
    ```sh
-   dvn status
+   dvn status --exact
    ```
 
    ```text title="dvn answers"

@@ -28,7 +28,7 @@ You copied a project to a new computer, restored it from a backup, or the disk g
    clean: 1 file
    ```
 
-   `clean` means that every file on the disk is exactly the last saved version.
+   `clean` means that every tracked file matches the last saved version.
 
 In a large project `dvn fsck` takes a while, because it reads everything.
 

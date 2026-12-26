@@ -5,10 +5,10 @@ description: Give the data behind a submission a name such as submitted, so that
 
 You are about to submit. In a year, a referee will ask about a number, and by then the data will have moved on. Give today's version a name now.
 
-1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and save the data as it is. `commit` is the word dvn uses for saving a version.
+1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and save the data as it is. `commit` is the word dvn uses for saving a version, and `-a` makes it take every tracked file as it is now.
 
    ```sh
-   dvn commit -m "Data for the first submission"
+   dvn commit -a -m "Data for the first submission"
    ```
 
    ```text title="dvn answers"

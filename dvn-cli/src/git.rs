@@ -408,16 +408,23 @@ fn named(text: &str) -> (Option<String>, Option<String>) {
     let some = |text: &str| (!text.is_empty()).then(|| text.to_string());
     (some(name), some(email))
 }
+/// The name and the address that `dvn config` set, if any.
+type Own = (Option<String>, Option<String>);
 /// Who makes a commit here, so that the history of the data names the same person as the
 /// history of the code. First what `DVN_AUTHOR` says, as `Name <email>`, or nobody if it
-/// is empty. Then what Git would take: its variables, and the name and the address in its
-/// configuration, of this clone or of the user. Without any of them, nobody.
-fn author(folder: &Path) -> (Option<String>, Option<String>) {
+/// is empty. Then the variables of Git, then what `dvn config` set for this repository,
+/// and then the name and the address in the configuration of Git, of this clone or of the
+/// user. Without any of them, nobody.
+fn author(folder: &Path, own: Own) -> (Option<String>, Option<String>) {
     if let Ok(text) = env::var("DVN_AUTHOR") {
         return named(&text);
     }
     let var = |name: &str| env::var(name).ok().filter(|text| !text.trim().is_empty());
-    let (mut name, mut email) = (var("GIT_AUTHOR_NAME"), var("GIT_AUTHOR_EMAIL"));
+    // After the variables comes what `dvn config` set for this repository.
+    let (mut name, mut email) = (
+        var("GIT_AUTHOR_NAME").or(own.0),
+        var("GIT_AUTHOR_EMAIL").or(own.1),
+    );
     if name.is_none() || email.is_none() {
         let out = git(folder, &["config", "--get-regexp", "^user\\.(name|email)$"]);
         // The last one counts, as for Git: that of the clone comes after that of the user.
@@ -440,7 +447,7 @@ fn author(folder: &Path) -> (Option<String>, Option<String>) {
 /// What a commit made here says beside its message: who made it, and where the folder is
 /// in a repository of Git, the commit of the code that is checked out, which is the code
 /// that the data was made with if it was committed first.
-pub fn notes(folder: &Path) -> BTreeMap<String, String> {
+pub fn notes(folder: &Path, own: Own) -> BTreeMap<String, String> {
     let mut notes = BTreeMap::new();
     let code = || {
         let code = git(folder, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).ok();
@@ -453,7 +460,7 @@ pub fn notes(folder: &Path) -> BTreeMap<String, String> {
     // Git is asked two things, at once.
     let ((name, email), code) = std::thread::scope(|scope| {
         let code = scope.spawn(code);
-        (author(folder), code.join().unwrap_or(None))
+        (author(folder, own), code.join().unwrap_or(None))
     });
     for (name, text) in [("author", name), ("email", email), ("code", code)] {
         if let Some(text) = text {
@@ -466,7 +473,8 @@ pub fn notes(folder: &Path) -> BTreeMap<String, String> {
 /// Git takes as long as a small commit does.
 pub fn notes_later(repo: &mut Repo) {
     let folder = repo.root().to_path_buf();
-    let found = std::thread::spawn(move || notes(&folder));
+    let own = repo.author();
+    let found = std::thread::spawn(move || notes(&folder, own));
     repo.set_notes_later(Box::new(move || found.join().unwrap_or_default()))
 }
 /// Say once that a repository from before the notes has them now.
@@ -474,6 +482,10 @@ pub fn upgraded(repo: &Repo, json: bool) {
     if repo.upgraded() && !json {
         let line =
             "this repository now says who commits. An dvn up to 0.3.0 does not open it any more";
+        crate::tell(|paint| paint.soft(line) + "\n")
+    }
+    if repo.branched() && !json {
+        let line = "this repository now has more than the branch main. dvn 0.5.0 and before do not open it while it has";
         crate::tell(|paint| paint.soft(line) + "\n")
     }
 }

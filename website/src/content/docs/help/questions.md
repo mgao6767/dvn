@@ -7,7 +7,7 @@ sidebar:
 
 ### Does dvn change my files?
 
-No. It reads them, and writes only when you ask for an earlier version with `dvn checkout` or `dvn revert`.
+No. It reads them, and writes only when you ask for another version with `dvn checkout`, `dvn restore`, `dvn switch`, `dvn reset --hard`, `dvn revert`, `dvn merge`, `dvn pull`, `dvn rebase`, `dvn cherry-pick` or `dvn stash`. It deletes a file only when you run `dvn rm` without `--cached`.
 
 ### How much space does it take?
 
@@ -43,7 +43,7 @@ No. A version is saved when you run `dvn commit`. You can put that line [at the 
 
 ### Can I delete old versions?
 
-Yes, for the files you name. `dvn forget FILE` lists every old version of the file that the last commit does not hold, and with `--force` it takes them out of the history. The working file and its last committed version stay. What was taken out cannot be brought back. [Free disk space](/recipes/free-disk-space/) shows the steps. To begin again with everything, delete the hidden folder `.dvn` and run `dvn init`.
+Yes, for the files you name. `dvn forget FILE` lists every old version of the file that the last commit of no branch holds, and with `--force` it takes them out of the history. The working file and its last committed version stay. What was taken out cannot be brought back. [Free disk space](/recipes/free-disk-space/) shows the steps. To begin again with everything, delete the hidden folder `.dvn` and run `dvn init`.
 
 ### Can I move or rename the project folder?
 

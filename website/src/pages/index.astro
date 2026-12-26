@@ -55,7 +55,7 @@ const questions = [
 
 		<main id="main">
 			<section class="wide hero">
-				<h1>Data versioning, down&nbsp;to&nbsp;the&nbsp;row.</h1>
+				<h1 aria-label="Data versioning"><span aria-hidden="true"><b>D</b>ata <b>v</b>ersio<b>n</b>ing</span></h1>
 				<div class="lead">
 					<p>dvn is version control for datasets. It keeps every version of your data files, shows you the rows and columns that changed, and gives you any version back.</p>
 					<p class="go"><a class="button" href="/start/first-project/">Try it in ten minutes</a> <a class="quiet" href="#install">Install</a></p>
@@ -97,7 +97,10 @@ const questions = [
 					<div><dt>.dta</dt><dd>Rows and columns</dd></div>
 					<div><dt>.sas7bdat</dt><dd>Rows and columns</dd></div>
 					<div><dt>.parquet</dt><dd>Rows and columns</dd></div>
-					<div class="other"><dt>.xlsx <span>and all others</span></dt><dd>Every version kept, without a view of the rows</dd></div>
+					<div><dt>.xlsx <span>.xls .xlsb</span></dt><dd>Rows and columns, one sheet at a time</dd></div>
+					<div><dt>.rds</dt><dd>Rows and columns</dd></div>
+					<div><dt>.sav</dt><dd>Rows and columns</dd></div>
+					<div class="other"><dt>All other files</dt><dd>Every version kept, without a view of the rows</dd></div>
 				</dl>
 			</section>
 
@@ -116,7 +119,7 @@ const questions = [
 				<h2>Good to know</h2>
 				<ul>
 					<li><b>It is not a backup.</b> The versions are on the same disk as your files. Keep a copy of the folder somewhere else.</li>
-					<li><b>It does not send data anywhere.</b> Your files never leave your computer, and dvn does not share them with others for you.</li>
+					<li><b>It sends data nowhere by itself.</b> There is no server and no account. Versions go to another folder, drive or machine only when you run <code>dvn push</code>.</li>
 					<li><b>It is young.</b> Every byte is checked when it is read back, but keep the originals of data that you cannot replace.</li>
 				</ul>
 			</section>
@@ -156,12 +159,13 @@ const questions = [
 	header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem 2rem; padding-block: 1.25rem; }
 	.logo img { display: block; } [data-theme='light'] .on-dark, :global(html:not([data-theme='light'])) .on-light { display: none; }
 	:global(html[data-theme='light']) .on-dark { display: none; }
-	nav { display: flex; align-items: center; gap: 1.75rem; } nav a { color: var(--soft); text-decoration: none; font-weight: 500; } nav a:hover { color: var(--accent); }
+	nav { display: flex; align-items: center; gap: 1.75rem; } nav a { color: var(--soft); text-decoration: none; white-space: nowrap; font-weight: 500; } nav a:hover { color: var(--accent); }
 	#theme { background: none; border: 0; color: var(--muted); padding: 0.4rem; cursor: pointer; line-height: 0; }
 	main > section { margin-top: clamp(4.5rem, 9vw, 7rem); }
-	main > .hero { margin-top: clamp(2.5rem, 7vw, 5.5rem); display: grid; grid-template-columns: 1.35fr 1fr; gap: 1.5rem 4rem; align-items: end; }
+	main > .hero { margin-top: clamp(2.5rem, 7vw, 5.5rem); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1.5rem clamp(2rem, 5vw, 4.5rem); align-items: center; }
 	.hero + section { margin-top: clamp(2.5rem, 5vw, 4rem) !important; }
-	h1 { font-size: clamp(2.7rem, 1.4rem + 5.6vw, 5.4rem); font-weight: 700; letter-spacing: -0.045em; line-height: 0.98; }
+	h1 { font-size: clamp(2.3rem, 0.6rem + 4.6vw, 4.7rem); font-weight: 700; letter-spacing: -0.045em; line-height: 0.98; white-space: nowrap; }
+	h1 b { font-weight: inherit; color: var(--accent); }
 	.lead p { font-size: 1.2rem; line-height: 1.5; margin: 0 0 1.5rem; } .lead .go { margin: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 1rem 1.5rem; font-size: 1.0625rem; }
 	.button { background: var(--button); color: var(--on-button); font-weight: 650; text-decoration: none; padding: 0.75rem 1.4rem; border-radius: 11px; } .button:hover { filter: brightness(1.08); }
 	.quiet { color: var(--ink); font-weight: 600; }
@@ -178,7 +182,7 @@ const questions = [
 	.questions a { display: block; min-width: 0; color: inherit; text-decoration: none; border-top: 1px solid var(--line); padding: 1.6rem 0 1.9rem; }
 	.questions h3 { font-size: 1.35rem; font-weight: 620; } .questions a:hover h3 { color: var(--accent); } .questions p { margin: 0.6rem 0 0.9rem; }
 	.questions code { font-size: 0.83rem; color: var(--accent); overflow-wrap: anywhere; }
-	.formats > p { max-width: 44rem; margin: 1.25rem 0 2rem; } dl { display: grid; grid-template-columns: repeat(4, 1fr) 1.5fr; gap: 0.75rem; margin: 0; }
+	.formats > p { max-width: 44rem; margin: 1.25rem 0 2rem; } dl { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.75rem; margin: 0; }
 	dl div { background: var(--panel); border-radius: 14px; padding: 1.2rem 1.25rem; } dl .other { background: none; border: 1px dashed var(--line); }
 	dt { font: 600 1.1rem var(--mono); color: var(--ink); } dt span { font-size: 0.8rem; font-weight: 400; color: var(--muted); } dd { margin: 0.4rem 0 0; font-size: 0.92rem; color: var(--muted); }
 	.start { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 2rem 4.5rem; scroll-margin-top: 2rem; } .then { margin: 1.25rem 0 0; }
@@ -186,6 +190,6 @@ const questions = [
 	.more { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; } .more a { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 2rem; color: inherit; text-decoration: none; } .more a:hover { border-color: var(--accent); }
 	.more h2 { font-size: 1.6rem; } .more p { margin: 0.75rem 0 1.25rem; } .more span { color: var(--accent); font-weight: 600; }
 	footer { margin-top: 6rem; padding-block: 2rem 3rem; border-top: 1px solid var(--line); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem 2rem; font-size: 0.94rem; color: var(--muted); } footer p { margin: 0; display: block; } footer p:last-child a { margin-right: 1.25rem; } footer a { color: var(--soft); }
-	@media (max-width: 56rem) { main > .hero, .files, .start { grid-template-columns: minmax(0, 1fr); } dl { grid-template-columns: 1fr 1fr; } dl .other { grid-column: 1 / -1; } .know ul { grid-template-columns: 1fr; } }
-	@media (max-width: 40rem) { .questions, .more, .compare { grid-template-columns: minmax(0, 1fr); } nav { gap: 1.1rem; font-size: 0.98rem; } }
+	@media (max-width: 56rem) { main > .hero, .files, .start { grid-template-columns: minmax(0, 1fr); } dl { grid-template-columns: 1fr 1fr; } .know ul { grid-template-columns: 1fr; } }
+	@media (max-width: 40rem) { .questions, .more, .compare { grid-template-columns: minmax(0, 1fr); } nav { gap: 0.85rem; font-size: 0.94rem; } }
 </style>

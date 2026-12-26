@@ -1,0 +1,340 @@
+$ dvn init
+initialised ROOT
+
+## What is not tracked
+
+$ dvn status
+on main, which has no commit yet
+clean: no files are tracked. To track some: dvn add PATH
+untracked: 4
+  .dvnignore
+  a.csv
+  b.csv
+  raw/
+
+$ dvn status -s
+?? .dvnignore
+?? a.csv
+?? b.csv
+?? raw/
+
+$ dvn status --json
+{"type":"untracked","path":".dvnignore"}
+{"type":"untracked","path":"a.csv"}
+{"type":"untracked","path":"b.csv"}
+{"type":"untracked","path":"raw/"}
+{"type":"end","schema":2,"branch":"main","files":0,"pending":0,"staged":0,"unstaged":0,"untracked":4,"clean":true}
+
+## Staging
+
+$ dvn add a.csv
+staged 1 file; N bytes stored
+  added  a.csv
+
+$ dvn add a.csv
+staged nothing new
+  in the index as they are: 1 file
+
+$ dvn add a.csv --json
+{"type":"end","schema":2,"staged":0,"unchanged":1,"skipped":0,"stored_bytes":N}
+
+$ dvn add raw/run.log
+stderr: error[ignored]: raw/run.log is left out by .dvnignore
+stderr:   add it all the same: dvn add -f -- raw/run.log
+exit: 2
+
+$ dvn add never.csv
+stderr: error[file-not-found]: never.csv is missing
+exit: 3
+
+$ dvn add
+stderr: error[usage]: the following required arguments were not provided:
+stderr:   <PATH>...
+stderr: 
+stderr: Usage: dvn add <PATH>...
+stderr: 
+stderr: For more information, try '--help'.
+exit: 2
+
+$ dvn status
+on main, which has no commit yet
+staged: 1 file
+  added  a.csv
+untracked: 3
+  .dvnignore
+  b.csv
+  raw/
+
+$ dvn diff --staged
+added  a.csv  9 bytes
+
+$ dvn diff --staged --stat
+added  a.csv  0 -> 9 bytes, 0 unchanged, 0 replaced by 9, 1 chunk not in the old version, 0 not stored yet
+
+$ dvn commit -m first
+committed COMMIT-1  1 added, 0 modified, 0 removed; N bytes stored
+
+$ dvn add -u
+staged 1 file; N bytes stored
+  modified  a.csv
+
+$ dvn status
+on main
+staged: 1 file
+  modified  a.csv
+not staged: 1 file
+  modified  a.csv
+  The next commit takes what is staged. To stage these too: dvn add PATH
+untracked: 3
+  .dvnignore
+  b.csv
+  raw/
+
+$ dvn status -s
+MM a.csv
+?? .dvnignore
+?? b.csv
+?? raw/
+
+$ dvn status --json
+{"type":"file","path":"a.csv","state":"modified","staged":"modified","unstaged":"modified"}
+{"type":"untracked","path":".dvnignore"}
+{"type":"untracked","path":"b.csv"}
+{"type":"untracked","path":"raw/"}
+{"type":"end","schema":2,"branch":"main","head":"COMMIT-1","files":1,"pending":1,"staged":1,"unstaged":1,"untracked":3,"clean":false}
+
+$ dvn diff
+modified  a.csv  rows: 0 added, 0 removed, 1 changed (9 -> 9 bytes)
+  changed in: x (1)
+  #  line  @@   id  x
+  1     2  ->    1  3->4
+
+$ dvn diff --staged
+modified  a.csv  rows: 0 added, 0 removed, 1 changed (9 -> 9 bytes)
+  changed in: x (1)
+  #  line  @@   id  x
+  1     2  ->    1  2->3
+
+$ dvn diff --cached --json
+{"type":"file","path":"a.csv","change":"modified","old_id":"e325a1d4bc6d496599d7ffddb2d1b3126e240f4eb01af93d9d6ea45442e5a0fc","new_id":"768f49ff2acb03eb9b5ee72b646f0275b7ce5fac2854fd8ee01af5b026f84c00","old_bytes":9,"new_bytes":9,"format":"csv","compared":"rows","old_rows":null,"new_rows":null,"added":0,"removed":0,"changed":1,"matching":1,"shown":1,"columns":[{"name":"id","old":0,"new":0,"changed":0},{"name":"x","old":1,"new":1,"changed":1}],"notes":[]}
+{"type":"row","n":1,"change":"changed","old_line":2,"new_line":2,"differs":[1],"old":["1","2"],"new":["1","3"]}
+{"type":"end","schema":2,"files":1,"compared":1,"different":true,"complete":true}
+
+$ dvn diff HEAD
+modified  a.csv  rows: 0 added, 0 removed, 1 changed (9 -> 9 bytes)
+  changed in: x (1)
+  #  line  @@   id  x
+  1     2  ->    1  2->4
+
+$ dvn diff --staged HEAD HEAD
+stderr: error[usage]: --staged compares the index with one commit: dvn diff --staged [REV]
+exit: 2
+
+$ dvn add -A
+staged 4 files; N bytes stored
+  added     .dvnignore
+  modified  a.csv
+  added     b.csv
+  added     raw/c.csv
+
+$ dvn add -A --json
+{"type":"end","schema":2,"staged":0,"unchanged":4,"skipped":0,"stored_bytes":N}
+
+$ dvn add -A -u
+stderr: error[usage]: the argument '--all' cannot be used with '--update'
+stderr: 
+stderr: Usage: dvn add --all [PATH]...
+stderr: 
+stderr: For more information, try '--help'.
+exit: 2
+
+$ dvn status -s
+A  .dvnignore
+M  a.csv
+A  b.csv
+A  raw/c.csv
+
+## Taking back what is staged
+
+$ dvn restore --staged b.csv
+changed 1 file in the index
+  removed  b.csv
+
+$ dvn restore --staged b.csv
+stderr: error[unknown-path]: neither the index nor the commit has a file b.csv
+stderr:   list the files: dvn status
+exit: 2
+
+$ dvn restore --staged --json raw
+{"type":"file","path":"raw/c.csv","state":"removed"}
+{"type":"end","schema":2,"changed":1}
+
+$ dvn restore --staged never.csv
+stderr: error[unknown-path]: neither the index nor the commit has a file never.csv
+stderr:   list the files: dvn status
+exit: 2
+
+$ dvn reset -- a.csv
+changed 1 file in the index
+  modified  a.csv
+
+$ dvn status -s
+A  .dvnignore
+ M a.csv
+?? b.csv
+?? raw/
+
+$ dvn restore a.csv
+restored from the index: 1 file changed
+  modified  a.csv
+
+$ dvn restore a.csv --json
+{"type":"end","schema":2,"from":"the index","commit":null,"files":0}
+
+$ dvn restore never.csv
+stderr: error[unknown-path]: the index has no file never.csv
+stderr:   list the files: dvn status --json
+exit: 2
+
+$ dvn status -s
+A  .dvnignore
+?? b.csv
+?? raw/
+
+## Commits
+
+$ dvn commit -m none
+committed COMMIT-2  1 added, 0 modified, 0 removed; N bytes stored
+
+$ dvn commit -m none --json
+{"type":"commit","id":"COMMIT-2","new":false,"added":0,"modified":0,"removed":0,"tracked_bytes":15,"stored_bytes":N,"reused_bytes":15,"repeated_bytes":0}
+{"type":"end","schema":2}
+
+$ dvn commit -m none
+stderr: error[nothing-staged]: nothing is staged, and a.csv changed since the last commit
+stderr:   stage every change to the tracked files: dvn add -u
+stderr:   commit every tracked file as it is:      dvn commit -a -m none
+exit: 3
+
+$ dvn commit -a -m second -- a.csv
+stderr: error[usage]: -a takes every tracked file, so it goes without names of files
+exit: 2
+
+$ dvn commit -a -m second
+committed COMMIT-3  0 added, 1 modified, 0 removed; N bytes stored
+
+$ dvn add b.csv raw
+staged 2 files; N bytes stored
+  added  b.csv
+  added  raw/c.csv
+
+$ dvn commit -m third --json
+{"type":"commit","id":"COMMIT-4","new":true,"added":2,"modified":0,"removed":0,"tracked_bytes":33,"stored_bytes":N,"reused_bytes":33,"repeated_bytes":0}
+{"type":"end","schema":2}
+
+## Removing
+
+$ dvn rm b.csv
+stderr: error[pending-changes]: b.csv has content that no commit has
+stderr:   keep the file and stop tracking it: dvn rm --cached -- b.csv
+stderr:   delete it all the same:             dvn rm -f -- b.csv
+exit: 3
+
+$ dvn rm --cached b.csv
+not tracking 1 file any more
+  b.csv
+
+$ dvn status -s
+D  b.csv
+?? b.csv
+
+$ dvn add b.csv
+staged 1 file; N bytes stored
+  added  b.csv
+
+$ dvn rm raw
+stderr: error[usage]: raw is a folder with tracked files
+stderr:   take all of them: dvn rm -r -- raw
+exit: 2
+
+$ dvn rm -r raw
+deleted 1 file
+  raw/c.csv
+
+$ dvn rm -r raw
+stderr: error[unknown-path]: raw is not tracked
+stderr:   list the files: dvn status --json
+exit: 2
+
+$ dvn rm -f b.csv --json
+{"type":"file","path":"b.csv","tracked":false}
+{"type":"end","schema":2,"files":1,"already_tracked":0,"skipped":0}
+
+$ dvn status
+on main
+staged: 2 files
+  removed  b.csv
+  removed  raw/c.csv
+
+$ dvn commit -m fourth
+committed COMMIT-5  0 added, 0 modified, 2 removed; N bytes stored
+
+## Going back
+
+$ dvn reset --soft HEAD~1
+HEAD is now at COMMIT-4 on main
+The commit COMMIT-5 is on no branch now, and dvn gc removes it once the reflog lets it go. To keep it: dvn branch NAME COMMIT-5
+
+$ dvn status -s
+D  b.csv
+D  raw/c.csv
+
+$ dvn reset HEAD~1
+HEAD is now at COMMIT-3 on main
+The commit COMMIT-4 is on no branch now, and dvn gc removes it once the reflog lets it go. To keep it: dvn branch NAME COMMIT-4
+
+$ dvn reset --mixed HEAD --json
+{"type":"end","schema":2,"branch":"main","head":"COMMIT-3"}
+
+$ dvn status -s
+
+$ dvn reset --hard HEAD~1
+HEAD is now at COMMIT-2 on main
+  modified  a.csv
+The commit COMMIT-3 is on no branch now, and dvn gc removes it once the reflog lets it go. To keep it: dvn branch NAME COMMIT-3
+
+$ dvn reset --hard --json
+{"type":"end","schema":2,"branch":"main","head":"COMMIT-2"}
+
+$ dvn reset --soft --hard
+stderr: error[usage]: the argument '--soft' cannot be used with '--hard'
+stderr: 
+stderr: Usage: dvn reset --soft [REV] [-- <PATH>...]
+stderr: 
+stderr: For more information, try '--help'.
+exit: 2
+
+$ dvn reset --hard -- a.csv
+stderr: error[usage]: with names of files, reset changes only the index: leave out --soft and --hard
+exit: 2
+
+$ dvn reset never
+stderr: error[unknown-revision]: never is no revision. Expected HEAD, HEAD~N, a branch, a tag or at least 8 digits of a commit ID
+stderr:   list the commits: dvn log
+exit: 2
+
+$ dvn reset --hard COMMIT-5
+HEAD is now at COMMIT-5 on main
+  modified  a.csv
+
+$ dvn status
+on main
+clean: 2 files
+
+$ dvn log --oneline
+COMMIT-5 (HEAD, main) fourth
+COMMIT-4 third
+COMMIT-3 second
+COMMIT-2 none
+COMMIT-1 first
+

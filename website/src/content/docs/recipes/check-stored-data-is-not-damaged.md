@@ -8,7 +8,7 @@ You copied a project to a new computer, restored it from a backup, or the disk g
 1. Open a terminal [in your project folder](/start/install/#go-to-your-folder) and run:
 
    ```sh
-   dvn verify
+   dvn fsck
    ```
 
    ```text title="dvn answers"
@@ -24,16 +24,17 @@ You copied a project to a new computer, restored it from a backup, or the disk g
    ```
 
    ```text title="dvn answers"
+   on main
    clean: 1 file
    ```
 
    `clean` means that every file on the disk is exactly the last saved version.
 
-In a large project `dvn verify` takes a while, because it reads everything.
+In a large project `dvn fsck` takes a while, because it reads everything.
 
 ## If something goes wrong
 
-**dvn says `damaged-data`.** The disk no longer holds what dvn wrote to it. dvn never gives you wrong data in place of the right data. `dvn verify` names what is affected. Get the project folder from your backup.
+**dvn says `damaged-data`.** The disk no longer holds what dvn wrote to it. dvn never gives you wrong data in place of the right data. `dvn fsck` names what is affected. Get the project folder from your backup.
 
 dvn is no backup: the history is on the same disk as your files. Include the project folder, with the hidden folder `.dvn` in it, in the backup you already make.
 

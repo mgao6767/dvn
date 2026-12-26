@@ -12,7 +12,7 @@ The whole history is in the hidden folder `.dvn` inside your project. If you cop
 Copy it while no dvn command is running. To check that a copy is complete, open a terminal in it and run:
 
 ```sh
-dvn verify
+dvn fsck
 ```
 
 It reads every stored version and says `verified` if all of them are intact.
@@ -25,7 +25,7 @@ In a project with Git, `git clean -x` deletes your data files, because Git ignor
 
 ## Sensitive data
 
-- Everything stays on your computer. dvn has no account and sends nothing.
+- Everything stays on your computer unless you send it somewhere with `dvn push`. dvn has no account and sends nothing by itself.
 - The history is not encrypted. Keep the project on a disk that meets the rules for your data.
 - **Deleting a file doesn't delete its earlier versions.** They stay in the history, and that is the point of one. When data must be destroyed, use `dvn forget`, described below.
 
@@ -36,7 +36,7 @@ A licence ends, or a participant asks you to remove their answers. The file on y
 First save the file as it should stay:
 
 ```sh
-dvn commit -m "without participant 1042"
+dvn commit -a -m "without participant 1042"
 ```
 
 Then ask what would go. This changes nothing:
@@ -47,7 +47,7 @@ dvn forget -- data/survey.csv
 
 ```text
 would forget: 6 versions of data/survey.csv, 48,112,930 bytes
-nothing is forgotten yet. The version of the last commit stays, the others cannot come back.
+nothing is forgotten yet. The version that HEAD or a branch has stays, the others cannot come back.
   forget them for good: dvn forget --force -- data/survey.csv
 ```
 

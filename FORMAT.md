@@ -1,6 +1,6 @@
 # dvn repository format
 
-FORMAT pins the storage capabilities and the chunk profile of a repository. Readers fail closed on any header they do not know. A repository keeps its profile and its storage for life. The capability `notes-v1` is added once, as described below.
+FORMAT pins the storage capabilities and the chunk profile of a repository. Readers fail closed on any header they do not know. A repository keeps its profile and its storage for life. The capability `notes-v1` is added once and stays. `refs-v1` is there while the state needs it, as described below.
 
 Up to 0.3.0, dvn was called rdv and kept a repository in the folder `.rdv`. The format did not change with the name, which is why its constants still carry the old one: `RDV 1` in the header, `RDV` at the start of a record, `RDVP` and `RDVEND` in a pack, and the seed `rdv-gear-v1` of the Gear table.
 
@@ -11,6 +11,10 @@ Every release of dvn reads the repositories that the releases before it wrote. A
 The following header selects the default Gear profile and compact encoding. Fixed uses `fixed-262144-v1`. Raw storage uses `required=raw,pages`. FORMAT contains exactly these ASCII bytes with LF line endings and a final LF, and the reader checks the complete value. Format 1 pins the framing, accepted codecs, identity rules and canonical chunk profiles documented here. A future incompatible change requires a distinct header.
 
 With `notes-v1` at the end of the `required` line, as in `required=raw,pages,compact-v1,notes-v1`, commits may have notes. dvn after 0.3.0 starts every repository with it. In a repository without it, the writer replaces FORMAT by the header with `notes-v1`, durably, before it writes the first commit that has notes. A reader from before the notes then fails closed on the header, and never meets a commit that it would take for damage.
+
+With `refs-v1` after `notes-v1`, as in `required=raw,pages,compact-v1,notes-v1,refs-v1`, a state may have [names](#names) and an [index](#the-index): branches other than `main`, a `HEAD` that names a commit and no branch, and files whose staged content is not that of the last commit. `refs-v1` is never there without `notes-v1`. A repository starts without it, and its one branch is then `main`. The writer replaces FORMAT by the header with `refs-v1`, durably, before it writes the first state that has names or an index. A reader from before the names then fails closed on the header, and never meets a state that it would take for damage. Once the writer has published a state that has neither names nor an index, it replaces FORMAT by the header without `refs-v1` again, and such a reader opens the repository as before. If that replacement is lost, the header asks for more than the state needs. That harms nothing, and the next such state makes up for it. A repository of an earlier version opens as it is: its commits are those of the branch `main`.
+
+With `merge-v1` after `refs-v1`, as in `required=raw,pages,compact-v1,notes-v1,refs-v1,merge-v1`, a commit may have [more than one parent](#merges). `merge-v1` is never there without `refs-v1`. The writer replaces FORMAT by the header with `merge-v1`, durably, before it writes the first such commit, and the header keeps it from then on: a commit is never unwritten. A reader from before the merges then fails closed on the header, and never looks for a commit under a kind that it does not know.
 
 ```text
 RDV 1
@@ -38,8 +42,9 @@ The reader rejects trailing bytes, truncated records, unsupported headers and ID
 |---|---|
 | F, file; L and N, pages | see [Files and pages](#files-and-pages) |
 | T, tree | u64 entry count, ordered (path string, F ID) entries |
-| C, commit | optional parent C ID, T ID, i64 UTC Unix nanoseconds, message string. With notes, there follow a u64 count above zero and that many (name string, text string) entries in the byte order of their names, each name once. A commit without notes ends after the message, and has no count |
-| S, state | u64 generation, optional tip C ID, u64 tracked count, tracked entries, u64 pack count, ordered I IDs |
+| C, commit | optional parent commit ID, T ID, i64 UTC Unix nanoseconds, message string. With notes, there follow a u64 count above zero and that many (name string, text string) entries in the byte order of their names, each name once. A commit without notes ends after the message, and has no count |
+| M, commit of a merge | u64 count of parents, from 2 to 64, and that many commit IDs, each once. Then as in C from the T ID on. See [Merges](#merges) |
+| S, state | u64 generation, optional tip commit ID, u64 tracked count, tracked entries, u64 pack count, ordered I IDs. With `refs-v1`, parts may follow: see [Names](#names) |
 | I, pack index | u64 record count followed by 48-byte entries sorted by full chunk ID |
 | J, checkout journal | old S ID, intended S ID, transaction directory name string, u64 change count, ordered (path string, optional old F ID, optional new F ID) entries |
 | G, forgotten contents | u64 count, F IDs in ascending order |
@@ -50,6 +55,129 @@ The notes of a commit are part of its ID. dvn writes `author` and `email` for wh
 A tracked entry consists of a path string and a 0/1 hint flag. When present, its four u64 fields give size, modification time in Unix nanoseconds, volume/device ID and file index/inode. These machine-local hints only affect status. Trees and tracked paths sort by UTF-8 bytes and use slash separators. Paths are limited to 4096 UTF-8 bytes and components to 255. Validation rejects parent components, reserved repository or device names, unsupported characters and conflicting spellings.
 
 The checked-in hex record is a tree without entries. Its T ID is the last 32 bytes. [Record fixture](dvn-core/tests/fixtures/record.hex)
+
+## Names
+
+The tip of a state is the commit that `HEAD` stands for: the files in the working folder started from it, and the next commit has it as its parent.
+
+A state that ends after its packs has no parts. `HEAD` then names the branch `main`, `main` names the tip, or nothing before the first commit, and nothing is staged. A part is written only if it is needed, so every state has one form and one ID.
+
+Otherwise parts follow the packs. A part is a u8 number, a u64 length N and N bytes. Parts are in the order of their numbers, each at most once. A reader rejects a part whose number it does not know.
+
+**Part 1, names.** A u8 says what `HEAD` names: 0 a commit and no branch, or 1 followed by the name of a branch as a string. Then a u64 count, and that many (name string, C ID) entries in the byte order of their names, each name once. A name is given in full:
+
+- `refs/heads/NAME` is a branch.
+- `refs/remotes/REMOTE/NAME` is where a branch of another repository was when it was last seen.
+
+The branch that `HEAD` names has the tip as its commit. Before its first commit it has no entry, and the tip is absent. Tags are not here: [they are files](#tags-seen-files-and-the-lock), as before.
+
+`NAME` consists of parts that `/` separates, at most 200 bytes together. Each part has 1 to 100 of the characters `A-Z a-z 0-9 . _ -`, starts with a letter or a digit, does not end in `.` or `.lock` in any case, and has no `..`. A name is not `HEAD` in any case, and not 8 or more hexadecimal digits and nothing else. `REMOTE` is one such part.
+
+The checked-in hex record is a state of generation 7 without tracked files or packs. `HEAD` names the commit `22…22` and no branch, `main` names `11…11` and `side` names `22…22`. [State fixture](dvn-core/tests/fixtures/state-names.hex)
+
+One replacement of the file HEAD publishes a state, so any number of names move together or not at all.
+
+Part 1 is not written if `HEAD` names `main` and no other name exists.
+
+## The index
+
+The index says which content of each file the next commit takes. Its files are the tracked files of the state. The tree of the tip gives the content of each, except where part 2 gives another one.
+
+**Part 2, the index.** A u64 count, and that many (path string, F ID) entries in the byte order of their paths, each path once and each a tracked path. The entry is the staged content of the file. It is not the content that the tree of the tip has for the path: such an entry is left out. Part 2 is not written if it has no entry.
+
+So for a path, with the tree of the tip:
+
+| Tracked | In the tree | In part 2 | The file is |
+|---|---|---|---|
+| yes | yes | no | as in the last commit |
+| yes | yes | yes | staged with other content |
+| yes | no | yes | staged as new |
+| yes | no | no | tracked, with no content staged yet. A state from before the index tracks a new file this way |
+| no | yes | no | staged as removed |
+
+The hint of a tracked file is the size, the time and the place of the working file when it last had the content that the index holds for it. A hint decides nothing: it only saves reading a file that looks as it did.
+
+Staged content is kept like committed content: `dvn gc` does not remove it, and `dvn fsck` reads it.
+
+The checked-in hex record is a state of generation 7 with the tip `11…11` and no packs. It tracks `a.csv` without a hint and `b.csv` with the hint 9, 8, 7, 6, and `b.csv` is staged with the content `33…33`. [Index fixture](dvn-core/tests/fixtures/state-index.hex)
+
+## Merges
+
+A commit with one parent, or with none, is a C record, as it always was, with the bytes and the ID that it always had. A commit with two parents or more is an M record. Both are files of the same folder, each under its own ID, and wherever this document says the ID of a commit, it is the ID of either. A commit has one form: one parent is never written as M, and a parent is never there twice.
+
+The first parent of an M record is the commit that `HEAD` stood for when the merge was made, and the others are the commits that were merged into it. dvn writes two parents. A reader accepts up to 64.
+
+**Part 3 of the state, a merge that is open.** It is there from the moment a merge has stopped at files that both sides changed until the merge is ended or undone. It holds the ID of the commit that is merged, which is not the tip, then the message of the commit to come as a string, then a u64 count and that many entries in the byte order of their paths, each path once. An entry is a path string and three optional F IDs: what the file is in the base, in the tip and in the merged commit. The second and the third differ. An absent ID is a side without the file. If the two commits have several best common ancestors that do not agree on the file, the base is that of the first of them that has it.
+
+The entries are the files that are unmerged: both sides changed them, and nobody has said yet what they are to be. The index holds an unmerged file as the tip has it. An entry leaves part 3 when the file is staged again by its name, and the part stays, without entries, until the commit with two parents is made. That commit has the tip as its first parent and the merged commit as its second, and the state after it has no part 3. Because the part is in the state, the files of a merge, its index and the fact that it is open are published together by the one replacement of HEAD, or not at all.
+
+Part 3 needs `refs-v1`, like every part, and not `merge-v1`: only the commit with two parents does.
+
+The checked-in hex records are a commit with the parents `11…11` and `22…22`, the tree `33…33`, the time 1 800 000 000 and the message `Merge branch 'topic'`, and a state of generation 9 with the tip `11…11` that tracks `a.csv` and merges `22…22`. In it `a.csv` is unmerged with the sides `33…33`, `44…44` and `55…55`, and `b.csv` with nothing in the base and in the tip and `55…55` in the merged commit. [Commit fixture](dvn-core/tests/fixtures/commit-merge.hex), [state fixture](dvn-core/tests/fixtures/state-merge.hex)
+
+The merged commit of an open merge is part of the history like the tip, whether a name still leads to it or not.
+
+Every commit that `HEAD`, a branch or a tag leads to is part of the history. A commit that none of them leads to is unused, and `dvn gc` removes it with what only it needs.
+
+## Commits that are applied again, the stash and the reflog
+
+A cherry-pick and a rebase make new commits that do what other commits did: each has one parent, its own time, and the message and the notes of the commit it stands for. They are C records like any other. What is new is in the state, and in one file beside it.
+
+**Part 5 of the state, a sequence that is under way.** It is there from the moment a cherry-pick or a rebase has begun until it is ended or undone, so each step of it is one state. It holds, in this order:
+
+- a u8 that is 1 for a cherry-pick, 2 for a rebase, and 3 for a rebase that was told what to do with its commits,
+- for a rebase only: a u8 that is 1 if `HEAD` named a branch when it began and 0 otherwise, then that branch as a string if it did, then the ID of the commit that the new commits are put after,
+- the ID of the commit that `HEAD` stood for when it began,
+- a u64 that counts the commits that were applied or passed over so far,
+- for kind 3 only: a u8, the step of the commit that is in part 3, and 0 if there is no part 3,
+- a u64 count and that many IDs: the commits that are still to be applied, in their order. For kind 3 a u8 comes before each ID, the step of that commit.
+
+A step is 0 to make the commit a commit of its own, 1 to make it one commit with the commit before it under both messages, 2 for the same under the message of the commit before it, and 3 to make it a commit of its own and wait after it. Kind 3 is written only if a step is not 0, so each sequence is written in one way. A commit that is left out, or moved, is only missing from the list or elsewhere in it.
+
+A state with part 5 has a tip. During a rebase `HEAD` names no branch, and the branch of the part still names the commit it named before: only the end of the rebase moves it, in the one state that also takes part 5 away. Undoing puts `HEAD` back on the branch, or on the commit that the part names.
+
+If a commit of the sequence changed a file that was changed here as well, the sequence stops with part 3 beside part 5. Part 3 is then that commit, with its message, and the base of each of its unmerged files is the file as the parent of that commit has it. The commit that ends it has one parent and is no M record. A commit that is in part 3 is not in the list of part 5, and it is counted there once it is applied or passed over.
+
+**Part 6 of the state, the stash.** A u64 count that is not zero, and that many IDs of commits, the newest first, each once. Each is an M record as `git stash` makes it: its tree has the working files as they were put aside, its first parent is the commit that `HEAD` stood for, its second parent is a commit whose tree is the index of that moment, and a third parent, if there is one, is a commit whose tree has only the files that were not tracked. The second and the third have that same first commit as their parent, or the third has none. A stash therefore needs `merge-v1`.
+
+Parts 5 and 6 need `refs-v1`, like every part. A bare repository has neither.
+
+The commits that part 5 and part 6 name are part of the history like the tip: `dvn gc` keeps them with all they need, and `dvn fsck` reads them.
+
+The checked-in hex records are a state of generation 12 at the commit `11…11` on no branch, with the branch `topic` at `22…22`, that rebases `topic` onto `44…44`: one commit is done and `33…33` and `22…22` are to come. The same where `33…33` has the step 1 and `22…22` the step 3 ([steps fixture](dvn-core/tests/fixtures/state-steps.hex)). And a state of generation 13 with the tip `11…11` that has `33…33` and then `22…22` stashed. [Sequence fixture](dvn-core/tests/fixtures/state-sequence.hex), [stash fixture](dvn-core/tests/fixtures/state-stash.hex)
+
+**The reflog** is the file `logs/HEAD`, and one file in `logs/heads` for each branch of this repository. Earlier versions pass them over, and nothing of the history needs them. The file of a branch is named `=` and then the name of the branch, in which every byte but `a` to `z`, `0` to `9`, `.`, `_` and `-` is written as `%` and two hexadecimal digits in capitals: so `Fix/a` has `=%46ix%2Fa`, no two branches share a file where capitals do not count, and no file has a name that a system keeps for itself. A branch whose file would have a name of more than 200 bytes has no reflog. The file goes when the branch is deleted, as in Git.
+
+Each is text. `logs/HEAD` has one line for each state in which `HEAD` came to name another branch or another commit, and the file of a branch one line for each state in which the branch came to name another commit, the oldest first:
+
+```
+OLD NEW TIME<tab>WHAT<newline>
+```
+
+`OLD` and `NEW` are the commits before and after as 64 hexadecimal digits each, and 64 zeros where there was none. `TIME` is in nanoseconds since 1970 in UTC, as decimal digits. `WHAT` is one line of at most 200 characters without control characters, such as `commit: Add the 2024 wave`. The line is added after the state is published. So a line may be missing after a crash, and then `OLD` of the next one is not `NEW` of the last: a reader takes each line by itself. A last line without its end is no entry. [Reflog fixture](dvn-core/tests/fixtures/reflog.txt)
+
+A commit that a line of the reflog names, and that is still in the repository, is kept with all it needs, like a commit that a name leads to: this is what makes an amended, reset or rebased commit come back. `dvn gc` first removes the lines that are older than 90 days, or than 30 days if the commit of `HEAD`, or for the file of a branch the commit of that branch, does not come from their `NEW`, as Git does. A version of dvn that passes the file over removes such commits when its `gc` runs, and afterwards the lines name commits that are gone, which a reader accepts. If one of the files has a line that is not as above, `dvn gc` and `dvn forget` remove nothing and say so, because what the file keeps cannot be told, and every other command goes on without it. `NAME@{N}` is the `NEW` of the line that is N lines before the last one, in `logs/HEAD` for `HEAD` and in the file of the branch for a branch. A repository that follows Git, and a bare one, has no reflog.
+
+## Settings and other repositories
+
+**Part 4 of the state, the settings.** What is set for this one repository is in its state, so a remote, the names of its branches and what follows it change together or not at all. The part holds, in this order:
+
+- a u8 that is 1 if the repository is bare and 0 otherwise,
+- the name of who makes the commits as a string, and then the address, each empty if it is not set,
+- a u64 count and that many (remote string, address string) entries in the byte order of the remotes, each once,
+- a u64 count and that many (branch string, remote string, branch string) entries in the byte order of the first branch, each once: the branch here, and the remote and its branch that it follows.
+
+The name and the address are each one line of at most 200 characters without control characters. A remote is named as `REMOTE` is in a [name](#names). Its address has 1 to 4096 bytes and no control character: it is the path of a folder, or `file://` and a path, or `ssh://[USER@]HOST[:PORT]/PATH` or `[USER@]HOST:PATH` for a repository on another machine, which [docs/protocol.md](docs/protocol.md) is about, or `https://HOST[:PORT]/PATH` or `http://` and the same for one that a web server gives out, without a login, `?` or `#`. A branch follows only a remote that has an entry. Part 4 is not written if nothing is set, and it needs `refs-v1`, like every part.
+
+**A bare repository** is the folder that `.dvn` is elsewhere, under any name and by itself, with the u8 set. It has no working folder, so its state tracks no file, has no part 2 and no part 3, and it has no `seen` and no `dvn.lock`. Its header has `refs-v1` from the start. Its `HEAD` names the branch that a clone starts on. A folder `.dvn` in a working folder never has the u8 set.
+
+The checked-in hex record is a state of generation 11 without a tip, tracked files or packs. It is not bare, the commits are made by `Ann` with the address `ann@example.org`, the remote `backup` is at `/srv/backup.dvn` and `origin` at `file:///srv/loans.dvn`, and the branch `main` follows `main` of `origin`. [Settings fixture](dvn-core/tests/fixtures/state-settings.hex)
+
+A remote has no layout of its own: it is a repository, and commits get from one to another as records that both hold in the same bytes under the same IDs. A record is read where it is, checked against its ID, and written where it is missing. That is why two repositories exchange commits only if their headers name the same profile and the same storage: only then does the same file have the same F ID and the same pages in both.
+
+The order makes every moment safe. First the chunks go into new packs, which no state names yet. A chunk that is stored as a difference is copied as it is if the receiver has what it builds on, or gets it in the same pack before it, and stored by itself otherwise. Each new pack is read back and every chunk checked against its ID. Then come the pages, the F records and the trees, then the header if the commits need more of it, then the commits. Last, one state names the new packs and moves the names: `refs/remotes/REMOTE/…` after a fetch, and the branch of the receiver after a push. A receiver that stops before that has files that nothing names, which `dvn gc` removes, and it has every commit that it had.
+
+Content that is [forgotten](#tags-seen-files-and-the-lock) at the receiver does not come back: of such a file only the F record travels. Content that is forgotten at the sender travels as its F record, and the receiver adds the ID to its own `forgotten`, before its state, unless it has the content whole. The one exception is a push, for the files of the commit that the branch is moved to: what a branch names is whole. No tree and no ID changes by any of it.
 
 ## Files and pages
 
@@ -151,10 +279,18 @@ A journal in `transactions/active` references an exclusively created transaction
 
 ## Tags, seen files and the lock
 
-A repository may have three things that earlier versions of dvn pass over. None of them is needed to read the history.
+A repository may have four things that earlier versions of dvn pass over. None of them is needed to read the history.
 
 A fourth is different. `forgotten` is a G record with the F IDs whose content was taken out on purpose. Trees still name these IDs, and their F records stay, so the size is known. Their pages are gone, and so is every chunk that no other file is made of. A chunk that was stored as a difference from such a chunk stands alone since. An ID that the tree of the last commit names is not forgotten, whatever the list says: the commit holds it again. A reader that does not know the list finds these versions damaged, and reads all others.
 
-- `tags/NAME` contains exactly the hexadecimal C ID of a commit in the history. The name has 1 to 100 of the characters `A-Z a-z 0-9 . _ -`.
+- `tags/NAME` contains exactly the hexadecimal C ID of a commit. A tag keeps its commit and those before it in the history, as a branch does. The name has 1 to 100 of the characters `A-Z a-z 0-9 . _ -`.
+- `info/tags` lists the tags for a reader that cannot list a folder, which is every reader [over HTTPS](docs/protocol.md#over-https-the-files-themselves). It is text with one line for each tag, in the byte order of the names: the 64 hexadecimal digits of the C ID in lower case, one space, the name, and a line feed. Two tags `first` and `v2` of one commit give exactly
+
+  ```
+  7d4a5d238150f08c491e44c2972b52a03f025db2dd386b430228b63432419a70 first
+  7d4a5d238150f08c491e44c2972b52a03f025db2dd386b430228b63432419a70 v2
+  ```
+
+  dvn makes the file agree with `tags/` after every change of a tag and every new state, by writing a new file and renaming it over the old one, and only if the bytes differ. A repository without tags has no such file. `tags/` is what counts in the repository itself: the list is for others, and `dvn update-server-info` writes it where an earlier version changed a tag. A reader over HTTPS takes a missing list as no tags, and refuses a list with any line that is not as above or not in order.
 - `seen` is an E record. It says what working files held when they were last read, if that is not what the last commit holds, and spares reading them again. Its second list has the files of the lock that the working files last followed, by which dvn notices that Git changed the lock since. If the record is damaged or missing, nothing is known about the files, and the last commit stands for the second list.
 - `dvn.lock` lies in the working folder. It is TOML with `version = 1` and one table for each path, in the order of the paths, with the F ID as `id` and the length as `bytes`. A path `version` is written `./version`. F IDs of the Gear profile are therefore part of what must never change. A lock that keeps the IDs of tables has `version = 2` and after it the line `tables = "t1"`, which names the definition of [table IDs](#table-ids). A table of a path may then have `table`, the ID of the table in that content; it has none if the content holds no table that dvn reads, or if nobody with the content has written the lock since. A path `tables` is written `./tables` there. Nothing else differs from version 1, and a version 1 lock has no line `tables`. dvn 0.4.0 and before refuse a lock of version 2.

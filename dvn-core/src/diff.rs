@@ -1864,6 +1864,14 @@ fn two(
 impl Repo {
     /// The error for a path that a revision does not have.
     pub(crate) fn no_file(&self, rev: &str, path: &str) -> Error {
+        let rev = match rev {
+            crate::index::INDEX => "the index",
+            crate::index::HEAD => "HEAD",
+            crate::merge::BASE => "the base",
+            crate::merge::OURS => "ours",
+            crate::merge::THEIRS => "theirs",
+            rev => rev,
+        };
         let e = Error::invalid(format!("{rev} has no file {path}"))
             .named("unknown-path")
             .about(path);
@@ -1948,6 +1956,11 @@ impl Repo {
         opts: &DiffOptions,
         out: &mut dyn Sink<DiffItem>,
     ) -> Result<Outcome> {
+        // Fewer than two commits means the working files or the index.
+        let stored = |rev: &String| !rev.starts_with(':') || rev == crate::index::EMPTY;
+        if revs.len() < 2 || !revs.iter().all(stored) {
+            self.worktree()?
+        }
         opts.check()?;
         if revs.len() > 2 {
             return Err(Error::invalid(
@@ -1955,6 +1968,8 @@ impl Repo {
             ));
         }
         let was = match revs.first() {
+            // Without a lock, the working files are compared with the index.
+            None if self.indexing()? => self.version(crate::index::INDEX)?,
             None => self.base()?,
             Some(rev) => self.version(rev)?,
         };
@@ -1984,6 +1999,47 @@ impl Repo {
             different: 0,
             complete: true,
         };
+        // As in Git: a file that both sides of a merge changed differs, whatever the
+        // working file holds, as long as the working files or the index are compared.
+        let current = match revs {
+            [] => true,
+            [old, new] => old == crate::index::HEAD && new == crate::index::INDEX,
+            _ => false,
+        };
+        let mut open = match current {
+            true => self.unmerged(),
+            false => Vec::new(),
+        };
+        open.retain(|(p, _)| selected.is_empty() || selected.contains(p));
+        outcome.different = open.len() as u64;
+        let paint = Paint(opts.color);
+        for (path, how) in &open {
+            if let Some(each) = out.each() {
+                let item = DiffItem::Unmerged {
+                    path: path.clone(),
+                    how: *how,
+                };
+                if each(item).is_break() {
+                    return Err(crate::watch::cancelled());
+                }
+            } else if opts.json {
+                let mut line = json::Object::new("unmerged");
+                line.text("path", path).text("how", how.name());
+                writeln!(out, "{}", line.line())?
+            } else {
+                let head = paint.tone(Tone::Bad, "unmerged");
+                writeln!(
+                    out,
+                    "{head}  {}  {}",
+                    crate::answer::label(path),
+                    how.words()
+                )?
+            }
+        }
+        if !open.is_empty() && !opts.json && out.each().is_none() {
+            let line = "The sides of an unmerged file: dvn diff --ours, --theirs or --base";
+            writeln!(out, "  {}", paint.soft(line))?
+        }
         let mut seen = Names::default();
         // Rows are what is asked for most. The other views are for looking into how a file
         // is stored.

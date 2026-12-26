@@ -203,12 +203,12 @@ fn store(name: &str, whole: &[u8], cases: Range<u64>) {
         if round == 0 {
             s.ok(&["add", "data"]);
         }
-        s.ok(&["commit", "-m", "damaged"]);
+        s.ok(&["commit", "-a", "-m", "damaged"]);
         versions.push(files);
     }
     s.ok(&["verify"]);
     for (rev, files) in ["HEAD~2", "HEAD~1", "HEAD"].iter().zip(&versions) {
-        s.ok(&["checkout", "--force", rev]);
+        s.ok(&["checkout", "--force", rev, "--", "."]);
         for (n, file) in files.iter().enumerate() {
             let back = fs::read(s.0.join(format!("data/{n}-{name}"))).unwrap();
             assert!(back == *file, "{name}, {rev}, file {n} came back changed");

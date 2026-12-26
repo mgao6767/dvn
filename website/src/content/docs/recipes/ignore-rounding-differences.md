@@ -8,7 +8,7 @@ You ran the same code again, or on another computer, and every row of the new fi
 1. This is the comparison without help.
 
    ```sh
-   dvn diff --files loans_old.csv loans_new.csv --limit 0
+   dvn diff --no-index loans_old.csv loans_new.csv --limit 0
    ```
 
    ```text title="dvn answers"
@@ -20,7 +20,7 @@ You ran the same code again, or on another computer, and every row of the new fi
 2. Say how close two numbers must be to count as equal.
 
    ```sh
-   dvn diff --files loans_old.csv loans_new.csv --tolerance 0.001
+   dvn diff --no-index loans_old.csv loans_new.csv --tolerance 0.001
    ```
 
    ```text title="dvn answers"
@@ -40,7 +40,7 @@ You ran the same code again, or on another computer, and every row of the new fi
 A CSV file is text, and `4.5` and `4.50` are different text. With a tolerance of 0, dvn compares them as numbers:
 
 ```sh
-dvn diff --files loans_old.csv loans_padded.csv --tolerance 0
+dvn diff --no-index loans_old.csv loans_padded.csv --tolerance 0
 ```
 
 ```text title="dvn answers"

@@ -12,6 +12,7 @@ You come back to a project after some weeks, or a script has run, and you want t
    ```
 
    ```text title="dvn answers"
+   on main
    clean: 2 files
    ```
 
@@ -20,8 +21,10 @@ You come back to a project after some weeks, or a script has run, and you want t
 2. If something changed, dvn names the file.
 
    ```text title="dvn answers"
-   pending: 1 of 2 files
+   on main
+   not staged: 1 file
      modified  data/survey.csv
+     To commit them: dvn add PATH and then dvn commit, or dvn commit -a
    ```
 
 3. See what changed in it.
@@ -39,7 +42,7 @@ You come back to a project after some weeks, or a script has run, and you want t
 
    Here the age of respondent 5003 went from 53 to 35.
 
-Then either save the change as a new version with `dvn commit -m "..."`, or [undo it](/recipes/undo-a-change-to-a-stata-dta-file/).
+Then either save the change as a new version with `dvn commit -a -m "..."`, or [undo it](/recipes/undo-a-change-to-a-stata-dta-file/).
 
 ## To be sure
 
@@ -50,6 +53,7 @@ dvn status --exact
 ```
 
 ```text title="dvn answers"
+on main
 clean: 2 files
 ```
 

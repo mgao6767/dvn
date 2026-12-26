@@ -46,7 +46,7 @@ The referee report is here, and a number in your tables does not come out the sa
 
 ## When you resubmit
 
-Save the data with `dvn commit -m "..."`, which is how dvn saves a version, and name the new version too:
+Save the data with `dvn commit -a -m "..."`, which is how dvn saves a version, and name the new version too:
 
 ```sh
 dvn tag resubmitted

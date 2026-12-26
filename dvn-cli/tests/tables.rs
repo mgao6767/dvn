@@ -94,11 +94,11 @@ fn commit(s: &Sandbox, name: &str, versions: &[Vec<u8>], options: &[&str]) -> Ve
     let mut added = Vec::new();
     for (n, version) in versions.iter().enumerate() {
         fs::write(s.0.join(name), version).unwrap();
+        let before = s.packs();
         if n == 0 {
             s.ok(&["add", "--", name]);
         }
-        let before = s.packs();
-        s.ok(&[options, &["commit", "-m", "version"]].concat());
+        s.ok(&[options, &["commit", "-a", "-m", "version"]].concat());
         added.push(s.packs() - before)
     }
     added
@@ -251,7 +251,7 @@ fn small_tables_are_stored_the_same_together_and_alone() {
             }
             let before = s.packs();
             s.ok(&["add", "--", "0.csv", "1.csv", "2.csv", "3.csv"]);
-            s.ok(&["--threads", threads, "commit", "-m", "version"]);
+            s.ok(&["--threads", threads, "commit", "-a", "-m", "version"]);
             s.packs() - before
         })
     });
@@ -1006,7 +1006,7 @@ fn sas_transport_files_are_stored_shown_and_compared() {
         "{said}"
     );
     s.ok(&["add", "two.xpt"]);
-    s.ok(&["commit", "-m", "two tables"]);
+    s.ok(&["commit", "-a", "-m", "two tables"]);
     s.ok(&["checkout", "HEAD", "--output", "both", "--", "two.xpt"]);
     assert_eq!(fs::read(s.0.join("both")).unwrap(), two);
 }

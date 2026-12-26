@@ -29,7 +29,7 @@ This works in the same way for a CSV, SAS, SPSS, R, Parquet or Excel file.
 
    ```text title="dvn answers"
    error[pending-changes]: data/patients.dta has changes that are not committed
-     keep them:    dvn commit -m "..."
+     keep them:    dvn commit -a -m "..."
      destroy them: dvn checkout --force HEAD -- data/patients.dta
    ```
 
@@ -53,6 +53,7 @@ This works in the same way for a CSV, SAS, SPSS, R, Parquet or Excel file.
    ```
 
    ```text title="dvn answers"
+   on main
    clean: 1 file
    ```
 

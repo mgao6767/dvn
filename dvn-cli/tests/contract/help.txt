@@ -6,28 +6,44 @@ Examples:
   dvn diff --changes 101:200               part of a long list of changes
   dvn diff HEAD~1 HEAD --json              every change, for a program
 
-Version control for large data files on one machine
+Version control for large data files, with the commands of Git
 
 Usage: dvn [OPTIONS] <COMMAND>
 
 Commands:
-  init      Start a repository in the current folder
-  add       Track files, or all files in a folder
-  rm        Stop tracking files. The files and their history stay
-  status    Show what changed since the last commit
-  commit    Record the current contents of the tracked files
-  log       List the commits, the newest first
-  show      Show the columns and some rows of a file, from the disk or from a commit
-  diff      Show what differs between the working files and a commit, two commits, or any two files
-  checkout  Restore working files from a commit, or export files with --output and --into
-  tag       List the names of commits, or give one a name
-  git       Connect with the Git repository around this one, so that code and data stay together
-  revert    Undo the latest commit with a new commit
-  verify    Check every stored byte
-  recover   Finish or undo a checkout that was interrupted
-  gc        Remove what is no longer needed
-  forget    Take old versions of files out of the history for good
-  help      Print this message or the help of the given subcommand(s)
+  init                Start a repository in the current folder, or in DIR
+  clone               Make a repository from another one, with its commits and its files
+  add                 Stage what files hold for the next commit. With dvn git on, only track them
+  rm                  Delete files and stage that, or with --cached only stop tracking them
+  status              Show what is staged, what changed and what is not tracked
+  commit              Record what is staged, or with -a every tracked file as it is
+  log                 List the commits, the newest first
+  show                Show the columns and some rows of a file, from the disk or from a commit
+  diff                Show what differs between the working files and a commit, two commits, or any two files
+  branch              List the branches, or make, rename or delete one
+  switch              Go to another branch, and put its files in place
+  restore             Make working files what the index has, or the index what a commit has
+  merge               Bring the commits of another branch into this one
+  reset               Move the branch to a commit, or take files out of the next commit
+  checkout            Go to a branch or a commit, restore files, or export them with --output and --into
+  tag                 List the names of commits, or give one a name
+  git                 Connect with the Git repository around this one, so that code and data stay together
+  revert              Undo what a commit changed, with a new commit
+  cherry-pick         Apply what commits changed, each as a new commit here
+  rebase              Put the commits of this branch after another commit
+  stash               Put aside what is not committed, and bring it back later
+  reflog              List where HEAD was, the newest first
+  remote              List the repositories that this one exchanges commits with, or name one
+  fetch               Bring the commits of a remote, and note where its branches are
+  pull                Fetch from a remote and merge its branch into this one
+  push                Send the commits of a branch to a remote, and move the branch there
+  config              Show or set who makes the commits of this repository
+  fsck                Check every stored byte
+  recover             Finish or undo a checkout that was interrupted
+  gc                  Remove what is no longer needed
+  forget              Take old versions of files out of the history for good
+  update-server-info  Write what a web server needs to give this repository out, as in Git
+  help                Print this message or the help of the given subcommand(s)
 
 Options:
       --json
@@ -62,23 +78,38 @@ to a line and ends with one of the type "end". Errors go to stderr with a name i
 and what can be done. Exit codes: 0 done, 1 differences (diff --exit-code), 2 wrong usage,
 3 conflict, 4 damaged data, 5 input, output or unsupported.
 
-A revision is HEAD, a tag, the first 8 or more digits of a commit ID, or HEAD~N or TAG~N for
-the Nth commit before it. After "dvn git on", git:REV is the data that belongs to a commit of
-Git, such as git:main. data:ID is the newest commit with the data that "dvn log" shows this
-ID for, by its first 8 or more digits.
+A revision is HEAD, a branch, REMOTE/BRANCH, a tag, or the first 8 or more digits of a commit
+ID. ~N after it goes N commits back, and ^2 to the second parent of a merge. HEAD@{N} and
+BRANCH@{N} are where it was N moves ago, and stash@{N} is an entry of the stash. After
+"dvn git on", git:REV is the data that belongs to a commit of Git, such as git:main. data:ID
+is the newest commit with the data that "dvn log" shows this ID for, by its first 8 or more
+digits.
 Only file bytes and relative UTF-8 paths are versioned. Filesystem metadata, ACLs,
 timestamps, alternate streams, hard-link topology, sparse layout and xattrs are excluded.
 Close programs that write to tracked files before commit or checkout.
 Deleted bytes remain in history. Keep a separate backup for device loss.
 
 $ dvn init --help
-Start a repository in the current folder
+Start a repository in the current folder, or in DIR
 
-Usage: dvn init [OPTIONS]
+Usage: dvn init [OPTIONS] [DIR]
+
+Arguments:
+  [DIR]
+          The folder, which is made if it is not there [default: the current folder]
 
 Options:
+      --bare
+          Make a repository without working files, for others to clone and push to
+
       --json
           One object of JSON to a line, for programs. The last one has the type "end"
+
+      --color <WHEN>
+          When to colour text. A pipe and NO_COLOR turn auto off
+          
+          [default: auto]
+          [possible values: auto, always, never]
 
       --profile <PROFILE>
           How files are cut into chunks
@@ -88,12 +119,6 @@ Options:
           - cdc:   Chunks that end where the content says, so inserted bytes move no later chunk
           
           [default: cdc]
-
-      --color <WHEN>
-          When to colour text. A pipe and NO_COLOR turn auto off
-          
-          [default: auto]
-          [possible values: auto, always, never]
 
       --storage <STORAGE>
           How chunks are stored
@@ -120,16 +145,19 @@ Limits:
           [possible values: auto, ssd, hdd]
 
 $ dvn add --help
-Track files, or all files in a folder
+Stage what files hold for the next commit. With dvn git on, only track them
 
-Usage: dvn add [OPTIONS] <PATH>...
+Usage: dvn add [OPTIONS] [PATH]...
 
 Arguments:
-  <PATH>...  Files and folders to track. Put -- before a name that starts with a dash
+  [PATH]...  Files and folders to stage. Put -- before a name that starts with a dash
 
 Options:
+  -A, --all           Every file of the repository, and as removed every tracked file that is gone
       --json          One object of JSON to a line, for programs. The last one has the type "end"
       --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+  -u, --update        Only files that are tracked already
+  -f, --force         Also a file that .dvnignore leaves out
   -h, --help          Print help
 
 Limits:
@@ -138,17 +166,19 @@ Limits:
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn rm --help
-Stop tracking files. The files and their history stay
+Delete files and stage that, or with --cached only stop tracking them
 
-Usage: dvn rm [OPTIONS] --cached <PATH>...
+Usage: dvn rm [OPTIONS] <PATH>...
 
 Arguments:
-  <PATH>...  Files to stop tracking
+  <PATH>...  Files to remove
 
 Options:
-      --cached        Says that the working files stay. dvn never deletes them, so it is required
+      --cached        Leave the working files where they are
       --json          One object of JSON to a line, for programs. The last one has the type "end"
       --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+  -f, --force         Delete a file even if it holds content that no commit has
+  -r                  Take every tracked file of a folder
   -h, --help          Print help
 
 Limits:
@@ -157,14 +187,16 @@ Limits:
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn status --help
-Show what changed since the last commit
+Show what is staged, what changed and what is not tracked
 
 Usage: dvn status [OPTIONS]
 
 Options:
-      --exact         Read every tracked file instead of trusting its size and time
       --json          One object of JSON to a line, for programs. The last one has the type "end"
+  -s, --short         One line for each file, as git status -s
+  -b, --branch        With -s, a first line with the branch and the one that it follows
       --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+      --exact         Read every tracked file instead of trusting its size and time
       --limit <N>     How many files to list [default: 100]
       --lock          Compare with dvn.lock file by file. This needs no repository
       --exit-code     Exit with 1 if a file is not as the lock says
@@ -176,26 +208,35 @@ Limits:
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn commit --help
-Record the current contents of the tracked files
+Record what is staged, or with -a every tracked file as it is
 
-Usage: dvn commit [OPTIONS] --message <MESSAGE> [-- <PATH>...]
+Usage: dvn commit [OPTIONS] [PATH]...
 
 Arguments:
   [PATH]...
           Only these files. The others stay as they were in the last commit
 
 Options:
+  -a, --all
+          Take every tracked file as it is now, and leave out those that are gone
+
       --json
           One object of JSON to a line, for programs. The last one has the type "end"
-
-  -m, --message <MESSAGE>
-          What this version is, for the log
 
       --color <WHEN>
           When to colour text. A pipe and NO_COLOR turn auto off
           
           [default: auto]
           [possible values: auto, always, never]
+
+  -m, --message <MESSAGE>
+          What this version is, for the log
+
+      --amend
+          Replace the last commit by this one. Without -m it keeps its message
+
+      --no-edit
+          Keep the message of the commit that is replaced, which --amend does anyway
 
       --device <DEVICE>
           Where chunk IDs are computed
@@ -225,16 +266,18 @@ Limits:
 $ dvn log --help
 List the commits, the newest first
 
-Usage: dvn log [OPTIONS] [-- <PATH>...]
+Usage: dvn log [OPTIONS] [REV] [-- <PATH>...]
 
 Arguments:
+  [REV]      The commits that lead to this revision, or with A..B those that lead to B and not to A [default: HEAD]
   [PATH]...  Only commits that changed one of these files
 
 Options:
-      --json          One object of JSON to a line, for programs. The last one has the type "end"
-      --limit <N>     How many commits to list [default: 20, and all with --json]
-      --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
-  -h, --help          Print help
+      --json           One object of JSON to a line, for programs. The last one has the type "end"
+  -n, --max-count <N>  How many commits to list [default: 20, and all with --json]
+      --color <WHEN>   When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+      --oneline        One line for each commit
+  -h, --help           Print help
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
@@ -296,7 +339,8 @@ Limits:
           
           [possible values: auto, ssd, hdd]
 
-Shows CSV and other text, SAS, Stata, R, Parquet and Excel files, from the disk or from history:
+Shows CSV and other text, SAS, Stata, SPSS, R, Parquet, Feather and Excel files, from the disk
+or from history:
 
   dvn show loans.dta
   dvn show HEAD~3:loans.sas7bdat --rows 501:520 --columns loan,rate
@@ -311,7 +355,7 @@ Usage: dvn diff [OPTIONS] [REV]... [-- <PATH>...]
 
 Arguments:
   [REV]...
-          Two commits to compare, one to compare the working files with, or two files in commits, each as REV:PATH [default: HEAD]
+          Two commits to compare, also as A..B, one to compare the working files with, or two files in commits, each as REV:PATH [default: what is staged, and with dvn git on the lock]
 
   [PATH]...
           Only these files
@@ -379,7 +423,21 @@ Options:
       --exit-code
           Exit with 1 if anything differs
 
-      --files <OLD> <NEW>
+      --staged
+          Compare what is staged with the last commit, or with the one commit given
+          
+          [alias: --cached]
+
+      --ours
+          In a merge, compare the unmerged working files with what this branch has
+
+      --theirs
+          In a merge, compare them with what the other side has
+
+      --base
+          In a merge, compare them with what both sides started from
+
+      --no-index <OLD> <NEW>
           Compare these two files on the disk instead. This needs no repository
 
       --lock <OLD> <NEW>
@@ -400,8 +458,9 @@ Limits:
           
           [possible values: auto, ssd, hdd]
 
-In files of lines and in SAS, Stata, R and Parquet files, diff shows the rows that differ
-as a table: +++ added, --- removed, -> changed, with old->new in each cell that changed.
+In files of lines and in SAS, Stata, SPSS, R, Parquet, Feather and Excel files, diff shows
+the rows that differ as a table: +++ added, --- removed, -> changed, with old->new in each
+cell that changed.
 Above the names of the columns, ! marks a row that says which ones were added (+++),
 removed (---) or moved (:). Columns that do not fit are left out as ..., those without
 changes first. Lines are numbered from 1, or given by their byte if counting them would
@@ -427,28 +486,100 @@ Rows are paired in the order of the files. These options say what else belongs t
 A name in a list that holds a comma goes between double quotes, as in a CSV file, and its
 number does as well: --columns 'loan,"rate, adjusted"' or --columns 1,4.
 
-  dvn diff --files old.csv new.csv               two files on the disk
+  dvn diff --no-index old.csv new.csv            two files on the disk
   dvn diff HEAD~3:prices.csv HEAD:prices_v2.csv  two files in the history
   dvn diff git:main                              the data of a commit of Git
 
+$ dvn branch --help
+List the branches, or make, rename or delete one
+
+Usage: dvn branch [OPTIONS] [NAME]...
+
+Arguments:
+  [NAME]...  NAME [REV] for a new branch at REV [default: HEAD]. Without it, the branches are listed
+
+Options:
+  -d, --delete                      Delete the branch NAME, if HEAD leads to its commits
+      --json                        One object of JSON to a line, for programs. The last one has the type "end"
+      --color <WHEN>                When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+  -D                                Delete the branch NAME, whatever leads to its commits
+  -v, --verbose                     Accepted as in Git. The list always has the commit of each branch
+  -m, --move                        Rename the branch OLD, or the one that HEAD names, to NEW
+  -a, --all                         List the branches of remotes as well
+  -u, --set-upstream-to <UPSTREAM>  Let NAME, or the branch of HEAD, follow the branch UPSTREAM, as origin/main
+      --unset-upstream              Let it follow no branch any more
+  -h, --help                        Print help
+
+Limits:
+      --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
+      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+      --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
+
+$ dvn switch --help
+Go to another branch, and put its files in place
+
+Usage: dvn switch [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]  The branch, or with -c and --detach the revision
+
+Options:
+  -c, --create <NAME>    Make the branch NAME first, at REV [default: HEAD]
+      --json             One object of JSON to a line, for programs. The last one has the type "end"
+      --color <WHEN>     When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+      --detach           Go to the commit REV, on no branch
+      --discard-changes  Make every tracked file what the commit has, and lose changes that are not committed
+  -h, --help             Print help
+
+Limits:
+      --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
+      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+      --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
+
+$ dvn restore --help
+Make working files what the index has, or the index what a commit has
+
+Usage: dvn restore [OPTIONS] <PATH>...
+
+Arguments:
+  <PATH>...  Files and folders to restore. `.` in the top folder is every file
+
+Options:
+      --json          One object of JSON to a line, for programs. The last one has the type "end"
+  -s, --source <REV>  The commit to take the files from [default: the index, and HEAD with --staged]
+      --color <WHEN>  When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+  -S, --staged        Restore the index, and leave the working files
+  -W, --worktree      Restore the working files. With --staged, both
+      --ours          In a merge, make an unmerged file what this branch has
+      --theirs        In a merge, make an unmerged file what the other side has
+  -h, --help          Print help
+
+Limits:
+      --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
+      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+      --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
+
 $ dvn checkout --help
-Restore working files from a commit, or export files with --output and --into
+Go to a branch or a commit, restore files, or export them with --output and --into
 
 Usage: dvn checkout [OPTIONS] [REV] [-- <PATH>...]
 
 Arguments:
   [REV]
-          The commit to take the files from
+          The branch or the commit to go to, or to take the files from [default: HEAD]
 
   [PATH]...
-          Only these files [default: every tracked file]
+          Only restore these files, and leave HEAD where it is
 
 Options:
-      --force
+  -f, --force
           Discard pending changes to the files that are restored
 
       --json
           One object of JSON to a line, for programs. The last one has the type "end"
+
+  -b <NAME>
+          Make the branch NAME at REV [default: HEAD] and go to it
 
       --color <WHEN>
           When to colour text. A pipe and NO_COLOR turn auto off
@@ -480,20 +611,26 @@ Limits:
           
           [possible values: auto, ssd, hdd]
 
-Checkout restores working files and what is tracked. HEAD stays at the latest commit, so
-commit the restored files to make them the newest version. A tracked file that is missing
+As in Git, `dvn checkout NAME` goes to a branch and `dvn checkout REV` to a commit on no
+branch: HEAD moves, and the files that differ between the two commits are put in place.
+
+With paths after --, checkout restores those files, or all files in a folder, and HEAD stays
+where it is. `dvn checkout REV -- .` in the top folder restores every file of the commit.
+Commit the restored files to make them the newest version. A tracked file that is missing
 needs --force to come back in place.
+
+With dvn.lock the branches of Git lead, and `dvn checkout REV` restores every file.
 
 With --lock, the files are those that dvn.lock names, which Git keeps beside the code. A file
 is replaced without --force if a commit has what it holds now.
 
 $ dvn revert --help
-Undo the latest commit with a new commit
+Undo what a commit changed, with a new commit
 
-Usage: dvn revert [OPTIONS] <HEAD>
+Usage: dvn revert [OPTIONS] <COMMIT>
 
 Arguments:
-  <HEAD>  The commit to undo. Only HEAD can be undone
+  <COMMIT>  The commit to undo
 
 Options:
       --json          One object of JSON to a line, for programs. The last one has the type "end"
@@ -508,7 +645,7 @@ Limits:
 $ dvn verify --help
 Check every stored byte
 
-Usage: dvn verify [OPTIONS]
+Usage: dvn fsck [OPTIONS]
 
 Options:
       --json          One object of JSON to a line, for programs. The last one has the type "end"
@@ -561,9 +698,10 @@ Arguments:
   [REV]   The commit that it names [default: HEAD, or with dvn.lock the commit that has its files]
 
 Options:
-      --delete <NAME>  Delete this tag. The commit stays
+  -d, --delete <NAME>  Delete this tag. The commit stays
       --json           One object of JSON to a line, for programs. The last one has the type "end"
       --color <WHEN>   When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+  -l, --list           List the tags, as without a name
   -h, --help           Print help
 
 Limits:
@@ -671,7 +809,7 @@ $ dvn commit
 stderr: error[usage]: the following required arguments were not provided:
 stderr:   --message <MESSAGE>
 stderr: 
-stderr: Usage: dvn commit --message <MESSAGE> [-- <PATH>...]
+stderr: Usage: dvn commit --message <MESSAGE> [PATH]...
 stderr: 
 stderr: For more information, try '--help'.
 exit: 2

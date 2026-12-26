@@ -33,7 +33,7 @@ This needs no project. dvn only reads the files.
 
    The two IDs are the same, so the two files hold the same columns with the same values in the same rows. The order of the rows, the order of the columns, the format and how the file is packed do not count.
 
-3. If the IDs differ, something differs. For two files of one format, `dvn diff --files old.dta new.dta` shows what.
+3. If the IDs differ, something differs. For two files of one format, `dvn diff --no-index old.dta new.dta` shows what.
 
 ## What the ID stands for
 

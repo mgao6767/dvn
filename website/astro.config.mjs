@@ -40,7 +40,7 @@ export default defineConfig({
 				{ label: 'Start here', items: ['start/what-is-dvn', 'start/install', 'start/first-project'] },
 				{
 					label: 'Everyday tasks',
-					items: ['guide/see-changes', 'guide/go-back', 'guide/compare-two-files', 'guide/papers', 'guide/coauthors', 'guide/stata-sas-r-python', 'guide/keep-it-safe'],
+					items: ['guide/see-changes', 'guide/go-back', 'guide/branches', 'guide/merging', 'guide/staging', 'guide/compare-two-files', 'guide/papers', 'guide/coauthors', 'guide/stata-sas-r-python', 'guide/keep-it-safe'],
 				},
 				{
 					label: 'Recipes',
@@ -50,7 +50,7 @@ export default defineConfig({
 						{ label: 'See what changed', collapsed: true, items: ['recipes/see-what-changed-in-a-csv-file', 'recipes/check-a-new-data-delivery', 'recipes/find-rows-a-script-dropped', 'recipes/find-changes-in-one-column', 'recipes/compare-datasets-with-many-columns'] },
 						{ label: 'Compare two files', collapsed: true, items: ['recipes/compare-two-csv-files', 'recipes/compare-two-excel-files', 'recipes/compare-two-stata-dta-files', 'recipes/compare-two-spss-sav-files', 'recipes/compare-two-parquet-or-feather-files', 'recipes/compare-two-r-rds-files', 'recipes/check-two-files-are-identical', 'recipes/check-two-files-hold-the-same-table', 'recipes/compare-files-sorted-differently', 'recipes/compare-after-renaming-a-column', 'recipes/ignore-rounding-differences', 'recipes/look-inside-a-data-file'] },
 						{ label: 'Go back', collapsed: true, items: ['recipes/undo-a-change-to-a-stata-dta-file', 'recipes/go-back-to-an-earlier-version', 'recipes/recover-a-deleted-data-file', 'recipes/undo-the-last-saved-version', 'recipes/list-versions-of-a-data-file'] },
-						{ label: 'Papers and co-authors', collapsed: true, items: ['recipes/name-a-version-before-submitting', 'recipes/see-changes-since-submission', 'recipes/replication-package-folder', 'recipes/record-which-data-a-table-used'] },
+						{ label: 'Papers and co-authors', collapsed: true, items: ['recipes/name-a-version-before-submitting', 'recipes/see-changes-since-submission', 'recipes/replication-package-folder', 'recipes/record-which-data-a-table-used', 'recipes/publish-a-dataset-on-a-website', 'recipes/share-a-repository-over-https'] },
 						{ label: 'With Git', collapsed: true, items: ['recipes/track-data-alongside-a-git-repository', 'recipes/check-data-matches-the-code', 'recipes/compare-data-between-git-branches', 'recipes/data-of-a-git-tag', 'recipes/restore-data-after-git-clean'] },
 						{ label: 'Look after the history', collapsed: true, items: ['recipes/free-disk-space', 'recipes/remove-a-participant-from-all-versions', 'recipes/check-stored-data-is-not-damaged', 'recipes/stop-tracking-a-file', 'recipes/rename-a-data-file', 'recipes/move-a-project-to-another-disk'] },
 					],
@@ -60,20 +60,20 @@ export default defineConfig({
 				{
 					label: 'For developers',
 					collapsed: true,
-					items: ['how-it-works', 'interface', 'git', 'reference', 'format', 'measurements', 'changes'].map((page) => `developers/${page}`),
+					items: ['how-it-works', 'interface', 'git', 'reference', 'format', 'protocol', 'measurements', 'changes'].map((page) => `developers/${page}`),
 				},
 			],
 			plugins: [
 				starlightLlmsTxt({
 					projectName: 'dvn',
-					description: 'dvn is a command-line program that keeps every version of large data files on the local disk and shows which rows and columns changed between two versions of a CSV, SAS, Stata, R, Parquet or Excel file.',
+					description: 'dvn is a command-line program that keeps every version of large data files and shows which rows and columns changed between two versions of a CSV, SAS, Stata, R, Parquet or Excel file.',
 					details: [
 						'Rules for using it from a program or an agent:',
 						'',
 						'- Add `--json` to any command. It writes one object to a line and ends with one of the type `end`. If that line is missing, the answer is not complete.',
 						'- Begin a comparison with `dvn diff --limit 0`, which only counts, and then ask for a part: `--changes 101:200`, `--only removed`, `--changed-in COLUMN`, `--columns A,B`.',
 						'- Errors go to stderr with a name such as `pending-changes` and commands that can be run next. Never add `--force` without asking the user: it destroys changes that are not committed.',
-						'- There are no prompts and no pager. dvn does not copy data between computers and is no backup.',
+						'- There is no pager, and only `stash -p` and `rebase -i` ask anything. dvn sends data to another repository only with `dvn push`, and it is no backup.',
 						'',
 						`Every page is also there as Markdown: put \`index.md\` behind its address, as in ${at('guide/see-changes/index.md')}.`,
 						'',
@@ -86,8 +86,8 @@ export default defineConfig({
 						{ label: 'Interface', description: 'what programs can rely on', paths: ['ai', 'developers/interface', 'developers/git'] },
 					],
 					promote: ['start/what-is-dvn', 'ai', 'start/**', 'guide/**', 'recipes/**', 'help/**'],
-					demote: ['developers/format', 'developers/measurements', 'developers/changes'],
-					exclude: ['developers/format', 'developers/measurements', 'developers/changes', 'developers/how-it-works', 'developers/reference', 'help/questions'],
+					demote: ['developers/format', 'developers/protocol', 'developers/measurements', 'developers/changes'],
+					exclude: ['developers/format', 'developers/protocol', 'developers/measurements', 'developers/changes', 'developers/how-it-works', 'developers/reference', 'help/questions'],
 					customSelectors: { all: ['.sl-anchor-link'] },
 				}),
 			],

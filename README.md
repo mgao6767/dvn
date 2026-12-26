@@ -36,16 +36,16 @@ dvn gives a folder of data files what Git gives source code: a history, and an I
 
 ### Beside Git LFS and DVC
 
-Git LFS and DVC move large files between computers and servers. dvn does not: its history stays on one disk. It does what they leave out.
+Git LFS and DVC keep large files out of Git and move them between computers and servers. dvn keeps the history of the data itself, with the branches, merges and remotes of Git, and does what they leave out.
 
 | | Git LFS | DVC | dvn |
 |---|---|---|---|
 | A changed file is stored | whole again | whole again | as the parts that changed |
 | Shows which rows and columns changed | no | no | yes |
-| Needs a server or remote storage | yes | for sharing | no |
-| Copies data to co-authors | yes | yes | no |
+| Needs a server or remote storage | yes | for sharing | no: a shared folder or an `ssh` login is enough |
+| Copies data to co-authors | yes | yes | yes, with `dvn push` and `dvn pull` |
 
-They also work together: let dvn keep the history of the data on your disk, and use the other tool, or a shared folder, to pass files on.
+They also work together: dvn keeps the history and shows what changed, and the other tool can still move the files where your group already uses it.
 
 ### Beside Delta Lake, Iceberg and lakeFS
 
@@ -108,24 +108,38 @@ Start a repository, and commit the data as you received it:
 ```console
 $ dvn init
 $ dvn add data
-tracking 1 file
-  data/loans.csv
+staged 1 file; 180,214 bytes stored
+  added  data/loans.csv
 $ dvn commit -m "Raw extract"
-committed fd2f812a1b7e  1 added, 0 modified, 0 removed; 180,214 bytes stored
+committed fd2f812a1b7e  1 added, 0 modified, 0 removed; 0 bytes stored
 ```
 
 A script, a colleague or an AI agent changes the file. See what happened, and keep it:
 
 ```console
 $ dvn status
-pending: 1 of 1 file
+on main
+not staged: 1 file
   modified  data/loans.csv
+  To commit them: dvn add PATH and then dvn commit, or dvn commit -a
 $ dvn diff                      # the picture at the top of this page
-$ dvn commit -m "Correct rates, add loan-to-value"
+$ dvn commit -a -m "Correct rates, add loan-to-value"
 committed 425d6edde409  0 added, 1 modified, 0 removed; 34,767 bytes stored
 ```
 
 The file is 1.9 MB long. The new column, the two corrected rates and the other edits took 35 KB.
+
+As in Git, `dvn add` stages what a file holds, and `dvn commit` records what is staged. `dvn commit -a` takes every tracked file as it is now, which is all that many projects need. To choose what goes into a commit:
+
+```sh
+dvn add data/loans.csv            # stage this file as it is now
+dvn status                        # staged, not staged, and files that are not tracked
+dvn diff --staged                 # what the next commit changes
+dvn restore --staged data/loans.csv   # take it out of the next commit again
+dvn commit -m "Correct rates"
+```
+
+A file `.dvnignore`, with the syntax of `.gitignore`, names what `status` and `add .` pass over.
 
 Get an earlier version back, beside the present file or in its place:
 
@@ -139,10 +153,36 @@ dvn revert HEAD                                            # undo the last commi
 `checkout` does not overwrite changes that you have not committed. It stops and says what you can do:
 
 ```console
-$ dvn checkout HEAD~1
+$ dvn checkout HEAD~1 -- .
 error[pending-changes]: data/loans.csv has changes that are not committed
-  keep them:    dvn commit -m "..."
+  keep them:    dvn commit -a -m "..."
   destroy them: dvn checkout --force HEAD~1 -- data/loans.csv
+```
+
+Try something on a branch, as in Git, and go back to `main` when you like. Each branch has its own commits, and `switch` puts its files in place:
+
+```sh
+dvn switch -c winsorised          # a new branch, starting here
+dvn commit -a -m "Winsorise at 1%"   # goes to the branch
+dvn switch main                   # the files of main are back
+dvn branch                        # list the branches
+dvn log main..winsorised          # what the branch has and main does not
+dvn merge winsorised              # bring its commits into main
+```
+
+A merge takes each file from the side that changed it. If both sides changed the same file, dvn writes nothing into it: the file stays as it is here, `dvn status` lists it as unmerged, and `dvn diff --theirs` shows the rows that the other side has differently. Make the file what it should be, or take a side whole with `dvn restore --theirs PATH`, then `dvn add PATH` and `dvn merge --continue`. `dvn merge --abort` goes back.
+
+The rest of Git's daily tools are there too, and work by file in the same way:
+
+```sh
+dvn commit --amend -m "Winsorise at 1%, both tails"   # replace the last commit
+dvn stash                         # put aside what is not committed
+dvn stash pop                     # and bring it back
+dvn cherry-pick 3f9c2ab1          # apply what one commit changed, here
+dvn rebase main                   # put the commits of this branch after main
+dvn rebase -i main                # the same, and say for each commit what to do with it
+dvn reflog                        # where HEAD was, the newest first
+dvn reset --hard HEAD@{1}         # undo the last move, whatever it was
 ```
 
 ## Comparing data
@@ -150,13 +190,13 @@ error[pending-changes]: data/loans.csv has changes that are not committed
 **Any two files.** This needs no repository:
 
 ```sh
-dvn diff --files loans_v1.csv loans_v2.csv
+dvn diff --no-index loans_v1.csv loans_v2.csv
 ```
 
 **Any two versions:**
 
 ```sh
-dvn diff                                       # the files on the disk with the last commit
+dvn diff                                       # the files on the disk with what is staged, or else the last commit
 dvn diff HEAD~3 HEAD                           # two commits
 dvn diff HEAD~3:prices.csv HEAD:prices_v2.csv  # two files in the history
 ```
@@ -209,6 +249,54 @@ The same ID means the same columns with the same values in the same rows, in any
 
 If a key does not tell all rows apart, dvn says so and names two rows with the same one. Column names can hold anything. In a list, one with a comma goes between double quotes: `--columns 'loan,"rate, adjusted"'`. The number of the column works too: `--columns 1,4`.
 
+## Sharing a repository
+
+Without Git around the data, dvn itself takes commits from one repository to another, with the commands of Git. A remote is a repository in a folder that your computer reaches: on a network drive, an external disk or the same disk.
+
+```console
+$ dvn init --bare /mnt/group/loans.dvn        # once: a repository without working files, on the group's drive
+$ dvn clone /mnt/group/loans.dvn loans        # each person: a clone with the files
+$ cd loans
+$ dvn add loans.csv && dvn commit -m "First version"
+$ dvn push                                    # send your commits
+$ dvn pull                                    # bring and merge those of the others
+```
+
+`dvn push` moves the branch there only forward. If a coauthor pushed first, yours is refused, and `dvn pull` merges their commits into your branch. A file that both of you changed is [unmerged](docs/guide.md#commands) and stays as you have it until you say what it should be. `dvn status` says whether your branch is ahead of the shared one or behind it.
+
+Every chunk is checked against its ID when it arrives, and a push or a fetch that is interrupted leaves both repositories as they were. Put the shared repository on a real disk or a network drive, not in a folder that Dropbox, OneDrive or a similar service copies.
+
+The shared repository can also be on another machine that you reach with `ssh`. Name it as Git does:
+
+```console
+$ ssh ann@server.example.org dvn init --bare data/loans.dvn    # once, on the server
+$ dvn clone ann@server.example.org:data/loans.dvn loans        # or ssh://ann@server.example.org/~/data/loans.dvn
+$ cd loans
+$ dvn push
+```
+
+That machine needs dvn and your account, and nothing else: for the length of one command, `ssh` starts a second dvn there and the two talk, so no service runs and no port is opened. As with Git, a fetch starts `dvn upload-pack` there, which only reads, and a push starts `dvn receive-pack`, so the server can give a key that may fetch and not push. Everything else is the same as between two folders. If the program there is not on the path, `DVN_REMOTE_DVN` names it. `DVN_SSH_COMMAND` gives the `ssh` command with its options, such as `ssh -i KEYFILE`, as `GIT_SSH_COMMAND` does for Git, and `DVN_SSH` names another program alone. [docs/protocol.md](docs/protocol.md) describes what the two sides say to each other.
+
+A group without `ssh` accounts on one machine can push over HTTPS instead, as with Git's smart HTTP. A web server that the group already has, Apache or nginx, checks the logins and starts `dvn http-backend` for each request:
+
+```console
+$ dvn clone https://data.example.org/dvn/loans.dvn loans
+$ cd loans
+$ dvn push                                                 # asks Git for the login when the server wants one
+```
+
+`dvn http-backend` is a CGI program like `git http-backend`: it answers one request and ends, so no service of dvn runs and dvn opens no port. Everybody who reaches it may fetch, and it takes a push only from a login that the web server has checked. dvn has no passwords of its own: when the server answers 401, it asks `git credential` for the login, which is what Git itself does, and sends it over `https` only. [The recipe](website/src/content/docs/recipes/share-a-repository-over-https.md) has the lines for nginx and for Apache.
+
+To publish a dataset with its history, put a repository where a web server gives out files: a folder of a university web space, a static host or a bucket with a web address. Anyone then clones it and later fetches what is new, and nobody can push there:
+
+```console
+$ dvn clone --bare . ../loans.dvn                          # the folder to upload, once
+$ rsync -a ../loans.dvn/ ann@www.example.org:public_html/loans.dvn/
+$ dvn clone https://www.example.org/~ann/loans.dvn         # everybody else
+```
+
+No dvn runs on that server, as with Git's "dumb" HTTP transport: dvn asks for the files of the repository by name, for the parts of the packs that it lacks, and checks every record against its ID. Nothing is ever sent to such a server but requests for files. To publish a newer version, `dvn push` to the folder and upload it again.
+
 ## With Git
 
 Git keeps the code, dvn keeps the data, and `dvn.lock` ties them together. It is a small text file in Git that names every data file by its content. The data itself stays out of Git.
@@ -236,7 +324,7 @@ dvn checkout git:v1-submitted --into package   # all data of that tag in a folde
 dvn status --lock                              # is this the data that the code was committed with?
 ```
 
-The last command also works in a clone without an dvn repository, so a colleague or a replicator can check their own copy of the data. dvn does not copy data between computers.
+The last command also works in a clone without an dvn repository, so a colleague or a replicator can check their own copy of the data. With `dvn git on`, dvn does not copy data between computers: you share the files as you do now.
 
 **A file that was only saved again.** Stata writes the time into every file, and a sort changes every byte, so a file can differ from the lock and still hold the same data. `dvn git on --table-ids` lets the lock keep the [table ID](#comparing-data) of each file, for everybody who has the lock:
 
@@ -264,7 +352,7 @@ Every commit has a data ID. It follows from the names and the contents of the fi
 
 ```text
 $ dvn log
-commit 4be0a9d27c11  2026-03-02T10:15:00Z  0 added, 1 modified, 0 removed
+commit 4be0a9d27c11  2026-03-02T10:15:00Z  0 added, 1 modified, 0 removed  on: HEAD, main
   author: Ada Lovelace <ada@example.org>  data: 7c1d0e94a2f3
     Add 2024
 ```
@@ -296,7 +384,7 @@ $ dvn diff --changed-in rate --columns loan,rate --json
 - Counts are exact, and an answer says what it left out and which option shows it.
 - The same question gives the same answer, for any number of threads and any memory limit.
 - Errors have a name, such as `pending-changes`, and an exit code: 1 differences (with `--exit-code`), 2 wrong usage, 3 conflict, 4 damaged data, 5 input, output or unsupported.
-- There are no prompts and no pager.
+- There is no pager, and no prompt except `stash -p`, `rebase -i` and a login for a web server.
 
 [The interface](docs/interface.md) lists all fields and says what stays stable. Rust programs can use the `dvn-core` library.
 
@@ -338,10 +426,10 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 > [!IMPORTANT]
 > dvn is young. Keep a separate backup of data that you cannot replace. A repository on the same disk does not protect against losing the disk.
 
-- The history is a single line and stays on one machine.
+- Branches, merges, rebase, stash and remotes are new, and remotes over HTTPS are the newest part. They are tested like the rest, and less used.
 - A history keeps everything. For data that must be destroyed, `dvn forget` takes old versions out for good. It cannot wipe the drive or your backups.
 - Close programs that write to your files before a commit or checkout.
-- Not tested in folders that Dropbox, OneDrive, iCloud Drive or a similar service copies to other computers, and `init` warns there. Such a service copies the history file by file. Use the project from one computer at a time, let the copying finish in between, and run `dvn verify` after it.
+- Not tested in folders that Dropbox, OneDrive, iCloud Drive or a similar service copies to other computers, and `init` warns there. Such a service copies the history file by file. Use the project from one computer at a time, let the copying finish in between, and run `dvn fsck` after it.
 - Not for source code, backups, or files that change completely each time, such as compressed archives and video.
 - Planned: `diff` for columns of a fixed width and for lists inside Parquet columns.
 
@@ -349,29 +437,50 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 
 | Command | What it does |
 |---|---|
-| `dvn init` | Start a repository in this folder |
-| `dvn add PATH...` | Track files, or all files in a folder |
-| `dvn rm --cached PATH...` | Stop tracking files. The files and their history stay |
-| `dvn status` | Show which files changed. `--exact` reads all of them to be sure |
-| `dvn commit -m MESSAGE [-- PATH...]` | Store all tracked files as they are now, or only some |
-| `dvn log [-- PATH...]` | List the commits, or those that changed a file |
+| `dvn init [DIR]` | Start a repository in this folder, or in DIR. `--bare` makes one without working files, for others to push to |
+| `dvn clone [-b BRANCH] PATH [DIR]` | Make a repository from another one, with its commits and files, on its branch or on the one you name. `HOST:PATH` or `ssh://HOST/PATH` is one on another machine, and `https://HOST/PATH` one behind a web server |
+| `dvn fetch`, `dvn pull`, `dvn push` | Bring the commits of a remote, bring and merge them, or send yours. `push -u REMOTE BRANCH` the first time, `push --all` for every branch, and `pull --rebase` to put your commits after theirs without a merge |
+| `dvn remote [-v]` | List the other repositories that this one knows. `add NAME PATH`, `remove`, `rename`, `set-url`, `get-url` |
+| `dvn config user.name NAME` | Say who makes the commits here, also `user.email`. `--list` shows every setting |
+| `dvn add PATH...` | Stage what files hold, or all files in a folder, for the next commit. `-A` every file, `-u` only tracked ones |
+| `dvn rm PATH...` | Delete files and stage that. With `--cached` the files stay and are no longer tracked |
+| `dvn status` | Show the branch and what is staged, not staged and not tracked. `-s` for one line each, `-sb` with the branch first, `--exact` reads every file to be sure |
+| `dvn commit -m MESSAGE` | Record what is staged. `-a` takes every tracked file as it is now, and `PATH...` only some |
+| `dvn restore --staged PATH...` | Take files out of the next commit. The working files stay |
+| `dvn reset [--soft\|--mixed\|--hard] [REV]` | Move the branch to a commit, with the index and the working files as far as the option says |
+| `dvn log [REV] [-- PATH...]` | List the commits, those that lead to a branch or a commit, or those that changed a file. `--oneline` for one line each |
+| `dvn show REV` | Show a commit and the rows and columns that it changed |
 | `dvn show FILE` | Show the columns and some rows, also of `REV:PATH`. With `--table-id`, the ID of its table |
-| `dvn diff [REV [REV]]` | Show the rows and columns that changed |
-| `dvn diff --files OLD NEW` | Compare any two files |
-| `dvn checkout REV [-- PATH...]` | Put earlier versions back in place. `HEAD` stays at the last commit |
+| `dvn diff [REV [REV]]` | Show the rows and columns that changed and are not staged, or between commits. `--staged` for what the next commit changes |
+| `dvn diff --no-index OLD NEW` | Compare any two files |
+| `dvn branch [NAME [REV]]` | List the branches, or make one. `-d` deletes, `-m` renames, and `-u REMOTE/BRANCH` says which branch of a remote it follows |
+| `dvn switch NAME` | Go to a branch and put its files in place. `-c NAME` makes it first, and `-` is the branch you were on before |
+| `dvn merge NAME` | Bring the commits of another branch into this one. `--continue` ends a merge whose files are settled, `--abort` undoes it |
+| `dvn diff --theirs`, `--ours`, `--base` | In a merge, compare the unmerged files with one side |
+| `dvn restore --theirs PATH...`, `--ours` | In a merge, make an unmerged file what one side has |
+| `dvn checkout NAME`, `dvn checkout REV` | Go to a branch, or to a commit on no branch, as in Git |
+| `dvn checkout REV -- PATH...` | Put earlier versions of files back in place. `HEAD` stays where it is |
+| `dvn restore [--source REV] PATH...` | Make working files what is staged, or what a commit has, whatever they hold now |
 | `dvn checkout REV --output DEST -- PATH` | Export an earlier version to a new file |
 | `dvn checkout REV --into FOLDER` | Export all files of a version into a folder, or the PATHs after `--` |
-| `dvn revert HEAD` | Undo the last commit with a new one |
-| `dvn tag NAME [REV]` | Name a commit |
+| `dvn revert COMMIT` | Undo what a commit changed, with a new commit |
+| `dvn commit --amend` | Replace the last commit, with what is staged and with the message after `-m` if there is one |
+| `dvn cherry-pick COMMIT...` | Apply what commits changed, each as a new commit here. `A..B` is a range |
+| `dvn rebase [-i] [--onto NEW] [UPSTREAM]` | Put the commits of this branch after another commit. With `-i` a list opens in your editor: `pick`, `reword`, `edit`, `squash`, `fixup` or `drop` for each commit, in the order you give them |
+| `dvn cherry-pick --continue`, `--skip`, `--abort` | Go on after a file that both sides changed is settled, pass over the commit, or go back. The same for `rebase` |
+| `dvn stash`, `dvn stash pop` | Put aside what is not committed, and bring it back. `dvn stash push PATH...` takes only those files, and `-p` asks for each file. Also `list`, `show`, `apply`, `drop`, `clear`, `branch` |
+| `dvn reflog [BRANCH]` | List where `HEAD` was, or a branch. `HEAD@{N}` and `main@{N}` name the commit of an entry |
+| `dvn tag NAME [REV]` | Name a commit. `-d` deletes the name |
 | `dvn git on`, `dvn git off` | Connect with the Git repository around the data, or stop that |
 | `dvn status --lock` | Compare the files with `dvn.lock` |
 | `dvn checkout --lock` | Bring the data that `dvn.lock` names |
-| `dvn verify` | Check every stored byte |
+| `dvn fsck` | Check every stored byte |
 | `dvn recover` | Finish or undo an interrupted checkout. The next command does this by itself |
 | `dvn gc` | Remove what is no longer needed |
-| `dvn forget [--force] PATH...` | Take all versions but the last out of the history, for data that must be destroyed |
+| `dvn update-server-info` | Write the list of tags that a web server needs. dvn does this by itself |
+| `dvn forget [--force] PATH...` | Take all versions but the latest of each branch out of the history, for data that must be destroyed |
 
-A revision is `HEAD`, `HEAD~N`, a tag, the first 8 or more digits of a commit ID, `git:REV`, or `data:ID`. `--threads`, `--memory` and `--drive` limit what dvn uses. `dvn COMMAND --help` explains each command, and the [guide](docs/guide.md) covers options, limits and recovery.
+A revision is `HEAD`, a branch, `REMOTE/BRANCH`, a tag, the first 8 or more digits of a commit ID, `git:REV`, or `data:ID`. `~N` after it goes N commits back, and `^2` to the second parent of a merge. `HEAD@{N}` and `BRANCH@{N}` are where it was N moves ago, and `stash@{N}` is an entry of the stash. `--threads`, `--memory` and `--drive` limit what dvn uses. `dvn COMMAND --help` explains each command, and the [guide](docs/guide.md) covers options, limits and recovery.
 
 ## How it works
 
@@ -407,7 +516,7 @@ flowchart LR
 
 ## Learn more
 
-[Website](https://mgao6767.github.io/dvn/) · [Guide](docs/guide.md) · [Interface](docs/interface.md) · [Measurements](benchmarks/README.md) · [Repository formats](FORMAT.md) · [Changes](CHANGELOG.md)
+[Website](https://mgao6767.github.io/dvn/) · [Guide](docs/guide.md) · [Interface](docs/interface.md) · [Measurements](benchmarks/README.md) · [Repository formats](FORMAT.md) · [Protocol](docs/protocol.md) · [Changes](CHANGELOG.md)
 
 ## Contribute
 

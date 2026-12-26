@@ -12,7 +12,7 @@ Last week's numbers were right and today's are not. You saved versions along the
    ```
 
    ```text title="dvn answers"
-   commit ea87893b37a8  2026-12-25T03:07:17Z  0 added, 1 modified, 0 removed
+   commit ea87893b37a8  2026-12-25T03:07:17Z  0 added, 1 modified, 0 removed  on: HEAD, main
      data: 23e195d96a2d
        Drop loan 1007, add loan 1013 and loan-to-value
    commit dfbfb9ba2837  2026-12-25T03:07:16Z  0 added, 1 modified, 0 removed
@@ -74,7 +74,7 @@ dvn commit -m "Back to the version before loan-to-value"
 
 **dvn says `destination-exists`.** There is already a file with the name after `--output`, and dvn does not write over it. Choose another name.
 
-**dvn says `pending-changes`.** The present file has changes that you never saved. Save them first with `dvn commit -m "..."`, and run the command again.
+**dvn says `pending-changes`.** The present file has changes that you never saved. Save them first with `dvn commit -a -m "..."`, and run the command again.
 
 ## Related
 

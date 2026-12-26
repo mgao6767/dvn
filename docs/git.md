@@ -17,7 +17,7 @@ dvn checkout git:v1-submitted --into package   # the data of that tag, in a fold
 dvn status --lock                # is this the data that the code was committed with?
 ```
 
-dvn copies no data between computers. A colleague gets the code and the lock from Git, and the data from where you usually put it.
+With `dvn git on`, dvn copies no data between computers. A colleague gets the code and the lock from Git, and the data from where you usually put it.
 
 ## The lock
 
@@ -224,5 +224,7 @@ dvn tag --delete first-draft
 ```
 
 With a lock, a tag without a revision names the commit that has the files of the lock. After `git switch` that is not always the latest one. For the same reason `dvn revert HEAD` is refused if the latest commit belongs to another branch.
+
+With a lock, only the latest commit can be reverted, and dvn has no branches of its own: the branches of Git say which data is in place, through the lock that each of their commits has. `dvn switch`, `dvn branch NAME` and `dvn checkout NAME` answer with the error `follows-git`. `dvn checkout REV` puts the files of a commit in place, as it always did. How branches of dvn could follow those of Git is not decided.
 
 A tag is never moved. Delete it first if it should name another commit.

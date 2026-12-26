@@ -5,7 +5,7 @@ description: After a cleaning script has run, list the observations it removed f
 
 Your cleaning script filters `data/survey.csv`. The file has fewer rows afterwards, and you want to see which ones are gone, to check that the filter did what you meant.
 
-Save a version before the script runs: `dvn commit -m "Survey as collected"`. `commit` is the word dvn uses for saving a version. Then run the script.
+Save a version before the script runs: `dvn commit -a -m "Survey as collected"`. `commit` is the word dvn uses for saving a version. Then run the script.
 
 1. Count what changed.
 

@@ -12,8 +12,10 @@ description: Bring back a data file that was deleted or moved away, as it was in
    ```
 
    ```text title="dvn answers"
-   pending: 1 of 1 file
+   on main
+   not staged: 1 file
      missing  data/loans.csv
+     To commit them: dvn add PATH and then dvn commit, or dvn commit -a
    ```
 
    `missing` means that the file is in the history and not on the disk.
@@ -36,6 +38,7 @@ description: Bring back a data file that was deleted or moved away, as it was in
    ```
 
    ```text title="dvn answers"
+   on main
    clean: 1 file
    ```
 

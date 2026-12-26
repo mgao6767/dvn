@@ -10,7 +10,7 @@ sidebar:
 Save the data, and give this version a name:
 
 ```sh
-dvn commit -m "Data for the first submission"
+dvn commit -a -m "Data for the first submission"
 dvn tag submitted
 ```
 
@@ -63,6 +63,6 @@ Save after each step that you may want to come back to. A new version of a large
 
 ## Which data gave this result
 
-Write the ID of the version into the log of your analysis or into the notes of the table. `dvn log --limit 1` shows it. The ID covers every byte of every file in that version, so two people who have the same ID have the same data.
+Write the ID of the version into the log of your analysis or into the notes of the table. `dvn log -n 1` shows it. The ID covers every byte of every file in that version, so two people who have the same ID have the same data.
 
 If you keep your code in Git, dvn can do this for you: every Git commit then names its data. See [work with co-authors](/guide/coauthors/).

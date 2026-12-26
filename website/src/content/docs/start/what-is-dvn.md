@@ -28,7 +28,8 @@ dvn doesn't watch your files or save by itself. A version exists because you ask
 | **Terminal** | The window in which you type commands. On Windows it is called PowerShell |
 | **Repository** | A folder that dvn looks after. The history is inside it, in a hidden folder named `.dvn` |
 | **Track** | To tell dvn that a file belongs to the history |
-| **Commit** | To save a version of all tracked files, with a note. The saved version is called a commit too |
+| **Stage** | To choose a file, as it is now, for the next version. `dvn add` does this |
+| **Commit** | To save a version, with a note. `dvn commit -a` takes all tracked files as they are now. The saved version is called a commit too |
 | **`HEAD`** | The latest commit. `HEAD~1` is the one before, `HEAD~2` the one before that |
 | **Tag** | A name you give to a commit, such as `submitted` |
 
@@ -38,6 +39,6 @@ If you know Git, you know these already. If you don't, you don't need to learn i
 
 dvn is made for tables that change a little at a time: a new delivery, corrected values, a filter, one more variable. It can keep other files too.
 
-It is less useful for files that change completely each time, such as zip archives, and it is not a way to share data or to back it up. [Keep your data safe](/guide/keep-it-safe/) explains the difference.
+It is less useful for files that change completely each time, such as zip archives, and it is not a backup. [Keep your data safe](/guide/keep-it-safe/) explains the difference. Co-authors can exchange versions with `dvn push` and `dvn pull`: see [work with co-authors](/guide/coauthors/).
 
 **Next:** [install dvn](/start/install/), then follow [your first project](/start/first-project/).

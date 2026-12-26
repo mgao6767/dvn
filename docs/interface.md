@@ -8,7 +8,7 @@ This page is for scripts, programs and AI agents that run dvn. It says what they
 2. **Counts are exact, and what is left out is said,** with the option that shows it.
 3. **The same question gives the same answer,** byte for byte, for any number of threads and any memory limit. In a pipe, the text does not depend on a terminal and has no colours.
 4. **stdout is the answer.** Errors and warnings go to stderr, and the exit code says how it went.
-5. **Nothing waits for an answer.** There are no prompts and no pager. A command waits only while another program uses the same repository. No configuration file changes what a command does. A lock, `dvn.lock`, changes [what the working files are compared with](git.md#the-lock).
+5. **Nothing waits for an answer unless you ask for it.** There is no pager. Only `stash -p` and `rebase -i` ask something, and a web server that wants a login makes Git ask for it once. A command waits only while another program uses the same repository. No configuration file changes what a command does. A lock, `dvn.lock`, changes [what the working files are compared with](git.md#the-lock).
 6. **What an error suggests can be run as it is written.** If it destroys something, it says so.
 
 ## What stays stable
@@ -137,22 +137,51 @@ A range is `[first, end]`, counted from 0, without the byte at `end`.
 
 | Command | Lines | Fields of `end` |
 |---|---|---|
+| `show REV` | The `commit` of `log` for that revision, then the lines of `diff` between the commit before it and this one, or between no files and the first commit | That of `diff` |
 | `show` | One `file` with `path`, `format`, `bytes`, `lines` or `rows`, `columns` and `notes`. Rows that SAS marks as deleted are left out. Where dvn cannot tell which they are, as in a compressed SAS file, they are shown like the others, and the `notes` say so. A `row` for each row with `line` or `row`, and `values`. With `--table-id` no `row` but one `table_id` with `id`, and `complete` is `true` | `shown`, `complete` |
-| `status` | A `file` with `path` and `state` for every tracked file: `unchanged`, `added`, `modified`, `removed` or `missing` | `files`, `pending`, `clean` |
-| `add`, `rm` | A `file` with `path` and `tracked`, which is `true` or `false` now, for every file that it concerns | `files`, `already_tracked`, `skipped` |
-| `commit` | One `commit` with `id`, `new`, `added`, `modified`, `removed`, `tracked_bytes`, `stored_bytes`, `reused_bytes` and `repeated_bytes`. `new` is `false` if nothing had changed. After `commit -- PATH`, `tracked_bytes` and `reused_bytes` are about these files only | |
-| `log` | A `commit` with `id`, `parent`, `time`, `added`, `modified`, `removed` and `message`, the newest first, and `data`, the ID of its files alone, which equal names and contents have on every computer. If the commit says them: `author` and `email` for who made it, and `code` for the ID of the Git commit that was checked out then | `commits`, `shown`, `complete` |
-| `checkout`, `revert` | A `file` with `path` and `state` for every file that changed on the disk | `from`, `commit` (the new one, or `null`), `files` |
+| `status` | A `file` with `path` and `state` for every tracked file: `unchanged`, `added`, `modified`, `removed` or `missing`. That is the working file against the last commit. Without a lock the file also has `staged` if the next commit changes it (`added`, `modified` or `removed`) and `unstaged` if the working file is not what is staged (`modified`, `missing`, or `added` for a file that is tracked with nothing staged), and an `untracked` line with `path` follows for each file that is not tracked and that no `.dvnignore` leaves out. A folder without tracked files is one line, with `/` at its end. While a merge is open, an `unmerged` line with `path` and `how` for every file that both sides changed and that is not settled: such a file has neither `staged` nor `unstaged` | `files`, `pending` (files with something staged, not staged or unmerged), `clean`. While a merge is open `merging`, the commit that is merged, and `unmerged`, and `clean` is `false`. Without a lock also `staged`, `unstaged` and `untracked`, which are counts, `branch` if `HEAD` names one, and `head`, the commit, if there is one. While a cherry-pick or a rebase is open `sequence`, which is `cherry-pick` or `rebase`, `applied` and `left`, the numbers of its commits that are done and to come, and `stopped` with the commit if it stopped at one |
+| `add` | Without a lock: a `file` with `path` and `state` for every file whose staged content changed: `added`, `modified` or `removed` | `staged`, `unchanged`, `skipped`, `stored_bytes`, and `settled` with the number of unmerged files that it settled, if any |
+| `add` with a lock, `rm` | A `file` with `path` and `tracked`, which is `true` or `false` now, for every file that it concerns | `files`, `already_tracked`, `skipped` |
+| `restore --staged`, `reset -- PATH` | A `file` with `path` and `state` for every file that changed in the index: `added`, `modified` or `removed` | `changed` |
+| `reset` | A `file` with `path` and `state` for every file that `--hard` changed on the disk | `branch` and `head` if there are any, and `left` as for `switch` |
+| `merge`, `merge --abort` | A `file` with `path` and `state` for every file that changed on the disk, and an `unmerged` line with `path` and `how` for every file that both sides changed: `both-modified`, `both-added`, `deleted-by-us` or `deleted-by-them` | `merge`: `up-to-date`, `forward`, `merged`, `conflicts` or `aborted`. `branch` and `head` if there are any, `from` with the commit that was merged, `commit` with the new commit if one was made, `files` and `unmerged`. With `conflicts` the exit code is 1 |
+| `merge --continue` | As for `commit` | |
+| `cherry-pick`, `rebase`, and each with `--continue`, `--skip` or `--abort` | An `applied` line for each commit, in order, with `from`, `subject` and `commit`: the new commit, or `null` if nothing of it was left to apply. An `unmerged` line as for `merge` for every file that both sides changed | `cherry_pick` or `rebase`: `done`, `stopped`, `up-to-date`, `forward` or `aborted`, or `paused` where `rebase -i` waits after a commit as its list says. `branch` and `head` if there are any, `left` with the number of commits that are still to come, and when it stopped: `stopped` with the commit, and `unmerged` |
+| `stash`, `stash push`, `apply`, `pop`, `drop`, `clear`, `branch` | A `file` with `path` and `state` for every file that changed on the disk | `stash`: `saved`, `nothing`, `applied`, `popped` or `dropped`. `n`, `commit` and `message` of the entry if it is one, `files`, and `dropped` with the number of entries that are gone |
+| `stash list` | A `stash` line for each entry, the newest first, with `n`, `commit`, `time` and `message` | `stashes` |
+| `stash show` | As for `show REV` | |
+| `reflog [BRANCH]` | A `reflog` line for each entry, the newest first, with `n`, `commit` and `from` (each `null` where there was no commit), `time`, `what`, and `gone` set if the commit is not in the repository any more | `entries` |
+| `reflog expire` | | `expired`: the entries that went, of `HEAD` and of every branch |
+| `init` | | `path`, and `bare` if it is |
+| `clone` | A `branch` for every branch of the source, as for `fetch`, and a `tag` for each tag | `path`, `bare`, `remote`, `address`, `branch` and `head` (each `null` if there is none), `files`, and what was copied: `commits`, `chunks`, `bytes`, `forgotten`, `kept_out` |
+| `fetch` | A `branch` with `name` (`REMOTE/BRANCH`), `old`, `new` and `change` for every branch of the remote that is new here, moved or gone: `new`, `forward`, `forced` or `deleted`. A `tag` with `name` for each tag that came. With `--all`, the lines and an `end` for each remote | `remote`, `address`, `branches`, `tags`, and what was copied: `commits`, `chunks`, `bytes` as they are stored, `forgotten` (files whose content the remote has forgotten, and this repository now too) and `kept_out` (files whose content this repository has forgotten, and that did not come back) |
+| `pull` | The lines of `fetch`, then those of `merge` | Those of `merge`, then `remote`, `upstream` (`REMOTE/BRANCH`) and what was copied |
+| `pull --rebase` | The lines of `fetch`, then those of `rebase` | Those of `rebase` |
+| `push --all` | A `pushed` line for each branch, with `branch` and `change` | `remote` and `branches` |
+| `push` | A `tag` with `name` for each tag that was sent | `remote`, `address`, `branch`, `old` and `new` (the commit of the branch there before and now, or `null`), `change` (`new`, `forward`, `forced`, `same` or `deleted`), `tags`, `follows` (whether the branch follows the one there since this push), and what was copied, as for `fetch`, counted in the other repository |
+| `remote` | A `remote` with `name` and `address` for each | `remotes` |
+| `remote get-url` | | `name` and `address` |
+| `update-server-info` | | `done` (`updated`) and `tags`, the number of tags in `info/tags` |
+| `remote add`, `remove`, `rename`, `set-url` | | `done` (`added`, `removed`, `renamed` or `changed`), `name`, `address` if it has one, and `old` after a rename |
+| `config KEY`, `config KEY VALUE`, `config --unset KEY` | | `key` and `value`, which is `null` if it is not set. Asking for a setting that is not set ends with exit code 1 |
+| `config --list` | A `config` with `key` and `value` for each setting | `settings` |
+| `commit` | One `commit` with `id`, `new`, `added`, `modified`, `removed`, `tracked_bytes`, `stored_bytes`, `reused_bytes` and `repeated_bytes`. `new` is `false` if nothing had changed. After `--amend` also `amended`, the commit that was replaced. A commit of what is staged reads no file: its `stored_bytes` are 0, as `add` stored them. After `commit -- PATH`, `tracked_bytes` and `reused_bytes` are about these files only | |
+| `log` | A `commit` with `id`, `parent`, and for a merge `merged`, the list of the commits that it brought into the line of `parent`, then `time`, `added`, `modified`, `removed` and `message`, the newest first, and `data`, the ID of its files alone, which equal names and contents have on every computer. If the commit says them: `author` and `email` for who made it, and `code` for the ID of the Git commit that was checked out then. `branches` with the branches at the commit, and `head`, which is `true` at the commit of `HEAD`: both are left out where there is nothing to say, and with `dvn.lock` | `commits`, `shown`, `complete` |
+| `branch` | A `branch` with `name`, `commit`, `time`, `message` and `current` for every branch, or for the one that was made, renamed or deleted. `commit` is `null`, and `time` and `message` are left out, for a branch without commits | `branches`, `head` (the branch of `HEAD`, or `null`) and `commit` (the commit of `HEAD`, or `null`). After a change `done`: `created`, `renamed` or `deleted`. After `-u` and `--unset-upstream` only `done` (`follows`), `branch` and `upstream` (`REMOTE/BRANCH` or `null`) |
+| `switch`, `checkout NAME`, `checkout REV`, `checkout -b` | A `file` with `path` and `state` for every file that changed on the disk | `branch` (or `null` on no branch), `commit`, `created`, `files`, and `left`: the commit where `HEAD` was if no branch and no tag leads to it any more, or `null` |
+| `checkout REV -- PATH`, `restore`, `revert` | A `file` with `path` and `state` for every file that changed on the disk | `from`, `commit` (the new one, or `null`), `files`. After a revert of a commit that is not the latest also `undone`, the commit that was undone: `from` is the commit before it, and only the files that it changed are from there |
 | `checkout --output` | | `path`, `bytes` |
 | `checkout --into` | | `path`, which is the folder, `files`, `bytes` |
-| `verify` | A `damaged` line with `path` and `commit` for every version of a file that cannot be read | `sound`, `damaged`. If all is well also `commits`, `file_versions`, `chunks` and `forgotten`, the versions that `forget` took out, otherwise `unreadable_commits` and `unreadable_from` |
-| `gc` | | `dry_run`, `files`, `bytes`, `packed_bytes`, `fewer_packs` |
-| `forget` | A `file` with `path`, `versions` and `bytes` for every file that loses versions. A `stays` line with `path` and `content_of` for a file with an older version that stays, because a file of the last commit or `dvn.lock` holds the same content. A `named` line with `path` and `by` for a file with a version that goes although the lock at a branch or a tag of Git names it, and `by` lists those | `forgotten`, which is `false` without `--force`, `versions`, `bytes`, `also` with other files that held the same content, and `freed` |
+| `fsck` | A `damaged` line with `path` and `commit` for every version of a file that cannot be read | `sound`, `damaged`. If all is well also `commits`, `file_versions`, `chunks` and `forgotten`, the versions that `forget` took out, otherwise `unreadable_commits` and `unreadable_from` |
+| `gc` | | `dry_run`, `files`, `bytes`, `packed_bytes`, `fewer_packs`, and `held_commits` if the reflog keeps commits that no name leads to |
+| `forget` | A `file` with `path`, `versions` and `bytes` for every file that loses versions. A `stays` line with `path` and `content_of` for a file with an older version that stays, because a file of the commit of `HEAD`, of the commit of a branch or of `dvn.lock` holds the same content. A `named` line with `path` and `by` for a file with a version that goes although the lock at a branch or a tag of Git names it, and `by` lists those | `forgotten`, which is `false` without `--force`, `versions`, `bytes`, `also` with other files that held the same content, and `freed` |
 | `recover` | | `checkout`: `nothing`, `undone` or `finished` |
 | `status --lock` | A `file` with `path`, `state` and `held` for every file of the lock and every tracked file. The state is `same`, `other`, `changed` or `missing`, and without a repository `same`, `different` or `missing`. `held` says whether a commit here has the content that the lock names. `same_table` is `true` if a file with other content holds the same table as the lock names, `false` if it holds another, and `null` if the file is the same or missing or the lock has no [table ID](#the-table-id) for it | `files`, `different`, `same`, and `data`, the data ID of the files that the lock names |
 | `checkout --lock` | As for `checkout` | The same. `from` is `dvn.lock` |
 | `tag` | A `tag` with `name`, `commit`, `time` and `message` for every tag, or for the one that was set or deleted | `tags`, or `deleted` |
 | `git on`, `git off` | A `file` with `path` and `state` for the lock, `.gitignore`, `.gitattributes` and each hook, and a `setting` with `name` and `state` for each setting of the clone. The state is `written`, `removed`, `unchanged` or `kept`. What is kept belongs to somebody else, and `add` or `remove` is the line to change in it | `on`, `changed`. For `on` also `ignored`, `tracked_by_git`, `in_git_history`, `next`, `taken` with the files that were what the lock names and are in the history since, and `initialised` with the folder if a repository of dvn was started |
+
+The `end` of `status` also has `upstream` (`REMOTE/BRANCH`), `ahead` and `behind` if the branch follows a branch of a remote and that branch was seen by a fetch or a push: the commits that only this branch has, and those that only the other had then. In a bare repository, a command that needs working files ends with `bare-repository`.
 
 With a lock, some answers have more:
 
@@ -178,16 +207,16 @@ A file that is no table, or a table with a value that dvn does not read, has no 
 ## Errors
 
 ```console
-$ dvn checkout HEAD~1
+$ dvn checkout HEAD~1 -- .
 error[pending-changes]: loans.csv has changes that are not committed
-  keep them:    dvn commit -m "..."
+  keep them:    dvn commit -a -m "..."
   destroy them: dvn checkout --force HEAD~1 -- loans.csv
 ```
 
 With `--json`, the same is one line on stderr:
 
 ```json
-{"type":"error","error":"pending-changes","message":"loans.csv has changes that are not committed","path":"loans.csv","next":[{"purpose":"keep them","command":"dvn commit -m \"...\""},{"purpose":"destroy them","command":"dvn checkout --force HEAD~1 -- loans.csv"}],"exit":3}
+{"type":"error","error":"pending-changes","message":"loans.csv has changes that are not committed","path":"loans.csv","next":[{"purpose":"keep them","command":"dvn commit -a -m \"...\""},{"purpose":"destroy them","command":"dvn checkout --force HEAD~1 -- loans.csv"}],"exit":3}
 ```
 
 A warning has the type `warning` and no `exit`, and the command does its work. `history-at-risk` comes from `init` in a linked working tree of Git, which `git worktree remove` deletes with its history. `synced-folder` comes from `init` in a folder that Dropbox, OneDrive, iCloud Drive, Google Drive, Box, Nextcloud, ownCloud or Syncthing copies to other computers, going by the names of the folders above it and by what those services keep there. `not-staged` comes from `commit` and `revert` if Git did not take the lock into its index. Names in suggested commands are quoted so that PowerShell and `sh` both read them as they are.
@@ -195,13 +224,15 @@ A warning has the type `warning` and no `exit`, and the command does its work. `
 | Exit code | Meaning | Names |
 |---|---|---|
 | 0 | Done | |
-| 1 | Something differs, only with `diff --exit-code` | |
-| 2 | Wrong usage | `usage`, `not-a-repository`, `unknown-revision`, `unknown-path`, `unknown-column`, `unknown-sheet`, `no-workbook`, `no-table-id`, `unsupported-path`, `not-a-file`, `bad-lock`, `no-lock`, `not-held`, `forgotten` |
-| 3 | A conflict with what is on the disk | `conflict`, `pending-changes`, `destination-exists`, `file-not-found`, `file-changed-during-read`, `recovery-blocked`, `repository-busy`, `tag-exists`, `behind-lock` |
+| 1 | Something differs, with `diff --exit-code`. Or `merge`, `pull`, `cherry-pick` or `rebase` stopped at files that both sides changed: its answer is on stdout as after a success, and the merge is open. Or `config KEY` asked for a setting that is not set | |
+| 2 | Wrong usage | `usage`, `not-a-repository`, `unknown-revision`, `no-cherry-pick`, `no-rebase`, `unknown-path`, `unknown-column`, `unknown-sheet`, `no-workbook`, `no-table-id`, `unsupported-path`, `not-a-file`, `bad-lock`, `no-lock`, `not-held`, `forgotten`, `bad-name`, `follows-git`, `nothing-to-undo`, `ignored`, `no-merge`, `bare-repository`, `other-format`, `no-upstream`, `unknown-remote`, `unknown-key` |
+| 3 | A conflict with what is on the disk | `conflict`, `pending-changes`, `destination-exists`, `file-not-found`, `file-changed-during-read`, `recovery-blocked`, `repository-busy`, `nothing-staged`, `cherry-pick-in-progress`, `rebase-in-progress`, `tag-exists`, `behind-lock`, `branch-exists`, `branch-in-use`, `not-merged`, `unmerged`, `merge-in-progress`, `not-fast-forward`, `remote-changed`, `unrelated-histories`, `remote-exists` |
 | 4 | Stored data is damaged | `damaged-data` |
-| 5 | Input, output, or not supported | `input-output`, `permission-denied`, `no-space`, `cancelled`, `unsupported`, `git-not-found`, `git-failed` |
+| 5 | Input, output, or not supported | `input-output`, `permission-denied`, `no-space`, `cancelled`, `unsupported`, `newer-repository`, `git-not-found`, `git-failed`, `ssh-not-found`, `remote-failed`, `read-only`, `login-required`, `login-refused` |
 
-Act on the name. It says more than the code, and for `file-not-found`, `not-a-file` and `unsupported-path` the code depends on where dvn noticed it. `repository-busy` and `cancelled` come only from the library. If a reader such as `head` closes the pipe early, dvn stops and exits with 0.
+With a remote on another machine, an error that the dvn there met has the name and the exit code that it has there, and its message starts with `the other repository says:`. `read-only` means that the other machine lets this login fetch and not push, or that the remote is a web address at which no dvn is started, or one that takes a push only from a login. `remote-changed` means that a push with `--force` or `--delete` over HTTPS found the branch at another commit than the one that it saw when it began: somebody else pushed, and nothing was changed. `login-required` means that a web server answered 401 and dvn got no login to send: Git is not installed, Git has none for that host, or the address is `http` and not `https`. `login-refused` means that the server answered 401 to the login that Git gave. `remote-failed` means that the connection ended or that the other end does not answer as dvn; what `ssh` itself printed is on the error output before it. For a web address it means that the server was not reached, did not answer as asked, gives the repository to nobody, or lacks a file that the repository names. [protocol.md](protocol.md) describes the exchange, which is a promise like this interface.
+
+Act on the name. It says more than the code, and for `file-not-found`, `not-a-file` and `unsupported-path` the code depends on where dvn noticed it. `cancelled` comes only from the library. `repository-busy` comes from `clone`, `fetch`, `pull` and `push` if another program holds the other repository for more than 30 seconds, and otherwise only from the library. If a reader such as `head` closes the pipe early, dvn stops and exits with 0.
 
 ## From a program in Rust
 

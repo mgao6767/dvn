@@ -29,7 +29,7 @@ This says what dvn no longer needs. `dvn gc` without `--dry-run` removes it. No 
 
    ```text title="dvn answers"
    would forget: 2 versions of data/payments.csv, 10,629,502 bytes
-   nothing is forgotten yet. The version of the last commit stays, the others cannot come back.
+   nothing is forgotten yet. The version that HEAD or a branch has stays, the others cannot come back.
      forget them for good: dvn forget --force -- data/payments.csv
    ```
 
@@ -49,7 +49,7 @@ The version of the last save stays. All earlier versions of this file are gone, 
 `dvn log` still lists every version with its note, so you can see what you had and when. `commit` is the word dvn uses for a saved version:
 
 ```text title="dvn answers"
-commit 29f878c36252  2026-12-25T03:07:23Z  0 added, 1 modified, 0 removed
+commit 29f878c36252  2026-12-25T03:07:23Z  0 added, 1 modified, 0 removed  on: HEAD, main
   data: 14cae61c4fae
     Payments, third delivery
 commit 287fedf6b8ce  2026-12-25T03:07:22Z  0 added, 1 modified, 0 removed
@@ -71,7 +71,7 @@ error[forgotten]: data/payments.csv in HEAD~1 was forgotten with dvn forget, and
 ```
 
 :::caution
-`dvn forget --force` cannot be undone. Nobody can bring the old versions back, including you. It always takes all versions of the file but the last one. You cannot pick single versions.
+`dvn forget --force` cannot be undone. Nobody can bring the old versions back, including you. It takes every version of the file but the one that the last commit of each branch holds. You cannot pick single versions.
 :::
 
 ## Use less space from the start

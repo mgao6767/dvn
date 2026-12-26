@@ -11,9 +11,12 @@ sidebar:
 
 | Command | What it does |
 |---|---|
-| `dvn status` | Say which files changed since the last version |
-| `dvn diff` | Show the rows and columns that changed |
-| `dvn commit -m "Note"` | Save a version of all tracked files |
+| `dvn status` | Say what is staged, which files changed and which are not tracked |
+| `dvn diff` | Show the rows and columns that changed and are not staged |
+| `dvn diff --staged` | Show what is staged for the next version |
+| `dvn add -u` | Stage every tracked file that changed: the next version takes them as they are now |
+| `dvn commit -m "Note"` | Save a version of what is staged |
+| `dvn commit -a -m "Note"` | Save a version of all tracked files as they are now |
 | `dvn commit -m "Note" -- FILE` | Save a new version of this file only |
 | `dvn log` | List the versions, the latest first |
 | `dvn log -- FILE` | List the versions that changed this file |
@@ -23,18 +26,24 @@ sidebar:
 | Command | What it does |
 |---|---|
 | `dvn init` | Look after this folder from now on |
-| `dvn add FOLDER` | Track all files that are in a folder now |
-| `dvn add FILE` | Track one file |
+| `dvn add FOLDER` | Track all files that are in a folder now, and stage them |
+| `dvn add FILE` | Track one file, and stage it |
+| `dvn add -A` | Stage every file, and the removal of tracked files that are gone |
+| `dvn rm FILE` | Delete a file, and stage that. Its earlier versions stay |
 | `dvn rm --cached FILE` | Stop tracking a file. The file and its earlier versions stay |
+
+A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn status` and `dvn add FOLDER` leave out. `dvn add -f FILE` adds such a file all the same.
 
 ## Look
 
 | Command | What it does |
 |---|---|
 | `dvn show FILE` | Show the columns and the first rows |
+| `dvn show VERSION` | Show a version and what it changed |
 | `dvn show HEAD~1:FILE` | The same for an earlier version |
+| `dvn diff HEAD` | Compare your files with the last version, staged or not |
 | `dvn diff HEAD~1 HEAD` | Compare two versions |
-| `dvn diff --files OLD NEW` | Compare any two files |
+| `dvn diff --no-index OLD NEW` | Compare any two files |
 
 ## Go back
 
@@ -42,10 +51,60 @@ sidebar:
 |---|---|
 | `dvn checkout VERSION --output NEW -- FILE` | Write an earlier version to a new file |
 | `dvn checkout VERSION --into FOLDER` | Write all files of a version into a folder |
-| `dvn checkout VERSION -- FILE` | Put an earlier version back in place |
+| `dvn checkout VERSION -- FILE` | Put an earlier version back in place, and stage it |
+| `dvn restore FILE` | Throw away the changes to a file that are not staged |
+| `dvn restore --staged FILE` | Take a file out of the next version. The file stays as it is |
+| `dvn reset` | Take everything out of the next version. The files stay as they are |
+| `dvn reset --hard VERSION` | Go back to a version on this branch. Changes that are not committed are lost |
 | `dvn revert HEAD` | Undo the last commit with a new one |
+| `dvn commit --amend -m "..."` | Replace the last version: fix its message, or add what you forgot |
+| `dvn stash` | Put aside what you have not saved yet, to get a clean folder for a moment |
+| `dvn stash pop` | Bring it back |
+| `dvn stash push FILE` | Put aside only that file. `dvn stash -p` asks for each changed file |
+| `dvn reflog` | List every place you were, the newest first. `dvn reflog main` lists where a branch was |
+| `dvn reset --hard HEAD@{1}` | Undo the last move, whatever it was: a reset, an amend, a rebase |
+
+## Branches
+
+| Command | What it does |
+|---|---|
+| `dvn switch -c NAME` | Start a branch, to try something beside the main line |
+| `dvn switch NAME` | Go to a branch. Its files are put in place. `dvn switch -` goes back to the one before |
+| `dvn merge NAME` | Bring the versions of another branch into this one |
+| `dvn diff --theirs` | In a merge, compare a file that both branches changed with the other branch's version |
+| `dvn restore --theirs PATH` | In a merge, take the other branch's version of such a file. `--ours` takes this branch's |
+| `dvn merge --continue` | End a merge once each such file is settled with `dvn add PATH` |
+| `dvn merge --abort` | Undo a merge that is not ended |
+| `dvn cherry-pick VERSION` | Apply what one version changed, on the branch you are on |
+| `dvn rebase main` | Put the versions of your branch after those of `main` |
+| `dvn rebase -i main` | The same, with a list in your editor: join versions with `squash` or `fixup`, leave one out with `drop`, change one with `edit`, or put them in another order |
+| `dvn rebase --continue` | Go on once a file that both sides changed is settled with `dvn add PATH`. `--skip` leaves that version out, `--abort` goes back. The same for `cherry-pick` |
+| `dvn branch` | List the branches |
+| `dvn branch -d NAME` | Remove a branch whose versions the branch you are on has. `-D` removes any |
+
+## Share
+
+| Command | What it does |
+|---|---|
+| `dvn init --bare FOLDER` | Make a shared repository without files of its own, for a group to send versions to |
+| `dvn clone FOLDER` | Make your own copy of a repository, with its versions and files. `HOST:FOLDER` names one on a server that you reach with `ssh`, and `https://...` one behind a web server or published on a website. `-b NAME` starts on another branch |
+| `dvn remote add NAME ADDRESS` | Give another repository a name, to push to it and pull from it |
+| `dvn push` | Send your versions to the repository that you cloned |
+| `dvn pull` | Bring the versions of the others and merge them into yours |
+| `dvn pull --rebase` | Bring them and put your versions after theirs, without a merge |
+| `dvn push --all` | Send every branch, not only the one you are on |
+| `dvn fetch` | Bring them without changing your files |
+| `dvn remote -v` | List the repositories that this one exchanges versions with |
+| `dvn update-server-info` | Write the list of names that a website needs. dvn does this by itself, so you need it only for a repository that an older dvn changed |
+| `dvn config user.name "NAME"` | Say who makes the versions here. Also `user.email` |
+
+## Names
+
+| Command | What it does |
+|---|---|
 | `dvn tag NAME` | Give the latest version a name |
 | `dvn tag` | List the names |
+| `dvn tag -d NAME` | Delete a name. The version stays |
 
 ## With Git
 
@@ -56,12 +115,15 @@ sidebar:
 | `dvn status --lock` | Say whether the data is that of the code |
 | `dvn checkout --lock` | Bring the data that belongs to the code |
 
+With `dvn git on`, Git has the staging area of the project. `dvn add` only tracks files, `dvn commit -m "Note"` saves all tracked files as they are now, and what stages or unstages, such as `dvn add -u`, `dvn reset` and `--staged`, answers `follows-git`.
+
 ## Look after the history
 
 | Command | What it does |
 |---|---|
-| `dvn verify` | Check every stored version |
-| `dvn gc` | Remove what is no longer needed. No version is lost |
+| `dvn fsck` | Check every stored version |
+| `dvn gc` | Remove what is no longer needed. No version that a branch, a name or `dvn reflog` still leads to is lost |
+| `dvn forget FILE` | List the old versions of a file that would be taken out for good. `--force` does it |
 | `dvn recover` | Put things in order after an interruption. The next command does this by itself |
 
 ## How to name a version
@@ -72,6 +134,9 @@ sidebar:
 | `HEAD~1`, `HEAD~2` | One or two before it |
 | `34a2a329` | The one whose ID begins like this. Use at least 8 characters |
 | `submitted` | The one with this tag |
+| `main`, `winsorised` | The latest version of that branch |
+| `HEAD@{1}`, `main@{1}` | Where you, or a branch, were one move ago |
+| `data:7c1d0e94` | The version with this data ID |
 | `git:main` | The data that belongs to this branch, tag or commit of Git |
 
 ## What the colours mean

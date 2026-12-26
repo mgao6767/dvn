@@ -1,0 +1,422 @@
+## A shared repository and two clones
+
+$ dvn init --bare shared.dvn
+initialised ROOT/shared.dvn
+  a bare repository: it has no working files. To work with it: dvn clone PATH
+
+$ dvn init --bare shared.dvn
+stderr: error[destination-exists]: ROOT/shared.dvn exists already and is not empty
+exit: 3
+
+$ dvn clone shared.dvn ann
+cloned ROOT/shared.dvn into ROOT/ann: 0 commits, 0 chunks, N bytes
+  it has no commit yet. The first one here goes to main
+
+$ dvn clone shared.dvn ann
+stderr: error[destination-exists]: ROOT/ann exists already and is not empty
+exit: 3
+
+ann $ dvn status
+on main, which has no commit yet
+clean: no files are tracked. To track some: dvn add PATH
+
+ann $ dvn push
+stderr: error[unknown-revision]: the branch main has no commit yet, so there is nothing to push
+stderr:   make the first one: dvn add PATH, then dvn commit -m MESSAGE
+exit: 2
+
+ann $ dvn add loans.csv
+staged 1 file; N bytes stored
+  added  loans.csv
+
+ann $ dvn commit -m first
+committed COMMIT-1  1 added, 0 modified, 0 removed; N bytes stored
+
+ann $ dvn status
+on main
+clean: 1 file
+
+ann $ dvn push
+pushed main to origin, where it is new, at COMMIT-1: 1 commit, 1 chunk, N bytes
+stderr: this repository now has more than the branch main. dvn 0.5.0 and before do not open it while it has
+
+ann $ dvn push --json
+{"type":"end","schema":2,"remote":"origin","address":"ROOT/shared.dvn","branch":"main","old":"COMMIT-1","new":"COMMIT-1","change":"same","tags":0,"follows":false,"commits":0,"chunks":0,"bytes":N,"forgotten":0,"kept_out":0}
+
+ann $ dvn status
+on main
+up to date with origin/main
+clean: 1 file
+
+$ dvn clone shared.dvn bob
+cloned ROOT/shared.dvn into ROOT/bob: 1 commit, 1 chunk, N bytes
+  on main at COMMIT-1, which follows origin/main: 1 file in place
+
+$ dvn clone --bare shared.dvn mirror.dvn --json
+{"type":"branch","name":"main","old":null,"new":"COMMIT-1","change":"new"}
+{"type":"end","schema":2,"path":"ROOT/mirror.dvn","bare":true,"remote":"origin","address":"ROOT/shared.dvn","branch":"main","head":"COMMIT-1","files":0,"commits":1,"chunks":1,"bytes":N,"forgotten":0,"kept_out":0}
+
+$ dvn clone shared.dvn
+cloned ROOT/shared.dvn into ROOT/shared: 1 commit, 1 chunk, N bytes
+  on main at COMMIT-1, which follows origin/main: 1 file in place
+
+$ dvn clone nowhere
+stderr: error[not-a-repository]: ROOT/nowhere holds no repository of dvn
+exit: 2
+
+$ dvn clone ftp://example.org/loans.dvn
+stderr: error[unsupported]: ftp://example.org/loans.dvn is no address that dvn reaches. A repository is in a folder, given by its path or by file:// and the path, on another machine, given as ssh://HOST/PATH or HOST:PATH, or at a web server, given as https://HOST/PATH
+exit: 5
+
+## Both change the same row
+
+ann $ dvn commit -a -m "Ann changes row 2"
+committed COMMIT-2  0 added, 1 modified, 0 removed; N bytes stored
+
+ann $ dvn push
+pushed main to origin, COMMIT-1 -> COMMIT-2: 1 commit, 1 chunk, N bytes
+
+bob $ dvn commit -a -m "Bob changes row 2"
+committed COMMIT-3  0 added, 1 modified, 0 removed; N bytes stored
+
+bob $ dvn status
+on main
+ahead of origin/main by 1 commit. To send them: dvn push
+clean: 1 file
+
+bob $ dvn push
+stderr: error[not-fast-forward]: origin has commits on main that are not here, and the push would drop them
+stderr:   bring them and merge: dvn pull origin main
+stderr:   destroy them there:   dvn push --force origin main
+exit: 3
+
+bob $ dvn push --json
+stderr: {"type":"error","error":"not-fast-forward","message":"origin has commits on main that are not here, and the push would drop them","next":[{"purpose":"bring them and merge","command":"dvn pull origin main"},{"purpose":"destroy them there","command":"dvn push --force origin main"}],"exit":3}
+exit: 3
+
+bob $ dvn fetch
+fetched origin: 1 commit, 1 chunk, N bytes
+  forward  origin/main  COMMIT-1 -> COMMIT-2
+
+bob $ dvn fetch
+up to date: nothing new at origin
+
+bob $ dvn fetch --json
+{"type":"end","schema":2,"remote":"origin","address":"ROOT/shared.dvn","branches":0,"tags":0,"commits":0,"chunks":0,"bytes":N,"forgotten":0,"kept_out":0}
+
+bob $ dvn status
+on main
+1 commit here and 1 commit at origin/main are not in the other. To bring them together: dvn pull
+clean: 1 file
+
+bob $ dvn status --json
+{"type":"file","path":"loans.csv","state":"unchanged"}
+{"type":"end","schema":2,"branch":"main","head":"COMMIT-3","files":1,"pending":0,"staged":0,"unstaged":0,"untracked":0,"upstream":"origin/main","ahead":1,"behind":1,"clean":true}
+
+bob $ dvn pull --ff-only
+stderr: error[not-fast-forward]: the branch cannot move forward to origin/main: both have commits that the other lacks
+stderr:   merge them: dvn merge origin/main
+exit: 3
+
+bob $ dvn pull
+up to date: nothing new at origin
+unmerged: 1 file that both sides changed. The merge of COMMIT-2 into main is open
+  both modified  loans.csv
+  Each is here as this branch has it. The other side: dvn diff --theirs
+  Make the file right, or take a side whole: dvn restore --theirs PATH
+  Then: dvn add PATH, and dvn merge --continue. To go back: dvn merge --abort
+exit: 1
+
+bob $ dvn pull
+stderr: error[merge-in-progress]: a merge is under way
+stderr:   see what is left of it:  dvn status
+stderr:   end it:                  dvn merge --continue
+stderr:   or go back to before it: dvn merge --abort
+exit: 3
+
+bob $ dvn status
+on main
+1 commit here and 1 commit at origin/main are not in the other. To bring them together: dvn pull
+merging: COMMIT-2
+unmerged: 1 file
+  both modified  loans.csv
+  Each is here as this branch has it. The other side: dvn diff --theirs
+  Make the file right, or take a side whole: dvn restore --theirs PATH
+  Then: dvn add PATH, and dvn merge --continue. To go back: dvn merge --abort
+
+bob $ dvn add loans.csv
+staged 1 file; N bytes stored
+  modified  loans.csv
+  settled  loans.csv
+
+bob $ dvn merge --continue
+committed COMMIT-4  0 added, 1 modified, 0 removed; N bytes stored
+
+bob $ dvn tag agreed
+tagged COMMIT-4 as agreed
+
+bob $ dvn push --tags
+pushed main to origin, COMMIT-2 -> COMMIT-4: 2 commits, 2 chunks, N bytes
+  tag  agreed
+
+bob $ dvn push
+up to date: origin has main at COMMIT-4 already
+
+ann $ dvn pull --json
+{"type":"branch","name":"origin/main","old":"COMMIT-2","new":"COMMIT-4","change":"forward"}
+{"type":"tag","name":"agreed"}
+{"type":"file","path":"loans.csv","state":"modified"}
+{"type":"end","schema":2,"merge":"forward","branch":"main","head":"COMMIT-4","from":"COMMIT-4","files":1,"unmerged":0,"remote":"origin","upstream":"origin/main","commits":2,"chunks":2,"bytes":N,"forgotten":0,"kept_out":0}
+
+ann $ dvn log --oneline
+COMMIT-4 (HEAD, main, origin/main, tag: agreed) Merge remote-tracking branch 'origin/main'
+COMMIT-3 Bob changes row 2
+COMMIT-2 Ann changes row 2
+COMMIT-1 first
+
+bob $ dvn log --oneline
+COMMIT-4 (HEAD, main, origin/main, tag: agreed) Merge remote-tracking branch 'origin/main'
+COMMIT-3 Bob changes row 2
+COMMIT-2 Ann changes row 2
+COMMIT-1 first
+
+## A branch that is new there, and one that goes
+
+bob $ dvn switch -c side
+switched to the new branch side at COMMIT-4
+
+bob $ dvn push
+stderr: error[no-upstream]: the branch side follows no branch of origin
+stderr:   name both: dvn push -u origin side
+exit: 2
+
+bob $ dvn push origin side
+pushed side to origin, where it is new, at COMMIT-4: 0 commits, 0 chunks, N bytes
+
+bob $ dvn push -u origin side
+up to date: origin has side at COMMIT-4 already
+  side follows origin/side from now on
+
+bob $ dvn status
+on side
+up to date with origin/side
+clean: 1 file
+
+ann $ dvn fetch
+fetched origin: 0 commits, 0 chunks, N bytes
+  new      origin/side  COMMIT-4
+
+ann $ dvn branch -a
+* main         COMMIT-4  TIME  Merge remote-tracking branch 'origin/main'
+  origin/main  COMMIT-4  TIME  Merge remote-tracking branch 'origin/main'
+  origin/side  COMMIT-4  TIME  Merge remote-tracking branch 'origin/main'
+
+bob $ dvn push --delete origin side --json
+{"type":"end","schema":2,"remote":"origin","address":"ROOT/shared.dvn","branch":"side","old":"COMMIT-4","new":null,"change":"deleted","tags":0,"follows":false,"commits":0,"chunks":0,"bytes":N,"forgotten":0,"kept_out":0}
+
+bob $ dvn push --delete origin side
+stderr: error[unknown-revision]: origin has no branch side
+exit: 2
+
+bob $ dvn push --delete origin main
+stderr: error[branch-in-use]: main is the branch that the repository at ROOT/shared.dvn is on
+exit: 3
+
+ann $ dvn fetch
+up to date: nothing new at origin
+
+ann $ dvn fetch --prune
+fetched origin: 0 commits, 0 chunks, N bytes
+  removed  origin/side  it is gone there
+
+bob $ dvn switch main
+switched to the branch main at COMMIT-4
+
+## Commits that are not here
+
+ann $ dvn commit -a -m "Ann adds a row"
+committed COMMIT-5  0 added, 1 modified, 0 removed; N bytes stored
+
+ann $ dvn push
+pushed main to origin, COMMIT-4 -> COMMIT-5: 1 commit, 1 chunk, N bytes
+
+bob $ dvn reset --hard HEAD~1
+HEAD is now at COMMIT-3 on main
+  modified  loans.csv
+
+bob $ dvn push
+stderr: error[not-fast-forward]: origin has commits on main that are not here, and the push would drop them
+stderr:   bring them and merge: dvn pull origin main
+stderr:   destroy them there:   dvn push --force origin main
+exit: 3
+
+bob $ dvn pull
+fetched origin: 1 commit, 1 chunk, N bytes
+  forward  origin/main  COMMIT-4 -> COMMIT-5
+moved main forward to COMMIT-5: 1 file changed
+  modified  loans.csv
+
+bob $ dvn reset --hard HEAD~1
+HEAD is now at COMMIT-4 on main
+  modified  loans.csv
+
+bob $ dvn push --force
+pushed main to origin by force, COMMIT-5 -> COMMIT-4: 0 commits, 0 chunks, N bytes
+  The commits that only led to the old one are without a name there, and its gc removes them
+
+ann $ dvn pull
+fetched origin: 0 commits, 0 chunks, N bytes
+  forced   origin/main  COMMIT-5 -> COMMIT-4
+up to date: main has COMMIT-4 already
+
+ann $ dvn status
+on main
+ahead of origin/main by 1 commit. To send them: dvn push
+clean: 1 file
+
+ann $ dvn push
+pushed main to origin, COMMIT-4 -> COMMIT-5: 1 commit, 0 chunks, N bytes
+
+## The names of other repositories
+
+bob $ dvn remote
+origin
+
+bob $ dvn remote -v
+origin  ROOT/shared.dvn
+
+bob $ dvn remote --json
+{"type":"remote","name":"origin","address":"ROOT/shared.dvn"}
+{"type":"end","schema":2,"remotes":1}
+
+bob $ dvn remote add second ../ann
+added second: ROOT/ann
+
+bob $ dvn remote add second ../ann
+stderr: error[remote-exists]: there is a remote second already
+stderr:   change its address: dvn remote set-url second PATH
+exit: 3
+
+bob $ dvn remote add far ftp://example.org/loans.dvn
+stderr: error[unsupported]: ftp://example.org/loans.dvn is no address that dvn reaches. A repository is in a folder, given by its path or by file:// and the path, on another machine, given as ssh://HOST/PATH or HOST:PATH, or at a web server, given as https://HOST/PATH
+exit: 5
+
+bob $ dvn remote add a/b ../ann
+stderr: error[bad-name]: "a/b" cannot be a remote: use 1 to 100 of A-Z a-z 0-9 . _ - and start with a letter or a digit
+exit: 2
+
+bob $ dvn fetch --all
+fetched origin: 1 commit, 0 chunks, N bytes
+  forward  origin/main  COMMIT-4 -> COMMIT-5
+fetched second: 0 commits, 0 chunks, N bytes
+  new      second/main  COMMIT-5
+
+bob $ dvn switch -c second/mine
+stderr: error[bad-name]: "second/mine" cannot be a branch: names that start with second/ are the branches of the remote second
+exit: 2
+
+bob $ dvn remote rename second other --json
+{"type":"end","schema":2,"done":"renamed","name":"other","old":"second","address":"ROOT/ann"}
+
+bob $ dvn remote set-url other ../mirror.dvn
+changed other: ROOT/mirror.dvn
+
+bob $ dvn remote -v
+origin  ROOT/shared.dvn
+other   ROOT/mirror.dvn
+
+bob $ dvn push other main
+pushed main to other, COMMIT-1 -> COMMIT-4: 3 commits, 3 chunks, N bytes
+
+bob $ dvn remote remove other
+removed other
+
+bob $ dvn remote remove other
+stderr: error[unknown-remote]: there is no remote other
+stderr:   list the remotes: dvn remote -v
+exit: 2
+
+bob $ dvn fetch other
+stderr: error[unknown-remote]: there is no remote other
+stderr:   list the remotes: dvn remote -v
+exit: 2
+
+## Who commits
+
+bob $ dvn config user.name
+exit: 1
+
+bob $ dvn config user.name "Grace Hopper"
+set user.name: Grace Hopper
+
+bob $ dvn config user.email grace@example.org --json
+{"type":"end","schema":2,"key":"user.email","value":"grace@example.org"}
+
+bob $ dvn config user.name
+Grace Hopper
+
+bob $ dvn config user.name --json
+{"type":"end","schema":2,"key":"user.name","value":"Grace Hopper"}
+
+bob $ dvn config --list
+user.name=Grace Hopper
+user.email=grace@example.org
+remote.origin.url=ROOT/shared.dvn
+branch.main.remote=origin
+branch.main.merge=refs/heads/main
+
+bob $ dvn config --list --json
+{"type":"config","key":"user.name","value":"Grace Hopper"}
+{"type":"config","key":"user.email","value":"grace@example.org"}
+{"type":"config","key":"remote.origin.url","value":"ROOT/shared.dvn"}
+{"type":"config","key":"branch.main.remote","value":"origin"}
+{"type":"config","key":"branch.main.merge","value":"refs/heads/main"}
+{"type":"end","schema":2,"settings":5}
+
+bob $ dvn config --unset user.name
+unset user.name
+
+bob $ dvn config --unset user.email --json
+{"type":"end","schema":2,"key":"user.email","value":null}
+
+bob $ dvn config core.bare true
+stderr: error[unknown-key]: core.bare cannot be set here. dvn config sets user.name and user.email, and dvn remote and dvn push -u set the rest
+exit: 2
+
+bob $ dvn config
+stderr: error[usage]: the following required arguments were not provided:
+stderr:   <KEY>
+stderr: 
+stderr: Usage: dvn config <KEY> [VALUE]
+stderr: 
+stderr: For more information, try '--help'.
+exit: 2
+
+## A repository without working files
+
+shared.dvn $ dvn status
+stderr: error[bare-repository]: this repository is bare: it has no working files and no index
+stderr:   work in a clone of it: dvn clone PATH
+exit: 2
+
+shared.dvn $ dvn add .
+stderr: error[bare-repository]: this repository is bare: it has no working files and no index
+stderr:   work in a clone of it: dvn clone PATH
+exit: 2
+
+shared.dvn $ dvn log --oneline -n 2
+COMMIT-5 (HEAD, main) Ann adds a row
+COMMIT-4 (tag: agreed) Merge remote-tracking branch 'origin/main'
+
+shared.dvn $ dvn branch
+* main  COMMIT-5  TIME  Ann adds a row
+
+shared.dvn $ dvn tag
+agreed  COMMIT-4  TIME  Merge remote-tracking branch 'origin/main'
+
+shared.dvn $ dvn config --list
+core.bare=true
+
+mirror.dvn $ dvn fsck
+verified: 4 commits, 4 versions of files, 4 chunks
+

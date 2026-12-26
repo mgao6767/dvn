@@ -68,6 +68,8 @@ None of these needs a project. Two files are enough.
 | [See how the data changed since you submitted the paper](/recipes/see-changes-since-submission/) | An answer for the referee |
 | [Put the data of a paper into a folder for a replication package](/recipes/replication-package-folder/) | All files of one version in a new folder |
 | [Send a co-author exactly the version a table was made from](/recipes/record-which-data-a-table-used/) | A data ID that proves you hold the same data |
+| [Publish a dataset with its history on a website](/recipes/publish-a-dataset-on-a-website/) | A web address that anyone can clone and update from |
+| [Share a repository over HTTPS, with nginx or Apache](/recipes/share-a-repository-over-https/) | A web address that co-authors clone from and push to, with a login |
 
 ## With Git
 
@@ -92,4 +94,4 @@ For people who keep their code in Git. Everybody else can skip this part.
 | [Rename a data file and keep its history](/recipes/rename-a-data-file/) | A new name, with the old versions in reach |
 | [Move a project and its history to another folder or disk](/recipes/move-a-project-to-another-disk/) | The project in a new place, checked |
 
-dvn keeps the history on your own disk. It does not copy data to other computers, and it is no backup. [Keep your data safe](/guide/keep-it-safe/) says what that means.
+dvn keeps the history on your own disk. It copies versions only where you send them with `dvn push`, to a folder, a server or a web address, and it is no backup. [Keep your data safe](/guide/keep-it-safe/) says what that means.

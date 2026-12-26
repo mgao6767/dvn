@@ -84,10 +84,10 @@ def smoke(binary, work):
         path.write_bytes(data)
         if i == 0:
             dvn("add", "--", "data")
-        dvn("commit", "-m", f"revision {i}", "--threads", "2")
+        dvn("commit", "-a", "-m", f"revision {i}", "--threads", "2")
     path.unlink()
     dvn("gc")
-    dvn("verify")
+    dvn("fsck")
     for rev, expected in (("HEAD~1", original), ("HEAD", corrected)):
         dvn("checkout", rev, "--output", "export", "--", "data")
         output = work / "export"

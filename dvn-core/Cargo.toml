@@ -20,6 +20,7 @@ calamine = { version = "0.41", default-features = false }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 # The zlib that flate2 uses, with a function to copy a decoder on its way.
 libz-rs-sys = "0.6"
+shlex = "2"
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-decode", "checked-decode"] }
 memchr = "2.8"
 num-bigint = "0.5"
@@ -34,6 +35,13 @@ unicode-width = "0.2"
 # The archive that a workbook is, as calamine reads it.
 zip = { version = "9.10", default-features = false, features = ["deflate"] }
 zstd-safe = { version = "8.4", default-features = false, features = ["std"] }
+ignore = "0.4"
+# Reads a repository that a web server gives out. With ring and not aws-lc, which needs
+# more than a C compiler to build, and with the certificates that the system trusts.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# Writes the login that a web server asks for as the header that carries it.
+base64 = "0.23"
 
 [features]
 # Experimental. Loads the CUDA driver at run time and only when a commit asks for it.

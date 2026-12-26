@@ -33,7 +33,7 @@ pub(super) fn run(
         command(
             bin,
             dir,
-            &["commit", "-m", "initial", "--threads", &workers],
+            &["commit", "-a", "-m", "initial", "--threads", &workers],
         )?,
     );
     let initial = storage(&dir.join(".dvn"))?;
@@ -60,6 +60,7 @@ pub(super) fn run(
             dir,
             &[
                 "commit",
+                "-a",
                 "-m",
                 &format!("generation {generation}"),
                 "--threads",
@@ -80,7 +81,7 @@ pub(super) fn run(
         command(
             bin,
             dir,
-            &["commit", "-m", "identical", "--threads", &workers],
+            &["commit", "-a", "-m", "identical", "--threads", &workers],
         )?,
     );
     elapsed.insert(
@@ -94,7 +95,7 @@ pub(super) fn run(
     let changed = storage(&dir.join(".dvn"))?;
     fs::remove_file(path)?;
     elapsed.insert("gc", command(bin, dir, &["gc"])?);
-    elapsed.insert("verify", command(bin, dir, &["verify"])?);
+    elapsed.insert("verify", command(bin, dir, &["fsck"])?);
     let mut export_ms = 0.;
     for (generation, expected) in &samples {
         let rev = format!("HEAD~{}", c.generations - generation);

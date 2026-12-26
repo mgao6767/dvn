@@ -9,6 +9,7 @@
 //! `forgotten` lists the IDs. It is written before anything is removed, so a forgetting
 //! that was stopped is one that `gc` finishes. Without the list the same history would be
 //! damaged, and that is how a version of dvn from before takes it.
+use crate::model::HEADS;
 use crate::{
     Error, Repo, Result, bad,
     format::*,
@@ -38,8 +39,11 @@ pub(crate) fn load(db: &Path) -> Result<BTreeSet<Id>> {
     if !path.is_file() {
         return Ok(BTreeSet::new());
     }
-    let raw = read_small(&path)?;
-    let mut r = Reader(unframe(&raw, KIND, None)?);
+    parse(&read_small(&path)?)
+}
+/// The list from the bytes of its file.
+pub(crate) fn parse(raw: &[u8]) -> Result<BTreeSet<Id>> {
+    let mut r = Reader(unframe(raw, KIND, None)?);
     let mut all = BTreeSet::new();
     for _ in 0..r.u64()? {
         let id = r.id()?;
@@ -51,7 +55,7 @@ pub(crate) fn load(db: &Path) -> Result<BTreeSet<Id>> {
     r.end()?;
     Ok(all)
 }
-fn save(db: &Path, all: &BTreeSet<Id>) -> Result<()> {
+pub(crate) fn save(db: &Path, all: &BTreeSet<Id>) -> Result<()> {
     let mut v = (all.len() as u64).to_le_bytes().to_vec();
     for id in all {
         v.extend(id)
@@ -162,7 +166,7 @@ impl Forgotten {
                 let names: Vec<String> = self.asked.iter().map(|p| crate::word(p)).collect();
                 let _ = writeln!(
                     out,
-                    "nothing is forgotten yet. The version of the last commit stays, the others cannot come back.\n  forget them for good: dvn forget --force -- {}",
+                    "nothing is forgotten yet. The version that HEAD or a branch has stays, the others cannot come back.\n  forget them for good: dvn forget --force -- {}",
                     names.join(" ")
                 );
             }
@@ -204,6 +208,22 @@ impl Forgotten {
 }
 
 impl Repo {
+    /// The contents that the last commit of `HEAD` and of each branch has. None of them is
+    /// forgotten.
+    pub(crate) fn tips(&self) -> Result<BTreeSet<Id>> {
+        let mut all: BTreeSet<Id> = self.tree(self.state.tip)?.into_values().collect();
+        // What is staged is the next version, and stays like the last one.
+        all.extend(self.state.staged.values());
+        let heads = self
+            .state
+            .refs
+            .iter()
+            .filter(|(name, _)| name.starts_with(HEADS));
+        for (_, id) in heads.filter(|(_, id)| Some(**id) != self.state.tip) {
+            all.extend(self.tree(Some(*id))?.into_values())
+        }
+        Ok(all)
+    }
     /// A commit that holds a content again ends its being forgotten. The commit comes
     /// first, so this is also what puts things right after one that was stopped in between.
     pub(crate) fn reconcile(&mut self) -> Result<()> {
@@ -211,11 +231,24 @@ impl Repo {
             return Ok(());
         }
         let before = self.forgotten.len();
-        for id in self.tree(self.state.tip)?.values() {
-            self.forgotten.remove(id);
+        for id in self.tips()? {
+            self.forgotten.remove(&id);
         }
         if self.forgotten.len() != before && self.writable {
             save(&self.db, &self.forgotten)?
+        }
+        Ok(())
+    }
+    /// A branch names only a commit whose files are all here: what a branch names counts
+    /// as held, so a name for a commit with forgotten content would say that it is back.
+    pub(crate) fn whole_at(&self, commit: Id) -> Result<()> {
+        if self.forgotten.is_empty() {
+            return Ok(());
+        }
+        for (path, id) in self.tree(Some(commit))? {
+            if self.forgotten.contains(&id) {
+                return Err(self.lacking(Some(id), &path, &hex(&commit)));
+            }
         }
         Ok(())
     }
@@ -255,7 +288,7 @@ impl Repo {
             self.mutation()?
         }
         let last = self.tree(self.state.tip)?;
-        let mut keep: BTreeSet<Id> = last.values().copied().collect();
+        let mut keep: BTreeSet<Id> = self.tips()?;
         if let Some(lock) = self.locked()? {
             keep.extend(lock.tree()?.into_values())
         }
@@ -267,13 +300,11 @@ impl Repo {
         // Every tree once, the newest first.
         let trees = || -> Result<Vec<Id>> {
             let (mut all, mut seen) = (Vec::new(), BTreeSet::new());
-            let mut tip = self.state.tip;
-            while let Some(id) = tip {
+            for id in self.kept(true)? {
                 let commit = self.commit_obj(id)?;
                 if seen.insert(commit.tree) {
                     all.push(commit.tree)
                 }
-                tip = commit.parent
             }
             Ok(all)
         };

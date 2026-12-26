@@ -6,6 +6,12 @@ use std::{
 };
 static SEQ: AtomicUsize = AtomicUsize::new(0);
 
+mod branches;
+mod index;
+mod later;
+mod merge;
+mod remote;
+
 struct Sandbox(PathBuf);
 #[test]
 fn failed_writes_preserve_working_data_and_report_publication() {
@@ -21,15 +27,15 @@ fn failed_writes_preserve_working_data_and_report_publication() {
         assert_eq!(out.status.code(), Some(5));
         String::from_utf8(out.stderr).unwrap()
     };
-    fail("restore-write", &["checkout", "HEAD~1"]);
+    fail("restore-write", &["checkout", "HEAD~1", "--", "."]);
     assert_eq!(s.read("a"), b"updated");
     assert_eq!(s.read("b"), b"updated");
     assert!(!s.0.join(".dvn/transactions/active").exists());
     s.write("a", b"another revision");
-    fail("pack-write", &["commit", "-m", "failed"]);
+    fail("pack-write", &["commit", "-a", "-m", "failed"]);
     assert_eq!(s.read(".dvn/HEAD"), head);
     s.ok(&["verify"]);
-    let message = fail("head-sync", &["commit", "-m", "published"]);
+    let message = fail("head-sync", &["commit", "-a", "-m", "published"]);
     assert!(message.contains("was published"));
     assert_ne!(s.read(".dvn/HEAD"), head);
     assert!(s.ok(&["log"]).contains("published"));
@@ -153,14 +159,14 @@ fn a_repository_from_before_the_notes_says_when_it_has_them() {
     };
     // Commits that name nobody leave it readable for every dvn.
     s.write("sample", b"once more");
-    with("", &["commit", "-m", "nobody"]);
+    with("", &["commit", "-a", "-m", "nobody"]);
     assert_eq!(format(), old);
     assert!(!with("", &["log"]).contains("author:"));
     // The first one that names somebody says so in the header, once.
     s.write("sample", b"and again");
     let said = with(
         "Ada Lovelace <ada@example.org>",
-        &["commit", "-m", "somebody"],
+        &["commit", "-a", "-m", "somebody"],
     );
     assert!(said.contains("does not open it any more"), "{said}");
     let new = String::from_utf8(format()).unwrap();
@@ -169,7 +175,10 @@ fn a_repository_from_before_the_notes_says_when_it_has_them() {
         "{new}"
     );
     s.write("sample", b"a third time");
-    let said = with("Ada Lovelace <ada@example.org>", &["commit", "-m", "again"]);
+    let said = with(
+        "Ada Lovelace <ada@example.org>",
+        &["commit", "-a", "-m", "again"],
+    );
     assert!(!said.contains("does not open it any more"), "{said}");
     assert_eq!(String::from_utf8(format()).unwrap(), new);
     let log = with("", &["log"]);
@@ -215,12 +224,12 @@ fn restores_every_byte_beyond_4gib() {
     f.write_all(b"ABCD").unwrap();
     drop(f);
     s.ok(&["add", "--", "large"]);
-    s.ok(&["commit", "-m", "A", "--threads", "4"]);
+    s.ok(&["commit", "-a", "-m", "A", "--threads", "4"]);
     let mut f = fs::OpenOptions::new().write(true).open(&path).unwrap();
     f.seek(SeekFrom::Start(BOUNDARY - 2)).unwrap();
     f.write_all(b"WXYZ").unwrap();
     drop(f);
-    s.ok(&["commit", "-m", "B"]);
+    s.ok(&["commit", "-a", "-m", "B"]);
     s.remove("large");
     for (rev, marker) in [("HEAD~1", b"ABCD"), ("HEAD", b"WXYZ")] {
         s.ok(&["checkout", rev, "--output", "out", "--", "large"]);
@@ -265,7 +274,7 @@ fn cdc_insertion_reuses_content_and_recovers_after_gc() {
     }
     s.write("data", &bytes);
     s.ok(&["add", "--", "data"]);
-    s.ok(&["commit", "-m", "before"]);
+    s.ok(&["commit", "-a", "-m", "before"]);
     let mut inserted = vec![123];
     inserted.extend_from_slice(&bytes);
     let count = bytes.iter().zip(&inserted).filter(|(a, b)| a != b).count() + 1;
@@ -282,7 +291,7 @@ fn cdc_insertion_reuses_content_and_recovers_after_gc() {
         .parse()
         .unwrap();
     assert!(covered >= 2 << 20, "{diff}");
-    s.ok(&["commit", "-m", "insert"]);
+    s.ok(&["commit", "-a", "-m", "insert"]);
     assert_eq!(
         diff.replace("\"repository_misses\":1", "\"repository_misses\":0"),
         s.ok(&[
@@ -298,7 +307,7 @@ fn cdc_insertion_reuses_content_and_recovers_after_gc() {
     );
     s.remove("data");
     s.ok(&["gc"]);
-    s.ok(&["checkout", "--force", "HEAD~1"]);
+    s.ok(&["checkout", "--force", "HEAD~1", "--", "."]);
     assert_eq!(s.read("data"), bytes);
     s.ok(&["checkout", "HEAD", "--output", "out", "--", "data"]);
     assert_eq!(s.read("out"), inserted);
@@ -312,7 +321,7 @@ fn simultaneous_writers_publish_one_changed_snapshot() {
     for message in ["one", "two"] {
         children.push(
             Command::new(env!("CARGO_BIN_EXE_dvn"))
-                .args(["commit", "-m", message])
+                .args(["commit", "-a", "-m", message])
                 .current_dir(&s.0)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -335,17 +344,17 @@ fn interrupted_file_addition_and_removal() {
     s.ok(&["init"]);
     s.write("added by checkout", b"A");
     s.ok(&["add", "--", "added by checkout"]);
-    s.ok(&["commit", "-m", "first"]);
+    s.ok(&["commit", "-a", "-m", "first"]);
     s.ok(&["rm", "--cached", "--", "added by checkout"]);
     s.remove("added by checkout");
     s.write("removed by checkout", b"B");
     s.ok(&["add", "--", "removed by checkout"]);
-    s.ok(&["commit", "-m", "second"]);
-    crash(&s, &["checkout", "HEAD~1"], "backup-1");
+    s.ok(&["commit", "-a", "-m", "second"]);
+    crash(&s, &["checkout", "HEAD~1", "--", "."], "backup-1");
     s.ok(&["recover"]);
     assert!(!s.0.join("added by checkout").exists());
     assert_eq!(s.read("removed by checkout"), b"B");
-    crash(&s, &["checkout", "HEAD~1"], "after-head");
+    crash(&s, &["checkout", "HEAD~1", "--", "."], "after-head");
     s.ok(&["recover"]);
     assert!(!s.0.join("removed by checkout").exists());
     assert_eq!(s.read("added by checkout"), b"A");
@@ -359,12 +368,14 @@ fn linked_parent_rejected_during_forced_checkout() {
     fs::create_dir(s.0.join("dir")).unwrap();
     s.write("dir/data", b"inside");
     s.ok(&["add", "--", "dir/data"]);
-    s.ok(&["commit", "-m", "inside"]);
+    s.ok(&["commit", "-a", "-m", "inside"]);
     fs::rename(s.0.join("dir"), s.0.join("original")).unwrap();
     outside.write("data", b"outside");
     std::os::unix::fs::symlink(&outside.0, s.0.join("dir")).unwrap();
     assert_eq!(
-        s.run(&["checkout", "--force", "HEAD"]).status.code(),
+        s.run(&["checkout", "--force", "HEAD", "--", "."])
+            .status
+            .code(),
         Some(3)
     );
     assert_eq!(outside.read("data"), b"outside");
@@ -403,7 +414,7 @@ fn windows_aliases_and_open_writer() {
     fs::create_dir_all(s.0.join(&long)).unwrap();
     s.write(&format!("{long}/data"), b"deep");
     s.ok(&["add", "--", &format!("{long}/data")]);
-    s.ok(&["commit", "-m", "deep"]);
+    s.ok(&["commit", "-a", "-m", "deep"]);
     for alias in [
         format!("{long}/DATA"),
         format!("{}/data", long.to_uppercase()),
@@ -416,7 +427,7 @@ fn windows_aliases_and_open_writer() {
         .share_mode(0)
         .open(s.0.join("a"))
         .unwrap();
-    assert!(!s.run(&["commit", "-m", "locked"]).status.success());
+    assert!(!s.run(&["commit", "-a", "-m", "locked"]).status.success());
     drop(open);
     assert_eq!(s.read(".dvn/HEAD"), head);
     s.ok(&["verify"]);
@@ -437,12 +448,12 @@ fn compact_sparse_history_survives_every_gc_publication_phase() {
         let mut versions = vec![first];
         s.write("rows", &versions[0]);
         s.ok(&["add", "--", "rows"]);
-        s.ok(&["commit", "-m", "v0"]);
+        s.ok(&["commit", "-a", "-m", "v0"]);
         for n in 1..=3 {
             let mut data = versions[n - 1].clone();
             data[n * 1023] ^= 255;
             s.write("rows", &data);
-            let result = s.ok(&["commit", "--json", "-m", &format!("v{n}")]);
+            let result = s.ok(&["commit", "--json", "-a", "-m", &format!("v{n}")]);
             if n <= 2 {
                 let size: usize = result
                     .split("\"stored_bytes\":")
@@ -519,7 +530,7 @@ fn hash_workers_and_storage_codecs_preserve_file_ids() {
                 expected = Some(names)
             }
             s.remove("x");
-            s.ok(&["checkout", "--force", "HEAD"]);
+            s.ok(&["checkout", "--force", "HEAD", "--", "."]);
             assert_eq!(s.read("x"), bytes);
             s.ok(&["verify"]);
         }
@@ -533,11 +544,11 @@ fn two_versions() -> Sandbox {
         s.write(p, p.as_bytes());
     }
     s.ok(&["add", "--", "a", "b"]);
-    s.ok(&["commit", "-m", "first"]);
+    s.ok(&["commit", "-a", "-m", "first"]);
     for p in ["a", "b"] {
         s.write(p, b"updated");
     }
-    s.ok(&["commit", "-m", "second"]);
+    s.ok(&["commit", "-a", "-m", "second"]);
     s
 }
 fn crash(s: &Sandbox, args: &[&str], point: &str) {
@@ -590,7 +601,7 @@ fn interrupted_multifile_restore_converges_on_published_generation() {
 #[test]
 fn unexpected_external_edit_during_recovery_preserves_backups() {
     let s = two_versions();
-    crash(&s, &["checkout", "HEAD~1"], "install-0");
+    crash(&s, &["checkout", "HEAD~1", "--", "."], "install-0");
     s.write("a", b"external");
     assert_eq!(s.run(&["recover"]).status.code(), Some(3));
     assert_eq!(s.read("a"), b"external");
@@ -610,7 +621,7 @@ fn published_checkout_recovers_after_later_edits() {
     for edit in ["edit", "delete"] {
         for writer in [true, false] {
             let s = two_versions();
-            crash(&s, &["checkout", "HEAD~1"], "after-head");
+            crash(&s, &["checkout", "HEAD~1", "--", "."], "after-head");
             match edit {
                 "edit" => s.write("a", b"later edit"),
                 _ => s.remove("a"),
@@ -640,14 +651,14 @@ fn edits_before_any_rename_do_not_block_recovery() {
     for point in ["plan", "staged-0", "staged-1"] {
         let s = two_versions();
         let head = s.read(".dvn/HEAD");
-        crash(&s, &["checkout", "HEAD~1"], point);
+        crash(&s, &["checkout", "HEAD~1", "--", "."], point);
         s.write("a", b"later edit");
         s.remove("b");
         s.ok(&["recover"]);
         assert_eq!(s.read("a"), b"later edit");
         assert!(!s.0.join("b").exists());
         assert_eq!(s.read(".dvn/HEAD"), head);
-        s.ok(&["checkout", "--force", "HEAD"]);
+        s.ok(&["checkout", "--force", "HEAD", "--", "."]);
         assert_eq!(s.read("a"), b"updated");
         assert_eq!(s.read("b"), b"updated");
     }
@@ -657,19 +668,19 @@ fn edits_before_any_rename_do_not_block_recovery() {
     fs::create_dir(s.0.join("dir")).unwrap();
     s.write("dir/x", b"one");
     s.ok(&["add", "--", "dir/x"]);
-    s.ok(&["commit", "-m", "one"]);
+    s.ok(&["commit", "-a", "-m", "one"]);
     s.write("dir/x", b"two");
-    s.ok(&["commit", "-m", "two"]);
-    crash(&s, &["checkout", "HEAD~1"], "install-0");
+    s.ok(&["commit", "-a", "-m", "two"]);
+    crash(&s, &["checkout", "HEAD~1", "--", "."], "install-0");
     fs::remove_dir_all(s.0.join("dir")).unwrap();
     s.ok(&["recover"]);
     assert_eq!(s.read("dir/x"), b"two");
     // A file created at a path that the interrupted checkout meant to add stays put.
     let s = two_versions();
     s.ok(&["rm", "--cached", "--", "a"]);
-    s.ok(&["commit", "-m", "untrack"]);
+    s.ok(&["commit", "-a", "-m", "untrack"]);
     s.remove("a");
-    crash(&s, &["checkout", "HEAD~1"], "staged-0");
+    crash(&s, &["checkout", "HEAD~1", "--", "."], "staged-0");
     s.write("a", b"mine");
     s.ok(&["recover"]);
     assert_eq!(s.read("a"), b"mine");
@@ -677,7 +688,7 @@ fn edits_before_any_rename_do_not_block_recovery() {
 #[test]
 fn history_stays_readable_during_recovery_conflict() {
     let s = two_versions();
-    crash(&s, &["checkout", "HEAD~1"], "install-0");
+    crash(&s, &["checkout", "HEAD~1", "--", "."], "install-0");
     s.write("a", b"external");
     for args in [
         &["log"][..],
@@ -693,7 +704,11 @@ fn history_stays_readable_during_recovery_conflict() {
         );
     }
     assert_eq!(s.read("out"), b"updated");
-    for args in [&["commit", "-m", "no"][..], &["gc"], &["add", "--", "b"]] {
+    for args in [
+        &["commit", "-a", "-m", "no"][..],
+        &["gc"],
+        &["add", "--", "b"],
+    ] {
         assert_eq!(s.run(args).status.code(), Some(3), "{args:?}");
     }
     assert_eq!(s.read("a"), b"external");
@@ -711,14 +726,14 @@ fn read_only_files_can_be_replaced() {
     };
     let s = two_versions();
     lock(&s, true);
-    s.ok(&["checkout", "HEAD~1"]);
+    s.ok(&["checkout", "HEAD~1", "--", "."]);
     assert_eq!(s.read("a"), b"a");
-    s.ok(&["checkout", "--force", "HEAD"]);
+    s.ok(&["checkout", "--force", "HEAD", "--", "."]);
     lock(&s, true);
-    crash(&s, &["checkout", "HEAD~1"], "install-0");
+    crash(&s, &["checkout", "HEAD~1", "--", "."], "install-0");
     s.ok(&["recover"]);
     assert_eq!(s.read("a"), b"updated");
-    crash(&s, &["checkout", "HEAD~1"], "after-head");
+    crash(&s, &["checkout", "HEAD~1", "--", "."], "after-head");
     s.ok(&["recover"]);
     assert_eq!(s.read("b"), b"b");
     assert_eq!(
@@ -737,9 +752,10 @@ fn commit_killed_between_metadata_renames_can_be_retried() {
         s.write(name, format!("contents {n}").as_bytes());
         add.push(name);
     }
-    s.ok(&add);
-    crash(&s, &["commit", "-m", "killed"], "record-renamed");
+    // The records are written when the files are staged.
+    crash(&s, &add, "record-renamed");
     assert_eq!(s.ok(&["log"]), "no commits yet\n");
+    s.ok(&add);
     s.ok(&["commit", "-m", "retried"]);
     s.ok(&["verify"]);
     s.ok(&["gc"]);
@@ -756,12 +772,15 @@ fn commit_killed_between_metadata_renames_can_be_retried() {
 #[test]
 fn unchanged_commit_refreshes_status_after_checkout() {
     let s = two_versions();
-    s.ok(&["checkout", "HEAD~1"]);
-    s.ok(&["commit", "-m", "back"]);
-    s.ok(&["checkout", "--force", "HEAD"]);
+    s.ok(&["checkout", "HEAD~1", "--", "."]);
+    s.ok(&["commit", "-a", "-m", "back"]);
+    s.ok(&["checkout", "--force", "HEAD", "--", "."]);
     s.ok(&["revert", "HEAD"]);
-    assert!(s.ok(&["commit", "-m", "none"]).starts_with("unchanged "));
-    assert_eq!(s.ok(&["status"]), "clean: 2 files\n");
+    assert!(
+        s.ok(&["commit", "-a", "-m", "none"])
+            .starts_with("unchanged ")
+    );
+    assert_eq!(s.ok(&["status"]), "on main\nclean: 2 files\n");
 }
 fn noise(seed: u64, len: usize) -> Vec<u8> {
     let mut x = seed;
@@ -833,7 +852,7 @@ fn byte_edits_replay_to_the_new_file() {
         s.ok(&["init", "--profile", profile]);
         s.write("x", &old);
         s.ok(&["add", "--", "x"]);
-        s.ok(&["commit", "-m", "old"]);
+        s.ok(&["commit", "-a", "-m", "old"]);
         let first = s.ok(&["log"])[7..19].to_owned();
         for (new, most) in &cases {
             s.write("x", new);
@@ -842,7 +861,7 @@ fn byte_edits_replay_to_the_new_file() {
             working.extend(flags);
             working.push(&first);
             working.push("HEAD");
-            s.ok(&["commit", "-m", "new"]);
+            s.ok(&["commit", "-a", "-m", "new"]);
             let stored = file_line(&s.ok(&working));
             let file = &stored;
             assert!(replay(file, &old, new) == *new, "{profile}");
@@ -854,8 +873,8 @@ fn byte_edits_replay_to_the_new_file() {
                 assert!(edited <= *most as u64, "{edited} > {most}");
             }
             // The same comparison against working bytes gives the same edits.
-            s.ok(&["checkout", "--force", &first]);
-            s.ok(&["commit", "-m", "old again"]);
+            s.ok(&["checkout", "--force", &first, "--", "."]);
+            s.ok(&["commit", "-a", "-m", "old again"]);
             s.write("x", new);
             let mut live = vec!["diff"];
             live.extend(flags);
@@ -871,12 +890,12 @@ fn long_sparse_history_stays_small() {
     let mut data = noise(5, 262144);
     s.write("x", &data);
     s.ok(&["add", "--", "x"]);
-    s.ok(&["commit", "-m", "0"]);
+    s.ok(&["commit", "-a", "-m", "0"]);
     let mut versions = vec![data.clone()];
     for n in 1..=30 {
         data[(n * 7919) % 262144] ^= 255;
         s.write("x", &data);
-        s.ok(&["commit", "-m", "next"]);
+        s.ok(&["commit", "-a", "-m", "next"]);
         versions.push(data.clone());
     }
     let stored = || -> u64 {
@@ -900,10 +919,10 @@ fn superseded_states_are_pruned() {
     let s = two_versions();
     for n in 0..12 {
         s.write("a", format!("version {n}").as_bytes());
-        s.ok(&["commit", "-m", "next"]);
+        s.ok(&["commit", "-a", "-m", "next"]);
     }
-    s.ok(&["checkout", "HEAD~3"]);
-    s.ok(&["checkout", "--force", "HEAD"]);
+    s.ok(&["checkout", "HEAD~3", "--", "."]);
+    s.ok(&["checkout", "--force", "HEAD", "--", "."]);
     assert!(fs::read_dir(s.0.join(".dvn/states")).unwrap().count() <= 2);
     s.ok(&["verify"]);
 }
@@ -911,7 +930,10 @@ fn superseded_states_are_pruned() {
 fn dirty_missing_and_untracked_collisions() {
     let s = two_versions();
     s.write("a", b"dirty");
-    assert_eq!(s.run(&["checkout", "HEAD~1"]).status.code(), Some(3));
+    assert_eq!(
+        s.run(&["checkout", "HEAD~1", "--", "."]).status.code(),
+        Some(3)
+    );
     assert_eq!(s.read("a"), b"dirty");
     assert_eq!(s.run(&["revert", "HEAD"]).status.code(), Some(3));
     s.remove("a");
@@ -923,10 +945,12 @@ fn dirty_missing_and_untracked_collisions() {
     s.ok(&["checkout", "--force", "HEAD", "--", "a"]);
     assert_eq!(s.read("a"), b"updated");
     s.ok(&["rm", "--cached", "--", "a"]);
-    s.ok(&["commit", "-m", "untrack"]);
+    s.ok(&["commit", "-a", "-m", "untrack"]);
     assert_eq!(s.read("a"), b"updated");
     assert_eq!(
-        s.run(&["checkout", "--force", "HEAD~1"]).status.code(),
+        s.run(&["checkout", "--force", "HEAD~1", "--", "."])
+            .status
+            .code(),
         Some(3)
     );
     assert_eq!(
@@ -937,8 +961,8 @@ fn dirty_missing_and_untracked_collisions() {
     );
     s.remove("a");
     s.ok(&["checkout", "HEAD~1", "--", "a"]);
-    s.ok(&["commit", "-m", "track again"]);
-    s.ok(&["checkout", "HEAD~1"]);
+    s.ok(&["commit", "-a", "-m", "track again"]);
+    s.ok(&["checkout", "HEAD~1", "--", "."]);
     assert!(!s.0.join("a").exists());
     assert_eq!(s.read("b"), b"updated");
 }
@@ -1024,15 +1048,15 @@ fn any_two_files_are_compared() {
     fail(
         &["diff", "old.csv", "same.csv"],
         2,
-        "dvn diff --files old.csv same.csv",
+        "dvn diff --no-index old.csv same.csv",
     );
     assert!(!s.0.join(".dvn").exists());
 
     s.ok(&["init"]);
     s.ok(&["add", "--", "old.csv", "sub/new.csv"]);
-    s.ok(&["commit", "-m", "both"]);
+    s.ok(&["commit", "-a", "-m", "both"]);
     s.write("old.csv", b"id\n1\n");
-    s.ok(&["commit", "-m", "other"]);
+    s.ok(&["commit", "-a", "-m", "other"]);
     let stored = s.ok(&["diff", "HEAD~1:old.csv", "HEAD:sub/new.csv"]);
     let start = format!("modified  HEAD~1:old.csv -> HEAD:sub/new.csv  {rows}");
     assert!(stored.starts_with(&start), "{stored}");
@@ -1055,7 +1079,7 @@ fn any_two_files_are_compared() {
     fail(
         &["diff", "old.csv", "same.csv"],
         2,
-        "dvn diff --files old.csv same.csv",
+        "dvn diff --no-index old.csv same.csv",
     );
 }
 #[test]
@@ -1071,7 +1095,7 @@ fn diff_lists_the_rows_that_differ() {
         s.write("t.csv", old.as_bytes());
         s.write("b.bin", &[0, 1, 2, 3]);
         s.ok(&["add", "--", "t.csv", "b.bin"]);
-        s.ok(&["commit", "-m", "old"]);
+        s.ok(&["commit", "-a", "-m", "old"]);
         let mut edit = rows.clone();
         edit[45_000] = "45000,changed,1.00".into();
         edit.insert(30_000, "X,added,2.00".into());
@@ -1101,9 +1125,10 @@ fn diff_lists_the_rows_that_differ() {
             group(old.len()),
             group(new.len()),
         );
-        assert_eq!(s.ok(&["diff"]), expected, "{profile}");
+        // With HEAD, as the file that was added is staged and so no change to the index.
+        assert_eq!(s.ok(&["diff", "HEAD"]), expected, "{profile}");
         assert_eq!(s.run(&["diff", "--exit-code"]).status.code(), Some(1));
-        s.ok(&["commit", "-m", "new"]);
+        s.ok(&["commit", "-a", "-m", "new"]);
         assert_eq!(s.ok(&["diff"]), "identical: 3 files\n");
         // The same from the repository alone, whatever the workers and the memory.
         for limits in [
@@ -1134,7 +1159,7 @@ fn diff_lists_the_rows_that_differ() {
         let row = |i: usize| format!("{i},n{},{},steady-filler", i % 977, i * 31 % 100_000);
         let rows: Vec<String> = (0..600_000).map(row).collect();
         s.write("t.csv", text("id,name,amount,note", &rows).as_bytes());
-        s.ok(&["commit", "-m", "long"]);
+        s.ok(&["commit", "-a", "-m", "long"]);
         let mut edit = Vec::with_capacity(rows.len());
         let (mut added, mut removed, mut changed) = (0, 0, 0);
         for (i, row) in rows.iter().enumerate() {
@@ -1238,7 +1263,7 @@ fn diff_tells_rows_from_other_content() {
         s.write(name, old);
         s.ok(&["add", "--", name]);
     }
-    s.ok(&["commit", "-m", "old"]);
+    s.ok(&["commit", "-a", "-m", "old"]);
     for (name, _, new, expected) in files {
         s.write(name, new);
         assert_eq!(
@@ -1247,7 +1272,7 @@ fn diff_tells_rows_from_other_content() {
             "{name}"
         );
     }
-    s.ok(&["commit", "-m", "new"]);
+    s.ok(&["commit", "-a", "-m", "new"]);
     for (name, _, _, expected) in files {
         let found = s.ok(&["diff", "HEAD~1", "HEAD", "--", name]);
         assert_eq!(found, format!("modified  {name}  {expected}"), "{name}");
@@ -1277,7 +1302,7 @@ fn diff_compares_lines_longer_than_chunks() {
         s.write("long", &long);
         s.write("other", &other);
         s.ok(&["add", "--", "long", "other"]);
-        s.ok(&["commit", "-m", "old"]);
+        s.ok(&["commit", "-a", "-m", "old"]);
         let (mut long, mut other) = (long, other);
         for at in [50 << 10, 2900 << 10] {
             long[13 + at] = b'A';
@@ -1304,7 +1329,7 @@ fn diff_compares_lines_longer_than_chunks() {
         assert!(lines[5].ends_with(" (2,097,152 -> 2,097,152 bytes)"));
         let why = "  rows are not compared: the file is not lines of text";
         assert_eq!(lines[6..], [why, "  to list the edits: --bytes"], "{found}");
-        s.ok(&["commit", "-m", "new"]);
+        s.ok(&["commit", "-a", "-m", "new"]);
         for threads in ["1", "4"] {
             let stored = s.ok(&["--threads", threads, "diff", "HEAD~1", "HEAD"]);
             assert_eq!(stored, found, "{profile} {threads}");
@@ -1320,7 +1345,7 @@ fn diff_compares_lines_longer_than_chunks() {
         s.write("before", &before);
         s.write("after", &after);
         s.ok(&["add", "--", "before", "after"]);
-        s.ok(&["commit", "-m", "mixed"]);
+        s.ok(&["commit", "-a", "-m", "mixed"]);
         let (mut before, mut after) = (before, after);
         before[4] = b'x';
         before[zero] = 0;
@@ -1376,7 +1401,10 @@ fn corrupt_payload_is_reported_and_never_installed() {
     );
     assert_eq!(s.run(&["diff", "HEAD~1", "HEAD"]).status.code(), Some(4));
     assert_eq!(s.run(&["verify"]).status.code(), Some(4));
-    assert_eq!(s.run(&["checkout", "HEAD~1"]).status.code(), Some(4));
+    assert_eq!(
+        s.run(&["checkout", "HEAD~1", "--", "."]).status.code(),
+        Some(4)
+    );
     assert_eq!(s.read("a"), b"updated");
     assert_eq!(
         s.run(&["checkout", "HEAD~1", "--output", "export", "--", "a"])
@@ -1401,7 +1429,7 @@ fn subdirectory_paths_revision_prefixes_and_format_rejection() {
     };
     assert_eq!(call(&["init"]).status.code(), Some(3));
     assert!(call(&["add", "--", "test file"]).status.success());
-    let done = s.ok(&["commit", "-m", "empty file"]);
+    let done = s.ok(&["commit", "-a", "-m", "empty file"]);
     let tip = done.strip_prefix("committed ").unwrap();
     assert!(
         s.ok(&["status", "--exact", "--json"])
@@ -1425,8 +1453,11 @@ fn diff_and_orphan_gc_contracts() {
     s.ok(&["init"]);
     s.write("x", b"12345");
     s.ok(&["add", "--", "x"]);
-    assert!(s.ok(&["diff", "--json"]).contains("\"change\":\"added\""));
-    s.ok(&["commit", "-m", "first"]);
+    assert!(
+        s.ok(&["diff", "--staged", "--json"])
+            .contains("\"change\":\"added\"")
+    );
+    s.ok(&["commit", "-a", "-m", "first"]);
     assert_eq!(s.run(&["diff", "--exit-code"]).status.code(), Some(0));
     s.write("x", b"1x3yy6");
     let out = s.run(&[
@@ -1450,7 +1481,7 @@ fn diff_and_orphan_gc_contracts() {
     ] {
         assert!(json.contains(field), "{json}")
     }
-    crash(&s, &["commit", "-m", "unpublished"], "before-head");
+    crash(&s, &["commit", "-a", "-m", "unpublished"], "before-head");
     let before = s.read(".dvn/HEAD");
     let dry = s.ok(&["gc", "--dry-run"]);
     let done = s.ok(&["gc"]);
@@ -1459,7 +1490,7 @@ fn diff_and_orphan_gc_contracts() {
     assert_eq!(s.ok(&["gc", "--dry-run"]), "nothing to remove\n");
     s.ok(&["verify"]);
     s.write("x", b"12345");
-    s.ok(&["commit", "-m", "noop"]);
+    s.ok(&["commit", "-a", "-m", "noop"]);
 }
 
 /// rdv was the name of dvn up to 0.3.0, and its projects keep their history in `.rdv`.
@@ -1471,7 +1502,7 @@ fn a_project_of_the_earlier_name_is_named_and_works_once_renamed() {
     s.ok(&["init"]);
     s.write("x", b"12345");
     s.ok(&["add", "x"]);
-    s.ok(&["commit", "-m", "first"]);
+    s.ok(&["commit", "-a", "-m", "first"]);
     let log = s.ok(&["log"]);
     fs::rename(s.0.join(".dvn"), s.0.join(".rdv")).unwrap();
     fs::create_dir(s.0.join("deeper")).unwrap();
@@ -1518,7 +1549,7 @@ fn a_project_in_a_synced_folder_starts_with_a_warning() {
         said.contains("\"type\":\"warning\",\"warning\":\"synced-folder\""),
         "{said}"
     );
-    assert!(said.contains("\"command\":\"dvn verify\""), "{said}");
+    assert!(said.contains("\"command\":\"dvn fsck\""), "{said}");
     // What a service keeps at the top of its folder tells as much as a name.
     fs::create_dir_all(s.0.join("shared/.stfolder")).unwrap();
     let said = start("shared/paper", &["init"]);
@@ -1581,17 +1612,17 @@ fn many_paths_and_cross_file_reuse_after_return_to_earlier_state() {
         add.push(path);
     }
     s.ok(&add);
-    s.ok(&["commit", "-m", "many small files"]);
+    s.ok(&["commit", "-a", "-m", "many small files"]);
     let interval = &source[262144..3 * 262144];
     s.write("duplicate", interval);
     s.ok(&["add", "--", "duplicate"]);
     assert!(
-        s.ok(&["commit", "-m", "copy interval"])
+        s.ok(&["commit", "-a", "-m", "copy interval"])
             .contains("; 0 bytes stored")
     );
     s.ok(&["rm", "--cached", "--", "duplicate"]);
     assert!(
-        s.ok(&["commit", "-m", "back to initial"])
+        s.ok(&["commit", "-a", "-m", "back to initial"])
             .contains("; 0 bytes stored")
     );
     assert!(s.ok(&["diff", "HEAD~2", "HEAD"]).starts_with("identical: "));
@@ -1601,7 +1632,7 @@ fn many_paths_and_cross_file_reuse_after_return_to_earlier_state() {
         s.remove(path);
     }
     s.ok(&["gc"]);
-    s.ok(&["checkout", "--force", "HEAD~1"]);
+    s.ok(&["checkout", "--force", "HEAD~1", "--", "."]);
     assert_eq!(s.read("duplicate"), interval);
     assert_eq!(s.read("source"), source);
     for (index, path) in paths.iter().enumerate() {
@@ -1617,15 +1648,15 @@ fn usage_scenario() {
     s.ok(&["init"]);
     s.write(name, b"original");
     s.ok(&["add", "--", name]);
-    s.ok(&["commit", "-m", "Initial loan sample"]);
+    s.ok(&["commit", "-a", "-m", "Initial loan sample"]);
     s.write(name, b"corrected");
     assert!(s.ok(&["diff"]).contains(name));
-    s.ok(&["commit", "-m", "Correct borrower identifiers"]);
+    s.ok(&["commit", "-a", "-m", "Correct borrower identifiers"]);
     assert!(s.ok(&["diff", "HEAD~1", "HEAD", "--", name]).contains(name));
     s.ok(&["checkout", "HEAD~1", "--", name]);
     assert_eq!(s.read(name), b"original");
-    assert!(s.ok(&["diff"]).contains(name));
-    s.ok(&["commit", "-m", "Restore original sample"]);
+    assert!(s.ok(&["diff", "--staged"]).contains(name));
+    s.ok(&["commit", "-a", "-m", "Restore original sample"]);
     s.ok(&["revert", "HEAD"]);
     assert_eq!(s.read(name), b"corrected");
     s.ok(&["verify"]);
@@ -1644,9 +1675,9 @@ fn recover_both_versions_without_working_data() {
     s.ok(&["init"]);
     s.write("data", &a);
     s.ok(&["add", "--", "data"]);
-    s.ok(&["commit", "-m", "A"]);
+    s.ok(&["commit", "-a", "-m", "A"]);
     s.write("data", &b);
-    s.ok(&["commit", "-m", "B"]);
+    s.ok(&["commit", "-a", "-m", "B"]);
     s.remove("data");
     for (rev, dest, expected) in [("HEAD~1", "a", a), ("HEAD", "b", b)] {
         s.ok(&["checkout", rev, "--output", dest, "--", "data"]);
@@ -1665,7 +1696,7 @@ fn shared_content_noop_and_interrupted_commit() {
         s.write(name, &data);
     }
     s.ok(&["add", "--", "a", "b"]);
-    s.ok(&["commit", "-m", "shared"]);
+    s.ok(&["commit", "-a", "-m", "shared"]);
     let pack = fs::read_dir(s.0.join(".dvn/packs"))
         .unwrap()
         .map(Result::unwrap)
@@ -1673,11 +1704,11 @@ fn shared_content_noop_and_interrupted_commit() {
         .unwrap();
     assert!(pack.metadata().unwrap().len() < 263000);
     let before = s.read(".dvn/HEAD");
-    s.ok(&["commit", "-m", "noop"]);
+    s.ok(&["commit", "-a", "-m", "noop"]);
     assert_eq!(s.read(".dvn/HEAD"), before);
     s.write("b", b"unpublished");
     let interrupted = Command::new(env!("CARGO_BIN_EXE_dvn"))
-        .args(["commit", "-m", "interrupt"])
+        .args(["commit", "-a", "-m", "interrupt"])
         .env("DVN_TEST_STOP", "before-head")
         .current_dir(&s.0)
         .output()
@@ -1687,7 +1718,7 @@ fn shared_content_noop_and_interrupted_commit() {
     s.ok(&["verify"]);
     s.ok(&["checkout", "HEAD", "--output", "old", "--", "b"]);
     assert_eq!(s.read("old"), data);
-    s.ok(&["commit", "-m", "retry"]);
+    s.ok(&["commit", "-a", "-m", "retry"]);
     s.ok(&["verify"]);
 }
 
@@ -1698,9 +1729,9 @@ fn every_command_takes_limits() {
         &["--threads", "2", "--memory", "32", "status", "--exact"][..],
         &["verify", "--memory", "1GiB", "--drive", "hdd"],
         &["diff", "--bytes", "--threads", "1", "HEAD~1", "HEAD"],
-        &["checkout", "--memory=64MiB", "HEAD"],
-        &["checkout", "--memory", "64MiB", "HEAD~1"],
-        &["--drive", "ssd", "checkout", "--force", "HEAD"],
+        &["checkout", "--memory=64MiB", "HEAD", "--", "."],
+        &["checkout", "--memory", "64MiB", "HEAD~1", "--", "."],
+        &["--drive", "ssd", "checkout", "--force", "HEAD", "--", "."],
         &["gc", "--memory", "32MiB"],
         &["log", "--threads", "256"],
     ] {
@@ -1721,7 +1752,7 @@ fn every_command_takes_limits() {
     }
     // Values of other options and paths after -- are not limits.
     s.write("a", b"third");
-    s.ok(&["commit", "-m", "--threads"]);
+    s.ok(&["commit", "-a", "-m", "--threads"]);
     assert!(s.ok(&["log"]).contains("--threads"));
     s.write("--memory", b"a file");
     s.ok(&["add", "--threads", "1", "--", "--memory"]);
@@ -1753,7 +1784,7 @@ fn rows_removed_everywhere_cost_little_commit_after_commit() {
     let bytes = |rows: &[String]| rows.concat().into_bytes();
     s.write("table", &bytes(&rows));
     s.ok(&["add", "--", "table"]);
-    s.ok(&["commit", "-m", "rows"]);
+    s.ok(&["commit", "-a", "-m", "rows"]);
     let mut versions = vec![bytes(&rows)];
     for round in 0..6 {
         // One row in every 500 goes, which is several in every chunk.
@@ -1765,7 +1796,7 @@ fn rows_removed_everywhere_cost_little_commit_after_commit() {
         let data = bytes(&rows);
         s.write("table", &data);
         let before = pack_bytes(&s);
-        s.ok(&["commit", "-m", "fewer rows"]);
+        s.ok(&["commit", "-a", "-m", "fewer rows"]);
         let added = pack_bytes(&s) - before;
         assert!(added < 48 << 10, "commit {round} added {added} bytes");
         versions.push(data);
@@ -1799,9 +1830,9 @@ fn the_command_line_follows_the_usual_rules() {
         &["frobnicate"][..],
         &["status", "--sideways"],
         &["commit"],
-        &["commit", "-m"],
+        &["commit", "-a", "-m"],
         &["add"],
-        &["rm", "a"],
+        &["rm"],
         &["rm", "--cached"],
         &["checkout"],
         &["checkout", "HEAD", "--"],
@@ -1813,7 +1844,7 @@ fn the_command_line_follows_the_usual_rules() {
         &["revert"],
         &["diff", "--limit", "few"],
         &["init", "--profile", "round"],
-        &["commit", "-m", "x", "--device", "abacus"],
+        &["commit", "-a", "-m", "x", "--device", "abacus"],
     ] {
         let out = s.run(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
@@ -1825,7 +1856,7 @@ fn the_command_line_follows_the_usual_rules() {
     assert_eq!(s.ok(&["status"]), before);
     // Options are written in either of the usual ways.
     s.write("a", b"third");
-    s.ok(&["commit", "--message=in one word"]);
+    s.ok(&["commit", "-a", "--message=in one word"]);
     assert!(s.ok(&["log"]).contains("in one word"));
     s.ok(&["checkout", "HEAD~1", "--output=out", "--", "a"]);
     assert_eq!(s.read("out"), b"updated");
@@ -1857,16 +1888,16 @@ fn many_small_files_restore_beside_large_ones() {
         if version == 1 {
             s.ok(&add.iter().map(String::as_str).collect::<Vec<_>>());
         }
-        s.ok(&["commit", "-m", "version"]);
+        s.ok(&["commit", "-a", "-m", "version"]);
     }
     let holds = |version: u64| {
         for n in 0..FILES {
             assert!(s.read(&name(n)) == content(n, version), "file {n}");
         }
     };
-    s.ok(&["checkout", "--memory", "32", "HEAD~1"]);
+    s.ok(&["checkout", "--memory", "32", "HEAD~1", "--", "."]);
     holds(1);
-    s.ok(&["checkout", "--threads", "1", "--force", "HEAD"]);
+    s.ok(&["checkout", "--threads", "1", "--force", "HEAD", "--", "."]);
     holds(2);
     for point in [
         "staged-0",
@@ -1875,16 +1906,19 @@ fn many_small_files_restore_beside_large_ones() {
         "backup-200",
         "install-296",
     ] {
-        crash(&s, &["checkout", "HEAD~1"], point);
+        crash(&s, &["checkout", "HEAD~1", "--", "."], point);
         s.ok(&["recover"]);
         holds(2);
     }
     // One changed file stops the checkout before anything is replaced.
     s.write(&name(7), b"mine");
-    assert_eq!(s.run(&["checkout", "HEAD~1"]).status.code(), Some(3));
+    assert_eq!(
+        s.run(&["checkout", "HEAD~1", "--", "."]).status.code(),
+        Some(3)
+    );
     assert_eq!(s.read(&name(7)), b"mine");
     assert!(s.ok(&["status", "--exact"]).contains("  modified  f7\n"));
-    s.ok(&["checkout", "--force", "HEAD~1"]);
+    s.ok(&["checkout", "--force", "HEAD~1", "--", "."]);
     holds(1);
 }
 
@@ -1927,11 +1961,11 @@ fn commits_build_on_moved_content_and_later_ones_on_that() {
         let mut edited = versions[versions.len() - 1].clone();
         edited[at] ^= 1;
         s.write("table", &edited);
-        s.ok(&["commit", "-m", "edit"]);
+        s.ok(&["commit", "-a", "-m", "edit"]);
         versions.push(edited);
     }
     s.write("table", &versions[0]);
-    s.ok(&["commit", "-m", "back"]);
+    s.ok(&["commit", "-a", "-m", "back"]);
     versions.push(versions[0].clone());
     assert!(pack_bytes(&s) < after + 5000);
     s.ok(&["gc"]);
@@ -1976,14 +2010,14 @@ fn commits_store_only_what_insertions_and_removals_change() {
         let mut versions = vec![rows.concat().into_bytes()];
         s.write("table", &versions[0]);
         s.ok(&["add", "--", "table"]);
-        s.ok(&["commit", "-m", "rows"]);
+        s.ok(&["commit", "-a", "-m", "rows"]);
         let mut size = pack_bytes(&s);
         // The digits of the rows alone take more.
         assert!(size > 500_000);
         let mut commit = |rows: &[String], most: u64| {
             let data = rows.concat().into_bytes();
             s.write("table", &data);
-            s.ok(&[&["commit", "-m", "edit"], limits].concat());
+            s.ok(&[&["commit", "-a", "-m", "edit"], limits].concat());
             let now = pack_bytes(&s);
             let took = now - size;
             assert!(took < most, "table {salt}: {} rows took {took}", rows.len());
@@ -2038,7 +2072,7 @@ fn moved_content_is_safe_in_small_files_and_fixed_blocks() {
             let mut versions = vec![rows.concat().into_bytes()];
             s.write(name, &versions[0]);
             s.ok(&["add", "--", name]);
-            s.ok(&["commit", "-m", "rows"]);
+            s.ok(&["commit", "-a", "-m", "rows"]);
             type Edit<'a> = &'a dyn Fn(&mut Vec<String>);
             let edits: [Edit; 3] = [
                 &|rows| rows.insert(count / 2, "a new row\n".into()),
@@ -2050,7 +2084,7 @@ fn moved_content_is_safe_in_small_files_and_fixed_blocks() {
                 let before = pack_bytes(&s);
                 versions.push(rows.concat().into_bytes());
                 s.write(name, &versions[versions.len() - 1]);
-                s.ok(&["commit", "-m", "edit"]);
+                s.ok(&["commit", "-a", "-m", "edit"]);
                 assert!(pack_bytes(&s) - before < most, "{init:?} {name}");
             }
             s.ok(&["verify"]);
@@ -2100,7 +2134,7 @@ fn committed(versions: &[Vec<u8>]) -> Sandbox {
         if n == 0 {
             s.ok(&["add", "--", "table"]);
         }
-        s.ok(&["commit", "-m", "version"]);
+        s.ok(&["commit", "-a", "-m", "version"]);
     }
     s
 }
@@ -2370,12 +2404,12 @@ fn diff_compares_columns_by_name() {
         s.write(name, old.as_bytes());
         s.ok(&["add", "--", name]);
     }
-    s.ok(&["commit", "-m", "old"]);
+    s.ok(&["commit", "-a", "-m", "old"]);
     for file in files {
         s.write(file.0, file.2.as_bytes());
         assert_eq!(s.ok(&["diff", "--", file.0]), expected(file), "{}", file.0);
     }
-    s.ok(&["commit", "-m", "new"]);
+    s.ok(&["commit", "-a", "-m", "new"]);
     for file in files {
         let found = s.ok(&["diff", "HEAD~1", "HEAD", "--", file.0]);
         assert_eq!(found, expected(file), "{}", file.0);
@@ -2407,7 +2441,7 @@ fn diff_compares_long_tables_by_name() {
         }
         s.write("t.csv", old.as_bytes());
         s.ok(&["add", "--", "t.csv"]);
-        s.ok(&["commit", "-m", "old"]);
+        s.ok(&["commit", "-a", "-m", "old"]);
         s.write("t.csv", new.as_bytes());
         let found = s.ok(&["diff"]);
         assert!(
@@ -2445,7 +2479,7 @@ fn diff_compares_long_tables_by_name() {
             found.lines().nth(2).unwrap(),
             "  line 1 was taken as the column names; values in columns that came or went are not compared"
         );
-        s.ok(&["commit", "-m", "new"]);
+        s.ok(&["commit", "-a", "-m", "new"]);
         for limits in [
             &["--threads", "1"][..],
             &["--threads", "4", "--memory", "32"],
@@ -2493,7 +2527,7 @@ fn diff_says_why_a_table_is_not_compared() {
         s.write(name, bytes);
         s.ok(&["add", "--", name]);
     }
-    s.ok(&["commit", "-m", "old"]);
+    s.ok(&["commit", "-a", "-m", "old"]);
     sas[3000] = 1;
     stata[20] = b'x';
     parquet[50] = 1;
@@ -2532,7 +2566,7 @@ fn an_option_after_the_dashes_is_told_from_a_file() {
     s.ok(&["init"]);
     s.write("a.csv", b"a\n1\n");
     s.ok(&["add", "a.csv"]);
-    s.ok(&["commit", "-m", "one"]);
+    s.ok(&["commit", "-a", "-m", "one"]);
     s.write("a.csv", b"a\n2\n");
     let told = |args: &[&str], code: i32| {
         let out = s.run(args);
@@ -2612,26 +2646,27 @@ fn colours_mean_the_same_in_every_command() {
         s.write(name, b"a\n1\n")
     }
     assert!(paint(&["add", "."]).starts_with(good));
-    let done = paint(&["commit", "-m", "first"]);
+    let done = paint(&["commit", "-a", "-m", "first"]);
     assert!(done.starts_with(&format!("{good}committed\x1b[0m {yellow}")));
     assert!(done.contains(&format!("{green}2 added\x1b[0m, \x1b[2m0 modified\x1b[0m")));
-    assert!(paint(&["status"]).starts_with(&format!("{good}clean:\x1b[0m 2 files")));
+    assert!(paint(&["status"]).contains(&format!("{good}clean:\x1b[0m 2 files")));
     assert!(paint(&["verify"]).starts_with(good));
     s.write("same.csv", b"a\n2\n");
     fs::remove_file(s.0.join("old.csv")).unwrap();
     s.write("new.csv", b"a\n1\n");
     paint(&["add", "new.csv"]);
     let status = paint(&["status"]);
-    assert!(status.starts_with("\x1b[1m\x1b[33mpending:"), "{status}");
+    assert!(status.contains("\x1b[1m\x1b[33mnot staged:"), "{status}");
     for line in [
-        format!("{green}added   \x1b[0m  new.csv"),
+        format!("{good}staged:\x1b[0m 1 file"),
+        format!("{green}added\x1b[0m  new.csv"),
         format!("{red}missing \x1b[0m  old.csv"),
         format!("{yellow}modified\x1b[0m  same.csv"),
     ] {
         assert!(status.contains(&line), "{status}")
     }
     // An error is red, and so is the advice that destroys something.
-    let out = s.run(&["checkout", "HEAD", "--color", "always"]);
+    let out = s.run(&["checkout", "HEAD", "--color", "always", "--", "."]);
     let told = String::from_utf8(out.stderr).unwrap();
     assert!(told.starts_with("\x1b[1m\x1b[31merror[pending-changes]:\x1b[0m "));
     assert!(told.contains("\x1b[1mdvn commit"), "{told}");
@@ -2652,7 +2687,7 @@ fn diff_draws_a_table_of_any_width_and_colour() {
         "loan,state,rate,start\n41,TX,3.5,2021-01-01\n42,NY,9.99,2021-03-01\n7,CA,2.5,2020-02-02\n";
     s.write("loans.csv", old.as_bytes());
     s.ok(&["add", "--", "loans.csv"]);
-    s.ok(&["commit", "-m", "old"]);
+    s.ok(&["commit", "-a", "-m", "old"]);
     s.write("loans.csv", new.as_bytes());
     let head = format!(
         "modified  loans.csv  rows: 0 added, 1 removed, 1 changed; columns: start added; grade removed ({} -> {} bytes)\n",
@@ -2743,7 +2778,7 @@ fn a_history_that_was_copied_at_two_moments_gives_no_wrong_data() {
         if version == 0 {
             s.ok(&["add", "--", "a.csv", "b.csv"]);
         }
-        s.ok(&["commit", "-m", &format!("version {version}")]);
+        s.ok(&["commit", "-a", "-m", &format!("version {version}")]);
         let log = s.ok(&["--json", "log", "--limit", "1"]);
         let line: serde_json::Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
         commits.push(line["id"].as_str().unwrap().to_string());

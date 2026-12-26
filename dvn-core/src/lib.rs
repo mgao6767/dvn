@@ -1,4 +1,4 @@
-//! Version control for large data files on one machine, for programs. The command `dvn` is
+//! Version control for large data files, for programs. The command `dvn` is
 //! built on it.
 //!
 //! ```
@@ -65,6 +65,8 @@ mod format;
 mod found;
 mod gear;
 mod guide;
+mod http;
+mod index;
 #[doc(hidden)]
 pub mod json;
 mod limits;
@@ -72,7 +74,9 @@ mod list;
 mod lock;
 mod maintenance;
 mod map;
+mod merge;
 mod model;
+mod names;
 mod pack;
 mod pages;
 mod paint;
@@ -80,45 +84,70 @@ mod parallel;
 mod paths;
 mod peek;
 mod recent;
+mod reflog;
+mod remote;
 mod repo;
 mod report;
 mod reuse;
 mod rows;
 mod scan;
 mod seen;
+mod sequence;
 mod sink;
 mod space;
+mod stash;
 mod table;
 mod tags;
 #[cfg(test)]
 mod tests;
 mod tree;
 mod watch;
+mod web;
+mod wire;
 
 pub use answer::{
     Committed, Damage, Damaged, FileState, Log, Logged, Reclaimed, Recovery, Restored, Status,
     Tracked, Verified,
 };
+pub use answer::{reflog, reflog_json, stash_list, stash_list_json};
+pub use answer::{unstaged, unstaged_json};
 pub use diff::{Change, DiffOptions, Outcome, diff_files, diff_files_items};
 pub use forget::{Forgotten, ForgottenFile};
 pub use found::{
     ColumnDiff, DiffItem, FileDiff, FileInfo, Row, RowCounts, RowDiff, ShowItem, Value,
 };
+pub use http::backend as http_backend;
+pub use index::{AddOptions, IGNORE, Moved, Reset, Staged};
+#[doc(hidden)]
+pub use index::{EMPTY as EMPTY_REV, HEAD as HEAD_REV, INDEX as INDEX_REV};
 pub use limits::{Drive, Limits};
 pub use lock::{Lock, LockState, Locked, LockedFile, check_lock};
+#[doc(hidden)]
+pub use merge::{BASE as BASE_REV, OURS as OURS_REV, THEIRS as THEIRS_REV};
+pub use merge::{MergeEnd, MergeOptions, Merged, Unmerged};
+pub use model::{EDIT, FIXUP, PICK, SQUASH};
+pub use names::{Branch, Head, Start, Switched};
 pub use pages::Profile;
 #[doc(hidden)]
 pub use paint::{Paint, Tone};
 pub use paths::earlier as earlier_name;
 pub use peek::{ShowOptions, show_file, show_file_items};
+pub use reflog::{Expire, Reflogged};
+pub use remote::{
+    Cloned, Copied, Fetched, NameChange, ORIGIN, Pulled, PushOptions, Pushed, RemoteBranch,
+    Upstream,
+};
 pub use repo::{CommitProgress, Device, Notes, OpenOptions, Repo, default_workers};
 #[doc(hidden)]
 pub use report::split_names;
 #[doc(hidden)]
 pub use scan::{boundaries, gear_boundaries};
+pub use sequence::{Applied, Plan, SequenceEnd, Sequenced, Sequencing};
 pub use space::available as available_bytes;
+pub use stash::{Stash, StashEnd, Stashed};
 pub use tags::Tag;
 pub use watch::Watch;
+pub use wire::answer_other as answer_remote;
 
 /// What went wrong, for a person and for a program.
 #[derive(Debug)]

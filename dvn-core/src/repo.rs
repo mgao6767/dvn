@@ -9,7 +9,7 @@ use crate::{
     map::{self, Chunks, Look, Map, Near, Old},
     model::*,
     pack::{Encoded, Store, Tables, Writer},
-    pages::{self, Builder, Profile},
+    pages::{self, Builder, Level, Profile},
     paths, scan,
     seen::Seen,
     table::{Samples, Shape, layout::Layout},
@@ -52,11 +52,16 @@ pub struct Repo {
     /// still finding that out.
     pub(crate) notes: BTreeMap<String, String>,
     pub(crate) noting: std::sync::Mutex<Option<Notes>>,
-    /// Whether FORMAT says that commits may have notes, and whether it says so since now.
-    pub(crate) noted: std::sync::atomic::AtomicBool,
+    /// What FORMAT says that the repository may hold, and whether it says more since now.
+    pub(crate) level: std::sync::Mutex<Level>,
     pub(crate) upgraded: std::sync::atomic::AtomicBool,
+    pub(crate) branched: std::sync::atomic::AtomicBool,
     /// Contents that were taken out of the history on purpose.
     pub(crate) forgotten: BTreeSet<Id>,
+    /// What moves `HEAD` next, as the reflog is to say it.
+    pub(crate) doing: std::sync::Mutex<Option<String>>,
+    /// The commit that the next commit replaces: it gets the parents of this one.
+    pub(crate) amend: Option<Id>,
 }
 // Walks the previous manifest beside a new scan to find the old chunk at the same offset.
 // One of another length helps where content was inserted or removed after its start.
@@ -378,7 +383,7 @@ pub enum Device {
 pub fn default_workers() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get().min(64))
 }
-fn now() -> Result<i64> {
+pub(crate) fn now() -> Result<i64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -406,7 +411,15 @@ pub(crate) fn utc(ns: i64) -> String {
     )
 }
 /// Files added, modified and removed between two versions.
-fn count(old: &Tree, new: &Tree) -> (u64, u64, u64) {
+/// What a run of the files is for.
+#[derive(Clone, Copy)]
+pub(crate) enum Take<'a> {
+    /// A commit with this message.
+    Commit(&'a str),
+    /// The index: the files that are read are staged, and these are staged as removed.
+    Stage(&'a [String]),
+}
+pub(crate) fn count(old: &Tree, new: &Tree) -> (u64, u64, u64) {
     let added = new.keys().filter(|p| !old.contains_key(*p)).count();
     let removed = old.keys().filter(|p| !new.contains_key(*p)).count();
     let modified = new
@@ -493,8 +506,21 @@ impl Repo {
         if let Some(earlier) = paths::earlier(cwd) {
             return Err(earlier);
         }
-        Self::create(&cwd.join(".dvn"), profile, compact)?;
+        Self::create(&cwd.join(".dvn"), profile, compact, false)?;
         sync_dir(cwd)
+    }
+    /// Make the folder `dir` a repository without working files, which others push to
+    /// and clone. The folder is new or empty.
+    pub fn init_bare(dir: &Path, profile: Profile, compact: bool) -> Result<()> {
+        let dir = std::path::absolute(dir)?;
+        if let Some(parent) = dir.parent() {
+            fs::create_dir_all(parent)?
+        }
+        Self::create(&dir, profile, compact, true)?;
+        match dir.parent() {
+            Some(parent) => sync_dir(parent),
+            None => Ok(()),
+        }
     }
     /// Keep the history of the folder `work` in the new folder `store`, which is neither
     /// inside `work` nor around it. Nothing is written to `work`. To open it, name both in
@@ -517,29 +543,47 @@ impl Repo {
         }
         separate(&work, &there.canonicalize()?.join(rest))?;
         fs::create_dir_all(parent)?;
-        Self::create(&parent.join(name), profile, compact)?;
+        Self::create(&parent.join(name), profile, compact, false)?;
         sync_dir(parent)
     }
-    fn create(db: &Path, profile: Profile, compact: bool) -> Result<()> {
-        fs::create_dir(db).map_err(|e| match e.kind() {
-            std::io::ErrorKind::AlreadyExists => {
-                let db = db.display().to_string();
-                Error::conflict(format!("{db} exists already"))
-                    .named("destination-exists")
-                    .about(db)
+    fn create(db: &Path, profile: Profile, compact: bool, bare: bool) -> Result<()> {
+        let exists = || {
+            let db = db.display().to_string();
+            let what = match bare {
+                true => "exists already and is not empty",
+                false => "exists already",
+            };
+            Error::conflict(format!("{db} {what}"))
+                .named("destination-exists")
+                .about(db)
+        };
+        match fs::create_dir(db) {
+            Ok(()) => {}
+            // A bare repository may take a folder that is there and empty.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !bare || !db.is_dir() || fs::read_dir(db)?.next().is_some() {
+                    return Err(exists());
+                }
             }
-            _ => e.into(),
-        })?;
+            Err(e) => return Err(e.into()),
+        }
         let lock = File::create_new(db.join("lock"))?;
         lock.lock()?;
         for dir in DIRS {
             fs::create_dir(db.join(dir))?
         }
-        let key = put(&db.join("states"), b'S', &State::default().encode()?)?;
+        let mut state = State::default();
+        state.settings.bare = bare;
+        let key = put(&db.join("states"), b'S', &state.encode()?)?;
         publish(&db.join("HEAD"), hex(&key).as_bytes())?;
         // Data in a folder that Git tracks is not to end up in Git through the back door.
         synced_new(&db.join(".gitignore"), b"*\n")?;
-        synced_new(&db.join("FORMAT"), &profile.header(compact, true))?;
+        // That it is bare is said in a part of the state, which the header has to allow.
+        let level = match bare {
+            true => Level::Names,
+            false => Level::Notes,
+        };
+        synced_new(&db.join("FORMAT"), &profile.header(compact, level))?;
         sync_dir(db)
     }
     pub fn open(cwd: &Path, writable: bool) -> Result<Self> {
@@ -556,11 +600,16 @@ impl Repo {
     }
     /// Open the repository of a folder in the way that the options say.
     pub fn open_by(cwd: &Path, options: &OpenOptions) -> Result<Self> {
-        let (limits, writable) = (options.limits.check()?, options.writable);
         let none = |what: &str| Error::invalid(what).named("not-a-repository");
         let (root, db) = match &options.store {
             None => {
                 let found = paths::existing_repo(cwd)?;
+                // A folder that is itself a repository, and nearer than any `.dvn`.
+                if let Some(bare) = paths::bare_repo(cwd)
+                    && found.as_ref().is_none_or(|root| bare.starts_with(root))
+                {
+                    return Self::open_at(bare.clone(), bare, false, true, options);
+                }
                 if let Some(root) = &found
                     && root.join(Lock::NAME).is_file()
                     && paths::elsewhere(cwd, root)
@@ -591,6 +640,18 @@ impl Repo {
                 (std::path::absolute(cwd)?, std::path::absolute(store)?)
             }
         };
+        Self::open_at(root, db, options.store.is_some(), false, options)
+    }
+    /// Open the repository in the folder `db`, whose working files are in `root`. `alone`
+    /// says that `db` was found as a repository by itself, which a bare one is.
+    pub(crate) fn open_at(
+        root: PathBuf,
+        db: PathBuf,
+        apart: bool,
+        alone: bool,
+        options: &OpenOptions,
+    ) -> Result<Self> {
+        let (limits, writable) = (options.limits.check()?, options.writable);
         for name in ["lock", "FORMAT", "HEAD"].into_iter().chain(DIRS) {
             let found = match fs::symlink_metadata(db.join(name)) {
                 // An empty folder holds nothing, so one that is missing is the same. Git,
@@ -620,7 +681,7 @@ impl Repo {
             lock.unlock()?;
             acquire(&lock, true, options.wait)?
         }
-        let (profile, compact, noted) = Profile::from_header(&read_small(&db.join("FORMAT"))?)?;
+        let (profile, compact, level) = Profile::from_header(&read_small(&db.join("FORMAT"))?)?;
         // Compact packs may hold dense chunks from the first commit.
         let dense = compact;
         limits.apply(dense);
@@ -628,10 +689,18 @@ impl Repo {
             std::str::from_utf8(&read_small(&db.join("HEAD"))?).map_err(|_| bad("invalid HEAD"))?,
         )?;
         let state = State::decode(&get(&db.join("states"), b'S', state_id)?)?;
+        // Its working files are somewhere that only whoever made it knows.
+        if alone && !state.settings.bare {
+            return Err(Error::invalid(format!(
+                "{} holds the history of a repository whose working files are elsewhere",
+                db.display()
+            ))
+            .named("not-a-repository"));
+        }
         let mut repo = Self {
             root,
             db,
-            apart: options.store.is_some(),
+            apart,
             state,
             state_id,
             profile,
@@ -649,8 +718,11 @@ impl Repo {
             forgotten: BTreeSet::new(),
             notes: BTreeMap::new(),
             noting: std::sync::Mutex::new(None),
-            noted: std::sync::atomic::AtomicBool::new(noted),
+            doing: std::sync::Mutex::new(None),
+            amend: None,
+            level: std::sync::Mutex::new(level),
             upgraded: std::sync::atomic::AtomicBool::new(false),
+            branched: std::sync::atomic::AtomicBool::new(false),
         };
         let plan = match repo.db.join("transactions/active").try_exists()? {
             true => Plan::load(&repo.db).ok(),
@@ -718,6 +790,21 @@ impl Repo {
     pub fn recovery(&self) -> Recovery {
         self.recovery
     }
+    /// Whether this is a repository without working files.
+    pub fn bare(&self) -> bool {
+        self.state.settings.bare
+    }
+    /// What needs working files or an index is not done in a bare repository.
+    pub(crate) fn worktree(&self) -> Result<()> {
+        match self.bare() {
+            false => Ok(()),
+            true => Err(Error::invalid(
+                "this repository is bare: it has no working files and no index",
+            )
+            .named("bare-repository")
+            .next("work in a clone of it", "dvn clone PATH")),
+        }
+    }
     pub(crate) fn mutation(&self) -> Result<()> {
         if self.db.join("transactions/active").try_exists()? {
             Err(Error::conflict(
@@ -739,6 +826,42 @@ impl Repo {
             .generation
             .checked_add(1)
             .ok_or_else(|| bad("generation overflow"))?;
+        // With a lock, Git has the index: what was staged before the lock came is let go,
+        // and the content stays stored until gc. And only a tracked file is ever staged.
+        if self.lock().is_some() {
+            state.staged.clear()
+        }
+        // A merge is over once `HEAD` is at another commit, and with a lock there is none.
+        if state.tip != self.state.tip || self.lock().is_some() {
+            state.merge = None
+        }
+        // A cherry-pick whose last commit is made or let go is over with it. A rebase has
+        // its branch to move yet. With a lock there is neither.
+        let last = |sequence: &crate::model::Sequence| {
+            sequence.rebase.is_none() && sequence.todo.is_empty()
+        };
+        if self.lock().is_some()
+            || self.state.merge.is_some()
+                && state.merge.is_none()
+                && state.sequence.as_ref().is_some_and(last)
+        {
+            state.sequence = None
+        }
+        // What a rebase was told about the open commit goes with that commit.
+        if state.merge.is_none()
+            && let Some(sequence) = &mut state.sequence
+        {
+            sequence.now = crate::model::PICK
+        }
+        let tracked = &state.tracked;
+        state.staged.retain(|p, _| tracked.contains_key(p));
+        if !state.plain() {
+            self.raise(Level::Names)?;
+            if !state.unnamed() && self.state.unnamed() {
+                let order = std::sync::atomic::Ordering::Relaxed;
+                self.branched.store(true, order)
+            }
+        }
         put(&self.db.join("states"), b'S', &state.encode()?)
     }
     pub(crate) fn switch(&mut self, key: Id, state: State) -> Result<()> {
@@ -756,9 +879,16 @@ impl Repo {
             return Err(error);
         }
         let previous = std::mem::replace(&mut self.state_id, key);
-        self.state = state;
+        let was = (self.state.tip, self.state.head.clone());
+        let names = std::mem::replace(&mut self.state, state).refs;
+        self.amend = None;
         stop("after-head");
+        self.moved(was, &names);
+        self.lower();
         self.prune_states(previous);
+        // The state is published, so a list of tags that could not be written waits for
+        // the next one.
+        let _ = self.note_tags();
         self.reconcile()
     }
     // HEAD is durable here. Keep one superseded generation and drop older ones. The
@@ -782,6 +912,17 @@ impl Repo {
     /// The files that are meant by these names, in which a folder stands for all files in
     /// it, and how many links and repositories in folders were left out.
     pub fn find(&self, cwd: &Path, inputs: &[String]) -> Result<(Vec<String>, u64)> {
+        self.find_with(cwd, inputs, false)
+    }
+    /// The same, and in a folder without the files that `.dvnignore` leaves out, unless
+    /// they are tracked.
+    pub(crate) fn find_with(
+        &self,
+        cwd: &Path,
+        inputs: &[String],
+        ignoring: bool,
+    ) -> Result<(Vec<String>, u64)> {
+        let mut ignores = crate::index::Ignores::new(&self.root);
         let mut found = BTreeSet::new();
         let mut skipped = 0;
         for input in inputs {
@@ -813,8 +954,13 @@ impl Repo {
                     let path = format!("{folder}{name}");
                     let top = |name| item.path().join(name).try_exists();
                     let other = meta.is_dir() && (top(".dvn")? || top(".git")?);
+                    let left_out = ignoring
+                        && !self.state.tracked.contains_key(&path)
+                        && ignores.ignored(&path, meta.is_dir());
                     if paths::link(&meta) || other || !(meta.is_dir() || meta.is_file()) {
                         skipped += 1
+                    } else if left_out {
+                        continue;
                     } else if meta.is_dir() {
                         folders.push(path + "/")
                     } else {
@@ -827,12 +973,14 @@ impl Repo {
         Ok((found.into_iter().collect(), skipped))
     }
     pub fn track(&mut self, paths: &[String], add: bool) -> Result<Tracked> {
+        self.worktree()?;
         self.mutation()?;
         let mut state = self.state.clone();
         let mut done = Tracked::default();
         for p in paths {
             crate::paths::key(p)?;
             if !add {
+                state.staged.remove(p);
                 if state.tracked.remove(p).is_none() {
                     return Err(Error::invalid(format!("{p} is not tracked"))
                         .named("unknown-path")
@@ -897,18 +1045,19 @@ impl Repo {
         .with_dense(self.dense)
         .limited(self.limits))
     }
+    /// The commit that a branch names, of here or of a remote, by its short or full name.
+    pub(crate) fn named(&self, name: &str) -> Option<Id> {
+        let refs = &self.state.refs;
+        let full = name.starts_with("refs/").then(|| refs.get(name)).flatten();
+        let found = full
+            .or_else(|| refs.get(&format!("{HEADS}{name}")))
+            .or_else(|| refs.get(&format!("{REMOTES}{name}")));
+        found.copied()
+    }
+    /// The commit that a revision names: `HEAD`, a branch, a tag, a branch of a remote,
+    /// `data:` with a data ID, or the start of a commit ID. `~N` after it goes N commits
+    /// back, and `^` one.
     pub(crate) fn resolve(&self, rev: &str) -> Result<Id> {
-        let (name, depth) = match rev.split_once('~') {
-            Some((name, depth)) => (name, Some(depth)),
-            None => (rev, None),
-        };
-        let first = |n: u64| {
-            if n == 0 {
-                name.into()
-            } else {
-                format!("{name}~{n}")
-            }
-        };
         let wrong = |why: String| {
             Error::invalid(why)
                 .named("unknown-revision")
@@ -917,35 +1066,96 @@ impl Repo {
         if rev.starts_with("git:") || self.versions.contains_key(rev) {
             return Err(wrong(format!("{rev} names files and no commit of dvn")));
         }
-        let Some(mut tip) = self.state.tip else {
+        if self.state.tip.is_none() && self.state.refs.is_empty() {
             return Err(Error::invalid("there are no commits yet").named("unknown-revision"));
+        }
+        let (name, mut rest) = rev.split_at(rev.find(['~', '^']).unwrap_or(rev.len()));
+        let stepped = !rest.is_empty();
+        // Each step goes to a parent: `~N` N times to the first one, and `^N` to the Nth.
+        let mut steps: Vec<(u64, u64)> = Vec::new();
+        while let Some(sign) = rest.chars().next() {
+            rest = &rest[1..];
+            let digits = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+            let (number, after) = rest.split_at(rest.len() - digits.len());
+            rest = after;
+            let number = match number {
+                "" => 1,
+                number => number
+                    .parse::<u64>()
+                    .map_err(|_| wrong(format!("{rev}: expected a number after {name}{sign}")))?,
+            };
+            match sign {
+                '~' => steps.push((number, 1)),
+                '^' if number == 0 => {}
+                '^' => steps.push((1, number)),
+                _ => return Err(wrong(format!("{rev} is no revision"))),
+            }
+        }
+        let first = |n: u64| match n {
+            0 => name.to_string(),
+            n => format!("{name}~{n}"),
+        };
+        // `NAME@{N}`: where `HEAD` was N moves ago, or what was stashed N stashes ago.
+        // NAME@{N}: where HEAD or a branch was N moves ago, or an entry of the stash.
+        let numbered = || -> Option<(&str, Result<u64>)> {
+            let (before, digits) = name.strip_suffix('}')?.rsplit_once("@{")?;
+            let n = digits
+                .parse::<u64>()
+                .ok()
+                .filter(|_| !digits.starts_with('+'));
+            let n = n.ok_or_else(|| wrong(format!("{rev}: expected a number between the braces")));
+            Some((before, n))
+        };
+        let counted = if let Some((before, n)) = numbered() {
+            Some(match before {
+                "stash" => self.stashed(n?)?,
+                "" | "HEAD" | "@" => self.reflogged("HEAD", n?)?,
+                branch => self.reflogged(branch, n?)?,
+            })
+        } else if name == "stash" && !self.state.stash.is_empty() {
+            Some(self.stashed(0)?)
+        } else {
+            None
         };
         let start = match (name, name.strip_prefix("data:")) {
-            ("HEAD", _) => Some(tip),
+            _ if counted.is_some() => counted,
+            ("HEAD" | "@", _) => Some(self.state.tip.ok_or_else(|| {
+                Error::invalid("there are no commits yet").named("unknown-revision")
+            })?),
             (_, Some(data)) => Some(self.with_data(data)?),
-            _ => self.tagged(name)?,
+            // As in Git, a tag comes before a branch of the same name.
+            _ => match self.tagged(name)? {
+                Some(id) => Some(id),
+                None => self.named(name),
+            },
         };
-        if let Some(start) = start {
-            tip = start;
-            let depth = match depth {
-                None => 0,
-                Some(depth) => depth
-                    .parse::<u64>()
-                    .map_err(|_| wrong(format!("{rev}: expected a number after {name}~")))?,
-            };
-            for n in 0..depth {
-                tip = self.commit_obj(tip)?.parent.ok_or_else(|| {
-                    wrong(format!(
-                        "{rev} does not exist. The first commit is {}",
-                        first(n)
-                    ))
-                })?
+        if let Some(mut tip) = start {
+            let (mut back, mut straight) = (0u64, true);
+            for (times, which) in steps {
+                for _ in 0..times {
+                    let commit = self.commit_obj(tip)?;
+                    let parent = match which {
+                        1 => commit.parent,
+                        n => commit.merged.get(n as usize - 2).copied(),
+                    };
+                    tip = parent.ok_or_else(|| match (which, straight) {
+                        (1, true) => wrong(format!(
+                            "{rev} does not exist. The first commit is {}",
+                            first(back)
+                        )),
+                        (1, false) => wrong(format!("{rev} does not exist")),
+                        _ => wrong(format!("{rev}: a commit has no parent with that number")),
+                    })?;
+                    back += 1;
+                }
+                straight &= which == 1;
             }
             return Ok(tip);
         }
-        if !(8..=64).contains(&rev.len()) || !rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if stepped || !(8..=64).contains(&rev.len()) || !rev.bytes().all(|b| b.is_ascii_hexdigit())
+        {
             let e = wrong(format!(
-                "{rev} is no revision. Expected HEAD, HEAD~N or at least 8 digits of a commit ID"
+                "{rev} is no revision. Expected HEAD, HEAD~N, a branch, a tag or at least 8 digits of a commit ID"
             ));
             return Err(match self.tags_by_commit()?.is_empty() {
                 true => e,
@@ -954,15 +1164,33 @@ impl Repo {
         }
         let prefix = rev.to_ascii_lowercase();
         let mut found = None;
-        let mut next = Some(tip);
-        while let Some(i) = next {
+        for i in self.kept(false)? {
             if hex(&i).starts_with(&prefix) {
                 if found.is_some() {
                     return Err(wrong(format!("more than one commit starts with {rev}")));
                 }
                 found = Some(i)
             }
-            next = self.commit_obj(i)?.parent;
+        }
+        if found.is_some() {
+            return Ok(found.unwrap_or_default());
+        }
+        // A commit that no name leads to any more is here until gc removes it, and can
+        // get a name again.
+        if let Ok(entries) = fs::read_dir(self.db.join("commits")) {
+            for entry in entries {
+                let name = entry?.file_name();
+                let Some(id) = name.to_str().filter(|name| name.starts_with(&prefix)) else {
+                    continue;
+                };
+                let Some(id) = parse(id).ok().filter(|id| self.commit_obj(*id).is_ok()) else {
+                    continue;
+                };
+                if found.is_some() {
+                    return Err(wrong(format!("more than one commit starts with {rev}")));
+                }
+                found = Some(id)
+            }
         }
         found.ok_or_else(|| wrong(format!("no commit starts with {rev}")))
     }
@@ -980,8 +1208,7 @@ impl Repo {
         }
         let prefix = data.to_ascii_lowercase();
         let mut found: Option<(Id, Id)> = None;
-        let mut next = self.state.tip;
-        while let Some(i) = next {
+        for i in self.kept(false)? {
             let commit = self.commit_obj(i)?;
             if hex(&commit.tree).starts_with(&prefix) {
                 match found {
@@ -992,12 +1219,105 @@ impl Repo {
                     Some(_) => {}
                 }
             }
-            next = commit.parent
         }
         let found = found.map(|(commit, _)| commit);
         found.ok_or_else(|| wrong(format!("no commit has the data {data}")))
     }
+    /// Let FORMAT say that the repository may hold what this level has, before the first
+    /// record is written that a reader from before it would take for damage. Such a
+    /// reader then refuses the repository by its header.
+    pub(crate) fn raise(&self, to: Level) -> Result<()> {
+        let mut level = self.level.lock().unwrap();
+        if *level < to {
+            publish(
+                &self.db.join("FORMAT"),
+                &self.profile.header(self.compact, to),
+            )?;
+            let order = std::sync::atomic::Ordering::Relaxed;
+            if to == Level::Notes {
+                self.upgraded.store(true, order)
+            }
+            let _ = order;
+            *level = to;
+        }
+        Ok(())
+    }
+    /// Let FORMAT stop asking for names and an index once the state has neither, so that
+    /// a reader from before them opens the repository again. The state is published by
+    /// then. If this fails, the header asks for more than is needed, which harms nothing,
+    /// and the next state without them tries again.
+    fn lower(&self) {
+        let mut level = self.level.lock().unwrap();
+        if *level == Level::Names && self.state.plain() {
+            let header = self.profile.header(self.compact, Level::Notes);
+            if publish(&self.db.join("FORMAT"), &header).is_ok() {
+                *level = Level::Notes
+            }
+        }
+    }
+    /// A commit after `HEAD`. While a merge is open, it is the commit of the merge.
     pub(crate) fn new_commit(&self, tree: Id, message: &str) -> Result<Id> {
+        let merged: Vec<Id> = self.state.merge.iter().map(|merge| merge.theirs).collect();
+        // The open commit of a cherry-pick or a rebase is no merge: it has one parent.
+        if let (Some(sequence), [from]) = (&self.state.sequence, &merged[..]) {
+            return self.picked(tree, message, *from, sequence.now);
+        }
+        self.commit_with(tree, message, &merged)
+    }
+    /// A commit after `HEAD` that does what the commit `from` did: it has one parent, and
+    /// says who made `from`, as in Git.
+    ///
+    /// With `how` as `SQUASH` or `FIXUP` it takes the place of the commit of `HEAD`
+    /// instead, which a rebase made just before: one commit that does what both did, by
+    /// who made the first, with both messages or with the first.
+    pub(crate) fn picked(&self, tree: Id, message: &str, from: Id, how: u8) -> Result<Id> {
+        use crate::model::{FIXUP, SQUASH};
+        let before = match (how, self.state.tip) {
+            (SQUASH | FIXUP, Some(tip)) => Some(self.commit_obj(tip)?),
+            _ => None,
+        };
+        // A rebase that comes to a commit which is what it would make leaves it as it is.
+        let same = self.commit_obj(from)?;
+        let rebasing = self
+            .state
+            .sequence
+            .as_ref()
+            .is_some_and(|s| s.rebase.is_some());
+        if rebasing
+            && before.is_none()
+            && same.parent == self.state.tip
+            && same.merged.is_empty()
+            && same.tree == tree
+            && same.message == message
+        {
+            return Ok(from);
+        }
+        let (parent, notes, message) = match before {
+            Some(before) if before.merged.is_empty() => {
+                let message = match how {
+                    SQUASH => format!("{}\n\n{}", before.message.trim_end(), message),
+                    _ => before.message,
+                };
+                (before.parent, before.notes, message)
+            }
+            _ => (self.state.tip, same.notes, message.to_string()),
+        };
+        if !notes.is_empty() {
+            self.raise(Level::Notes)?
+        }
+        self.doing(|| format!("cherry-pick: {}", crate::reflog::subject(&message)));
+        Commit {
+            parent,
+            merged: Vec::new(),
+            tree,
+            time: now()?,
+            message,
+            notes,
+        }
+        .save(&self.db.join("commits"))
+    }
+    /// What a commit that is made now says beside its message.
+    pub(crate) fn notes_now(&self) -> BTreeMap<String, String> {
         let mut notes = BTreeMap::new();
         let waited = self.noting.lock().ok().and_then(|mut noting| noting.take());
         let waited = waited.map(|find| find()).unwrap_or_default();
@@ -1009,23 +1329,81 @@ impl Repo {
                 notes.insert(name.clone(), text);
             }
         }
-        if !notes.is_empty() && !self.noted.load(std::sync::atomic::Ordering::Relaxed) {
-            // A repository from before the notes. Its header says first that it has them,
-            // so that no older reader meets a commit that it would take for damage.
-            let header = self.profile.header(self.compact, true);
-            publish(&self.db.join("FORMAT"), &header)?;
-            self.noted.store(true, std::sync::atomic::Ordering::Relaxed);
-            self.upgraded
-                .store(true, std::sync::atomic::Ordering::Relaxed);
+        notes
+    }
+    /// A commit after `HEAD`, which a merge brought these other commits into.
+    pub(crate) fn commit_with(&self, tree: Id, message: &str, merged: &[Id]) -> Result<Id> {
+        if !merged.is_empty() {
+            self.raise(Level::Merges)?
         }
+        let mut notes = self.notes_now();
+        let (parent, merged) = match self.amend {
+            Some(old) => {
+                // As in Git, the commit keeps who made it.
+                let old = self.commit_obj(old)?;
+                for name in ["author", "email"] {
+                    match old.notes.get(name) {
+                        Some(text) => notes.insert(name.to_string(), text.clone()),
+                        None => notes.remove(name),
+                    };
+                }
+                (old.parent, old.merged)
+            }
+            None => (self.state.tip, merged.to_vec()),
+        };
+        if !notes.is_empty() {
+            self.raise(Level::Notes)?
+        }
+        self.doing(|| {
+            let kind = match (self.amend, parent, merged.is_empty()) {
+                (Some(_), ..) => " (amend)",
+                (None, None, _) => " (initial)",
+                (None, _, false) => " (merge)",
+                _ => "",
+            };
+            format!("commit{kind}: {}", crate::reflog::subject(message))
+        });
         Commit {
-            parent: self.state.tip,
+            parent,
+            merged,
             tree,
             time: now()?,
             message: message.to_string(),
             notes,
         }
         .save(&self.db.join("commits"))
+    }
+    /// Let the next commit replace the commit of `HEAD`: it gets the parents of that one,
+    /// and with them its place in the history. Returns the ID and the message of the
+    /// commit that is replaced.
+    pub fn amend(&mut self) -> Result<(String, String)> {
+        self.worktree()?;
+        self.mutation()?;
+        if self.locked()?.is_some() {
+            return Err(Error::invalid(
+                "with dvn.lock a commit of the data belongs to a commit of Git, and is not replaced",
+            )
+            .named("follows-git")
+            .next("commit the data as it is now", "dvn commit -m \"...\"")
+            .next("then replace the commit of Git", "git commit --amend"));
+        }
+        // A rebase that waits after a commit lets that commit be replaced.
+        if self.state.merge.is_some()
+            || self
+                .state
+                .sequence
+                .as_ref()
+                .is_some_and(|s| s.rebase.is_none())
+        {
+            self.not_merging()?
+        }
+        let tip = self.state.tip.ok_or_else(|| {
+            Error::invalid("there is no commit yet that could be replaced")
+                .named("unknown-revision")
+        })?;
+        let old = self.commit_obj(tip)?;
+        self.amend = Some(tip);
+        Ok((hex(&tip), old.message))
     }
     /// What the commits made from now on say beside their message: `author` and `email`
     /// for who made them, and `code` for the commit of the code that they were made with.
@@ -1042,6 +1420,11 @@ impl Repo {
     /// from before them does not open it any more.
     pub fn upgraded(&self) -> bool {
         self.upgraded.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    /// Whether this repository says since now that it may have branches. A reader from
+    /// before them does not open it any more.
+    pub fn branched(&self) -> bool {
+        self.branched.load(std::sync::atomic::Ordering::Relaxed)
     }
     pub fn commit(&mut self, message: &str) -> Result<Committed> {
         self.commit_with_limits(message, self.limits.threads, self.limits.memory_mib)
@@ -1085,7 +1468,7 @@ impl Repo {
         files: &[String],
         mut progress: impl FnMut(CommitProgress<'_>) -> std::ops::ControlFlow<()>,
     ) -> Result<Committed> {
-        self.commit_now(message, files, &mut progress)
+        self.commit_now(Take::Commit(message), files, &mut progress)
             .map_err(|e| match e.path.clone() {
                 Some(p) if e.name == "file-not-found" => {
                     let word = crate::word(&p);
@@ -1103,14 +1486,34 @@ impl Repo {
                 _ => e,
             })
     }
-    fn commit_now(
+    pub(crate) fn commit_now(
         &mut self,
-        message: &str,
+        take: Take<'_>,
         files: &[String],
         progress: &mut dyn FnMut(CommitProgress<'_>) -> std::ops::ControlFlow<()>,
     ) -> Result<Committed> {
+        self.worktree()?;
         self.mutation()?;
         let locked = self.locked()?.is_some();
+        if !locked && let Take::Commit(_) = take {
+            // No markers are in an unmerged file, so it is settled by name and not in passing.
+            self.settled()?;
+            if self.state.merge.is_some() && !files.is_empty() {
+                let (what, command, name) = self.under_way().unwrap_or_default();
+                return Err(Error::conflict(format!(
+                    "a {what} is under way, and its commit takes every file"
+                ))
+                .named(name)
+                .next(
+                    match what {
+                        "merge" => "end the merge",
+                        _ => "end it",
+                    },
+                    format!("{command} --continue"),
+                )
+                .next("or go back to before it", format!("{command} --abort")));
+            }
+        }
         let base = self.base()?;
         let previous = &base.tree;
         // What the last commit holds, which with a lock can be something else.
@@ -1143,6 +1546,18 @@ impl Repo {
                 let named = base.tree.get(p).copied();
                 names.contains(p).then(|| named.unwrap_or_default())
             })?
+        }
+        // Without a lock, a tracked file that is gone is removed by the commit, as in Git.
+        let mut gone = Vec::new();
+        if !locked {
+            for p in &names {
+                if (files.is_empty() || files.contains(p))
+                    && paths::inspect(&self.root, p)?.is_none()
+                {
+                    gone.push(p.clone())
+                }
+            }
+            names.retain(|p| !gone.contains(p));
         }
         let mut names: Vec<String> = names.into_iter().collect();
         let mut tree = Tree::new();
@@ -1197,6 +1612,9 @@ impl Repo {
         let mut writer = Writer::new(&packs, &tmp, &mut view, shares.both(), shares.into());
         let mut stamps = Vec::new();
         let mut state = self.state.clone();
+        for p in &gone {
+            state.tracked.remove(p);
+        }
         let mut total = 0u64;
         let manifests = self.db.join("manifests");
         let records = Records::new(&manifests);
@@ -1419,6 +1837,65 @@ impl Repo {
         if locked {
             self.lock_stands()?
         }
+        // Without a lock there is an index. The files that were read have in it what was
+        // read, and the others what they had.
+        let was = self.state.index(previous);
+        let mut index = match files.is_empty() {
+            true => tree.clone(),
+            false => was.clone(),
+        };
+        for p in files {
+            match tree.get(p) {
+                Some(id) => index.insert(p.clone(), *id),
+                None => index.remove(p),
+            };
+        }
+        let reindex = |state: &mut State, head: &Tree, index: &Tree| {
+            let hints = state.tracked.clone();
+            state.set_index(&was, head, index);
+            for (p, _) in &stamps {
+                if let Some(hint) = hints.get(*p) {
+                    state.tracked.insert((*p).clone(), *hint);
+                }
+            }
+        };
+        let message = match take {
+            Take::Commit(message) => message,
+            Take::Stage(gone) => {
+                for p in gone {
+                    index.remove(p);
+                }
+                let staged = count(&was, &index);
+                reindex(&mut state, previous, &index);
+                if state.tracked != self.state.tracked
+                    || state.staged != self.state.staged
+                    || state.packs != self.state.packs
+                {
+                    let key = self.stage_state(&mut state)?;
+                    self.switch(key, state)?;
+                }
+                return Ok(Committed {
+                    id: String::new(),
+                    new: false,
+                    added: staged.0,
+                    modified: staged.1,
+                    removed: staged.2,
+                    tracked_bytes: total,
+                    stored_bytes: payload,
+                    reused_bytes: reused,
+                    repeated_bytes: pending,
+                    lock_written: false,
+                    base_bytes,
+                    amended: None,
+                });
+            }
+        };
+        match locked {
+            // A lock that came after files were staged: Git has the index from then on,
+            // and this commit takes the files as they are.
+            true => state.staged.clear(),
+            false => reindex(&mut state, &tree, &index),
+        }
         // The files of this commit follow the lock then, and the others as much as before.
         let mut follows = if whole {
             tree.clone()
@@ -1433,10 +1910,12 @@ impl Repo {
         }
         let mut named = tree.clone();
         named.extend(elsewhere.iter().map(|(p, id)| (p.clone(), *id)));
+        let merging = self.state.merge.as_ref().filter(|_| !locked);
         // With the files of the lock, an earlier commit may be the one that has them. After a
         // merge in Git there may be none, though each file is in one.
         let same = match state.tip {
-            Some(tip) if self.commit_obj(tip)?.tree == tree_id => Some(tip),
+            Some(_) if self.amend.is_some() => None,
+            Some(tip) if merging.is_none() && self.commit_obj(tip)?.tree == tree_id => Some(tip),
             Some(_) if locked && named == *previous => self.newest_with(tree_id)?,
             _ => None,
         };
@@ -1444,7 +1923,7 @@ impl Repo {
             let seen = locked
                 .then(|| self.settle(&mut state, (&head, &head), &tree, &stamps, followed.clone()));
             // A checkout leaves no status hints. This scan just verified fresh ones.
-            if state.tracked != self.state.tracked {
+            if state.tracked != self.state.tracked || state.staged != self.state.staged {
                 let key = self.stage_state(&mut state)?;
                 self.switch(key, state)?;
             }
@@ -1464,10 +1943,11 @@ impl Repo {
                 repeated_bytes: 0,
                 lock_written,
                 base_bytes,
+                amended: None,
             });
         }
         let tip = self.new_commit(tree_id, message)?;
-        state.tip = Some(tip);
+        state.set_tip(Some(tip));
         let seen = locked
             .then(|| self.settle(&mut state, (&head, &tree), &tree, &stamps, followed.clone()));
         let key = self.stage_state(&mut state)?;
@@ -1489,6 +1969,7 @@ impl Repo {
             repeated_bytes: pending,
             lock_written,
             base_bytes,
+            amended: None,
         })
     }
     fn check_lock_before(&self) -> Result<()> {
@@ -1586,10 +2067,48 @@ impl Repo {
     pub fn log(&self, limit: Option<u64>, paths: &[String]) -> Result<Log> {
         self.log_beside(limit, paths, &[])
     }
+    /// The commits that a revision leads to, or with `A..B` those that B leads to and A
+    /// does not. Without a revision, those of `HEAD`.
+    pub fn log_of(
+        &self,
+        rev: Option<&str>,
+        limit: Option<u64>,
+        paths: &[String],
+        beside: &[(String, crate::Lock)],
+    ) -> Result<Log> {
+        let side = |rev: &str| match rev {
+            "" => self.resolve("HEAD"),
+            rev => self.resolve(rev),
+        };
+        let ids = match rev.map(|rev| (rev, rev.split_once(".."))) {
+            None => self.before(&self.state.tip.into_iter().collect::<Vec<_>>())?,
+            Some((_, Some((from, to)))) => {
+                let without: BTreeSet<Id> = self.before(&[side(from)?])?.into_iter().collect();
+                let mut ids = self.before(&[side(to)?])?;
+                ids.retain(|id| !without.contains(id));
+                ids
+            }
+            Some((rev, None)) => self.before(&[self.resolve(rev)?])?,
+        };
+        self.log_with(self.by_time(ids)?, limit, paths, beside)
+    }
+    /// The one commit that a revision names, as the log has it.
+    pub fn log_one(&self, rev: &str, beside: &[(String, crate::Lock)]) -> Result<Log> {
+        self.log_with(vec![self.resolve(rev)?], Some(1), &[], beside)
+    }
     /// The same, and each of these locks is named at the newest commit that has exactly
     /// its files. They come with the name of what has them, such as a branch of Git.
     pub fn log_beside(
         &self,
+        limit: Option<u64>,
+        paths: &[String],
+        beside: &[(String, crate::Lock)],
+    ) -> Result<Log> {
+        self.log_of(None, limit, paths, beside)
+    }
+    fn log_with(
+        &self,
+        ids: Vec<Id>,
         limit: Option<u64>,
         paths: &[String],
         beside: &[(String, crate::Lock)],
@@ -1608,12 +2127,17 @@ impl Repo {
             paths: paths.to_vec(),
         };
         let mut unseen: BTreeSet<&String> = paths.iter().collect();
-        let mut tip = self.state.tip;
-        let mut tree = None;
+        let mut tree: Option<(Id, Tree)> = None;
         let mut tags = self.tags_by_commit()?;
-        while let Some(i) = tip {
+        // With a lock, the branches of Git are named beside the commits, and they lead.
+        let free = matches!(self.locked(), Ok(None));
+        let mut branches = match free {
+            true => self.branches_by_commit(),
+            false => BTreeMap::new(),
+        };
+        let head = self.state.tip.filter(|_| free);
+        for i in ids {
             let c = self.commit_obj(i)?;
-            tip = c.parent;
             let git = named.remove(&c.tree).unwrap_or_default();
             // Without paths, the rest is only counted.
             if paths.is_empty() && log.all >= limit {
@@ -1621,8 +2145,8 @@ impl Repo {
                 continue;
             }
             let new = match tree.take() {
-                Some(tree) => tree,
-                None => self.tree(Some(i))?,
+                Some((id, tree)) if id == i => tree,
+                _ => self.tree(Some(i))?,
             };
             let old = self.tree(c.parent)?;
             unseen.retain(|p| !new.contains_key(*p));
@@ -1633,19 +2157,22 @@ impl Repo {
                     log.commits.push(Logged {
                         id: hex(&i),
                         parent: c.parent.map(|p| hex(&p)),
+                        merged: c.merged.iter().map(hex).collect(),
                         time: utc(c.time),
                         added,
                         modified,
                         removed,
                         message: c.message,
                         tags: tags.remove(&i).unwrap_or_default(),
+                        branches: branches.remove(&i).unwrap_or_default(),
+                        head: head == Some(i),
                         git,
                         notes: c.notes.clone(),
                         data: hex(&c.tree),
                     })
                 }
             }
-            tree = Some(old)
+            tree = c.parent.map(|parent| (parent, old))
         }
         match unseen.first() {
             Some(p) => Err(Error::invalid(format!("no commit has a file {p}"))
@@ -1658,7 +2185,46 @@ impl Repo {
     /// counts instead of the last commit. A file with the size
     /// and the time that it had then counts as unchanged. With `exact`, it is read as well.
     pub fn status(&self, exact: bool) -> Result<Status> {
+        self.worktree()?;
         let lock = self.locked()?;
+        if lock.is_none() {
+            let rows = self.index_status(exact)?;
+            let part = |staged: bool| {
+                let pick = |row: &crate::index::Row| match staged {
+                    true => row.2,
+                    false => row.3,
+                };
+                let some = rows
+                    .iter()
+                    .filter_map(|row| Some((row.0.clone(), pick(row)?)));
+                some.collect::<Vec<_>>()
+            };
+            // An unmerged file is listed as that, and nowhere else.
+            let unmerged = self.unmerged();
+            let open: BTreeSet<&String> = unmerged.iter().map(|(p, _)| p).collect();
+            let part = |staged: bool| {
+                let mut rows = part(staged);
+                rows.retain(|(p, _)| !open.contains(p));
+                rows
+            };
+            let (staged, unstaged) = (part(true), part(false));
+            let mut untracked = self.untracked()?;
+            untracked.retain(|p| !open.contains(p));
+            return Ok(Status {
+                staged,
+                unstaged,
+                untracked,
+                head: Some(self.head()),
+                files: rows.into_iter().map(|row| (row.0, row.1)).collect(),
+                merging: match self.state.sequence {
+                    None => self.state.merge.as_ref().map(|merge| hex(&merge.theirs)),
+                    Some(_) => None,
+                },
+                sequence: self.sequencing(),
+                unmerged,
+                upstream: self.upstream()?,
+            });
+        }
         let known = self.known()?;
         let base = match lock {
             Some(lock) => lock.tree()?,
@@ -1722,7 +2288,17 @@ impl Repo {
             };
             files.push((p.to_string(), state))
         }
-        Ok(Status { files })
+        Ok(Status {
+            files,
+            staged: Vec::new(),
+            unstaged: Vec::new(),
+            untracked: Vec::new(),
+            head: None,
+            merging: None,
+            sequence: None,
+            unmerged: Vec::new(),
+            upstream: None,
+        })
     }
     /// Hash a working file. Its committed version only speeds up finding the same chunks.
     pub(crate) fn working_id(&self, p: &str, earlier: Option<Id>) -> Result<Option<Id>> {
@@ -1801,13 +2377,17 @@ impl Repo {
         let mut files: BTreeMap<Id, bool> = BTreeMap::new();
         let mut chunks: BTreeMap<Id, bool> = BTreeMap::new();
         let mut known = BTreeSet::new();
-        let mut tip = self.state.tip;
-        while let Some(id) = tip {
+        let (mut open, mut met) = (self.kept_starts(false)?, BTreeSet::new());
+        open.reverse();
+        while let Some(id) = open.pop() {
+            if !met.insert(id) {
+                continue;
+            }
             let Ok(commit) = self.commit_obj(id) else {
-                damage.history = Some(hex(&id));
-                break;
+                damage.history.get_or_insert(hex(&id));
+                continue;
             };
-            tip = commit.parent;
+            open.extend(commit.parents());
             let Ok(tree) = load_tree(&manifests, commit.tree) else {
                 damage.commits.push(hex(&id));
                 continue;
@@ -1862,7 +2442,6 @@ impl Repo {
     }
     pub(crate) fn verify_store(&self, store: &Store) -> Result<(Verified, crate::pack::Live)> {
         store.verify_physical()?;
-        let mut tip = self.state.tip;
         let mut commits = 0;
         let mut files = BTreeSet::new();
         let (recent, limits) = store.shared(self.shares().both());
@@ -1870,11 +2449,18 @@ impl Repo {
         // The chunks that files are made of. The others that are read are what they build on.
         let direct = std::cell::RefCell::new(store.verification_map());
         let mut forgotten = BTreeSet::new();
-        while let Some(i) = tip {
-            let c = self.commit_obj(i)?;
+        // After the commits, what the index holds and no commit has yet.
+        let rounds = self.kept(true)?.into_iter().map(Some).chain([None]);
+        for round in rounds {
             let manifests = self.db.join("manifests");
-            let new: Vec<_> = load_tree(&manifests, c.tree)?
-                .into_values()
+            let all: Vec<Id> = match round {
+                Some(i) => load_tree(&manifests, self.commit_obj(i)?.tree)?
+                    .into_values()
+                    .collect(),
+                None => self.state.staged.values().copied().collect(),
+            };
+            let new: Vec<_> = all
+                .into_iter()
                 .filter(|f| match self.forgotten.contains(f) {
                     true => forgotten.insert(*f) && false,
                     false => files.insert(*f),
@@ -1908,8 +2494,7 @@ impl Repo {
                     },
                 )?;
             }
-            commits += 1;
-            tip = c.parent;
+            commits += u64::from(round.is_some());
         }
         let (marks, direct) = (marks.into_inner(), direct.into_inner());
         let chunks: u64 = marks

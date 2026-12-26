@@ -1,13 +1,105 @@
 ---
 title: Work with co-authors on the same data
-description: Check that you and your co-authors have the same data files, and keep code and data together if you use Git.
+description: Share one dvn repository with your co-authors, send and bring versions with push and pull, and check that everybody has the same data files.
 sidebar:
   label: Work with co-authors
 ---
 
-dvn doesn't send data to other people. You share the files as you do now, for example on a university drive. What dvn adds is an answer to the question whether you all have the same ones.
+There are two ways. If the data has a repository of its own, dvn takes versions from one person to the next, with `push` and `pull` as in Git. If you use Git for the code, Git does that for the code, and dvn ties the data to it.
+
+## Share a repository
+
+Put one shared repository where everybody can reach it, such as the drive of your group. It holds the versions and no working files:
+
+```sh
+dvn init --bare /mnt/group/loans.dvn
+```
+
+Each person then makes their own copy, with the files in it, on their own disk:
+
+```sh
+dvn clone /mnt/group/loans.dvn loans
+cd loans
+```
+
+You work in your copy as always: change files, `dvn add`, `dvn commit`. Two more commands exchange versions with the shared repository:
+
+```sh
+dvn push     # send your versions
+dvn pull     # bring the versions of the others
+```
+
+```text
+pushed main to origin, 68fd760c1233 -> e156c9acdd7d: 1 commit, 1 chunk, 1,204 bytes
+```
+
+`origin` is the name of the repository that you cloned. `dvn status` says how you stand to it, for example `ahead of origin/main by 1 commit`.
+
+### When a co-author pushed first
+
+Then your push is refused, and nothing is lost:
+
+```text
+error[not-fast-forward]: origin has commits on main that are not here, and the push would drop them
+  bring them and merge: dvn pull origin main
+```
+
+`dvn pull` brings their versions and merges them with yours. Files that only one of you changed need nothing more: push again.
+
+If both of you changed the same file, dvn writes nothing into it. The file stays as you have it, and `dvn pull` names it:
+
+```text
+unmerged: 1 file that both sides changed. The merge of e156c9acdd7d into main is open
+  both modified  loans.csv
+```
+
+Look at what your co-author did with `dvn diff --theirs`, make the file right, and end the merge:
+
+```sh
+dvn add loans.csv
+dvn merge --continue
+dvn push
+```
+
+[Merge two branches](/guide/merging/) explains each step. After your co-author runs `dvn pull`, both of you have the same files and the same list of versions.
+
+:::caution
+Keep the shared repository on a real disk or a network drive. Do not put it into a folder that Dropbox, OneDrive, iCloud Drive or a similar program copies: such a program copies the history file by file, and two people who push at the same time leave conflicting copies. On a real drive, dvn lets one person write at a time and the other waits.
+:::
+
+## A shared repository on a server
+
+If your group has a server that you log in to with `ssh`, the shared repository can be there. Install dvn on the server, and make the repository once:
+
+```sh
+ssh ann@server.example.org dvn init --bare data/loans.dvn
+```
+
+Each person then clones it with the same name that `ssh` uses, a colon and the folder:
+
+```sh
+dvn clone ann@server.example.org:data/loans.dvn loans
+```
+
+`dvn push` and `dvn pull` work as before. dvn uses your `ssh` login and starts its own program on the server for the length of one command. Nothing keeps running there, and nobody gets in who could not log in already.
+
+## A shared repository behind a web server
+
+A group whose members have no `ssh` login on one machine can use a web address instead, with a user name and a password for each person. Whoever runs the web server sets this up once: see [Share a repository over HTTPS](/recipes/share-a-repository-over-https/). For everybody else it is a clone as any other:
+
+```sh
+dvn clone https://data.example.org/dvn/loans.dvn loans
+```
+
+When the server wants to know who you are, dvn asks Git for the login, so you type it once and Git keeps it as it keeps the one for your code.
+
+## A repository that everybody may read
+
+A repository can also be on a website, for readers who only take from it. They clone it by its web address, and `dvn pull` brings what you publish later. See [Publish a dataset with its history on a website](/recipes/publish-a-dataset-on-a-website/).
 
 ## If you use Git for your code
+
+In a project with `dvn git on`, the branches are those of Git, and `git push` and `git pull` take the code and `dvn.lock` to your co-authors. dvn does not send the data there: you share the files as you do now, for example on a university drive, and dvn says whether everybody has the right ones.
 
 Git keeps the code, dvn keeps the data, and a small text file named `dvn.lock` ties them together. It lists every data file with an ID that follows from its content. The data itself never goes into Git.
 
@@ -55,16 +147,16 @@ Everybody who can see the Git project can see the names, sizes and IDs of the da
 
 ## If you don't use Git
 
-Run `dvn diff --files` on your file and theirs:
+Run `dvn diff --no-index` on your file and theirs:
 
 ```sh
-dvn diff --files data/loans.csv their-loans.csv --limit 0
+dvn diff --no-index data/loans.csv their-loans.csv --limit 0
 ```
 
 It says `identical`, or what differs.
 
 :::note
-Let only one person work in a repository. dvn has not been tested on network drives or in folders that Dropbox, OneDrive or similar programs keep in step. Keep the project on your own disk, and share copies of the data files.
+Let only one person work in a folder with working files. Each person has their own clone on their own disk, and versions go between clones with `dvn push` and `dvn pull`. dvn has not been tested in folders that Dropbox, OneDrive or similar programs keep in step.
 :::
 
 [dvn and Git](/developers/git/) has the details: merging, conflicts, and what the connection sets up.

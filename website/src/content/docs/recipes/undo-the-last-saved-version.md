@@ -12,7 +12,7 @@ You saved a version and then found out that it was a mistake. You want every fil
    ```
 
    ```text title="dvn answers"
-   commit a1b135d00f7e  2026-12-25T03:07:17Z  0 added, 1 modified, 0 removed
+   commit a1b135d00f7e  2026-12-25T03:07:17Z  0 added, 1 modified, 0 removed  on: HEAD, main
      data: 23e195d96a2d
        Drop loan 1007, add loan 1013 and loan-to-value
    commit f0de046fed6b  2026-12-25T03:07:17Z  1 added, 0 modified, 0 removed
@@ -42,7 +42,7 @@ You saved a version and then found out that it was a mistake. You want every fil
    ```
 
    ```text title="dvn answers"
-   commit 409a0547e207  2026-12-25T03:07:17Z  0 added, 1 modified, 0 removed
+   commit 409a0547e207  2026-12-25T03:07:17Z  0 added, 1 modified, 0 removed  on: HEAD, main
      data: 0d52bf03cd52
        Revert a1b135d00f7ee4638a3f8bf2cc9edc616b0c228cf2c1c3c3dd058f352370bbf3
    commit a1b135d00f7e  2026-12-25T03:07:17Z  0 added, 1 modified, 0 removed
@@ -55,7 +55,7 @@ You saved a version and then found out that it was a mistake. You want every fil
 
 dvn did not delete the mistaken version. It made a new version on top that is the same as the one before the mistake. So you can undo the undoing as well: run `dvn revert HEAD` once more.
 
-Only the latest version can be undone in this way. To get an older state back, see [go back to last week's version](/recipes/go-back-to-an-earlier-version/).
+`dvn revert` and the ID of an older version undo that version, if no later version changed the same file. Otherwise see [go back to last week's version](/recipes/go-back-to-an-earlier-version/).
 
 ## If something goes wrong
 
@@ -63,10 +63,10 @@ Only the latest version can be undone in this way. To get an older state back, s
 
 ```text title="dvn answers"
 error[pending-changes]: data/loans.csv has changes that are not committed
-  keep them: dvn commit -m "..."
+  keep them: dvn commit -a -m "..."
 ```
 
-A file has changes that you never saved, and the undo would write over them. Save them first with `dvn commit -m "..."`. `commit` is the word dvn uses for saving a version. Then you can undo that version and the one before.
+A file has changes that you never saved, and the undo would write over them. Save them first with `dvn commit -a -m "..."`. `commit` is the word dvn uses for saving a version. Then you can undo that version and the one before.
 
 ## Related
 

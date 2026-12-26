@@ -48,10 +48,10 @@ You need a saved version of the last delivery. [Keep versions of a CSV file](/re
 
    `dvn diff --only added` lists the new rows in the same way.
 
-4. When you agree with the delivery, save it as the next version. This is what `commit` does. A note that says what came makes it easy to find later.
+4. When you agree with the delivery, save it as the next version. This is what `commit` does, and `-a` makes it take every tracked file as it is now. A note that says what came makes it easy to find later.
 
    ```sh
-   dvn commit -m "Delivery of March: loan 1007 gone, loan 1013 and ltv new"
+   dvn commit -a -m "Delivery of March: loan 1007 gone, loan 1013 and ltv new"
    ```
 
    ```text title="dvn answers"

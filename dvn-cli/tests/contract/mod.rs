@@ -14,11 +14,14 @@ struct Record {
     text: String,
     /// Whether all text is coloured. Without the codes it has to be the same.
     painted: bool,
+    /// The folder below the sandbox whose log has every commit.
+    home: &'static str,
 }
 impl Record {
     fn new(painted: bool) -> Self {
         Self {
             painted,
+            home: "",
             s: Sandbox::new(),
             text: String::new(),
         }
@@ -95,9 +98,20 @@ impl Record {
             }
         }
         self.text = self.text.replace("cd \"ROOT\"", "cd ROOT");
-        if self.s.0.join(".dvn").exists() {
+        // A folder below it is written as the system writes it.
+        self.text = self
+            .text
+            .replace("ROOT\\\\", "ROOT/")
+            .replace("ROOT\\", "ROOT/");
+        let home = self.s.0.join(self.home);
+        if home.join(".dvn").exists() {
             let mut commits = Vec::new();
-            for line in self.s.ok(&["log", "--json"]).lines() {
+            let log = Command::new(env!("CARGO_BIN_EXE_dvn"))
+                .args(["log", "--json"])
+                .current_dir(&home)
+                .output()
+                .unwrap();
+            for line in String::from_utf8(log.stdout).unwrap().lines() {
                 let line: Value = serde_json::from_str(line).unwrap();
                 if line["type"] == "commit" {
                     commits.push([&line["id"], &line["time"]].map(|v| v.as_str().unwrap().into()))
@@ -115,9 +129,17 @@ impl Record {
         // How well something packs is no part of the contract.
         let mut text = String::new();
         for line in self.text.split_inclusive('\n') {
-            let packed = ["stored_bytes", "bytes stored", "removed: ", "removable: "];
-            let packed =
-                packed.iter().any(|what| line.contains(what)) || line.contains("\"packed_bytes\"");
+            let packed = [
+                "stored_bytes",
+                "bytes stored",
+                "removed: ",
+                "removable: ",
+                "\"packed_bytes\"",
+                "\"chunks\":",
+                " chunk, ",
+                " chunks, ",
+            ];
+            let packed = packed.iter().any(|what| line.contains(what));
             text += &if packed { sizes(line) } else { line.into() }
         }
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contract");
@@ -155,6 +177,9 @@ fn sizes(line: &str) -> String {
         ("; ", " bytes by"),
         ("\"packed_bytes\":", ","),
         ("\"bytes\":", ","),
+        // What a fetch or a push copied.
+        ("chunk, ", " bytes"),
+        ("chunks, ", " bytes"),
     ] {
         let Some(end) = out.find(after) else { continue };
         let found = match before.starts_with('"') {
@@ -225,6 +250,7 @@ fn commands(mut r: Record) {
     r.run("status --json");
     r.run("status --exact");
     r.run("commit -m second");
+    r.run("commit -m second");
     r.run("commit -m second --json");
     r.run("commit -m some -- never.csv");
     r.run("commit -m some --");
@@ -234,20 +260,21 @@ fn commands(mut r: Record) {
     r.run("rm --cached -- sub/notes.txt");
     r.run("rm --cached -- sub/notes.txt");
     r.run("rm --cached --json -- sub/notes.txt");
-    r.run("commit -m second --json");
-    r.run("commit -m again");
-    r.run("commit -m again --json");
+    r.run("commit -a -m third --json");
+    r.run("commit -a -m again");
+    r.run("commit -a -m again --json");
     r.run("log");
     r.run("log --json");
-    r.run("log --limit 1");
+    r.run("log -n 1");
     r.run("log --limit 1 --json");
+    r.run("log --oneline");
     r.run("log -- sub/notes.txt");
     r.run("log -- never.csv");
     r.say("Back in time");
-    r.run("checkout HEAD~1");
-    r.run("checkout HEAD~1 --json");
-    r.run("checkout HEAD");
-    r.run("checkout --force HEAD --json");
+    r.run("checkout HEAD~1 -- .");
+    r.run("checkout HEAD~1 --json -- .");
+    r.run("checkout HEAD -- .");
+    r.run("checkout --force HEAD --json -- .");
     r.run("checkout HEAD~1 --output - -- loans.csv");
     r.run("checkout HEAD~1 --output old.csv -- loans.csv");
     r.run("checkout HEAD~1 --output old.csv -- loans.csv");
@@ -273,6 +300,449 @@ fn commands(mut r: Record) {
     r.run_in("sub", "checkout HEAD -- ../loans.csv");
     r.run_in("sub", "checkout HEAD --json -- ../loans.csv");
     r.check("commands")
+}
+#[test]
+fn branches_answer_the_same() {
+    branches(Record::new(false))
+}
+#[test]
+fn branches_answer_the_same_in_colour() {
+    branches(Record::new(true))
+}
+fn branches(mut r: Record) {
+    r.run("init");
+    r.run("branch");
+    r.run("branch --json");
+    r.run("branch early");
+    r.write("a.csv", b"id,x\n1,2\n");
+    r.write("b.csv", b"id,y\n1,5\n");
+    r.run("add a.csv b.csv");
+    r.run("commit -m first");
+    r.say("Branches");
+    r.run("branch");
+    r.run("branch work");
+    r.run("branch work --json");
+    r.run("branch bad..name");
+    r.run("branch HEAD");
+    r.run("branch extra nothing");
+    r.run("branch extra HEAD --json");
+    r.run("branch");
+    r.run("branch -a --json");
+    r.run("branch -m extra spare");
+    r.run("branch -m spare work");
+    r.run("branch -d spare --json");
+    r.run("branch -d main");
+    r.run("branch -d never");
+    r.say("Going to one");
+    r.run("switch work");
+    r.run("switch work --json");
+    r.run("switch never");
+    r.run("switch");
+    r.write("a.csv", b"id,x\n1,3\n");
+    r.run("commit -a -m second");
+    r.write("b.csv", b"id,y\n1,6\n");
+    r.run("commit -a -m third");
+    r.run("log --oneline");
+    r.run("log main..work");
+    r.run("log main..work --json");
+    r.run("log main --oneline");
+    r.run("switch main");
+    r.run("switch -c work");
+    r.run("branch -d work");
+    r.run("switch -c fix work~1 --json");
+    r.run("branch");
+    r.write("a.csv", b"id,x\n1,9\n");
+    r.run("status");
+    r.run("switch main");
+    r.run("switch main --json");
+    r.run("restore a.csv");
+    r.run("switch main");
+    r.run("branch -d fix");
+    r.run("branch -D fix");
+    r.say("A commit and no branch");
+    r.run("switch --detach work~1");
+    r.run("branch");
+    r.run("branch --json");
+    r.run("checkout main");
+    r.run("checkout work~2 --json");
+    r.run("checkout -b study work");
+    r.run("branch -D work");
+    r.run("branch -m paper");
+    r.say("Files of a commit");
+    r.run("restore --source HEAD~1 b.csv");
+    r.run("status");
+    r.run("restore .");
+    r.run("restore --source HEAD~2 --json .");
+    r.run("restore never.csv");
+    r.run("checkout HEAD -- .");
+    r.run("checkout --force HEAD -- .");
+    r.say("Names of commits");
+    r.run("tag v1 main");
+    r.run("tag -l");
+    r.run("log --oneline");
+    r.run("tag -d v1");
+    r.run("tag --delete v1");
+    r.say("Undoing a commit");
+    r.run("revert HEAD~1");
+    r.run("log --oneline");
+    r.run("revert paper~2");
+    r.write("a.csv", b"id,x\n1,4\n");
+    r.run("commit -a -m fifth");
+    r.run("revert paper~3 --json");
+    r.run("revert main");
+    r.say("A commit that is left behind");
+    r.run("switch --detach");
+    r.write("b.csv", b"id,y\n1,7\n");
+    r.run("commit -a -m sixth");
+    let log = r.s.ok(&["log", "--json", "-n", "1"]);
+    let sixth: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    r.run("switch main");
+    r.run(&format!("switch -c kept {}", sixth["id"].as_str().unwrap()));
+    r.check("branches")
+}
+#[test]
+fn the_index_answers_the_same() {
+    index(Record::new(false))
+}
+#[test]
+fn the_index_answers_the_same_in_colour() {
+    index(Record::new(true))
+}
+fn index(mut r: Record) {
+    r.run("init");
+    r.write("a.csv", b"id,x\n1,2\n");
+    r.write("b.csv", b"id,y\n1,5\n");
+    r.write("raw/c.csv", b"id,z\n1,7\n");
+    r.write("raw/run.log", b"a log\n");
+    r.write(".dvnignore", b"*.log\n");
+    r.say("What is not tracked");
+    r.run("status");
+    r.run("status -s");
+    r.run("status --json");
+    r.say("Staging");
+    r.run("add a.csv");
+    r.run("add a.csv");
+    r.run("add a.csv --json");
+    r.run("add raw/run.log");
+    r.run("add never.csv");
+    r.run("add");
+    r.run("status");
+    r.run("diff --staged");
+    r.run("diff --staged --stat");
+    r.run("commit -m first");
+    r.write("a.csv", b"id,x\n1,3\n");
+    r.run("add -u");
+    r.write("a.csv", b"id,x\n1,4\n");
+    r.run("status");
+    r.run("status -s");
+    r.run("status --json");
+    r.run("diff");
+    r.run("diff --staged");
+    r.run("diff --cached --json");
+    r.run("diff HEAD");
+    r.run("diff --staged HEAD HEAD");
+    r.run("add -A");
+    r.run("add -A --json");
+    r.run("add -A -u");
+    r.run("status -s");
+    r.say("Taking back what is staged");
+    r.run("restore --staged b.csv");
+    r.run("restore --staged b.csv");
+    r.run("restore --staged --json raw");
+    r.run("restore --staged never.csv");
+    r.run("reset -- a.csv");
+    r.run("status -s");
+    r.run("restore a.csv");
+    r.run("restore a.csv --json");
+    r.run("restore never.csv");
+    r.run("status -s");
+    r.say("Commits");
+    r.run("commit -m none");
+    r.run("commit -m none --json");
+    r.write("a.csv", b"id,x\n1,5\n");
+    r.run("commit -m none");
+    r.run("commit -a -m second -- a.csv");
+    r.run("commit -a -m second");
+    r.run("add b.csv raw");
+    r.run("commit -m third --json");
+    r.say("Removing");
+    r.write("b.csv", b"id,y\n1,6\n");
+    r.run("rm b.csv");
+    r.run("rm --cached b.csv");
+    r.run("status -s");
+    r.run("add b.csv");
+    r.run("rm raw");
+    r.run("rm -r raw");
+    r.run("rm -r raw");
+    r.run("rm -f b.csv --json");
+    r.run("status");
+    r.run("commit -m fourth");
+    r.say("Going back");
+    let log = r.s.ok(&["log", "--json", "-n", "1"]);
+    let fourth: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    r.run("reset --soft HEAD~1");
+    r.run("status -s");
+    r.run("reset HEAD~1");
+    r.run("reset --mixed HEAD --json");
+    r.run("status -s");
+    r.run("reset --hard HEAD~1");
+    r.run("reset --hard --json");
+    r.run("reset --soft --hard");
+    r.run("reset --hard -- a.csv");
+    r.run("reset never");
+    r.run(&format!("reset --hard {}", fourth["id"].as_str().unwrap()));
+    r.run("status");
+    r.run("log --oneline");
+    r.check("index")
+}
+#[test]
+fn merging_answers_the_same() {
+    merging(Record::new(false))
+}
+#[test]
+fn merging_answers_the_same_in_colour() {
+    merging(Record::new(true))
+}
+/// The other line is always committed before this one, so that the log has one order
+/// whatever second each commit falls into.
+fn merging(mut r: Record) {
+    r.run("init");
+    r.write("a.csv", b"id,x\n1,2\n2,3\n");
+    r.write("b.csv", b"id,y\n1,5\n");
+    r.write("c.csv", b"id,z\n1,7\n");
+    r.run("add .");
+    r.run("commit -m base");
+    r.run("switch -c topic");
+    r.write("a.csv", b"id,x\n1,2\n2,4\n");
+    r.write("new.csv", b"id\n1\n");
+    r.run("add .");
+    r.run("commit -m topic");
+    r.run("switch main");
+    r.say("Moving forward");
+    r.run("merge");
+    r.run("merge --ff-only --no-ff topic");
+    r.run("merge --continue topic");
+    r.run("merge nowhere");
+    r.run("merge --continue");
+    r.run("merge --abort");
+    r.run("merge --ff-only topic");
+    r.run("merge topic");
+    r.run("merge topic --json");
+    r.say("Two lines of commits");
+    r.run("switch -c side");
+    r.write("a.csv", b"id,x\n1,2\n2,5\n");
+    r.run("commit -a -m side");
+    r.run("switch main");
+    r.write("b.csv", b"id,y\n1,6\n");
+    r.run("commit -a -m main");
+    r.run("merge --ff-only side");
+    r.run("merge side");
+    r.run("log -n 2");
+    r.run("log -n 1 --json");
+    r.run("log --oneline HEAD^2");
+    r.run("log --oneline HEAD^3");
+    r.run("revert HEAD");
+    r.say("Both sides changed a file");
+    r.run("switch -c left");
+    r.write("a.csv", b"id,x\n1,2\n2,6\n");
+    r.write("left.csv", b"id\n1\n");
+    r.run("add .");
+    r.run("rm c.csv");
+    r.run("commit -m left");
+    r.run("switch main");
+    r.write("a.csv", b"id,x\n1,9\n2,5\n");
+    r.write("c.csv", b"id,z\n1,8\n");
+    r.run("add c.csv");
+    r.run("merge left");
+    r.run("commit -a -m right");
+    r.write("a.csv", b"not saved\n");
+    r.run("merge left");
+    r.run("restore a.csv");
+    r.write("b.csv", b"id,y\n1,0\n");
+    r.run("add b.csv");
+    r.run("merge left");
+    r.run("restore --staged --worktree b.csv");
+    r.run("merge left");
+    r.run("merge left --json");
+    r.run("status");
+    r.run("status -s");
+    r.run("status --json");
+    r.run("diff");
+    r.run("diff --stat --json");
+    r.run("diff --staged");
+    r.run("diff --exit-code -- b.csv");
+    r.run("diff --theirs");
+    r.run("diff --ours");
+    r.run("diff --base --json -- a.csv");
+    r.run("diff --theirs -- b.csv");
+    r.run("diff --theirs --ours");
+    r.run("commit -m early");
+    r.run("commit -a -m early --json");
+    r.run("merge --continue");
+    r.run("switch left");
+    r.run("reset --soft HEAD");
+    r.run("restore a.csv");
+    r.run("restore --staged a.csv");
+    r.run("restore --theirs a.csv");
+    r.run("restore --ours a.csv --json");
+    r.run("restore --theirs c.csv");
+    r.run("restore --ours --theirs a.csv");
+    r.say("Settling it");
+    r.run("add .");
+    r.run("status -s");
+    r.write("a.csv", b"id,x\n1,9\n2,6\n");
+    r.run("add a.csv");
+    r.run("add c.csv --json");
+    r.run("status");
+    r.run("merge --continue");
+    r.run("log -n 1");
+    r.run("status");
+    r.say("Giving one up");
+    r.run("switch -c up");
+    r.write("a.csv", b"id,x\n1,0\n");
+    r.run("commit -a -m up");
+    r.run("switch main");
+    r.write("a.csv", b"id,x\n1,1\n");
+    r.run("commit -a -m again");
+    r.run("merge up -m \"both of them\"");
+    r.write("a.csv", b"half done\n");
+    r.run("merge --abort");
+    r.run("merge --abort --json");
+    r.run("status");
+    r.run("merge up -m \"both of them\"");
+    r.run("merge --abort --json");
+    r.run("merge up -m \"both of them\"");
+    r.run("reset --hard");
+    r.run("merge up -m \"both of them\"");
+    r.run("restore --theirs a.csv");
+    r.run("add a.csv");
+    r.run("commit -m \"theirs it is\"");
+    r.run("log --oneline");
+    r.run("fsck");
+    r.check("merge")
+}
+#[test]
+fn remotes_answer_the_same() {
+    remotes(Record::new(false))
+}
+#[test]
+fn remotes_answer_the_same_in_colour() {
+    remotes(Record::new(true))
+}
+/// Ann always commits before Bob, whose commit is the first parent of the merge, so that
+/// the log has one order whatever second each commit falls into.
+fn remotes(mut r: Record) {
+    r.home = "ann";
+    r.say("A shared repository and two clones");
+    r.run("init --bare shared.dvn");
+    r.run("init --bare shared.dvn");
+    r.run("clone shared.dvn ann");
+    r.run("clone shared.dvn ann");
+    r.run_in("ann", "status");
+    r.run_in("ann", "push");
+    r.write("ann/loans.csv", b"id,amount\n1,100\n2,200\n");
+    r.run_in("ann", "add loans.csv");
+    r.run_in("ann", "commit -m first");
+    r.run_in("ann", "status");
+    r.run_in("ann", "push");
+    r.run_in("ann", "push --json");
+    r.run_in("ann", "status");
+    r.run("clone shared.dvn bob");
+    r.run("clone --bare shared.dvn mirror.dvn --json");
+    r.run("clone shared.dvn");
+    r.run("clone nowhere");
+    r.run("clone ftp://example.org/loans.dvn");
+    r.say("Both change the same row");
+    r.write("ann/loans.csv", b"id,amount\n1,100\n2,300\n");
+    r.run_in("ann", "commit -a -m \"Ann changes row 2\"");
+    r.run_in("ann", "push");
+    r.write("bob/loans.csv", b"id,amount\n1,100\n2,250\n");
+    r.run_in("bob", "commit -a -m \"Bob changes row 2\"");
+    r.run_in("bob", "status");
+    r.run_in("bob", "push");
+    r.run_in("bob", "push --json");
+    r.run_in("bob", "fetch");
+    r.run_in("bob", "fetch");
+    r.run_in("bob", "fetch --json");
+    r.run_in("bob", "status");
+    r.run_in("bob", "status --json");
+    r.run_in("bob", "pull --ff-only");
+    r.run_in("bob", "pull");
+    r.run_in("bob", "pull");
+    r.run_in("bob", "status");
+    r.write("bob/loans.csv", b"id,amount\n1,100\n2,275\n");
+    r.run_in("bob", "add loans.csv");
+    r.run_in("bob", "merge --continue");
+    r.run_in("bob", "tag agreed");
+    r.run_in("bob", "push --tags");
+    r.run_in("bob", "push");
+    r.run_in("ann", "pull --json");
+    r.run_in("ann", "log --oneline");
+    r.run_in("bob", "log --oneline");
+    r.say("A branch that is new there, and one that goes");
+    r.run_in("bob", "switch -c side");
+    r.run_in("bob", "push");
+    r.run_in("bob", "push origin side");
+    r.run_in("bob", "push -u origin side");
+    r.run_in("bob", "status");
+    r.run_in("ann", "fetch");
+    r.run_in("ann", "branch -a");
+    r.run_in("bob", "push --delete origin side --json");
+    r.run_in("bob", "push --delete origin side");
+    r.run_in("bob", "push --delete origin main");
+    r.run_in("ann", "fetch");
+    r.run_in("ann", "fetch --prune");
+    r.run_in("bob", "switch main");
+    r.say("Commits that are not here");
+    r.write("ann/loans.csv", b"id,amount\n1,100\n2,275\n3,50\n");
+    r.run_in("ann", "commit -a -m \"Ann adds a row\"");
+    r.run_in("ann", "push");
+    r.run_in("bob", "reset --hard HEAD~1");
+    r.run_in("bob", "push");
+    r.run_in("bob", "pull");
+    r.run_in("bob", "reset --hard HEAD~1");
+    r.run_in("bob", "push --force");
+    r.run_in("ann", "pull");
+    r.run_in("ann", "status");
+    r.run_in("ann", "push");
+    r.say("The names of other repositories");
+    r.run_in("bob", "remote");
+    r.run_in("bob", "remote -v");
+    r.run_in("bob", "remote --json");
+    r.run_in("bob", "remote add second ../ann");
+    r.run_in("bob", "remote add second ../ann");
+    r.run_in("bob", "remote add far ftp://example.org/loans.dvn");
+    r.run_in("bob", "remote add a/b ../ann");
+    r.run_in("bob", "fetch --all");
+    r.run_in("bob", "switch -c second/mine");
+    r.run_in("bob", "remote rename second other --json");
+    r.run_in("bob", "remote set-url other ../mirror.dvn");
+    r.run_in("bob", "remote -v");
+    r.run_in("bob", "push other main");
+    r.run_in("bob", "remote remove other");
+    r.run_in("bob", "remote remove other");
+    r.run_in("bob", "fetch other");
+    r.say("Who commits");
+    r.run_in("bob", "config user.name");
+    r.run_in("bob", "config user.name \"Grace Hopper\"");
+    r.run_in("bob", "config user.email grace@example.org --json");
+    r.run_in("bob", "config user.name");
+    r.run_in("bob", "config user.name --json");
+    r.run_in("bob", "config --list");
+    r.run_in("bob", "config --list --json");
+    r.run_in("bob", "config --unset user.name");
+    r.run_in("bob", "config --unset user.email --json");
+    r.run_in("bob", "config core.bare true");
+    r.run_in("bob", "config");
+    r.say("A repository without working files");
+    r.run_in("shared.dvn", "status");
+    r.run_in("shared.dvn", "add .");
+    r.run_in("shared.dvn", "log --oneline -n 2");
+    r.run_in("shared.dvn", "branch");
+    r.run_in("shared.dvn", "tag");
+    r.run_in("shared.dvn", "config --list");
+    r.run_in("mirror.dvn", "fsck");
+    r.check("remote")
 }
 #[test]
 fn damage_is_told_the_same() {
@@ -372,7 +842,7 @@ fn changes(mut r: Record) {
     r.run("diff --exit-code -- same.csv");
     r.run("diff -- same.csv --json");
     r.run("diff --json -- same.csv");
-    r.run("commit -m second");
+    r.run("commit -a -m second");
     r.run("diff");
     r.run("diff --json");
     r.run("diff HEAD~1 HEAD -- loans.csv");
@@ -489,8 +959,9 @@ fn help_stays_the_same_in_colour() {
 fn help(mut r: Record) {
     r.run("--help");
     for name in [
-        "init", "add", "rm", "status", "commit", "log", "show", "diff", "checkout", "revert",
-        "verify", "recover", "gc", "tag", "git", "git on", "git off",
+        "init", "add", "rm", "status", "commit", "log", "show", "diff", "branch", "switch",
+        "restore", "checkout", "revert", "verify", "recover", "gc", "tag", "git", "git on",
+        "git off",
     ] {
         r.run(&format!("{name} --help"))
     }
@@ -513,9 +984,9 @@ fn advice_can_be_followed() {
             write(name, "id,v\n1,2\n");
             s.ok(&["add", "--", name]);
         }
-        s.ok(&["commit", "-m", "first"]);
+        s.ok(&["commit", "-a", "-m", "first"]);
         write("a.csv", "id,v\n1,3\n");
-        s.ok(&["commit", "-m", "second"]);
+        s.ok(&["commit", "-a", "-m", "second"]);
         s
     };
     type Spoil = fn(&Path);
@@ -538,8 +1009,20 @@ fn advice_can_be_followed() {
     let nothing: Spoil = |_| {};
     let mut followed = 0;
     for (spoil, folder, args, name, count) in [
-        (edit, "", &["checkout", "HEAD~1"][..], "pending-changes", 2),
-        (edit, "sub", &["checkout", "HEAD~1"], "pending-changes", 3),
+        (
+            edit,
+            "",
+            &["checkout", "HEAD~1", "--", "."][..],
+            "pending-changes",
+            2,
+        ),
+        (
+            edit,
+            "sub",
+            &["checkout", "HEAD~1", "--", "."],
+            "pending-changes",
+            3,
+        ),
         (
             edit,
             "",
@@ -555,14 +1038,14 @@ fn advice_can_be_followed() {
             3,
         ),
         (edit, "", &["revert", "HEAD"], "pending-changes", 1),
-        (lose, "", &["commit", "-m", "x"], "file-not-found", 2),
-        (lose, "sub", &["commit", "-m", "x"], "file-not-found", 3),
+        (lose, "", &["commit", "-m", "x"], "nothing-staged", 2),
+        (lose, "sub", &["commit", "-m", "x"], "nothing-staged", 2),
         (lose, "", &["revert", "HEAD"], "pending-changes", 2),
-        (nothing, "", &["revert", "HEAD~1"], "usage", 1),
+        (nothing, "", &["revert", "HEAD~1"], "unknown-revision", 1),
         (
             untrack,
             "",
-            &["checkout", "HEAD~1"],
+            &["checkout", "HEAD~1", "--", "."],
             "destination-exists",
             1,
         ),

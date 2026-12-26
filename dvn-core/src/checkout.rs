@@ -30,13 +30,33 @@ pub(crate) struct Change {
 }
 /// What a checkout is for.
 #[derive(Clone, Copy)]
-enum Goal<'a> {
+pub(crate) enum Goal<'a> {
     /// The files of this revision.
     Revision(&'a str),
     /// Those that the lock names.
     Lock,
-    /// A new commit with this tree.
-    Revert(Id),
+    /// A new commit with this tree, which undoes this commit.
+    Revert(Id, Id),
+    /// `HEAD` on this branch and commit, with the files of the commit.
+    Switch(&'a Option<String>, Option<Id>),
+    /// The working files alone, from this revision. The index stays as it is.
+    Worktree(&'a str),
+    /// The files that a merge changes. With a tree, a commit of it with two parents ends
+    /// the merge. Without one the merge stays open, and what it changed is staged.
+    Merge(&'a crate::model::Merging, Option<Id>),
+    /// The files and the index as the last commit has them, and no merge any more.
+    Abort,
+    /// The files that a commit of a cherry-pick or a rebase changes. With a tree, a
+    /// commit of it with one parent takes the place of the commit that is applied.
+    /// Without one that commit stays open like a merge.
+    /// The last is what a rebase was told to do with the commit: `PICK` or to make it
+    /// one with the commit before it.
+    Pick(&'a crate::model::Merging, Option<Id>, u8),
+    /// The files and the index as the last commit has them, for a stash: each working
+    /// file has to be what the index holds, which is what was put aside.
+    Stash,
+    /// A goal, and something more that the state after it says.
+    With(&'a Goal<'a>, &'a dyn Fn(&mut crate::model::State)),
 }
 pub(crate) struct Plan {
     old: Id,
@@ -290,6 +310,7 @@ impl Repo {
         result.map(|()| size)
     }
     pub fn checkout(&mut self, rev: &str, selected: &[String], force: bool) -> Result<Restored> {
+        self.worktree()?;
         self.mutation()?;
         let target = self.version(rev)?;
         for p in selected {
@@ -302,8 +323,92 @@ impl Repo {
         Ok(Restored {
             from: target.from,
             commit: None,
+            undone: None,
             files,
         })
+    }
+    /// Make files what a revision has, whatever they hold now. A name stands for a file,
+    /// or for every file in a folder, and an empty name for every file. A file that the
+    /// revision does not have is removed and no longer tracked.
+    pub fn restore_from(&mut self, rev: &str, specs: &[String], force: bool) -> Result<Restored> {
+        self.worktree()?;
+        self.mutation()?;
+        if specs.iter().any(|spec| spec.is_empty()) {
+            return self.checkout(rev, &[], force);
+        }
+        let selected = self.selected(rev, specs)?;
+        self.checkout(rev, &selected, force)
+    }
+    /// Make working files what a revision has, or without one what the index has, whatever
+    /// they hold now. The index stays as it is: the files then differ from it, or are as
+    /// it has them.
+    pub fn restore_worktree(&mut self, rev: Option<&str>, specs: &[String]) -> Result<Restored> {
+        self.worktree()?;
+        self.mutation()?;
+        let from_index = rev.is_none();
+        let rev = rev.unwrap_or(crate::index::INDEX);
+        let target = self.version(rev)?;
+        let selected = match specs.iter().any(|spec| spec.is_empty()) {
+            true => {
+                let all = target.tree.keys().chain(self.state.tracked.keys());
+                all.cloned().collect::<BTreeSet<_>>().into_iter().collect()
+            }
+            false => self.selected(rev, specs)?,
+        };
+        // A file that is tracked while nothing of it is stored has no content to go back to.
+        let index = self.index()?;
+        let mut chosen = Vec::new();
+        let open = self.state.merge.as_ref().map(|merge| &merge.conflicts);
+        for p in selected {
+            // The index has no one content for an unmerged file.
+            if from_index && open.is_some_and(|open| open.contains_key(&p)) {
+                if !specs.contains(&p) {
+                    continue;
+                }
+                let word = crate::word(&p);
+                return Err(Error::conflict(format!("{p} is unmerged"))
+                    .named("unmerged")
+                    .about(p.clone())
+                    .next(
+                        "take it as it is here",
+                        format!("dvn restore --ours -- {word}"),
+                    )
+                    .next(
+                        "take it as the other side has it",
+                        format!("dvn restore --theirs -- {word}"),
+                    ));
+            }
+            match target.tree.contains_key(&p) || index.contains_key(&p) {
+                true => chosen.push(p),
+                false if specs.contains(&p) => return Err(self.no_file(rev, &p)),
+                false => {}
+            }
+        }
+        let files = self.install(&target, &chosen, true, Goal::Worktree(rev))?;
+        Ok(Restored {
+            from: target.from,
+            commit: None,
+            undone: None,
+            files,
+        })
+    }
+    /// The files that names stand for: a file, or every file in a folder.
+    fn selected(&self, rev: &str, specs: &[String]) -> Result<Vec<String>> {
+        let target = self.version(rev)?;
+        let base = self.base_tree()?;
+        let known = target.tree.keys().chain(base.keys());
+        let known: BTreeSet<&String> = known.chain(self.state.tracked.keys()).collect();
+        let mut selected = BTreeSet::new();
+        for spec in specs {
+            let folder = format!("{spec}/");
+            let inside = known.iter().filter(|p| p.starts_with(&folder));
+            let before = selected.len();
+            selected.extend(inside.map(|p| p.to_string()));
+            if selected.len() == before {
+                selected.insert(spec.clone());
+            }
+        }
+        Ok(selected.into_iter().collect())
     }
     /// Restore the files that the lock names, and track exactly these. With a selection,
     /// the others stay as they are.
@@ -311,43 +416,104 @@ impl Repo {
     /// Content that some commit holds is replaced, and all other content only with `force`.
     /// A file that is not tracked is taken over if it has the right content already.
     pub fn checkout_lock(&mut self, selected: &[String], force: bool) -> Result<Restored> {
+        self.worktree()?;
         self.mutation()?;
         let target = self.lock_version()?;
         let files = self.install(&target, selected, force, Goal::Lock)?;
         Ok(Restored {
             from: target.from,
             commit: None,
+            undone: None,
             files,
         })
     }
+    /// Move `HEAD` to this branch and commit, and put the files of the commit in place.
+    pub(crate) fn move_head(
+        &mut self,
+        head: Option<String>,
+        tip: Option<Id>,
+        force: bool,
+    ) -> Result<Vec<(String, FileState)>> {
+        let from = tip.map_or_else(|| "no commit".to_string(), |tip| hex(&tip));
+        let target = self.committed(from, self.tree(tip)?);
+        self.install(&target, &[], force, Goal::Switch(&head, tip))
+    }
+    /// Undo what a commit changed, in a new commit after `HEAD`. A file that the commit
+    /// changed must still be as the commit left it.
     pub fn revert(&mut self, rev: &str) -> Result<Restored> {
+        self.worktree()?;
         self.mutation()?;
-        if rev != "HEAD" {
-            return Err(Error::invalid("only the latest commit can be reverted")
-                .next("undo the latest commit", "dvn revert HEAD"));
+        self.not_merging()?;
+        let id = self.resolve(rev)?;
+        let c = self.commit_obj(id)?;
+        self.doing(|| format!("revert: Revert {}", hex(&id)));
+        if !c.merged.is_empty() {
+            return Err(Error::invalid(format!(
+                "{rev} is a merge, and a revert undoes a commit with one parent"
+            ))
+            .named("unsupported")
+            .next("go back to a commit before it", "dvn reset --hard REV"));
         }
-        let c = self.commit_obj(self.resolve("HEAD")?)?;
         let parent = c.parent.ok_or_else(|| {
             Error::invalid("the first commit has nothing before it to go back to")
                 .named("unknown-revision")
+                .next("list the commits", "dvn log")
         })?;
-        if let Some(lock) = self.locked()?
-            && tree_id(&lock.tree()?)? != c.tree
-        {
-            // It may be the work of another branch.
-            return Err(Error::conflict(
-                "the last commit is not the one that dvn.lock names, so undoing it would change other data",
-            )
+        let head = self.tree(self.state.tip)?;
+        let latest = Some(id) == self.state.tip;
+        if let Some(lock) = self.locked()? {
+            if Some(id) != self.state.tip {
+                return Err(Error::invalid(
+                    "with dvn.lock, only the latest commit can be reverted",
+                )
+                .next("undo the latest commit", "dvn revert HEAD"));
+            }
+            if tree_id(&lock.tree()?)? != c.tree {
+                // It may be the work of another branch.
+                return Err(Error::conflict(
+                    "the last commit is not the one that dvn.lock names, so undoing it would change other data",
+                )
+                .next("list the commits", "dvn log"));
+            }
+        }
+        let manifests = self.db.join("manifests");
+        let old = self.tree(Some(parent))?;
+        let new = load_tree(&manifests, c.tree)?;
+        let mut tree = head.clone();
+        for p in old.keys().chain(new.keys()) {
+            let (before, after) = (old.get(p), new.get(p));
+            if before == after || head.get(p) == before {
+                continue;
+            }
+            if head.get(p) != after {
+                return Err(Error::conflict(format!(
+                    "{p} was changed again after the commit {}, so what that commit did to it cannot be undone alone",
+                    &hex(&id)[..12]
+                ))
+                .named("conflict")
+                .about(p.clone())
+                .next("see the commits that changed it", format!("dvn log -- {}", crate::word(p))));
+            }
+            match before {
+                Some(id) => tree.insert(p.clone(), *id),
+                None => tree.remove(p),
+            };
+        }
+        if tree == head {
+            return Err(Error::invalid(format!(
+                "nothing is left to undo: every file that the commit {} changed is as it was before it",
+                &hex(&id)[..12]
+            ))
+            .named("nothing-to-undo")
             .next("list the commits", "dvn log"));
         }
-        let tree_id = self.commit_obj(parent)?.tree;
-        let tree = load_tree(&self.db.join("manifests"), tree_id)?;
+        let tree_id = save_tree(&manifests, &tree)?;
         let target = self.committed(hex(&parent), tree);
         // The new commit would name a content that nothing holds.
         if let Some((p, id)) = target.tree.iter().find(|(_, id)| target.lacks(Some(**id))) {
             return Err(self.lacking(Some(*id), p, &target.from));
         }
-        let files = self.install(&target, &[], false, Goal::Revert(tree_id))?;
+        let files = self.install(&target, &[], false, Goal::Revert(tree_id, id))?;
         if self.locked()?.is_some() {
             let seen = self.known()?.seen;
             self.follow(&target.tree, self.state.tip, seen, target.tree.clone())?;
@@ -355,15 +521,17 @@ impl Repo {
         Ok(Restored {
             from: hex(&parent),
             commit: self.state.tip.map(|tip| hex(&tip)),
+            undone: (!latest).then(|| hex(&id)),
             files,
         })
     }
     /// The error for a file whose content would be lost.
     fn pending(&self, p: &str, missing: bool, goal: Goal<'_>) -> Error {
         let rev = match goal {
-            Goal::Revision(rev) => Some(rev),
+            Goal::Revision(rev) | Goal::Worktree(rev) => Some(rev),
             Goal::Lock => Some("--lock"),
-            Goal::Revert(_) => None,
+            Goal::Revert(..) | Goal::Switch(..) | Goal::Merge(..) | Goal::Abort => None,
+            Goal::Pick(..) | Goal::Stash | Goal::With(..) => None,
         };
         let word = crate::word(p);
         let force = |rev| format!("dvn checkout --force {rev} -- {word}");
@@ -384,21 +552,31 @@ impl Repo {
             match goal {
                 // The other files are those of another lock.
                 Goal::Lock => format!("dvn commit -m \"...\" -- {word}"),
-                _ => "dvn commit -m \"...\"".into(),
+                _ if self.lock().is_some() => "dvn commit -m \"...\"".into(),
+                // Without a lock, a commit takes what is staged, and -a every file.
+                _ => "dvn commit -a -m \"...\"".into(),
             },
         );
-        match rev {
-            Some(rev) => e.next("destroy them", force(rev)),
-            None => e,
+        match (rev, goal) {
+            (Some(rev), _) => e.next("destroy them", force(rev)),
+            (None, Goal::Switch(..) | Goal::Merge(..) | Goal::Pick(..)) => {
+                e.next("destroy them", format!("dvn restore -- {word}"))
+            }
+            (None, _) => e,
         }
     }
-    fn install(
+    pub(crate) fn install(
         &mut self,
         target: &Version,
         selected: &[String],
         force: bool,
         goal: Goal<'_>,
     ) -> Result<Vec<(String, FileState)>> {
+        self.worktree()?;
+        let (goal, more) = match goal {
+            Goal::With(goal, more) => (*goal, Some(more)),
+            goal => (goal, None),
+        };
         let locked = self.locked()?.is_some();
         let to_lock = matches!(goal, Goal::Lock);
         let known = self.known()?;
@@ -411,7 +589,13 @@ impl Repo {
         let mut changes = Vec::new();
         let db_device = crate::space::device(&self.db)?;
         let mut space: BTreeMap<u64, (PathBuf, u64)> = BTreeMap::new();
-        let names: BTreeSet<&String> = if selected.is_empty() {
+        // A switch leaves alone what both commits have alike, with its changes.
+        let switching = matches!(goal, Goal::Switch(..));
+        let names: BTreeSet<&String> = if switching && !force {
+            let both = base.keys().chain(target.tree.keys());
+            both.filter(|p| base.get(*p) != target.tree.get(*p))
+                .collect()
+        } else if selected.is_empty() {
             base.keys()
                 .chain(target.tree.keys())
                 .chain(state.tracked.keys())
@@ -493,6 +677,11 @@ impl Repo {
             let actual = actual?;
             let hint = actual.as_ref().and_then(|(_, stamp)| stamp.hint());
             let actual = actual.map(|(id, _)| id);
+            // What is put aside is what the index got. A file that changed since then
+            // would be lost.
+            if matches!(goal, Goal::Stash) && tracked && actual != self.state.indexed(head, &p) {
+                return Err(scan::changed(&p));
+            }
             if actual != new && target.lacks(new) {
                 return Err(self.lacking(new, &p, &target.from));
             }
@@ -511,17 +700,25 @@ impl Repo {
             // A file that only the lock names came with it, and nobody took it out here.
             let taken_out =
                 !tracked && base.is_some() && (!locked || head.get(&p) == base.as_ref());
+            // What is staged and in no commit would be gone with the index entry.
+            let only_worktree = matches!(goal, Goal::Worktree(_));
+            let staged = !locked && !only_worktree && self.state.staged.contains_key(&p);
             let pending = match goal {
                 Goal::Lock => lost,
                 _ => {
                     let added = tracked && base.is_none();
-                    lost || taken_out || added || tracked && actual != base
+                    lost || taken_out || added || staged || tracked && actual != base
                 }
             };
             if !force && pending {
                 return Err(self.pending(&p, tracked && actual.is_none(), goal));
             }
-            if new.is_some() {
+            if only_worktree {
+                // The index is not touched. The file differs from it now, or may.
+                if tracked && actual != new {
+                    state.tracked.insert(p.clone(), None);
+                }
+            } else if new.is_some() {
                 // With a lock, a hint that stays true is kept. Without one, the next commit
                 // finds all of them again.
                 let hint = self.state.tracked.get(&p).copied().flatten();
@@ -529,6 +726,26 @@ impl Repo {
                 state.tracked.insert(p.clone(), hint.filter(|_| keep));
             } else {
                 state.tracked.remove(&p);
+            }
+            if !locked && !only_worktree {
+                // The index has the file as the target does. Where `HEAD` stays, that is
+                // staged, and where it moves to the target, nothing is.
+                let moves = matches!(
+                    goal,
+                    Goal::Switch(..)
+                        | Goal::Revert(..)
+                        | Goal::Merge(_, Some(_))
+                        | Goal::Pick(_, Some(_), _)
+                        | Goal::Stash
+                );
+                match new.filter(|new| !moves && head.get(&p) != Some(new)) {
+                    Some(new) => state.staged.insert(p.clone(), new),
+                    None => state.staged.remove(&p),
+                };
+                // A file that is taken whole from a commit is settled by that.
+                if let Some(merge) = &mut state.merge {
+                    merge.conflicts.remove(&p);
+                }
             }
             seen.note(&p, hint, new.filter(|_| actual == new));
             if actual != new && (tracked || new.is_some()) {
@@ -570,9 +787,41 @@ impl Repo {
             seen.save(&self.db);
             return Ok(Vec::new());
         }
-        if let Goal::Revert(tree) = goal {
-            state.tip =
-                Some(self.new_commit(tree, &format!("Revert {}", hex(&self.resolve("HEAD")?)))?)
+        if let Goal::Revert(tree, undone) = goal {
+            let commit = self.new_commit(tree, &format!("Revert {}", hex(&undone)))?;
+            state.set_tip(Some(commit))
+        }
+        if let Goal::Switch(head, tip) = goal {
+            state.set_head(head.clone(), tip);
+            // Only `reset --hard` comes here while a merge is open, and ends it.
+            state.merge = None
+        }
+        match goal {
+            Goal::Merge(merge, Some(tree)) => {
+                let commit = self.commit_with(tree, &merge.message, &[merge.theirs])?;
+                state.set_tip(Some(commit))
+            }
+            Goal::Merge(merge, None) | Goal::Pick(merge, None, _) => {
+                state.merge = Some(merge.clone())
+            }
+            Goal::Pick(merge, Some(tree), how) => {
+                let commit = self.picked(tree, &merge.message, merge.theirs, how)?;
+                state.set_tip(Some(commit))
+            }
+            Goal::Abort => state.merge = None,
+            _ => {}
+        }
+        if let Some(more) = more {
+            more(&mut state)
+        }
+        let whole = matches!(
+            goal,
+            Goal::Switch(..) | Goal::Merge(..) | Goal::Abort | Goal::Pick(..) | Goal::Stash
+        );
+        if whole && changes.is_empty() {
+            let key = self.stage_state(&mut state)?;
+            self.switch(key, state)?;
+            return Ok(Vec::new());
         }
         let store = self.store()?;
         let name = format!("txn-{}", unique());

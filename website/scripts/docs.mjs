@@ -13,6 +13,7 @@ const pages = [
 	['docs/git.md', 'git', 'dvn and Git', 'How dvn.lock ties each Git commit to its data, what the hooks do, and how conflicts are solved.'],
 	['docs/guide.md', 'reference', 'Reference', 'How each command behaves, all options, file formats, limits and recovery.'],
 	['FORMAT.md', 'format', 'Repository format', 'What dvn writes to the disk, byte by byte.'],
+	['docs/protocol.md', 'protocol', 'The protocol', 'What two dvn programs say to each other when a repository is on another machine.'],
 	['benchmarks/README.md', 'measurements', 'Measurements', 'Speed and storage on generated tables, with the commands that repeat them.'],
 	['CHANGELOG.md', 'changes', 'Changes', 'What is new in each version.'],
 ];

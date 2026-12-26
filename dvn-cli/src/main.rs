@@ -1,11 +1,12 @@
 mod answer;
 mod git;
 mod synced;
+mod todo;
 use anstream::AutoStream;
 use clap::{Args, ColorChoice, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use dvn_core::{
-    Change, Device, DiffOptions, Drive, Error, Limits, Lock, Outcome, Paint, Profile, Repo, Result,
-    ShowOptions, Tone, check_lock, diff_files, json, show_file,
+    AddOptions, Change, Device, DiffOptions, Drive, Error, Limits, Lock, Outcome, Paint, Profile,
+    Repo, Reset, Result, ShowOptions, Start, Tone, check_lock, diff_files, json, show_file,
 };
 use std::{
     env,
@@ -26,17 +27,20 @@ to a line and ends with one of the type \"end\". Errors go to stderr with a name
 and what can be done. Exit codes: 0 done, 1 differences (diff --exit-code), 2 wrong usage,
 3 conflict, 4 damaged data, 5 input, output or unsupported.
 
-A revision is HEAD, a tag, the first 8 or more digits of a commit ID, or HEAD~N or TAG~N for
-the Nth commit before it. After \"dvn git on\", git:REV is the data that belongs to a commit of
-Git, such as git:main. data:ID is the newest commit with the data that \"dvn log\" shows this
-ID for, by its first 8 or more digits.
+A revision is HEAD, a branch, REMOTE/BRANCH, a tag, or the first 8 or more digits of a commit
+ID. ~N after it goes N commits back, and ^2 to the second parent of a merge. HEAD@{N} and
+BRANCH@{N} are where it was N moves ago, and stash@{N} is an entry of the stash. After
+\"dvn git on\", git:REV is the data that belongs to a commit of Git, such as git:main. data:ID
+is the newest commit with the data that \"dvn log\" shows this ID for, by its first 8 or more
+digits.
 Only file bytes and relative UTF-8 paths are versioned. Filesystem metadata, ACLs,
 timestamps, alternate streams, hard-link topology, sparse layout and xattrs are excluded.
 Close programs that write to tracked files before commit or checkout.
 Deleted bytes remain in history. Keep a separate backup for device loss.";
 const DIFF: &str = "\
-In files of lines and in SAS, Stata, R and Parquet files, diff shows the rows that differ
-as a table: +++ added, --- removed, -> changed, with old->new in each cell that changed.
+In files of lines and in SAS, Stata, SPSS, R, Parquet, Feather and Excel files, diff shows
+the rows that differ as a table: +++ added, --- removed, -> changed, with old->new in each
+cell that changed.
 Above the names of the columns, ! marks a row that says which ones were added (+++),
 removed (---) or moved (:). Columns that do not fit are left out as ..., those without
 changes first. Lines are numbered from 1, or given by their byte if counting them would
@@ -62,13 +66,19 @@ Rows are paired in the order of the files. These options say what else belongs t
 A name in a list that holds a comma goes between double quotes, as in a CSV file, and its
 number does as well: --columns 'loan,\"rate, adjusted\"' or --columns 1,4.
 
-  dvn diff --files old.csv new.csv               two files on the disk
+  dvn diff --no-index old.csv new.csv            two files on the disk
   dvn diff HEAD~3:prices.csv HEAD:prices_v2.csv  two files in the history
   dvn diff git:main                              the data of a commit of Git";
 const CHECKOUT: &str = "\
-Checkout restores working files and what is tracked. HEAD stays at the latest commit, so
-commit the restored files to make them the newest version. A tracked file that is missing
+As in Git, `dvn checkout NAME` goes to a branch and `dvn checkout REV` to a commit on no
+branch: HEAD moves, and the files that differ between the two commits are put in place.
+
+With paths after --, checkout restores those files, or all files in a folder, and HEAD stays
+where it is. `dvn checkout REV -- .` in the top folder restores every file of the commit.
+Commit the restored files to make them the newest version. A tracked file that is missing
 needs --force to come back in place.
+
+With dvn.lock the branches of Git lead, and `dvn checkout REV` restores every file.
 
 With --lock, the files are those that dvn.lock names, which Git keeps beside the code. A file
 is replaced without --force if a commit has what it holds now.";
@@ -86,7 +96,8 @@ data. Then every commit of Git says which data belongs to it:
   dvn diff git:v1                   what changed in the data since the Git tag v1
   dvn status --lock                 whether the files are those of dvn.lock";
 const SHOW: &str = "\
-Shows CSV and other text, SAS, Stata, R, Parquet and Excel files, from the disk or from history:
+Shows CSV and other text, SAS, Stata, SPSS, R, Parquet, Feather and Excel files, from the disk
+or from history:
 
   dvn show loans.dta
   dvn show HEAD~3:loans.sas7bdat --rows 501:520 --columns loan,rate
@@ -94,7 +105,7 @@ Shows CSV and other text, SAS, Stata, R, Parquet and Excel files, from the disk 
 
 In files of text, rows are lines, and line 1 often holds the names of the columns.";
 
-/// Version control for large data files on one machine
+/// Version control for large data files, with the commands of Git
 #[derive(Parser)]
 #[command(name = "dvn", bin_name = "dvn", version, max_term_width = 100)]
 #[command(before_long_help = EXAMPLES, after_long_help = NOTES)]
@@ -166,32 +177,77 @@ enum Hasher {
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Start a repository in the current folder
+    /// Start a repository in the current folder, or in DIR
     Init {
+        /// Make a repository without working files, for others to clone and push to
+        #[arg(long)]
+        bare: bool,
         /// How files are cut into chunks
         #[arg(long, value_enum, default_value = "cdc")]
         profile: Chunks,
         /// How chunks are stored
         #[arg(long, value_enum, default_value = "compact")]
         storage: Storage,
+        /// The folder, which is made if it is not there [default: the current folder]
+        #[arg(value_name = "DIR")]
+        dir: Option<PathBuf>,
     },
-    /// Track files, or all files in a folder
+    /// Make a repository from another one, with its commits and its files
+    #[command(
+        long_about = "Make a repository from another one.\n\nThe new repository gets every commit that the branches of the other lead to, and the files of the branch that the other is on. It knows the other as the remote `origin`, and its branch follows the branch there, so `dvn pull` and `dvn push` need no names.\n\nPATH is the folder of a repository, bare or with working files, or `file://` and its path. A repository on another machine is `ssh://HOST/PATH` or `HOST:PATH`: dvn reaches it through `ssh`, and dvn has to be installed there. One on a web server is `https://HOST/PATH`. Where the server starts `dvn http-backend`, dvn fetches from it and pushes to it. Where it only gives out the files, dvn reads them and cannot push. Without DIR the clone goes into a folder of the same name below the current one."
+    )]
+    Clone {
+        /// Make a clone without working files, which has the branches of the other as its own
+        #[arg(long)]
+        bare: bool,
+        /// Start on this branch of the other repository instead of the one that it is on
+        #[arg(short, long, value_name = "NAME")]
+        branch: Option<String>,
+        /// The repository to clone: a folder, ssh://HOST/PATH or HOST:PATH, or https://HOST/PATH
+        #[arg(value_name = "PATH")]
+        source: String,
+        /// The folder for the clone, which is new or empty
+        #[arg(value_name = "DIR")]
+        dir: Option<PathBuf>,
+    },
+    /// Stage what files hold for the next commit. With dvn git on, only track them
     Add {
-        /// Files and folders to track. Put -- before a name that starts with a dash
-        #[arg(required = true, value_name = "PATH")]
+        /// Every file of the repository, and as removed every tracked file that is gone
+        #[arg(short = 'A', long, conflicts_with = "update")]
+        all: bool,
+        /// Only files that are tracked already
+        #[arg(short, long)]
+        update: bool,
+        /// Also a file that .dvnignore leaves out
+        #[arg(short, long)]
+        force: bool,
+        /// Files and folders to stage. Put -- before a name that starts with a dash
+        #[arg(value_name = "PATH", required_unless_present_any = ["all", "update"])]
         paths: Vec<String>,
     },
-    /// Stop tracking files. The files and their history stay
+    /// Delete files and stage that, or with --cached only stop tracking them
     Rm {
-        /// Says that the working files stay. dvn never deletes them, so it is required
-        #[arg(long, required = true)]
+        /// Leave the working files where they are
+        #[arg(long)]
         cached: bool,
-        /// Files to stop tracking
+        /// Delete a file even if it holds content that no commit has
+        #[arg(short, long)]
+        force: bool,
+        /// Take every tracked file of a folder
+        #[arg(short)]
+        recursive: bool,
+        /// Files to remove
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<String>,
     },
-    /// Show what changed since the last commit
+    /// Show what is staged, what changed and what is not tracked
     Status {
+        /// One line for each file, as git status -s
+        #[arg(short, long, conflicts_with = "lock")]
+        short: bool,
+        /// With -s, a first line with the branch and the one that it follows
+        #[arg(short, long, requires = "short")]
+        branch: bool,
         /// Read every tracked file instead of trusting its size and time
         #[arg(long)]
         exact: bool,
@@ -205,23 +261,43 @@ enum Command {
         #[arg(long, requires = "lock")]
         exit_code: bool,
     },
-    /// Record the current contents of the tracked files
+    /// Record what is staged, or with -a every tracked file as it is
     Commit {
+        /// Take every tracked file as it is now, and leave out those that are gone
+        #[arg(short, long)]
+        all: bool,
         /// What this version is, for the log
-        #[arg(short, long, allow_hyphen_values = true)]
-        message: String,
+        #[arg(
+            short,
+            long,
+            allow_hyphen_values = true,
+            required_unless_present = "amend"
+        )]
+        message: Option<String>,
+        /// Replace the last commit by this one. Without -m it keeps its message
+        #[arg(long)]
+        amend: bool,
+        /// Keep the message of the commit that is replaced, which --amend does anyway
+        #[arg(long, requires = "amend", conflicts_with = "message")]
+        no_edit: bool,
         /// Where chunk IDs are computed
         #[arg(long, value_enum, default_value = "auto")]
         device: Hasher,
         /// Only these files. The others stay as they were in the last commit
-        #[arg(last = true, value_name = "PATH")]
+        #[arg(value_name = "PATH")]
         paths: Vec<String>,
     },
     /// List the commits, the newest first
     Log {
         /// How many commits to list [default: 20, and all with --json]
-        #[arg(long, value_name = "N")]
+        #[arg(short = 'n', long = "max-count", alias = "limit", value_name = "N")]
         limit: Option<u64>,
+        /// One line for each commit
+        #[arg(long)]
+        oneline: bool,
+        /// The commits that lead to this revision, or with A..B those that lead to B and
+        /// not to A [default: HEAD]
+        rev: Option<String>,
         /// Only commits that changed one of these files
         #[arg(last = true, value_name = "PATH")]
         paths: Vec<String>,
@@ -232,12 +308,124 @@ enum Command {
     /// Show what differs between the working files and a commit, two commits, or any two files
     #[command(after_long_help = DIFF)]
     Diff(DiffArgs),
-    /// Restore working files from a commit, or export files with --output and --into
+    /// List the branches, or make, rename or delete one
+    Branch {
+        /// Delete the branch NAME, if HEAD leads to its commits
+        #[arg(short = 'd', long, conflicts_with_all = ["rename", "force_delete"])]
+        delete: bool,
+        /// Delete the branch NAME, whatever leads to its commits
+        #[arg(short = 'D', conflicts_with = "rename")]
+        force_delete: bool,
+        /// Accepted as in Git. The list always has the commit of each branch
+        #[arg(short, long)]
+        verbose: bool,
+        /// Rename the branch OLD, or the one that HEAD names, to NEW
+        #[arg(short = 'm', long = "move")]
+        rename: bool,
+        /// List the branches of remotes as well
+        #[arg(short = 'a', long)]
+        all: bool,
+        /// Let NAME, or the branch of HEAD, follow the branch UPSTREAM, as origin/main
+        #[arg(short = 'u', long = "set-upstream-to", value_name = "UPSTREAM",
+            conflicts_with_all = ["delete", "force_delete", "rename", "all"])]
+        upstream: Option<String>,
+        /// Let it follow no branch any more
+        #[arg(long, conflicts_with_all = ["delete", "force_delete", "rename", "all", "upstream"])]
+        unset_upstream: bool,
+        /// NAME [REV] for a new branch at REV [default: HEAD]. Without it, the branches
+        /// are listed
+        #[arg(value_name = "NAME")]
+        names: Vec<String>,
+    },
+    /// Go to another branch, and put its files in place
+    Switch {
+        /// Make the branch NAME first, at REV [default: HEAD]
+        #[arg(short = 'c', long, value_name = "NAME", conflicts_with = "detach")]
+        create: Option<String>,
+        /// Go to the commit REV, on no branch
+        #[arg(long)]
+        detach: bool,
+        /// Make every tracked file what the commit has, and lose changes that are not
+        /// committed
+        #[arg(long)]
+        discard_changes: bool,
+        /// The branch, or with -c and --detach the revision
+        #[arg(value_name = "NAME")]
+        target: Option<String>,
+    },
+    /// Make working files what the index has, or the index what a commit has
+    Restore {
+        /// The commit to take the files from [default: the index, and HEAD with --staged]
+        #[arg(short, long, value_name = "REV")]
+        source: Option<String>,
+        /// Restore the index, and leave the working files
+        #[arg(short = 'S', long)]
+        staged: bool,
+        /// Restore the working files. With --staged, both
+        #[arg(short = 'W', long)]
+        worktree: bool,
+        /// In a merge, make an unmerged file what this branch has
+        #[arg(long, conflicts_with_all = ["source", "staged", "worktree", "theirs"])]
+        ours: bool,
+        /// In a merge, make an unmerged file what the other side has
+        #[arg(long, conflicts_with_all = ["source", "staged", "worktree"])]
+        theirs: bool,
+        /// Files and folders to restore. `.` in the top folder is every file
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<String>,
+    },
+    /// Bring the commits of another branch into this one
+    #[command(
+        long_about = "Bring the commits of another branch, a tag or a commit into the branch of HEAD.\n\nThe branch moves forward if it can. Otherwise each file that only one side changed is taken from that side, and a commit with two parents is made. Files are compared as a whole, by their IDs, and no content is read.\n\nA file that both sides changed is unmerged. dvn writes nothing into it: it stays as this branch has it. `dvn status` lists such files, and `dvn diff --theirs` shows what the other side has. Make each file right, or take a side whole with `dvn restore --ours PATH` or `--theirs`, then `dvn add PATH` and `dvn merge --continue`. `dvn merge --abort` goes back to before the merge."
+    )]
+    Merge {
+        /// Only move the branch forward, and refuse if that takes a new commit
+        #[arg(long, conflicts_with_all = ["no_ff", "proceed", "abort"])]
+        ff_only: bool,
+        /// Make a commit with two parents also where the branch could move forward
+        #[arg(long, conflicts_with_all = ["proceed", "abort"])]
+        no_ff: bool,
+        /// End a merge whose files are all settled
+        #[arg(long = "continue", conflicts_with_all = ["abort", "name", "message"])]
+        proceed: bool,
+        /// Go back to before the merge
+        #[arg(long, conflicts_with_all = ["name", "message"])]
+        abort: bool,
+        /// The message of the commit [default: as Git writes it, Merge branch 'NAME']
+        #[arg(short, long, value_name = "TEXT")]
+        message: Option<String>,
+        /// The branch, tag or commit to merge
+        #[arg(value_name = "NAME", required_unless_present_any = ["proceed", "abort"])]
+        name: Option<String>,
+    },
+    /// Move the branch to a commit, or take files out of the next commit
+    Reset {
+        /// Move only the branch. What was committed since is staged
+        #[arg(long, conflicts_with_all = ["mixed", "hard"])]
+        soft: bool,
+        /// Move the branch and the index, and leave the working files [default]
+        #[arg(long, conflicts_with = "hard")]
+        mixed: bool,
+        /// Move the branch, the index and the working files, and lose changes that are
+        /// not committed
+        #[arg(long)]
+        hard: bool,
+        /// The commit to go to [default: HEAD]
+        #[arg(value_name = "REV")]
+        rev: Option<String>,
+        /// Only these files, in the index: the branch stays
+        #[arg(last = true, value_name = "PATH")]
+        paths: Vec<String>,
+    },
+    /// Go to a branch or a commit, restore files, or export them with --output and --into
     #[command(after_long_help = CHECKOUT)]
     Checkout {
         /// Discard pending changes to the files that are restored
-        #[arg(long)]
+        #[arg(short, long)]
         force: bool,
+        /// Make the branch NAME at REV [default: HEAD] and go to it
+        #[arg(short = 'b', value_name = "NAME", conflicts_with_all = ["output", "into", "lock"])]
+        branch: Option<String>,
         /// Write the one PATH as it was in REV to this new file, or to stdout if it is -, and
         /// change nothing else
         #[arg(long, value_name = "DEST")]
@@ -249,18 +437,20 @@ enum Command {
         /// Take the files that dvn.lock names
         #[arg(long, conflicts_with_all = ["rev", "output", "into"])]
         lock: bool,
-        /// The commit to take the files from
-        #[arg(required_unless_present = "lock")]
+        /// The branch or the commit to go to, or to take the files from [default: HEAD]
         rev: Option<String>,
-        /// Only these files [default: every tracked file]
+        /// Only restore these files, and leave HEAD where it is
         #[arg(last = true, value_name = "PATH")]
         paths: Vec<String>,
     },
     /// List the names of commits, or give one a name
     Tag {
         /// Delete this tag. The commit stays
-        #[arg(long, value_name = "NAME", conflicts_with_all = ["name", "rev"])]
+        #[arg(short = 'd', long, value_name = "NAME", conflicts_with_all = ["name", "rev"])]
         delete: Option<String>,
+        /// List the tags, as without a name
+        #[arg(short = 'l', long, conflicts_with_all = ["name", "rev", "delete"])]
+        list: bool,
         /// The new tag. Without it, all tags are listed
         name: Option<String>,
         /// The commit that it names [default: HEAD, or with dvn.lock the commit that has its files]
@@ -272,13 +462,203 @@ enum Command {
         #[command(subcommand)]
         command: GitCommand,
     },
-    /// Undo the latest commit with a new commit
+    /// Undo what a commit changed, with a new commit
     Revert {
-        /// The commit to undo. Only HEAD can be undone
-        #[arg(value_name = "HEAD")]
+        /// The commit to undo
+        #[arg(value_name = "COMMIT")]
         rev: String,
     },
+    /// Answer one fetch or clone from another machine, and end. ssh starts this, not people
+    #[command(hide = true)]
+    UploadPack {
+        /// The folder of the repository, with %XX for what a shell would change
+        #[arg(value_name = "PATH")]
+        path: String,
+    },
+    /// Answer one push from another machine, and end. ssh starts this, not people
+    #[command(hide = true)]
+    ReceivePack {
+        /// The folder of the repository, with %XX for what a shell would change
+        #[arg(value_name = "PATH")]
+        path: String,
+    },
+    /// Answer one request that a web server passes on, and end. The web server starts this
+    /// as a CGI program, as it starts git http-backend, and not people
+    #[command(hide = true)]
+    HttpBackend,
+    /// Apply what commits changed, each as a new commit here
+    #[command(
+        long_about = "Apply what commits changed, each as a new commit after HEAD with the message and the author of its commit.\n\nA commit is applied by file: a file that it changed and that is here as it was before that commit becomes what the commit made of it. A commit whose changes are here already is passed over. If a commit changed a file that was changed here as well, the cherry-pick stops there: the file stays as it is here, and `dvn status` lists it as unmerged. Settle it as in a merge, with `dvn add`, and go on with --continue."
+    )]
+    CherryPick {
+        /// Go on after the files of the commit that stopped are settled
+        #[arg(long = "continue", conflicts_with_all = ["skip", "abort"])]
+        proceed: bool,
+        /// Pass over the commit that stopped
+        #[arg(long, conflicts_with = "abort")]
+        skip: bool,
+        /// Go back to before the cherry-pick
+        #[arg(long)]
+        abort: bool,
+        /// The commits, or A..B for those that lead to B and not to A
+        #[arg(
+            value_name = "COMMIT",
+            required_unless_present_any = ["proceed", "skip", "abort"],
+            conflicts_with_all = ["proceed", "skip", "abort"]
+        )]
+        commits: Vec<String>,
+    },
+    /// Put the commits of this branch after another commit
+    #[command(
+        long_about = "Put the commits of this branch after another commit.\n\nThe commits that lead to HEAD and not to UPSTREAM are applied one after the other, each as a new commit, after UPSTREAM or after the commit that --onto names. Then the branch names the last of them. The old commits stay in the repository for as long as the reflog names them. Merges are left out: what they brought in is applied commit by commit.\n\nIf a commit changed a file that was changed there as well, the rebase stops: settle the file as in a merge, with `dvn add`, and go on with --continue. A branch that others have fetched should not be rebased: they have the old commits."
+    )]
+    Rebase {
+        /// Go on after the files of the commit that stopped are settled
+        #[arg(long = "continue", conflicts_with_all = ["skip", "abort"])]
+        proceed: bool,
+        /// Pass over the commit that stopped
+        #[arg(long, conflicts_with = "abort")]
+        skip: bool,
+        /// Go back to before the rebase, with the branch as it was
+        #[arg(long)]
+        abort: bool,
+        /// Say in an editor what is done with each commit: pick, reword, edit, squash,
+        /// fixup or drop, and in which order
+        #[arg(short, long, conflicts_with_all = ["proceed", "skip", "abort"])]
+        interactive: bool,
+        /// Put the commits after this commit instead of after UPSTREAM
+        #[arg(long, value_name = "NEWBASE", conflicts_with_all = ["proceed", "skip", "abort"])]
+        onto: Option<String>,
+        /// What leads to it stays where it is [default: the branch that this one follows]
+        #[arg(value_name = "UPSTREAM", conflicts_with_all = ["proceed", "skip", "abort"])]
+        upstream: Option<String>,
+        /// Switch to this branch first
+        #[arg(value_name = "BRANCH")]
+        branch: Option<String>,
+    },
+    /// Put aside what is not committed, and bring it back later
+    #[command(
+        args_conflicts_with_subcommands = true,
+        long_about = "Put aside what is not committed, and bring it back later.\n\nWithout a command, or with `push`, what the index and the tracked working files hold beside the last commit is stored, and both are made what the commit has. `pop` brings the newest entry back and drops it, `apply` keeps it. STASH is `stash@{N}` or N, and 0 is the newest.\n\nAn entry is brought back by file. If a file changed in the stash and in the commits since, nothing is applied: `dvn stash branch NAME` goes on where the stash was made."
+    )]
+    Stash {
+        #[command(subcommand)]
+        command: Option<StashCommand>,
+        /// What the entry is, for the list
+        #[arg(short, long, value_name = "TEXT")]
+        message: Option<String>,
+        /// Also the files that are not tracked and not ignored
+        #[arg(short = 'u', long)]
+        include_untracked: bool,
+        /// Ask for each changed file whether to put it aside
+        #[arg(short, long)]
+        patch: bool,
+    },
+    /// List where HEAD was, the newest first
+    #[command(
+        long_about = "List where HEAD was, the newest first.\n\nEvery commit, switch, reset, merge, cherry-pick and rebase moves HEAD, and each move is written down. `HEAD@{N}` is a revision: the commit that HEAD was at N moves ago. A commit that no branch leads to any more stays in the repository while an entry names it, so `dvn reset --hard HEAD@{1}` undoes the last move. `dvn reflog BRANCH` lists where a branch was, and `BRANCH@{N}` is the commit that it was at N moves ago.\n\n`dvn gc` lets entries go that are older than 90 days, or than 30 days if the commit of HEAD does not come from theirs. A repository that follows Git keeps no reflog: Git's own says where the project was."
+    )]
+    Reflog {
+        #[command(subcommand)]
+        command: Option<ReflogCommand>,
+        /// How many entries to list [default: all]
+        #[arg(short = 'n', long = "max-count", value_name = "N")]
+        limit: Option<u64>,
+        /// A branch of this repository, for where it was [default: HEAD]
+        #[arg(value_name = "BRANCH")]
+        name: Option<String>,
+    },
+    /// List the repositories that this one exchanges commits with, or name one
+    Remote {
+        /// Show the address of each
+        #[arg(short, long)]
+        verbose: bool,
+        #[command(subcommand)]
+        command: Option<RemoteCommand>,
+    },
+    /// Bring the commits of a remote, and note where its branches are
+    #[command(
+        long_about = "Bring the commits of a remote, and note where its branches are.\n\nEvery commit that a branch of the remote leads to and that is not here is copied, with its files, and each chunk is checked against its ID. Then `REMOTE/BRANCH` names where each branch of the remote is, for all of them in one step. No working file and no branch of this repository changes: `dvn merge REMOTE/BRANCH` or `dvn pull` does that.\n\nWithout REMOTE it is the remote that the branch of HEAD follows, or `origin`."
+    )]
+    Fetch {
+        /// Fetch from every remote
+        #[arg(long, conflicts_with = "remote")]
+        all: bool,
+        /// Drop the names of branches that the remote no longer has
+        #[arg(short, long)]
+        prune: bool,
+        /// The remote [default: the one that the branch follows, or origin]
+        #[arg(value_name = "REMOTE")]
+        remote: Option<String>,
+    },
+    /// Fetch from a remote and merge its branch into this one
+    #[command(
+        long_about = "Fetch from a remote and merge its branch into the branch of HEAD.\n\nWithout names it is the branch that this one follows, which `dvn clone` and `dvn push -u` set. A pull merges as `dvn merge` does, or with `--rebase` puts the commits of this branch after those that came. A file that both sides changed is unmerged, and stays as it is here until it is settled."
+    )]
+    Pull {
+        /// Only move the branch forward, and refuse if that takes a new commit
+        #[arg(long)]
+        ff_only: bool,
+        /// Put the commits of this branch after those that come, instead of merging
+        #[arg(short, long, conflicts_with = "ff_only")]
+        rebase: bool,
+        /// Fetch from every remote first
+        #[arg(long)]
+        all: bool,
+        /// The remote [default: the one that the branch follows]
+        #[arg(value_name = "REMOTE")]
+        remote: Option<String>,
+        /// The branch there to merge [default: the one that the branch follows]
+        #[arg(value_name = "BRANCH")]
+        branch: Option<String>,
+    },
+    /// Send the commits of a branch to a remote, and move the branch there
+    #[command(
+        long_about = "Send the commits of a branch to a remote, and move the branch there.\n\nThe branch there moves only forward: if it has commits that are not here, the push is refused, and `dvn pull` brings them first. A branch that the other repository has its working files on is not moved either, so push to a bare repository.\n\nWithout names it is the branch of HEAD and the branch that it follows. `dvn push -u REMOTE BRANCH` sends a branch for the first time and lets it follow."
+    )]
+    Push {
+        /// Let the branch follow the one that it is pushed to
+        #[arg(short = 'u', long)]
+        set_upstream: bool,
+        /// Move the branch there even if that drops commits, and replace tags
+        #[arg(short, long)]
+        force: bool,
+        /// Send every tag as well
+        #[arg(long)]
+        tags: bool,
+        /// Send every branch
+        #[arg(long, conflicts_with_all = ["branch", "delete"])]
+        all: bool,
+        /// Remove the branch at the remote
+        #[arg(short, long, requires = "branch", conflicts_with_all = ["set_upstream", "tags"])]
+        delete: bool,
+        /// The remote [default: the one that the branch follows]
+        #[arg(value_name = "REMOTE")]
+        remote: Option<String>,
+        /// The branch to send [default: the branch of HEAD]
+        #[arg(value_name = "BRANCH")]
+        branch: Option<String>,
+    },
+    /// Show or set who makes the commits of this repository
+    #[command(
+        long_about = "Show or set who makes the commits of this repository.\n\n`dvn config user.name \"Ada Lovelace\"` and `dvn config user.email ada@example.org` set it, `dvn config user.name` shows it, and `--unset` takes it away. Without it, the author is the one that Git has, as before. The variable DVN_AUTHOR comes before both.\n\n`--list` shows every setting under the name that Git has for it: the remotes, and which branch follows which."
+    )]
+    Config {
+        /// Take the setting away
+        #[arg(long, requires = "key", conflicts_with = "value")]
+        unset: bool,
+        /// List every setting
+        #[arg(short, long, conflicts_with_all = ["key", "value"])]
+        list: bool,
+        /// user.name or user.email
+        #[arg(value_name = "KEY", required_unless_present = "list")]
+        key: Option<String>,
+        /// The new value. Without it, the setting is shown
+        #[arg(value_name = "VALUE")]
+        value: Option<String>,
+    },
     /// Check every stored byte
+    #[command(name = "fsck", alias = "verify")]
     Verify,
     /// Finish or undo a checkout that was interrupted
     Recover,
@@ -290,7 +670,7 @@ enum Command {
     },
     /// Take old versions of files out of the history for good
     #[command(
-        long_about = "Take out of the history every version of these files that the last commit does not hold.\n\nThis is for data that must be destroyed: a licence that ended, or a person who asked to be removed. Commit the file as it should stay, or take it out with `dvn rm --cached` and commit, and then forget the rest. The commits keep their IDs and the names and sizes of what was there. The content cannot come back.\n\nWithout --force this only lists what would be forgotten. The working files are never touched."
+        long_about = "Take out of the history every version of these files that neither the commit of HEAD nor the commit of a branch holds.\n\nThis is for data that must be destroyed: a licence that ended, or a person who asked to be removed. Commit the file as it should stay, or take it out with `dvn rm --cached` and commit, and then forget the rest. The commits keep their IDs and the names and sizes of what was there. The content cannot come back.\n\nWithout --force this only lists what would be forgotten. The working files are never touched."
     )]
     Forget {
         /// Do it. Without this, only say what would be forgotten
@@ -299,6 +679,120 @@ enum Command {
         /// Files and folders whose old versions go
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<String>,
+    },
+    /// Write what a web server needs to give this repository out, as in Git
+    #[command(
+        long_about = "Write what a web server needs to give this repository out, as in Git.\n\nA repository can be cloned and fetched from over HTTPS wherever a web server gives out its files: `dvn clone https://HOST/PATH`. Such a server lists no folder, so the tags are also in one file with a fixed name, `info/tags`. dvn keeps that file by itself whenever a tag or a branch changes, and this command writes it for a repository whose tags a dvn from before 0.6 has changed. It prints nothing."
+    )]
+    UpdateServerInfo,
+}
+#[derive(Subcommand)]
+enum StashCommand {
+    /// Put aside what is not committed [default]
+    Push {
+        /// What the entry is, for the list
+        #[arg(short, long, value_name = "TEXT")]
+        message: Option<String>,
+        /// Also the files that are not tracked and not ignored
+        #[arg(short = 'u', long)]
+        include_untracked: bool,
+        /// Ask for each changed file whether to put it aside
+        #[arg(short, long, conflicts_with = "paths")]
+        patch: bool,
+        /// Only these files and folders. All else stays as it is
+        #[arg(value_name = "PATH")]
+        paths: Vec<String>,
+    },
+    /// List what is stashed, the newest first
+    List,
+    /// Show what an entry changed
+    Show {
+        #[arg(value_name = "STASH")]
+        stash: Option<String>,
+    },
+    /// Bring an entry back and drop it
+    Pop {
+        /// Stage again what was staged
+        #[arg(long)]
+        index: bool,
+        #[arg(value_name = "STASH")]
+        stash: Option<String>,
+    },
+    /// Bring an entry back and keep it
+    Apply {
+        /// Stage again what was staged
+        #[arg(long)]
+        index: bool,
+        #[arg(value_name = "STASH")]
+        stash: Option<String>,
+    },
+    /// Let an entry go
+    Drop {
+        #[arg(value_name = "STASH")]
+        stash: Option<String>,
+    },
+    /// Let every entry go
+    Clear,
+    /// Start a branch where an entry was made, and bring the entry back there
+    Branch {
+        #[arg(value_name = "NAME")]
+        name: String,
+        #[arg(value_name = "STASH")]
+        stash: Option<String>,
+    },
+}
+#[derive(Subcommand)]
+enum ReflogCommand {
+    /// List where HEAD was, or a branch [default]
+    Show {
+        #[arg(value_name = "BRANCH")]
+        name: Option<String>,
+    },
+    /// Let entries go, so that gc can remove the commits that only they keep
+    Expire {
+        /// How old an entry has to be: now, or a number of days as 30.days.ago [default: as gc does it]
+        #[arg(long, value_name = "TIME")]
+        expire: Option<String>,
+        /// Accepted as in Git. The reflogs of HEAD and of every branch are always taken together
+        #[arg(long)]
+        all: bool,
+    },
+}
+#[derive(Subcommand)]
+enum RemoteCommand {
+    /// Give the repository at PATH the name NAME
+    Add {
+        #[arg(value_name = "NAME")]
+        name: String,
+        /// A folder, ssh://HOST/PATH or HOST:PATH, or https://HOST/PATH
+        #[arg(value_name = "PATH")]
+        address: String,
+    },
+    /// Show the address of a remote
+    GetUrl {
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+    /// Forget a remote and what is known of its branches. The repository itself stays
+    #[command(alias = "rm")]
+    Remove {
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+    /// Give a remote another name
+    Rename {
+        #[arg(value_name = "OLD")]
+        old: String,
+        #[arg(value_name = "NEW")]
+        new: String,
+    },
+    /// Change the address of a remote
+    SetUrl {
+        #[arg(value_name = "NAME")]
+        name: String,
+        /// A folder, ssh://HOST/PATH or HOST:PATH, or https://HOST/PATH
+        #[arg(value_name = "PATH")]
+        address: String,
     },
 }
 #[derive(Subcommand)]
@@ -388,14 +882,27 @@ struct DiffArgs {
     /// Exit with 1 if anything differs
     #[arg(long)]
     exit_code: bool,
+    /// Compare what is staged with the last commit, or with the one commit given
+    #[arg(long, visible_alias = "cached", conflicts_with_all = ["files", "lock"])]
+    staged: bool,
+    /// In a merge, compare the unmerged working files with what this branch has
+    #[arg(long, conflicts_with_all = ["files", "lock", "staged", "revs", "theirs", "base"])]
+    ours: bool,
+    /// In a merge, compare them with what the other side has
+    #[arg(long, conflicts_with_all = ["files", "lock", "staged", "revs", "base"])]
+    theirs: bool,
+    /// In a merge, compare them with what both sides started from
+    #[arg(long, conflicts_with_all = ["files", "lock", "staged", "revs"])]
+    base: bool,
     /// Compare these two files on the disk instead. This needs no repository
-    #[arg(long, num_args = 2, value_names = ["OLD", "NEW"], conflicts_with_all = ["revs", "paths"])]
+    #[arg(long = "no-index", alias = "files", num_args = 2, value_names = ["OLD", "NEW"], conflicts_with_all = ["revs", "paths"])]
     files: Option<Vec<PathBuf>>,
     /// Compare the data that two versions of dvn.lock name. /dev/null stands for no data
     #[arg(long, num_args = 2, value_names = ["OLD", "NEW"], conflicts_with_all = ["revs", "files"])]
     lock: Option<Vec<PathBuf>>,
-    /// Two commits to compare, one to compare the working files with, or two files in commits,
-    /// each as REV:PATH [default: HEAD]
+    /// Two commits to compare, also as A..B, one to compare the working files with, or two
+    /// files in commits, each as REV:PATH [default: what is staged, and with dvn git on the
+    /// lock]
     #[arg(value_name = "REV")]
     revs: Vec<String>,
     /// Only these files
@@ -598,6 +1105,99 @@ fn terminal() -> usize {
 fn paths(repo: &Repo, cwd: &Path, raw: &[String]) -> Result<Vec<String>> {
     raw.iter().map(|s| repo.path(cwd, s)).collect()
 }
+/// A refusal of what the index of dvn does, in a repository where Git has the index.
+/// Ask for each file that differs from the last commit whether it is put aside, as
+/// `git stash -p` asks for each hunk. The answers are lines of the standard input.
+fn choose(repo: &Repo, untracked: bool) -> Result<Vec<String>> {
+    let status = repo.status(false)?;
+    let mut names: Vec<(String, &str)> = Vec::new();
+    for (path, state) in &status.files {
+        if *state != dvn_core::FileState::Unchanged {
+            names.push((path.clone(), state.name()))
+        }
+    }
+    if untracked {
+        names.extend(
+            status
+                .untracked
+                .iter()
+                .map(|path| (path.clone(), "untracked")),
+        )
+    }
+    let mut chosen = Vec::new();
+    let mut lines = io::stdin().lines();
+    let mut all = false;
+    for (path, state) in names {
+        if all {
+            chosen.push(path);
+            continue;
+        }
+        loop {
+            eprint!("Stash {path} ({state}) [y,n,q,a,d,?]? ");
+            let _ = io::stderr().flush();
+            let answer = match lines.next() {
+                Some(line) => line?,
+                // No more answers: what was said until here stands.
+                None => return Ok(chosen),
+            };
+            match answer.trim() {
+                "y" => chosen.push(path),
+                "n" => {}
+                "q" | "d" => return Ok(chosen),
+                "a" => {
+                    all = true;
+                    chosen.push(path)
+                }
+                _ => {
+                    eprintln!(
+                        "y - stash this file\nn - do not stash this file\nq - quit; stash what was chosen\na - stash this file and all that follow\nd - do not stash this file or any that follow"
+                    );
+                    continue;
+                }
+            }
+            break;
+        }
+    }
+    Ok(chosen)
+}
+/// Which entry of the stash a word names: `stash@{N}` or N, and the newest without one.
+fn stashed(word: Option<&str>) -> Result<u64> {
+    let Some(word) = word else {
+        return Ok(0);
+    };
+    let inner = word
+        .strip_prefix("stash@{")
+        .and_then(|rest| rest.strip_suffix('}'));
+    let digits = inner.unwrap_or(word);
+    let number = digits
+        .parse::<u64>()
+        .ok()
+        .filter(|_| !digits.starts_with('+'));
+    number.ok_or_else(|| {
+        Error::invalid(format!(
+            "{word} is no entry of the stash. Expected stash@{{N}} or N"
+        ))
+        .named("unknown-revision")
+        .next("list what is stashed", "dvn stash list")
+    })
+}
+fn follows_git(why: &str) -> Error {
+    Error::invalid(format!("this repository follows Git: {why}")).named("follows-git")
+}
+/// The names of files and folders, where the top folder of the repository is the empty
+/// name and stands for every file.
+fn specs(repo: &Repo, cwd: &Path, raw: &[String]) -> Result<Vec<String>> {
+    let top = |raw: &String| {
+        let rest = cwd.join(raw);
+        let rest = rest.strip_prefix(repo.root());
+        rest.is_ok_and(|rest| rest.components().next().is_none())
+    };
+    let name = |raw: &String| match top(raw) {
+        true => Ok(String::new()),
+        false => repo.path(cwd, raw),
+    };
+    raw.iter().map(name).collect()
+}
 /// The folder with the nearest lock, if no repository is nearer. A working tree of Git may
 /// lie inside another one, and then the repository above is not its own.
 fn loose(cwd: &Path) -> Option<&Path> {
@@ -632,41 +1232,115 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         })?;
         Ok(0)
     };
-    if let Command::Init { profile, storage } = command {
+    // A folder that a service copies to other computers is no place for a history.
+    let warn_synced = |place: &Path| {
+        let place = place.canonicalize().unwrap_or_else(|_| place.to_path_buf());
+        if let Some(service) = synced::service(&place, &|path| path.exists()) {
+            let e = Error::invalid(format!("this folder is in {service}, and dvn is not tested in folders that a service copies to other computers. Such a service copies the history file by file, so another computer can hold it half written, and two computers that commit give it conflicting copies. Use the project from one computer at a time, let the copying finish in between, and keep a backup"))
+                .named("synced-folder")
+                .next("check the history after it was copied", "dvn fsck");
+            git::warn(&e, json)
+        }
+    };
+    if let Command::Init {
+        bare,
+        profile,
+        storage,
+        dir,
+    } = command
+    {
         let profile = match profile {
             Chunks::Fixed => Profile::Fixed,
             Chunks::Cdc => Profile::Gear,
         };
-        Repo::init_with_storage(cwd, profile, matches!(storage, Storage::Compact))?;
-        git::shelter_or_warn(cwd, json);
-        if git::linked(cwd) {
-            let e = Error::invalid("this is a linked working tree of Git, and git worktree remove deletes it without asking, with the data and the history that dvn keeps here")
-                .named("history-at-risk")
-                .next("let Git refuse that", "git worktree lock .");
-            git::warn(&e, json)
+        let compact = matches!(storage, Storage::Compact);
+        let place = match &dir {
+            Some(dir) => cwd.join(dir),
+            None => cwd.to_path_buf(),
+        };
+        let place = place.as_path();
+        if bare {
+            Repo::init_bare(place, profile, compact)?
+        } else {
+            if dir.is_some() {
+                std::fs::create_dir_all(place)?
+            }
+            Repo::init_with_storage(place, profile, compact)?;
+            git::shelter_or_warn(place, json);
+            if git::linked(place) {
+                let e = Error::invalid("this is a linked working tree of Git, and git worktree remove deletes it without asking, with the data and the history that dvn keeps here")
+                    .named("history-at-risk")
+                    .next("let Git refuse that", "git worktree lock .");
+                git::warn(&e, json)
+            }
         }
-        let place = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
-        if let Some(service) = synced::service(&place, &|path| path.exists()) {
-            let e = Error::invalid(format!("this folder is in {service}, and dvn is not tested in folders that a service copies to other computers. Such a service copies the history file by file, so another computer can hold it half written, and two computers that commit give it conflicting copies. Use the project from one computer at a time, let the copying finish in between, and keep a backup"))
-                .named("synced-folder")
-                .next("check the history after it was copied", "dvn verify");
-            git::warn(&e, json)
-        }
-        let path = cwd.display().to_string();
+        warn_synced(place);
+        let path = place.display().to_string();
         // Beside code in Git, the next step is the one that ties the two together.
-        let next = match git::around(cwd) {
-            true => {
+        let next = match (bare, git::around(place)) {
+            (true, _) => {
+                "  a bare repository: it has no working files. To work with it: dvn clone PATH\n"
+            }
+            (false, true) => {
                 "  this folder is in a Git repository. To tie the data to its commits: dvn git on\n"
             }
-            false => "",
+            (false, false) => "",
         };
         return say(
             &|paint| {
                 let head = paint.head(Tone::Good, "initialised");
                 format!("{head} {path}\n{}", paint.soft(next))
             },
-            &|| format!("{}\n", json::end().text("path", &path).line()),
+            &|| {
+                let mut end = json::end();
+                end.text("path", &path);
+                if bare {
+                    end.flag("bare", true);
+                }
+                format!("{}\n", end.line())
+            },
         );
+    }
+    let asked = match &command {
+        Command::UploadPack { path } => Some((path, false)),
+        Command::ReceivePack { path } => Some((path, true)),
+        _ => None,
+    };
+    if let Command::HttpBackend = command {
+        // The request is in the variables of CGI and on the input, and the answer is
+        // bytes for the web server.
+        let var = |name: &str| std::env::var(name).ok();
+        dvn_core::http_backend(&var, io::stdin(), io::stdout(), limits)?;
+        return Ok(0);
+    }
+    if let Some((path, write)) = asked {
+        // The answers are bytes for the program at the other end, and nothing else is
+        // written to them.
+        dvn_core::answer_remote(path, write, io::stdin(), io::stdout(), limits)?;
+        return Ok(0);
+    }
+    if let Command::Clone {
+        bare,
+        branch,
+        source,
+        dir,
+    } = command
+    {
+        let (repo, done) = Repo::clone_from(
+            &source,
+            cwd,
+            dir.as_deref(),
+            bare,
+            branch.as_deref(),
+            limits,
+        )?;
+        let place = Path::new(&done.path);
+        if !bare {
+            git::shelter_or_warn(place, json)
+        }
+        warn_synced(place);
+        drop(repo);
+        return say(&|paint| done.painted(paint), &|| done.json());
     }
     // A list of paths that turned out empty must not stand for everything.
     if let Command::Checkout { paths, .. } | Command::Commit { paths, .. } = &command
@@ -728,7 +1402,41 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         ));
     }
     let command = match command {
-        Command::Show(args) => return show(args, json, limits, cwd),
+        Command::Stash {
+            command: Some(StashCommand::Show { stash }),
+            ..
+        } => {
+            // What an entry changed is what its commit changed.
+            let n = stashed(stash.as_deref())?;
+            let args = ShowArgs {
+                file: format!("stash@{{{n}}}"),
+                rows: None,
+                limit: None,
+                columns: Vec::new(),
+                sheet: None,
+                full: false,
+                table_id: false,
+                width: None,
+            };
+            return match show_commit(&args, json, limits, cwd)? {
+                Some(done) => Ok(done),
+                None => {
+                    open(cwd, false, limits, json)?.stash_revs(n)?;
+                    Err(Error::invalid(format!("stash@{{{n}}} cannot be shown")))
+                }
+            };
+        }
+        Command::Show(args) => {
+            // As in Git, a revision alone is its commit and what it changed. A file of
+            // that name on the disk comes first, as it did before.
+            let commit = !cwd.join(&args.file).exists()
+                && git::split(&args.file).is_none()
+                && !args.file.starts_with("git:");
+            if commit && let Some(done) = show_commit(&args, json, limits, cwd)? {
+                return Ok(done);
+            }
+            return show(args, json, limits, cwd);
+        }
         Command::Diff(mut args) if args.files.is_some() => {
             let files = args.files.take().unwrap_or_default();
             return args.show(json, |opts, out| {
@@ -758,6 +1466,18 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         Command::Gc { dry_run, .. } => !dry_run,
         Command::Forget { force, .. } => *force,
         Command::Tag { delete, name, .. } => delete.is_some() || name.is_some(),
+        Command::Branch {
+            names,
+            upstream,
+            unset_upstream,
+            ..
+        } => !names.is_empty() || upstream.is_some() || *unset_upstream,
+        Command::Remote { command, .. } => {
+            !matches!(command, None | Some(RemoteCommand::GetUrl { .. }))
+        }
+        Command::Config { value, unset, .. } => value.is_some() || *unset,
+        Command::Reflog { command, .. } => matches!(command, Some(ReflogCommand::Expire { .. })),
+        Command::Stash { command, .. } => !matches!(command, Some(StashCommand::List)),
         Command::Status { .. } | Command::Log { .. } | Command::Diff(_) | Command::Verify => false,
         _ => true,
     };
@@ -766,7 +1486,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         Command::Diff(args) => match &args.revs[..] {
             [a, b] if cwd.join(a).is_file() && cwd.join(b).is_file() => {
                 let (a, b) = (dvn_core::word(a), dvn_core::word(b));
-                Some(format!("dvn diff --files {a} {b}"))
+                Some(format!("dvn diff --no-index {a} {b}"))
             }
             [a] if cwd.join(a).is_file() => Some(format!("dvn diff -- {}", dvn_core::word(a))),
             _ => None,
@@ -786,8 +1506,280 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
     };
     let mut repo = open(cwd, writer, limits, json).map_err(hint)?;
     match command {
-        Command::Init { .. } | Command::Show(_) => unreachable!("they were done before"),
-        Command::Add { paths } => {
+        Command::Init { .. }
+        | Command::Clone { .. }
+        | Command::UploadPack { .. }
+        | Command::ReceivePack { .. }
+        | Command::HttpBackend
+        | Command::Show(_) => {
+            unreachable!("they were done before")
+        }
+        Command::Remote { verbose, command } => {
+            let Some(command) = command else {
+                let all = repo.remotes();
+                return say(
+                    &|paint| {
+                        let width = all.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
+                        let line = |(name, address): &(String, String)| match verbose {
+                            true => {
+                                format!("{}  {address}\n", paint.strong(&format!("{name:width$}")))
+                            }
+                            false => format!("{name}\n"),
+                        };
+                        all.iter().map(line).collect()
+                    },
+                    &|| {
+                        let line = |(name, address): &(String, String)| {
+                            let mut line = json::Object::new("remote");
+                            line.text("name", name).text("address", address);
+                            format!("{}\n", line.line())
+                        };
+                        let lines: String = all.iter().map(line).collect();
+                        let mut end = json::end();
+                        end.number("remotes", all.len() as u64);
+                        format!("{lines}{}\n", end.line())
+                    },
+                );
+            };
+            if let RemoteCommand::GetUrl { name } = &command {
+                let key = format!("remote.{name}.url");
+                let Some(address) = repo.config_get(&key) else {
+                    return Err(Error::invalid(format!("there is no remote {name}"))
+                        .named("unknown-remote")
+                        .next("list the remotes", "dvn remote -v"));
+                };
+                return say(&|_| format!("{address}\n"), &|| {
+                    let mut end = json::end();
+                    end.text("name", name).text("address", &address);
+                    format!("{}\n", end.line())
+                });
+            }
+            let (done, name) = match &command {
+                RemoteCommand::GetUrl { .. } => unreachable!("it was answered above"),
+                RemoteCommand::Add { name, address } => {
+                    repo.remote_add(name, address, cwd)?;
+                    ("added", name)
+                }
+                RemoteCommand::SetUrl { name, address } => {
+                    repo.remote_set_url(name, address, cwd)?;
+                    ("changed", name)
+                }
+                RemoteCommand::Remove { name } => {
+                    repo.remote_remove(name)?;
+                    ("removed", name)
+                }
+                RemoteCommand::Rename { old, new } => {
+                    repo.remote_rename(old, new)?;
+                    ("renamed", new)
+                }
+            };
+            git::upgraded(&repo, json);
+            let address = repo.config_get(&format!("remote.{name}.url"));
+            say(
+                &|paint| {
+                    let head = paint.head(Tone::Good, done);
+                    let name = paint.strong(name);
+                    match (&command, &address) {
+                        (RemoteCommand::Rename { old, .. }, _) => {
+                            format!("{head} {old} to {name}\n")
+                        }
+                        (_, Some(address)) => format!("{head} {name}: {address}\n"),
+                        (_, None) => format!("{head} {name}\n"),
+                    }
+                },
+                &|| {
+                    let mut end = json::end();
+                    end.text("done", done).text("name", name);
+                    if let RemoteCommand::Rename { old, .. } = &command {
+                        end.text("old", old);
+                    }
+                    if let Some(address) = &address {
+                        end.text("address", address);
+                    }
+                    format!("{}\n", end.line())
+                },
+            )
+        }
+        Command::Fetch { all, prune, remote } => {
+            let names: Vec<Option<String>> = match all {
+                true => repo
+                    .remotes()
+                    .into_iter()
+                    .map(|(name, _)| Some(name))
+                    .collect(),
+                false => vec![remote],
+            };
+            if names.is_empty() {
+                // The error that says how to name one.
+                repo.fetch(None, prune)?;
+            }
+            let mut done = Vec::new();
+            for name in &names {
+                done.push(repo.fetch(name.as_deref(), prune)?)
+            }
+            git::upgraded(&repo, json);
+            say(
+                &|paint| done.iter().map(|one| one.painted(paint)).collect(),
+                &|| done.iter().map(|one| one.json()).collect(),
+            )
+        }
+        Command::Pull {
+            ff_only,
+            rebase,
+            all,
+            remote,
+            branch,
+        } => {
+            if all {
+                for (name, _) in repo.remotes() {
+                    if Some(&name) != remote.as_ref() {
+                        repo.fetch(Some(&name), false)?;
+                    }
+                }
+            }
+            if rebase {
+                let (fetched, _, done) = repo.pull_rebase(remote.as_deref(), branch.as_deref())?;
+                git::upgraded(&repo, json);
+                say(
+                    &|paint| fetched.painted(paint) + &done.painted(paint),
+                    &|| {
+                        // The one last line of the answer is that of the rebase.
+                        let lines = fetched.json();
+                        let lines: Vec<&str> = lines.lines().collect();
+                        let first = &lines[..lines.len().saturating_sub(1)];
+                        let first: String = first.iter().map(|line| format!("{line}\n")).collect();
+                        first + &done.json()
+                    },
+                )?;
+                return Ok(i32::from(done.end == dvn_core::SequenceEnd::Stopped));
+            }
+            git::notes_later(&mut repo);
+            let done = repo.pull(remote.as_deref(), branch.as_deref(), ff_only)?;
+            git::upgraded(&repo, json);
+            say(&|paint| done.painted(paint), &|| done.json())?;
+            Ok(match done.merged.end {
+                dvn_core::MergeEnd::Conflicts => 1,
+                _ => 0,
+            })
+        }
+        Command::Push {
+            set_upstream,
+            force,
+            tags,
+            all,
+            delete,
+            remote,
+            branch,
+        } => {
+            let options = dvn_core::PushOptions::new(set_upstream, force, tags, delete);
+            if all {
+                let mut done = Vec::new();
+                for branch in repo.branches(false)? {
+                    done.push(repo.push(remote.as_deref(), Some(&branch.name), options)?)
+                }
+                git::upgraded(&repo, json);
+                return say(
+                    &|paint| done.iter().map(|one| one.painted(paint)).collect(),
+                    &|| {
+                        let mut out = String::new();
+                        for one in &done {
+                            let mut line = json::Object::new("pushed");
+                            line.text("branch", &one.branch)
+                                .text("change", one.how.name());
+                            out += &(line.line() + "\n");
+                        }
+                        let mut end = json::end();
+                        end.number("branches", done.len() as u64);
+                        out + &end.line() + "\n"
+                    },
+                );
+            }
+            let done = repo.push(remote.as_deref(), branch.as_deref(), options)?;
+            git::upgraded(&repo, json);
+            say(&|paint| done.painted(paint), &|| done.json())
+        }
+        Command::Config {
+            unset,
+            list,
+            key,
+            value,
+        } => {
+            if list {
+                let all = repo.config_list();
+                return say(
+                    &|_| {
+                        all.iter()
+                            .map(|(key, value)| format!("{key}={value}\n"))
+                            .collect()
+                    },
+                    &|| {
+                        let line = |(key, value): &(String, String)| {
+                            let mut line = json::Object::new("config");
+                            line.text("key", key).text("value", value);
+                            format!("{}\n", line.line())
+                        };
+                        let lines: String = all.iter().map(line).collect();
+                        let mut end = json::end();
+                        end.number("settings", all.len() as u64);
+                        format!("{lines}{}\n", end.line())
+                    },
+                );
+            }
+            let key = key.unwrap_or_default();
+            let end = |value: Option<&str>| {
+                let mut end = json::end();
+                end.text("key", &key);
+                match value {
+                    Some(value) => end.text("value", value),
+                    None => end.raw("value", "null"),
+                };
+                format!("{}\n", end.line())
+            };
+            if value.is_some() || unset {
+                repo.config_set(&key, value.as_deref())?;
+                git::upgraded(&repo, json);
+                let now = repo.config_get(&key);
+                return say(
+                    &|paint| match &now {
+                        Some(value) => {
+                            format!("{} {key}: {value}\n", paint.head(Tone::Good, "set"))
+                        }
+                        None => format!("{} {key}\n", paint.head(Tone::Good, "unset")),
+                    },
+                    &|| end(now.as_deref()),
+                );
+            }
+            // As in Git: a setting that is not set shows as nothing, and the exit code says so.
+            let now = repo.config_get(&key);
+            say(
+                &|_| now.iter().map(|value| format!("{value}\n")).collect(),
+                &|| end(now.as_deref()),
+            )?;
+            Ok(i32::from(now.is_none()))
+        }
+        Command::Add {
+            all,
+            update,
+            force,
+            paths,
+        } => {
+            if repo.indexing()? {
+                let options = AddOptions::new(all, update, force);
+                let done =
+                    repo.add(
+                        cwd,
+                        &paths,
+                        options,
+                        |_| std::ops::ControlFlow::Continue(()),
+                    )?;
+                git::upgraded(&repo, json);
+                return say(&|paint| done.painted(paint), &|| done.json());
+            }
+            if all || update || force {
+                return Err(follows_git(
+                    "dvn add takes the names of files and tracks them",
+                ));
+            }
             let (files, skipped) = repo.find(cwd, &paths)?;
             let (files, shared) = git::choose(&repo, cwd, &paths, files)?;
             let mut done = repo.track(&files, true)?;
@@ -804,7 +1796,24 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 },
             )
         }
-        Command::Rm { paths: raw, .. } => {
+        Command::Rm {
+            cached,
+            force,
+            recursive,
+            paths: raw,
+        } => {
+            if repo.indexing()? {
+                let done = repo.remove(&specs(&repo, cwd, &raw)?, cached, force, recursive)?;
+                git::upgraded(&repo, json);
+                return say(&|paint| answer::removed(&done, cached, paint), &|| {
+                    done.json(false)
+                });
+            }
+            if !cached || force || recursive {
+                return Err(follows_git(
+                    "dvn deletes no files and takes each by its name: dvn rm --cached -- PATH",
+                ));
+            }
             let files = paths(&repo, cwd, &raw)?;
             let done = repo.track(&files, false)?;
             git::include(&repo, &files).unwrap_or_else(|e| git::warn(&e, json));
@@ -815,6 +1824,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             limit,
             lock: true,
             exit_code,
+            ..
         } => {
             // This fails without a lock that can be used.
             let status = answer::LockStatus {
@@ -827,16 +1837,54 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             })?;
             Ok(i32::from(exit_code && status.different() != 0))
         }
-        Command::Status { exact, limit, .. } => {
+        Command::Status {
+            exact,
+            limit,
+            short,
+            branch,
+            ..
+        } => {
             let status = repo.status(exact)?;
-            say(&|paint| status.painted(limit, paint), &|| status.json())
+            say(
+                &|paint| match short {
+                    true if branch => answer::status_branch(&status) + &status.short(),
+                    true => status.short(),
+                    false => status.painted(limit, paint),
+                },
+                &|| status.json(),
+            )
         }
         Command::Commit {
+            all,
             message,
+            amend,
             device,
             paths: raw,
+            ..
         } => {
             let files = paths(&repo, cwd, &raw)?;
+            if all && !files.is_empty() {
+                return Err(Error::invalid(
+                    "-a takes every tracked file, so it goes without names of files",
+                ));
+            }
+            let replaced = match amend {
+                true => Some(repo.amend()?),
+                false => None,
+            };
+            let message = match (message, &replaced) {
+                (Some(message), _) => message,
+                (None, Some((_, old))) => old.clone(),
+                (None, None) => return Err(Error::invalid("a commit needs a message: -m TEXT")),
+            };
+            let replaced = replaced.map(|(id, _)| id);
+            if !all && files.is_empty() && repo.indexing()? {
+                git::notes_later(&mut repo);
+                let mut done = repo.commit_staged(&message)?;
+                done.amended = replaced;
+                git::upgraded(&repo, json);
+                return say(&|paint| done.painted(paint), &|| done.json());
+            }
             repo.set_device(match device {
                 Hasher::Auto | Hasher::Cpu => Device::Cpu,
                 Hasher::Cuda => Device::Cuda {
@@ -848,7 +1896,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             let start = Instant::now();
             let interactive = io::stderr().is_terminal() && !json;
             let mut last = start;
-            let done = repo.commit_files(&message, &files, |p| {
+            let mut done = repo.commit_files(&message, &files, |p| {
                 if interactive && last.elapsed().as_secs() >= 1 {
                     let line = format!(
                         "{} MiB scanned, {} MiB encoded: {}",
@@ -861,6 +1909,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 }
                 std::ops::ControlFlow::Continue(())
             })?;
+            done.amended = replaced;
             git::upgraded(&repo, json);
             let new = git::keep_ignored(&repo, json);
             let staged = git::stage(&repo, json);
@@ -878,7 +1927,220 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             }
             Ok(0)
         }
-        Command::Log { limit, paths: raw } => {
+        Command::Branch {
+            delete,
+            force_delete,
+            rename,
+            all,
+            upstream,
+            unset_upstream,
+            names,
+            ..
+        } => {
+            let usage = |why: &str| Err(Error::invalid(why));
+            if upstream.is_some() || unset_upstream {
+                let name = match &names[..] {
+                    [] => None,
+                    [name] => Some(&name[..]),
+                    _ => return usage("name one branch: dvn branch -u REMOTE/BRANCH [NAME]"),
+                };
+                let branch = repo.set_upstream(name, upstream.as_deref())?;
+                git::upgraded(&repo, json);
+                return say(
+                    &|paint| {
+                        let name = paint.strong(&branch);
+                        match &upstream {
+                            Some(upstream) => format!("{name} now follows {upstream}\n"),
+                            None => format!("{name} follows no branch any more\n"),
+                        }
+                    },
+                    &|| {
+                        let mut end = json::end();
+                        end.text("done", "follows").text("branch", &branch);
+                        match &upstream {
+                            Some(upstream) => end.text("upstream", upstream),
+                            None => end.raw("upstream", "null"),
+                        };
+                        format!("{}\n", end.line())
+                    },
+                );
+            }
+            let (done, branch) = match (delete || force_delete, rename, &names[..]) {
+                (false, false, []) => {
+                    let (list, head) = (repo.branches(all)?, repo.head());
+                    return say(&|paint| answer::branches(&list, &head, paint), &|| {
+                        answer::branches_json(&list, &head)
+                    });
+                }
+                (true, _, [name]) => ("deleted", repo.branch_delete(name, force_delete)?),
+                (true, ..) => return usage("name the one branch to delete: dvn branch -d NAME"),
+                (_, true, [new]) => ("renamed", repo.branch_rename(None, new)?),
+                (_, true, [old, new]) => ("renamed", repo.branch_rename(Some(old), new)?),
+                (_, true, _) => return usage("give the new name: dvn branch -m [OLD] NEW"),
+                (_, _, [name]) => ("created", repo.branch(name, None)?),
+                (_, _, [name, rev]) => ("created", repo.branch(name, Some(rev))?),
+                _ => {
+                    return usage(
+                        "a new branch takes a name and one revision: dvn branch NAME [REV]",
+                    );
+                }
+            };
+            git::upgraded(&repo, json);
+            say(&|paint| answer::branched(&branch, done, paint), &|| {
+                answer::branched_json(&branch, done)
+            })
+        }
+        Command::Switch {
+            create,
+            detach,
+            discard_changes,
+            target,
+        } => {
+            // As in Git, - is where HEAD was before.
+            let (detach, target) = match target.as_deref() {
+                Some("-") => {
+                    let before = repo.previous()?.ok_or_else(|| {
+                        Error::invalid("HEAD was nowhere else before, so - names nothing")
+                            .named("unknown-revision")
+                            .next("list the branches", "dvn branch")
+                    })?;
+                    let commit =
+                        before.len() == 64 && before.bytes().all(|b| b.is_ascii_hexdigit());
+                    (detach || (commit && create.is_none()), Some(before))
+                }
+                _ => (detach, target),
+            };
+            let start = match (&create, detach, &target) {
+                (Some(name), _, rev) => Start::New(name, rev.as_deref()),
+                (None, true, Some(rev)) => Start::Detached(rev),
+                (None, false, Some(name)) => Start::Branch(name),
+                (None, true, None) => Start::Detached("HEAD"),
+                (None, false, None) => {
+                    return Err(Error::invalid("name the branch to go to: dvn switch NAME")
+                        .next("list the branches", "dvn branch"));
+                }
+            };
+            let done = repo.switch_to(start, discard_changes)?;
+            git::upgraded(&repo, json);
+            say(&|paint| done.painted(paint), &|| done.json())
+        }
+        Command::Restore {
+            source,
+            staged,
+            worktree,
+            ours,
+            theirs,
+            paths: raw,
+        } => {
+            let names = specs(&repo, cwd, &raw)?;
+            if ours || theirs {
+                let side = match ours {
+                    true => dvn_core::OURS_REV,
+                    false => dvn_core::THEIRS_REV,
+                };
+                let done = repo.restore_side(side, &names)?;
+                return say(&|paint| done.painted(paint), &|| done.json());
+            }
+            if let Some(rev) = &source {
+                git::name(&mut repo, [&rev[..]])?;
+            }
+            if !repo.indexing()? {
+                if staged {
+                    return Err(follows_git(
+                        "to take a file out of the next commit of Git: git restore --staged PATH",
+                    ));
+                }
+                let rev = source.unwrap_or_else(|| "HEAD".into());
+                let done = repo.restore_from(&rev, &names, true)?;
+                return say(&|paint| done.painted(paint), &|| done.json());
+            }
+            if staged && !worktree {
+                let done = repo.unstage(source.as_deref(), &names)?;
+                git::upgraded(&repo, json);
+                return say(&|paint| dvn_core::unstaged(&done, paint), &|| {
+                    dvn_core::unstaged_json(&done)
+                });
+            }
+            let done = match staged {
+                true => repo.restore_from(source.as_deref().unwrap_or("HEAD"), &names, true)?,
+                false => repo.restore_worktree(source.as_deref(), &names)?,
+            };
+            git::upgraded(&repo, json);
+            say(&|paint| done.painted(paint), &|| done.json())
+        }
+        Command::Merge {
+            ff_only,
+            no_ff,
+            proceed,
+            abort,
+            message,
+            name,
+        } => {
+            if !repo.indexing()? {
+                return Err(follows_git(
+                    "git merge merges the branches of the project, and dvn.lock with them",
+                ));
+            }
+            if proceed {
+                git::notes_later(&mut repo);
+                let done = repo.merge_continue()?;
+                git::upgraded(&repo, json);
+                return say(&|paint| done.painted(paint), &|| done.json());
+            }
+            let done = match (abort, &name) {
+                (true, _) => repo.merge_abort()?,
+                (false, Some(name)) => {
+                    git::notes_later(&mut repo);
+                    let options = dvn_core::MergeOptions::new(ff_only, no_ff);
+                    repo.merge(name, options, message.as_deref())?
+                }
+                (false, None) => return Err(Error::invalid("name what to merge")),
+            };
+            git::upgraded(&repo, json);
+            say(&|paint| done.painted(paint), &|| done.json())?;
+            // As in Git: a merge that waits for the person is no success yet.
+            Ok(match done.end {
+                dvn_core::MergeEnd::Conflicts => 1,
+                _ => 0,
+            })
+        }
+        Command::Reset {
+            soft,
+            hard,
+            rev,
+            paths: raw,
+            ..
+        } => {
+            if !raw.is_empty() {
+                if soft || hard {
+                    return Err(Error::invalid(
+                        "with names of files, reset changes only the index: leave out --soft and --hard",
+                    ));
+                }
+                if !repo.indexing()? {
+                    return Err(follows_git("to do this in Git: git reset -- PATH"));
+                }
+                let done = repo.unstage(rev.as_deref(), &specs(&repo, cwd, &raw)?)?;
+                git::upgraded(&repo, json);
+                return say(&|paint| dvn_core::unstaged(&done, paint), &|| {
+                    dvn_core::unstaged_json(&done)
+                });
+            }
+            let mode = match (soft, hard) {
+                (true, _) => Reset::Soft,
+                (_, true) => Reset::Hard,
+                _ => Reset::Mixed,
+            };
+            let done = repo.reset(mode, rev.as_deref())?;
+            git::upgraded(&repo, json);
+            say(&|paint| done.painted(paint), &|| done.json())
+        }
+        Command::Log {
+            limit,
+            oneline,
+            rev,
+            paths: raw,
+        } => {
             let limit = limit.or((!json).then_some(20));
             // Beside each commit, the branches and tags of Git that use its data. Without
             // them the log is still whole.
@@ -886,10 +2148,18 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 Some(_) => git::tips(repo.root()).unwrap_or_default(),
                 None => Vec::new(),
             };
-            let log = repo.log_beside(limit, &paths(&repo, cwd, &raw)?, &tips)?;
-            say(&|paint| log.painted(paint), &|| log.json())
+            let log = repo.log_of(rev.as_deref(), limit, &paths(&repo, cwd, &raw)?, &tips)?;
+            say(
+                &|paint| match oneline {
+                    true => log.oneline(paint),
+                    false => log.painted(paint),
+                },
+                &|| log.json(),
+            )
         }
-        Command::Tag { delete, name, rev } => {
+        Command::Tag {
+            delete, name, rev, ..
+        } => {
             if let Some(name) = delete {
                 let tag = repo.untag(&name)?;
                 return say(&|paint| answer::tagged(&tag, false, paint), &|| {
@@ -925,6 +2195,7 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 } => Some(false),
                 _ => None,
             };
+            repo.nothing_staged()?;
             let mut done = git::on(&mut repo, cwd, tables, json)?;
             done.started = started.map(|path| path.display().to_string());
             say(&|paint| done.text(paint), &|| done.json())
@@ -949,10 +2220,195 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             }
             Err(e) => Err(e),
         },
+        Command::UpdateServerInfo => {
+            let tags = repo.update_server_info()?;
+            say(&|_| String::new(), &|| {
+                let mut end = json::end();
+                end.text("done", "updated").number("tags", tags);
+                format!("{}\n", end.line())
+            })
+        }
         Command::Recover => {
             let done = repo.recovery();
             say(&|paint| done.painted(paint), &|| done.json())
         }
+        Command::CherryPick {
+            proceed,
+            skip,
+            abort,
+            commits,
+        } => {
+            if !repo.indexing()? {
+                return Err(follows_git(
+                    "git cherry-pick applies the commits of the project, and dvn.lock with them",
+                ));
+            }
+            let done = match (proceed, skip, abort) {
+                (true, ..) => repo.sequence_continue(false)?,
+                (_, true, _) => repo.sequence_skip(false)?,
+                (_, _, true) => repo.sequence_abort(false)?,
+                _ => repo.cherry_pick(&commits)?,
+            };
+            git::upgraded(&repo, json);
+            say(&|paint| done.painted(paint), &|| done.json())?;
+            // As after a merge: what waits for the person is no success yet.
+            Ok(i32::from(done.end == dvn_core::SequenceEnd::Stopped))
+        }
+        Command::Rebase {
+            proceed,
+            skip,
+            abort,
+            interactive,
+            onto,
+            upstream,
+            branch,
+        } => {
+            if !repo.indexing()? {
+                return Err(follows_git(
+                    "git rebase moves the commits of the project, and dvn.lock with them",
+                ));
+            }
+            let folder = std::env::temp_dir();
+            let done = match (proceed, skip, abort) {
+                (true, ..) => repo.sequence_continue(true)?,
+                (_, true, _) => repo.sequence_skip(true)?,
+                (_, _, true) => repo.sequence_abort(true)?,
+                _ => {
+                    let mut ask =
+                        |commits: &[(String, String)]| todo::edit(folder.as_path(), commits, json);
+                    let plan: Option<dvn_core::Plan<'_>> = match interactive {
+                        true => Some(&mut ask),
+                        false => None,
+                    };
+                    repo.rebase_with(
+                        upstream.as_deref(),
+                        onto.as_deref(),
+                        branch.as_deref(),
+                        plan,
+                    )?
+                }
+            };
+            git::upgraded(&repo, json);
+            say(&|paint| done.painted(paint), &|| done.json())?;
+            Ok(i32::from(done.end == dvn_core::SequenceEnd::Stopped))
+        }
+        Command::Stash {
+            command,
+            message,
+            include_untracked,
+            patch,
+        } => {
+            if !repo.indexing()? {
+                return Err(follows_git(
+                    "git stash puts aside the changes of the project. The data stays as it is: commit it, or bring back what dvn.lock names with dvn checkout --lock",
+                ));
+            }
+            let command = match command {
+                None => Some(StashCommand::Push {
+                    message,
+                    include_untracked,
+                    patch,
+                    paths: Vec::new(),
+                }),
+                given => given,
+            };
+            let done = match command {
+                None => unreachable!("it is a push then"),
+                Some(StashCommand::Push {
+                    message,
+                    include_untracked,
+                    patch,
+                    paths,
+                }) => {
+                    // As git stash -p, by file: a file is the smallest piece there is.
+                    let (from, paths) = match patch {
+                        false => (cwd.to_path_buf(), paths),
+                        true => {
+                            let chosen = choose(&repo, include_untracked)?;
+                            if chosen.is_empty() {
+                                let nothing = dvn_core::Stashed::nothing();
+                                return say(&|paint| nothing.painted(paint), &|| nothing.json());
+                            }
+                            (repo.root().to_path_buf(), chosen)
+                        }
+                    };
+                    git::notes_later(&mut repo);
+                    repo.stash_push(message.as_deref(), include_untracked, &from, &paths, |_| {
+                        std::ops::ControlFlow::Continue(())
+                    })?
+                }
+                Some(StashCommand::List) => {
+                    let all = repo.stash_list()?;
+                    return say(&|paint| dvn_core::stash_list(&all, paint), &|| {
+                        dvn_core::stash_list_json(&all)
+                    });
+                }
+                Some(StashCommand::Show { .. }) => return Err(Error::invalid("stash show")),
+                Some(StashCommand::Pop { index, stash }) => {
+                    repo.stash_apply(stashed(stash.as_deref())?, index, true)?
+                }
+                Some(StashCommand::Apply { index, stash }) => {
+                    repo.stash_apply(stashed(stash.as_deref())?, index, false)?
+                }
+                Some(StashCommand::Drop { stash }) => {
+                    repo.stash_drop(Some(stashed(stash.as_deref())?))?
+                }
+                Some(StashCommand::Clear) => repo.stash_drop(None)?,
+                Some(StashCommand::Branch { name, stash }) => {
+                    repo.stash_branch(&name, stashed(stash.as_deref())?)?
+                }
+            };
+            git::upgraded(&repo, json);
+            say(&|paint| done.painted(paint), &|| done.json())
+        }
+        Command::Reflog {
+            command,
+            limit,
+            name,
+        } => match command {
+            Some(ReflogCommand::Expire { expire, .. }) => {
+                let which = match expire.as_deref() {
+                    None => dvn_core::Expire::Usual,
+                    Some("now" | "all") => dvn_core::Expire::Now,
+                    Some(time) => {
+                        let days = time.strip_suffix(".ago").unwrap_or(time);
+                        let days = days.strip_suffix(".days").unwrap_or(days);
+                        let days = days.strip_suffix(".day").unwrap_or(days);
+                        dvn_core::Expire::Days(days.parse().map_err(|_| {
+                            Error::invalid(format!(
+                                "{time} is no time. Expected now, or a number of days as 30.days.ago"
+                            ))
+                        })?)
+                    }
+                };
+                let gone = repo.reflog_expire(which)?;
+                say(
+                    &|_| match gone {
+                        0 => "no entry was old enough to go\n".to_string(),
+                        1 => "1 entry of the reflog is gone\n".to_string(),
+                        n => format!("{n} entries of the reflog are gone\n"),
+                    },
+                    &|| {
+                        let mut end = json::end();
+                        end.number("expired", gone);
+                        end.line() + "\n"
+                    },
+                )
+            }
+            shown => {
+                let name = match shown {
+                    Some(ReflogCommand::Show { name: Some(name) }) => name,
+                    _ => name.unwrap_or_else(|| "HEAD".to_string()),
+                };
+                let mut all = repo.reflog_of(&name)?;
+                if let Some(limit) = limit {
+                    all.truncate(usize::try_from(limit).unwrap_or(usize::MAX))
+                }
+                say(&|paint| dvn_core::reflog(&all, &name, paint), &|| {
+                    dvn_core::reflog_json(&all)
+                })
+            }
+        },
         Command::Gc { dry_run } => {
             let done = repo.gc(dry_run)?;
             say(&|paint| done.painted(paint), &|| done.json())
@@ -971,12 +2427,50 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
             say(&|paint| done.painted(paint), &|| done.json())
         }
         Command::Diff(args) => {
-            let paths = paths(&repo, cwd, &args.paths)?;
+            let mut paths = paths(&repo, cwd, &args.paths)?;
+            let side = match (args.ours, args.theirs, args.base) {
+                (true, ..) => Some(dvn_core::OURS_REV),
+                (_, true, _) => Some(dvn_core::THEIRS_REV),
+                (.., true) => Some(dvn_core::BASE_REV),
+                _ => None,
+            };
+            if let Some(side) = side {
+                paths = repo.unmerged_paths(side, &paths)?;
+                if paths.is_empty() {
+                    return Err(Error::invalid(
+                        "that side has none of the unmerged files, and they are not here either",
+                    ));
+                }
+            }
             let named = |text: &str| match git::split(text) {
                 Some((rev, path)) => Ok((rev.to_string(), repo.path(cwd, path)?)),
                 None => Err(Error::invalid(format!("expected REV:PATH, not {text}"))),
             };
-            let revs = args.revs.clone();
+            // A..B is the two commits A and B.
+            let mut revs = match &args.revs[..] {
+                [] if side.is_some() => vec![side.unwrap_or_default().to_string()],
+                [range] if range.contains("..") && !range.contains("...") => {
+                    let (a, b) = range.split_once("..").unwrap_or_default();
+                    let side = |rev: &str| match rev {
+                        "" => "HEAD".to_string(),
+                        rev => rev.to_string(),
+                    };
+                    vec![side(a), side(b)]
+                }
+                revs => revs.to_vec(),
+            };
+            if args.staged {
+                if !repo.indexing()? {
+                    return Err(follows_git(
+                        "Git has the index of the project: git diff --cached",
+                    ));
+                }
+                if revs.len() > 1 {
+                    return Err(Error::invalid(
+                        "--staged compares the index with one commit: dvn diff --staged [REV]",
+                    ));
+                }
+            }
             let pair = match &revs[..] {
                 [old, new] if git::split(old).or(git::split(new)).is_some() => {
                     if !paths.is_empty() {
@@ -990,6 +2484,12 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 Some((old, new)) => git::name(&mut repo, [&old.0[..], &new.0])?,
                 None => git::name(&mut repo, revs.iter().map(String::as_str))?,
             }
+            if args.staged {
+                revs = vec![
+                    revs.pop().unwrap_or_else(|| dvn_core::HEAD_REV.into()),
+                    dvn_core::INDEX_REV.into(),
+                ];
+            }
             args.show(json, |opts, out| match &pair {
                 Some((old, new)) => {
                     repo.diff_between((&old.0, &old.1), (&new.0, &new.1), opts, out)
@@ -999,20 +2499,56 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
         }
         Command::Checkout {
             force,
+            branch,
             output,
             into,
             lock,
             rev,
             paths: raw,
         } => {
-            let selected = paths(&repo, cwd, &raw)?;
+            // Every file is no list of files, for the lock and for an export.
+            let named = specs(&repo, cwd, &raw)?;
+            let selected = match named.iter().any(|name| name.is_empty()) {
+                true => Vec::new(),
+                false => named.clone(),
+            };
+            if output.is_some() && selected.is_empty() {
+                return Err(Error::invalid("--output takes one file after --"));
+            }
+            if let Some(name) = &branch {
+                let done = repo.switch_to(Start::New(name, rev.as_deref()), force)?;
+                git::upgraded(&repo, json);
+                return say(&|paint| done.painted(paint), &|| done.json());
+            }
+            // As in Git: without a path this goes to a branch or a commit. With dvn.lock
+            // the branches of Git lead, and it puts the files of the revision in place.
+            let moves = !lock && output.is_none() && into.is_none() && raw.is_empty();
+            if moves && repo.lock().is_none() {
+                let Some(rev) = &rev else {
+                    return Err(Error::invalid(
+                        "name the branch or the commit to go to: dvn checkout NAME",
+                    )
+                    .next("list the branches", "dvn branch"));
+                };
+                let start = match repo.branches(false)?.iter().any(|b| b.name == *rev) {
+                    true => Start::Branch(rev),
+                    false => Start::Detached(rev),
+                };
+                let done = repo.switch_to(start, force)?;
+                git::upgraded(&repo, json);
+                return say(&|paint| done.painted(paint), &|| done.json());
+            }
             if lock {
                 // Also if it is refused: the files may be here all the same.
                 git::keep_out(&repo).unwrap_or_else(|e| git::warn(&e, json));
                 let done = repo.checkout_lock(&selected, force)?;
                 return say(&|paint| done.painted(paint), &|| done.json());
             }
-            let rev = rev.unwrap_or_default();
+            let rev = match rev {
+                Some(rev) => rev,
+                None if lock || !raw.is_empty() => "HEAD".into(),
+                None => return Err(Error::invalid("name the commit to take the files from")),
+            };
             git::name(&mut repo, [&rev[..]])?;
             if let Some(dest) = into {
                 let (files, bytes) = repo.export_into(&rev, &selected, &dest)?;
@@ -1036,7 +2572,10 @@ fn execute(cli: Cli, cwd: &Path) -> Result<i32> {
                 );
             }
             let Some(dest) = output else {
-                let done = repo.checkout(&rev, &selected, force)?;
+                let done = match named.is_empty() {
+                    true => repo.checkout(&rev, &[], force)?,
+                    false => repo.restore_from(&rev, &named, force)?,
+                };
                 return say(&|paint| done.painted(paint), &|| done.json());
             };
             if dest.as_os_str() == "-" {
@@ -1075,6 +2614,59 @@ fn open(cwd: &Path, writer: bool, limits: Limits, json: bool) -> Result<Repo> {
         }
     }
     Ok(repo)
+}
+/// The commit that a revision names, and what it changed against the commit before it.
+/// None if there is no repository here or no such revision: then the word is a file.
+fn show_commit(args: &ShowArgs, json: bool, limits: Limits, cwd: &Path) -> Result<Option<i32>> {
+    let Ok(mut repo) = open(cwd, false, limits, json) else {
+        return Ok(None);
+    };
+    git::name(&mut repo, [&args.file[..]])?;
+    let tips = match repo.lock() {
+        Some(_) => git::tips(repo.root()).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let log = match repo.log_one(&args.file, &tips) {
+        Ok(log) => log,
+        Err(e) if e.name == "unknown-revision" => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if args.rows.is_some() || args.sheet.is_some() || args.table_id {
+        return Err(Error::invalid(format!(
+            "{} is a commit. --rows, --sheet and --table-id are for a file: dvn show {}:PATH",
+            args.file, args.file
+        )));
+    }
+    let Some(shown) = log.commits.first() else {
+        return Ok(None);
+    };
+    let before = shown.parent.clone();
+    let revs = [
+        before.unwrap_or_else(|| dvn_core::EMPTY_REV.to_string()),
+        shown.id.clone(),
+    ];
+    let mut opts = DiffOptions::default();
+    opts.json = json;
+    opts.limit = args.limit;
+    opts.columns = flat(args.columns.clone());
+    opts.full = args.full;
+    opts.width = args.width.map_or_else(terminal, usize::from);
+    answer(anstream::ColorChoice::Auto, !json, |color, out| {
+        opts.color = color;
+        let head = match json {
+            // The one last line of the answer is that of the comparison.
+            true => {
+                let lines = log.json();
+                let lines: Vec<&str> = lines.lines().collect();
+                let commits = &lines[..lines.len().saturating_sub(1)];
+                commits.iter().map(|line| format!("{line}\n")).collect()
+            }
+            false => log.painted(Paint(color)),
+        };
+        out.write_all(head.as_bytes())?;
+        repo.diff(&revs, &[], &opts, out)
+    })?;
+    Ok(Some(0))
 }
 fn show(args: ShowArgs, json: bool, limits: Limits, cwd: &Path) -> Result<i32> {
     let mut opts = ShowOptions::default();
@@ -1143,7 +2735,9 @@ fn late(mut e: Error) -> Error {
         let arg = command.get_arguments().find(|arg| {
             let short = arg.get_short().map(|c| format!("-{c}"));
             let long = arg.get_long().map(|long| format!("--{long}"));
-            short.as_deref() == Some(name) || long.as_deref() == Some(name)
+            let old = arg.get_all_aliases().unwrap_or_default();
+            let old = old.iter().any(|old| name.strip_prefix("--") == Some(old));
+            short.as_deref() == Some(name) || long.as_deref() == Some(name) || old
         })?;
         let values = arg.get_num_args().map_or(1, |n| n.max_values());
         let more = arg.get_action().takes_values() && !value;
@@ -1200,6 +2794,20 @@ fn root(cwd: &Path) -> Option<&Path> {
     (root != cwd).then_some(root)
 }
 fn main() {
+    // The same room for the work on every system: the first thread of a program has
+    // 1 MiB on Windows and 8 MiB elsewhere.
+    let work = std::thread::Builder::new().stack_size(16 << 20).spawn(work);
+    match work.map(|work| work.join()) {
+        Ok(Ok(())) => {}
+        // A panic has said what it is.
+        Ok(Err(_)) => std::process::exit(101),
+        Err(e) => {
+            eprintln!("error: no thread could be started: {e}");
+            std::process::exit(5)
+        }
+    }
+}
+fn work() {
     if env::args_os().len() < 2 {
         let _ = Cli::command().print_long_help();
         return;

@@ -11,7 +11,9 @@ fn generated_name(s: &str) -> bool {
 impl Repo {
     pub fn gc(&mut self, dry: bool) -> Result<Reclaimed> {
         if !dry {
-            self.mutation()?
+            self.mutation()?;
+            // What the reflog has held long enough is let go first, as in Git.
+            self.reflog_expire(crate::Expire::Usual)?;
         }
         let source = self.store()?;
         let (_, live) = self.verify_store(&source)?;
@@ -74,6 +76,7 @@ impl Repo {
             bytes: stale_bytes,
             packed_bytes: savings,
             packs: if savings > 0 { reduction as u64 } else { 0 },
+            held: self.only_logged()?,
         })
     }
     fn garbage(&self) -> Result<(Vec<PathBuf>, Vec<PathBuf>, u64)> {
@@ -84,15 +87,22 @@ impl Repo {
                 live.insert(self.db.join("packs").join(format!("{}.{ext}", hex(i))));
             }
         }
-        let mut tip = self.state.tip;
-        while let Some(i) = tip {
-            let c = self.commit_obj(i)?;
-            live.insert(self.db.join("commits").join(hex(&i)));
-            live.insert(self.db.join("manifests").join(hex(&c.tree)));
+        // After the commits, what the index holds and no commit has yet.
+        let rounds = self.kept(true)?.into_iter().map(Some).chain([None]);
+        for round in rounds {
             let dir = self.db.join("manifests");
+            let all: Vec<Id> = match round {
+                Some(i) => {
+                    let c = self.commit_obj(i)?;
+                    live.insert(self.db.join("commits").join(hex(&i)));
+                    live.insert(self.db.join("manifests").join(hex(&c.tree)));
+                    load_tree(&dir, c.tree)?.into_values().collect()
+                }
+                None => self.state.staged.values().copied().collect(),
+            };
             // Of what was forgotten, the record with its size stays and its pages go.
-            let files: Vec<_> = load_tree(&dir, c.tree)?
-                .into_values()
+            let files: Vec<_> = all
+                .into_iter()
                 .filter(|f| live.insert(dir.join(hex(f))) && !self.forgotten.contains(f))
                 .collect();
             for group in files.chunks(crate::pages::AHEAD) {
@@ -110,7 +120,6 @@ impl Repo {
                     )?;
                 }
             }
-            tip = c.parent;
         }
         let mut garbage: Vec<PathBuf> = Vec::new();
         let mut empty_dirs = Vec::new();
@@ -168,13 +177,16 @@ impl Repo {
                     }
                     continue;
                 }
+                let packed = |s: &str| {
+                    s.strip_suffix(".pack")
+                        .or_else(|| s.strip_suffix(".idx"))
+                        .is_some_and(|v| parse(v).is_ok())
+                };
                 let owned = s.strip_prefix("tmp-").is_some_and(generated_name)
                     || match dir {
-                        "packs" => s
-                            .strip_suffix(".pack")
-                            .or_else(|| s.strip_suffix(".idx"))
-                            .is_some_and(|v| parse(v).is_ok()),
-                        "tmp" => generated_name(&s),
+                        "packs" => packed(&s),
+                        // Also the packs that a fetch over HTTPS gathers there.
+                        "tmp" => generated_name(&s) || packed(&s),
                         "" | "transactions" => false,
                         _ => parse(&s).is_ok(),
                     };

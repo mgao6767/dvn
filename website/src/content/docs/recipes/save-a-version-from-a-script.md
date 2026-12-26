@@ -5,7 +5,7 @@ description: Add one line to the end of a do-file, an R script or a Python scrip
 
 Your script writes `data/loans.csv`. You want each run to save a version, so that you never forget.
 
-The file must be in the history already: run `dvn init`, `dvn add data` and a first `dvn commit` once. `commit` is the word dvn uses for saving a version. Then run the script from the project folder.
+The file must be in the history already: run `dvn init`, `dvn add data` and a first `dvn commit` once. `commit` is the word dvn uses for saving a version, and with `-a` it takes every tracked file as it is now. Then run the script from the project folder.
 
 ## Python
 
@@ -16,7 +16,7 @@ import pandas as pd
 loans = pd.read_csv("data/loans.csv")
 loans = loans[loans["rate"] < 20]
 loans.to_csv("data/loans.csv", index=False)
-subprocess.run(["dvn", "commit", "-m", "Drop loans with a rate above 20"], check=True)
+subprocess.run(["dvn", "commit", "-a", "-m", "Drop loans with a rate above 20"], check=True)
 ```
 
 Running it prints the answer of dvn:
@@ -37,7 +37,7 @@ unchanged 6d0324ff564d
 loans <- read.csv("data/loans.csv")
 loans <- loans[loans$year >= 2022, ]
 write.csv(loans, "data/loans.csv", row.names = FALSE, quote = FALSE)
-system2("dvn", c("commit", "-m", shQuote("Keep 2022 and later")))
+system2("dvn", c("commit", "-a", "-m", shQuote("Keep 2022 and later")))
 ```
 
 ```text title="dvn answers"
@@ -48,7 +48,7 @@ committed 79b851d1e74d  0 added, 1 modified, 0 removed; 147 bytes stored
 
 ```stata
 save data/loans.dta, replace
-shell dvn commit -m "Winsorise at 1%"
+shell dvn commit -a -m "Winsorise at 1%"
 ```
 
 ## Check the result
@@ -58,7 +58,7 @@ dvn log
 ```
 
 ```text title="dvn answers"
-commit 79b851d1e74d  2026-12-25T03:07:12Z  0 added, 1 modified, 0 removed
+commit 79b851d1e74d  2026-12-25T03:07:12Z  0 added, 1 modified, 0 removed  on: HEAD, main
   data: 12caf310144a
     Keep 2022 and later
 commit 6d0324ff564d  2026-12-25T03:07:11Z  0 added, 1 modified, 0 removed

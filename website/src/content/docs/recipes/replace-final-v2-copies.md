@@ -8,7 +8,7 @@ Your folder holds `loans.csv`, `loans_v2.csv` and `loans_final.csv`, and you are
 1. Open a terminal [in the folder](/start/install/#go-to-your-folder) and find out what each copy changed. This reads the files and changes nothing. The older file comes first.
 
    ```sh
-   dvn diff --files loans.csv loans_v2.csv --limit 0
+   dvn diff --no-index loans.csv loans_v2.csv --limit 0
    ```
 
    ```text title="dvn answers"
@@ -18,7 +18,7 @@ Your folder holds `loans.csv`, `loans_v2.csv` and `loans_final.csv`, and you are
    ```
 
    ```sh
-   dvn diff --files loans_v2.csv loans_final.csv --limit 0
+   dvn diff --no-index loans_v2.csv loans_final.csv --limit 0
    ```
 
    ```text title="dvn answers"
@@ -37,16 +37,16 @@ Your folder holds `loans.csv`, `loans_v2.csv` and `loans_final.csv`, and you are
    dvn commit -m "Data as received"
    ```
 
-3. Copy the next file over `data/loans.csv`, so that it replaces it, and save a version. The note says what step 1 told you.
+3. Copy the next file over `data/loans.csv`, so that it replaces it, and save a version. With `-a`, it takes every tracked file as it is now. The note says what step 1 told you.
 
    ```sh
-   dvn commit -m "Correct the rate of loan 1004"
+   dvn commit -a -m "Correct the rate of loan 1004"
    ```
 
 4. Do the same with the last copy.
 
    ```sh
-   dvn commit -m "Drop loan 1007, add loan 1013 and loan-to-value"
+   dvn commit -a -m "Drop loan 1007, add loan 1013 and loan-to-value"
    ```
 
 5. Check that all of them are there.
@@ -56,7 +56,7 @@ Your folder holds `loans.csv`, `loans_v2.csv` and `loans_final.csv`, and you are
    ```
 
    ```text title="dvn answers"
-   commit 2e2774a9ee6c  2026-12-25T03:07:09Z  0 added, 1 modified, 0 removed
+   commit 2e2774a9ee6c  2026-12-25T03:07:09Z  0 added, 1 modified, 0 removed  on: HEAD, main
      data: 23e195d96a2d
        Drop loan 1007, add loan 1013 and loan-to-value
    commit b30580198273  2026-12-25T03:07:09Z  0 added, 1 modified, 0 removed
@@ -69,7 +69,7 @@ Your folder holds `loans.csv`, `loans_v2.csv` and `loans_final.csv`, and you are
 
 Each `commit` in this list is one saved version. When you have checked that you can [get an old one back](/recipes/go-back-to-an-earlier-version/), you can delete the copies with the old names.
 
-From now on you change `data/loans.csv` and run `dvn commit` when a state is worth keeping.
+From now on you change `data/loans.csv` and run `dvn commit -a -m "..."` when a state is worth keeping.
 
 ## Related
 

@@ -274,12 +274,12 @@ $ dvn init
 initialised ROOT
 
 $ dvn add t.sas7bdat packed.sas7bdat t.dta t.parquet rows.csv
-tracking 5 files
-  packed.sas7bdat
-  rows.csv
-  t.dta
-  t.parquet
-  t.sas7bdat
+staged 5 files; N bytes stored
+  added  packed.sas7bdat
+  added  rows.csv
+  added  t.dta
+  added  t.parquet
+  added  t.sas7bdat
 
 $ dvn commit -m first
 committed COMMIT-1  5 added, 0 modified, 0 removed; N bytes stored

@@ -423,9 +423,13 @@ impl Known<'_> {
     /// The content of a file with this size and time.
     pub fn id(&self, p: &str, now: Option<Hint>) -> Option<Id> {
         let now = now?;
+        // The hint is of the file when it had what the index holds for it.
         let hint = self.repo.state.tracked.get(p).copied().flatten();
-        let head = self.head.get(p).filter(|_| hint == Some(now));
-        head.copied().or_else(|| self.seen.id(p, now))
+        // A state that is written under a lock has nothing staged, so there this is what
+        // the last commit has.
+        let indexed = self.repo.state.indexed(&self.head, p);
+        let indexed = indexed.filter(|_| hint == Some(now));
+        indexed.or_else(|| self.seen.id(p, now))
     }
 }
 impl Repo {
@@ -482,6 +486,7 @@ impl Repo {
     }
     /// Write the lock from the last commit if there is none. True if it was written.
     pub fn start_lock(&mut self) -> Result<bool> {
+        self.worktree()?;
         self.mutation()?;
         self.lockable()?;
         if self.locked()?.is_some() {
@@ -618,6 +623,19 @@ impl Repo {
             version.named = true;
             return Ok(version);
         }
+        if rev == crate::index::INDEX {
+            return Ok(self.committed("the index".into(), self.index()?));
+        }
+        if rev == crate::index::EMPTY {
+            return Ok(self.committed("nothing".into(), self.tree(None)?));
+        }
+        if rev == crate::index::HEAD {
+            return Ok(self.committed("HEAD".into(), self.tree(self.state.tip)?));
+        }
+        if let Some(side) = crate::merge::SIDES.iter().position(|side| *side == rev) {
+            let from = ["the base", "ours", "theirs"][side];
+            return Ok(self.committed(from.into(), self.side(side)?));
+        }
         let id = self.resolve(rev)?;
         Ok(self.committed(hex(&id), self.tree(Some(id))?))
     }
@@ -711,12 +729,11 @@ impl Repo {
         let mut held = BTreeSet::new();
         let mut trees = BTreeSet::new();
         wanted.retain(|file| !self.forgotten.contains(file));
-        let mut tip = self.state.tip;
-        while let Some(id) = tip
-            && !wanted.is_empty()
-        {
+        for id in self.kept(false)? {
+            if wanted.is_empty() {
+                break;
+            }
             let commit = self.commit_obj(id)?;
-            tip = commit.parent;
             if !trees.insert(commit.tree) {
                 continue;
             }
@@ -744,6 +761,7 @@ impl Repo {
     /// the size and the time that it had when it was last read is not read again, except
     /// with `exact`.
     pub fn lock_status(&self, exact: bool) -> Result<Vec<LockedFile>> {
+        self.worktree()?;
         let wanted = self.needed()?.tree()?;
         let known = self.known()?;
         let paths: BTreeSet<&String> = wanted.keys().chain(self.state.tracked.keys()).collect();

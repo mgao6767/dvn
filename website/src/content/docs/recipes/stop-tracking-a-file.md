@@ -5,7 +5,7 @@ description: Take a file out of future versions without deleting it. The file st
 
 A file no longer belongs to the project, or you added one by mistake. You want dvn to leave it out from now on.
 
-1. Tell dvn to stop tracking the file. `--cached` is required. It says that the file on your disk stays, and dvn never deletes working files.
+1. Tell dvn to stop tracking the file. `--cached` says that the file on your disk stays. Without it, `dvn rm` deletes the file as well.
 
    ```sh
    dvn rm --cached -- data/survey.csv
@@ -33,10 +33,13 @@ A file no longer belongs to the project, or you added one by mistake. You want d
    ```
 
    ```text title="dvn answers"
+   on main
    clean: 1 file
+   untracked: 1
+     data/survey.csv
    ```
 
-The file is still in your folder. dvn does not look at it any more, so you can change or delete it.
+The file is still in your folder. dvn lists it as untracked and saves no version of it any more, so you can change or delete it.
 
 Its earlier versions are still in the history, and you can get them back:
 

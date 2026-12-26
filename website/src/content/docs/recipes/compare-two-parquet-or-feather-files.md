@@ -10,7 +10,7 @@ This needs no project and no Python. dvn only reads the two files.
 1. Open a terminal [in the folder with the files](/start/install/#go-to-your-folder) and compare. The older file comes first.
 
    ```sh
-   dvn diff --files funds_jan.parquet funds_feb.parquet
+   dvn diff --no-index funds_jan.parquet funds_feb.parquet
    ```
 
    ```text title="dvn answers"
@@ -26,7 +26,7 @@ This needs no project and no Python. dvn only reads the two files.
 2. Name the columns that identify a row, and dvn pairs the rows by them.
 
    ```sh
-   dvn diff --files funds_jan.parquet funds_feb.parquet --key fund,month
+   dvn diff --no-index funds_jan.parquet funds_feb.parquet --key fund,month
    ```
 
    ```text title="dvn answers"
@@ -43,7 +43,7 @@ This needs no project and no Python. dvn only reads the two files.
 3. Feather files work in the same way.
 
    ```sh
-   dvn diff --files funds_jan.feather funds_feb.feather
+   dvn diff --no-index funds_jan.feather funds_feb.feather
    ```
 
 4. To look into a file:

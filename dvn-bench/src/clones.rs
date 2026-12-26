@@ -62,7 +62,7 @@ fn series(dir: &Path, bin: &Path, c: &Config, method: &str, whole: bool) -> Resu
                 fs::copy(&data, &snapshot)?;
                 File::options().write(true).open(&snapshot)?.sync_all()?;
             }
-            _ => drop(command(bin, dir, &["commit", "-m", "version"])?),
+            _ => drop(command(bin, dir, &["commit", "-a", "-m", "version"])?),
         }
         ms += clock.elapsed().as_secs_f64() * 1000.;
     }

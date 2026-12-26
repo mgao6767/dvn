@@ -12,7 +12,7 @@ This needs no project and no SPSS. dvn only reads the two files.
 2. Compare them, and name the variable that identifies a case. The older file comes first.
 
    ```sh
-   dvn diff --files wave1.sav wave1_checked.sav --key respondent
+   dvn diff --no-index wave1.sav wave1_checked.sav --key respondent
    ```
 
    ```text title="dvn answers"

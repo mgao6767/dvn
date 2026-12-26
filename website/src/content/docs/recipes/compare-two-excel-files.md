@@ -10,7 +10,7 @@ This needs no project. Close the workbooks in Excel first.
 1. Open a terminal [in the folder with the files](/start/install/#go-to-your-folder) and compare. The older file comes first.
 
    ```sh
-   dvn diff --files budget_march.xlsx budget_june.xlsx
+   dvn diff --no-index budget_march.xlsx budget_june.xlsx
    ```
 
    ```text title="dvn answers"
@@ -30,7 +30,7 @@ This needs no project. Close the workbooks in Excel first.
 2. Compare another sheet by its name.
 
    ```sh
-   dvn diff --files budget_march.xlsx budget_june.xlsx --sheet Hours
+   dvn diff --no-index budget_march.xlsx budget_june.xlsx --sheet Hours
    ```
 
    ```text title="dvn answers"

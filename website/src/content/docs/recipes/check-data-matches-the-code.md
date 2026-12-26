@@ -41,7 +41,7 @@ different: 2 of 2 files
   missing  data/survey.csv
 ```
 
-Ask the author for the right file. dvn cannot fetch it, because it copies no data between computers.
+Ask the author for the right file. In a project with Git, dvn does not send the data: the author shares the files in another way.
 
 A file that differs only in how it was saved can say so, if the author let the lock keep table IDs with `dvn git on --table-ids`:
 

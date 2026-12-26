@@ -113,7 +113,7 @@ try:
     log("fixture written")
     dvn("init", "--profile", "fixed")
     dvn("add", "--", "data")
-    row["initial_commit_s"], _ = dvn("commit", "-m", "initial")
+    row["initial_commit_s"], _ = dvn("commit", "-a", "-m", "initial")
     before = usage()
     log("first commit done")
     undo = []
@@ -130,7 +130,7 @@ try:
         os.fsync(f.fileno())
     row["edited_allocated_bytes"] = allocated(data)
     log("edits written")
-    row["changed_commit_s"], summary = dvn("commit", "-m", "edited")
+    row["changed_commit_s"], summary = dvn("commit", "-a", "-m", "edited")
     after = usage()
     row.update(summary=summary.strip(), initial_repository_bytes=before, growth_bytes=after - before)
     log(f"growth {after - before}")
@@ -138,7 +138,7 @@ try:
     row["historical_summary_ms"] = statistics.median(t for t, _ in times) * 1000
     row["historical_summary"] = times[0][1].strip()
     print(json.dumps(row), flush=True)
-    row["verify_s"], row["verify"] = dvn("verify")
+    row["verify_s"], row["verify"] = dvn("fsck")
     log("history verified")
     # Undoing the edits must give the first version's ID again. With verify, that shows the
     # stored first version is the original file.
@@ -148,7 +148,7 @@ try:
             f.write(old)
         f.flush()
         os.fsync(f.fileno())
-    dvn("commit", "-m", "undone")
+    dvn("commit", "-a", "-m", "undone")
     row["original_ids_match"] = dvn("diff", "HEAD~2", "HEAD")[1].strip() == ""
     row["peak_extra_bytes"] = peak
     print(json.dumps(row), flush=True)

@@ -87,14 +87,14 @@ def measure(kind, first, scratch):
         run("init", cwd=repo)
         os.link(source, repo / name)
         run("add", "--", name, cwd=repo)
-        took, _ = run("commit", "-m", "first", cwd=repo)
+        took, _ = run("commit", "-a", "-m", "first", cwd=repo)
         before = packed(repo)
         if not shown:
             print(f"| First version | {before:.1f} | {took:.2f} | | |")
             shown = True
         (repo / name).unlink()
         write(data, repo / name)
-        took, _ = run("commit", "-m", what, cwd=repo)
+        took, _ = run("commit", "-a", "-m", what, cwd=repo)
         added = packed(repo) - before
         for rev, expected in (("HEAD~1", source), ("HEAD", repo / name)):
             run("checkout", rev, "--output", f"{rev}.out", "--", name, cwd=repo)

@@ -49,7 +49,7 @@ pub(super) fn run(dir: &Path, bin: &Path, c: &Config, threads: usize) -> Result<
     fs::remove_file(dir.join("edited"))?;
     command(bin, dir, &["init", "--profile", &c.profile])?;
     command(bin, dir, &["add", "--", "data"])?;
-    command(bin, dir, &["commit", "-m", "initial"])?;
+    command(bin, dir, &["commit", "-a", "-m", "initial"])?;
     // Pages that still await writing cannot be evicted.
     File::options().write(true).open(&data)?.sync_all()?;
     let hash = digest(bin)?;
@@ -73,6 +73,7 @@ pub(super) fn run(dir: &Path, bin: &Path, c: &Config, threads: usize) -> Result<
                     dir,
                     &[
                         "commit",
+                        "-a",
                         "-m",
                         "same",
                         "--threads",

@@ -673,6 +673,7 @@ fn run(
     measure!(
         "initial_commit",
         "commit",
+        "-a",
         "-m",
         "initial",
         "--threads",
@@ -686,6 +687,7 @@ fn run(
     measure!(
         "changed_commit",
         "commit",
+        "-a",
         "-m",
         &c.case,
         "--threads",
@@ -697,6 +699,7 @@ fn run(
     measure!(
         "noop_commit",
         "commit",
+        "-a",
         "-m",
         "identical",
         "--threads",
@@ -727,7 +730,7 @@ fn run(
     if digest(&dir.join("data"))? != hashes.0 {
         return Err("revert differs from fixture".into());
     }
-    measure!("verify", "verify");
+    measure!("verify", "fsck");
     measure!("gc", "gc");
     let peaks = peak_memory();
     check_memory(&peaks, MEMORY.get())?;

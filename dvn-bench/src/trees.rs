@@ -131,13 +131,13 @@ pub(super) fn run(
         place(&work, bin, &previous, files)?;
         run(
             format!("commit_{}", n + 1),
-            &["commit", "-m", "version", "--threads", &workers],
+            &["commit", "-a", "-m", "version", "--threads", &workers],
         )?;
         let (apparent, allocated) = storage(&work.join(".dvn"))?;
         growth.push(json!({"apparent":apparent,"file_allocated":allocated}));
         previous = files.clone();
     }
-    run("noop_commit".into(), &["commit", "-m", "same"])?;
+    run("noop_commit".into(), &["commit", "-a", "-m", "same"])?;
     run("status".into(), &["status"])?;
     run("historical_diff".into(), &["diff", "HEAD~1", "HEAD"])?;
     for name in previous.keys() {
@@ -157,7 +157,7 @@ pub(super) fn run(
             }
         }
     }
-    run("verify".into(), &["verify"])?;
+    run("verify".into(), &["fsck"])?;
     run("gc".into(), &["gc"])?;
     Ok(
         json!({"schema_version":1,"case":c.case,"iteration":iteration,"seed":c.seed,"size":c.size,

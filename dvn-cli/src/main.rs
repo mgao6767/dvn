@@ -41,8 +41,9 @@ const DIFF: &str = "\
 In files of lines and in SAS, Stata, SPSS, R, Parquet, Feather and Excel files, diff shows
 the rows that differ as a table: +++ added, --- removed, -> changed, with old->new in each
 cell that changed.
-For NumPy arrays, FITS images, NIfTI volumes and MRC maps, diff compares values at
-the same positions. The shape, axis order and element type must agree.
+For scientific arrays, diff compares the same positions. It checks each numeric
+dataset in HDF5, variable in NetCDF and image in FITS by name and coordinates.
+FITS and NIfTI image values include the scale and offset from the header.
 Above the names of the columns, ! marks a row that says which ones were added (+++),
 removed (---) or moved (:). Columns that do not fit are left out as ..., those without
 changes first. Lines are numbered from 1, or given by their byte if counting them would
@@ -99,13 +100,14 @@ data. Then every commit of Git says which data belongs to it:
   dvn status --lock                 whether the files are those of dvn.lock";
 const SHOW: &str = "\
 Shows rows from a file on disk or in history. Reads CSV and other text, SAS, Stata,
-SPSS, R, Parquet, Feather and Excel files, NumPy arrays, FITS images, NIfTI volumes
-and MRC maps.
+SPSS, R, Parquet, Feather and Excel files, NumPy arrays, FITS images, NIfTI volumes,
+MRC maps, HDF5 datasets and NetCDF variables.
 
   dvn show loans.dta
   dvn show HEAD~3:loans.sas7bdat --rows 501:520 --columns loan,rate
   dvn show book.xlsx --sheet Notes
-  dvn show volume.nii --rows 257:260 --columns 1,2,3
+  dvn show volume.nii.gz --rows 257:260 --columns 1,2,3
+  dvn show run.h5 --limit 10
 
 In files of text, rows are lines, and line 1 often holds the names of the columns.";
 

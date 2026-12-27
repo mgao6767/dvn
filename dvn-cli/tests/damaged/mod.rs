@@ -25,7 +25,7 @@ fn formats() -> Vec<(&'static str, Vec<u8>)> {
     let table = numbers(700);
     let text = csv(&panel(400), "\n");
     let tabs = String::from_utf8(text.clone()).unwrap().replace(',', "\t");
-    vec![
+    let mut files = vec![
         ("t.csv", text),
         ("t.tsv", tabs.into_bytes()),
         ("t.npy", arrays::numpy("|u1", "3, 2", &[0, 1, 2, 3, 4, 5])),
@@ -59,7 +59,9 @@ fn formats() -> Vec<(&'static str, Vec<u8>)> {
         ("t.zsav", include_bytes!("../spss/new.zsav").to_vec()),
         ("t.parquet", Trades::new(900).file(300, true)),
         ("d.parquet", Trades::new(900).file(900, false)),
-    ]
+    ];
+    files.extend(arrays::samples());
+    files
 }
 /// One to three changes. Most are where a format keeps its sizes and offsets: at the start
 /// and at the end.

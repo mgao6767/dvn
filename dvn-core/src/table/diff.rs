@@ -205,6 +205,10 @@ pub(crate) trait Rows {
     fn named(&self) -> bool {
         true
     }
+    /// Whether all parts of the file that hold data are represented.
+    fn complete(&self) -> bool {
+        true
+    }
     /// What to say below the table about all that is not in it, given how many rows differ.
     /// None if it is what a table of fixed rows needs.
     fn notes(&self, _rows: u64) -> Option<Vec<String>> {
@@ -1184,7 +1188,12 @@ impl Tables<'_> {
             // Moving a signal changes the readings at both positions.
             let grid = matches!(
                 self.old.coding().0,
-                Format::Npy | Format::Fits | Format::Nifti | Format::Mrc
+                Format::Npy
+                    | Format::Fits
+                    | Format::Nifti
+                    | Format::Mrc
+                    | Format::Hdf5
+                    | Format::Netcdf
             );
             if settled.is_empty() || changed > 1 && !grid {
                 let (steps, sure) = self.pair(&was, &now, &mut known);

@@ -1,5 +1,16 @@
 //! Numeric arrays are compared at the same positions, even when a row moves.
 use super::*;
+mod containers;
+mod images;
+
+pub(super) fn samples() -> Vec<(&'static str, Vec<u8>)> {
+    let mut files = vec![
+        ("t.nii.gz", images::packed(&volume())),
+        ("images.fits", images::images()),
+    ];
+    files.extend(containers::FILES.map(|(name, bytes, _)| (name, bytes.to_vec())));
+    files
+}
 
 pub(super) fn numpy(dtype: &str, shape: &str, data: &[u8]) -> Vec<u8> {
     let mut file = b"\x93NUMPY\x01\x00\x76\x00".to_vec();
@@ -164,7 +175,7 @@ fn incompatible_arrays_are_not_compared_as_the_same_grid() {
 fn unreadable_arrays_explain_why() {
     let s = Sandbox::new();
     let mut scaled = volume();
-    scaled[112..116].copy_from_slice(&2f32.to_le_bytes());
+    scaled[112..116].copy_from_slice(&f32::INFINITY.to_le_bytes());
     let mut broken = fits(&[0; 8]);
     broken.truncate(2886);
     for (bytes, reason) in [

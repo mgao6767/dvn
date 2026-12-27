@@ -2514,6 +2514,70 @@ def run_numpy(ctx):
         check_array(ctx, "npy", name, a, np.isfortran(a))
 
 
+def check_stack(ctx, fmt, name, arrays):
+    """The library supplies each array. Its own subscripts identify every sample."""
+    import numpy as np
+
+    try:
+        head, got = dvn_show(ctx.dvn, ctx.folder, name)
+    except Broken as error:
+        ctx.broken(fmt, name, error)
+        return
+    label = {"fits": "image", "hdf5": "dataset", "netcdf": "variable"}[fmt]
+    rows = []
+    for key, values in arrays:
+        for ix, value in np.ndenumerate(values):
+            index = reversed(ix) if fmt == "fits" else ix
+            pos = ",".join(str(i + 1) for i in index) or "1"
+            ref = c_float(value, values.itemsize * 8) if values.dtype.kind == "f" else c_int(value)
+            rows.append([c_text(key), c_text(pos), ref])
+    check_table(ctx.tally, fmt, name, head, got, [label, "index", "value"], rows, Rules(), ctx.self_test)
+
+
+def run_hdf5(ctx):
+    import h5py
+    import numpy as np
+
+    for layout in ["earliest", "latest"]:
+        name = f"groups-{layout}.h5"
+        path = os.path.join(ctx.folder, name)
+        with h5py.File(path, "w", libver=layout) as f:
+            f["time"] = np.arange(8, dtype=">i4")
+            f["run/scale"] = np.float64(-0.25)
+            f["run/count"] = np.array([2**53 + 1, 2**64 - 1], dtype=">u8")
+            samples = np.arange(120, dtype="f4").reshape(8, 5, 3) / 7
+            f.create_dataset("run/samples", data=samples, chunks=(3, 3, 2), compression="gzip", shuffle=True)
+        with h5py.File(path) as f:
+            arrays = []
+            def collect(key, item):
+                if isinstance(item, h5py.Dataset):
+                    arrays.append(("/" + key, np.asarray(item[()])))
+            f.visititems(collect)
+            check_stack(ctx, "hdf5", name, sorted(arrays))
+
+
+def run_netcdf(ctx):
+    import netCDF4
+    import numpy as np
+
+    for fmt in ["NETCDF3_CLASSIC", "NETCDF3_64BIT_OFFSET", "NETCDF3_64BIT_DATA", "NETCDF4", "NETCDF4_CLASSIC"]:
+        name = f"grid-{fmt}.nc"
+        path = os.path.join(ctx.folder, name)
+        with netCDF4.Dataset(path, "w", format=fmt) as f:
+            f.createDimension("time", None)
+            f.createDimension("x", 7)
+            f.createVariable("time", "i4", ("time",))[:] = np.arange(12)
+            options = {"zlib": True} if fmt.startswith("NETCDF4") else {}
+            f.createVariable("field", "f8", ("time", "x"), **options)[:] = np.arange(84).reshape(12, 7) / 11
+            f.createVariable("quality", "i2", ("time",))[:] = np.arange(12) - 5
+            if fmt in ["NETCDF4", "NETCDF3_64BIT_DATA"]:
+                f.createVariable("counts", "u8", ("x",))[:] = np.arange(7, dtype="u8") + 2**53
+        with netCDF4.Dataset(path) as f:
+            f.set_auto_maskandscale(False)
+            arrays = [(key, v[:]) for key, v in sorted(f.variables.items())]
+            check_stack(ctx, "netcdf", name, arrays)
+
+
 def run_fits(ctx):
     import numpy as np
     from astropy.io import fits
@@ -2529,6 +2593,16 @@ def run_fits(ctx):
         fits.writeto(path, image)
         check_array(ctx, "fits", name, fits.getdata(path), False)
 
+    name = "extensions.fits"
+    path = os.path.join(ctx.folder, name)
+    science = fits.ImageHDU(np.arange(24, dtype="i2").reshape(4, 6), name="SCI")
+    science.header["BSCALE"] = 0.5
+    science.header["BZERO"] = 10
+    mask = fits.ImageHDU(np.eye(4, dtype="u1"), name="MASK")
+    fits.HDUList([fits.PrimaryHDU(), science, fits.BinTableHDU(), mask]).writeto(path)
+    with fits.open(path) as f:
+        check_stack(ctx, "fits", name, [(h.name, h.data) for h in f if isinstance(h, fits.ImageHDU)])
+
 
 def run_nifti(ctx):
     import nibabel as nib
@@ -2541,6 +2615,14 @@ def run_nifti(ctx):
         header = nib.Nifti1Header(endianness=">" if dtype.startswith("u") else "<")
         header.set_data_dtype(dtype)
         nib.save(nib.Nifti1Image(data, np.eye(4), header), path)
+        check_array(ctx, "nifti", name, np.asarray(nib.load(path).dataobj), True)
+
+    for suffix in ["nii", "nii.gz"]:
+        name = f"scaled.{suffix}"
+        path = os.path.join(ctx.folder, name)
+        image = nib.Nifti1Image(np.arange(120, dtype="i2").reshape(3, 4, 10), np.eye(4))
+        image.header.set_slope_inter(-0.25, 5.5)
+        nib.save(image, path)
         check_array(ctx, "nifti", name, np.asarray(nib.load(path).dataobj), True)
 
 
@@ -2569,6 +2651,8 @@ FORMATS = [
     ("fits", ["numpy", "astropy"], run_fits),
     ("nifti", ["numpy", "nibabel"], run_nifti),
     ("mrc", ["numpy", "mrcfile"], run_mrc),
+    ("hdf5", ["numpy", "h5py"], run_hdf5),
+    ("netcdf", ["numpy", "netCDF4"], run_netcdf),
     ("stata", ["pandas", "pyreadstat"], run_stata),
     ("spss", ["pandas", "pyreadstat"], run_spss),
     ("xpt", ["pandas", "pyreadstat"], run_xpt),

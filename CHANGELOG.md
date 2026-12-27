@@ -6,7 +6,8 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 
 ## Unreleased
 
-- **Scientific arrays.** `dvn show` and `dvn diff` read [NumPy arrays, FITS images, NIfTI volumes and MRC maps](docs/guide.md#scientific-arrays). A shifted signal counts as changes at the affected positions. Storage and checkout are unchanged.
+- **Scientific arrays.** `dvn show` and `dvn diff` read [NumPy arrays, FITS images, NIfTI volumes and MRC maps](docs/guide.md#scientific-arrays). FITS and NIfTI measurements include scaling, and `.nii.gz` works directly. Storage and checkout are unchanged.
+- **Several arrays in one file.** `show` and `diff` include [numeric HDF5 datasets, NetCDF variables and FITS image extensions](docs/guide.md#several-arrays-in-a-file) by name and coordinates. A change in the last image is visible with the same command as a change in the first.
 - **Numeric comparisons.** `diff --tolerance` could hide a change when two decimals rounded to the same floating-point number, or when a large reading increased the allowance for rounding. It now compares written decimals directly and keeps the tolerance absolute.
 
 ## 0.6.2 (2026-12-27)

@@ -1,6 +1,6 @@
 //! Single-file NIfTI-1. The first dimension runs fastest. A zero slope
 //! switches off scaling, including the intercept.
-use super::{Answer, BAD, Grid, SCALE, TYPE, Type, uint};
+use super::{Answer, BAD, Grid, Scale, TYPE, Type, uint};
 
 fn float(head: &[u8], big: bool, at: usize) -> f32 {
     f32::from_bits(uint(big, head, at, 4).unwrap() as u32)
@@ -46,15 +46,17 @@ pub(super) fn read(head: &[u8]) -> Answer<Grid> {
         return Err(BAD);
     }
     let slope = float(head, big, 112);
-    if slope != 0.0 && !slope.is_nan() && (slope != 1.0 || float(head, big, 116) != 0.0) {
-        return Err(SCALE);
-    }
+    let scale = if slope == 0.0 || slope.is_nan() {
+        Scale::PLAIN
+    } else {
+        Scale::new(slope.into(), float(head, big, 116).into())?
+    };
     Ok(Grid {
         shape,
         first: true,
         big,
         kind,
         bytes,
-        biased: false,
+        scale,
     })
 }

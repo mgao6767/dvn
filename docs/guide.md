@@ -87,27 +87,52 @@ $ dvn diff HEAD~3:prices.csv HEAD:prices_v2.csv  # two files in the history
 
 ## Scientific arrays
 
-`show` gives the dimensions and says which axis runs across the columns. Try it on a spectrum, an image or a density map. The files can be on disk or in a commit.
+Start with `dvn show FILE`. For one image it gives the dimensions and a preview. For a file with several images or variables it lists their names and dimensions, then shows the first 20 readings across the file. The same commands work on disk and in a commit.
 
 ```console
 $ dvn show spectrum.npy --rows 101:110
 $ dvn diff --no-index raw.fits corrected.fits --tolerance 0.001
-$ dvn show volume.nii --rows 257:260 --columns 1,2,3
+$ dvn show volume.nii.gz --rows 257:260 --columns 1,2,3
 $ dvn diff HEAD~1 HEAD -- density.mrc
 ```
 
 A vector has one value per row. In a grid, consecutive values along the fastest axis make up one row. For example, a NIfTI volume of `128 x 256 x 10` has 128 columns and 2,560 rows. The first slice occupies rows 1 through 256. Row 257 starts the second slice. All numbers start at 1.
 
-By default `diff` compares the same positions in the two files. A peak moving from sample 10 to sample 11 changes both readings. The format, element type, shape and axis order must agree. If the image header changed, check the spacing, orientation and units before interpreting the differences. dvn does not align or resample images. A table ID ignores row order and image metadata. Use the file ID to check the whole file.
+By default `diff` compares the same positions. A peak moving from sample 10 to sample 11 changes both readings. For a single grid the format, element type, shape and axis order must agree. A compressed NIfTI file can be compared directly with an uncompressed one.
+
+**Stored numbers and measurements.** An image can store small integers and give a scale and offset in the header. With a scale of 0.5 and an offset of 10, a stored 12 means 16. For [FITS](https://docs.astropy.org/en/latest/io/fits/usage/image.html) and [NIfTI](https://nipy.org/nibabel/nifti_images.html), `show` gives 16 and `diff --tolerance` works in those same units. Check spacing, orientation and units when an image header differs. dvn does not align or resample images.
+
+### Several arrays in a file
+
+An HDF5 file is like a directory. A path such as `/run/counts` names one dataset in it. A NetCDF file holds named variables, such as temperature and time. A FITS file can store a measured image, its uncertainty and a mask in separate header and data units (HDUs).
+
+```console
+$ dvn show run.h5 --limit 10
+$ dvn diff --no-index monday.nc tuesday.nc
+$ dvn diff HEAD~1 HEAD -- sky.fits
+```
+
+For HDF5, NetCDF and FITS with several images, each row gives the name, the index within that array and the value. For example, a change in the second row and second column of a count matrix can look like this.
+
+```text
+  #  row  @@   dataset      index  value
+  1    6  ->   /run/counts  2,2    17->19
+```
+
+`row` counts from the start of the file's preview table. `index` gives one-based coordinates in the array's own axis order. Use `--rows` to page through the file. By default `diff` matches all numeric arrays by name and index, so adding a dataset does not shift the comparison of the others. A change in shape removes the old grid and adds the new one.
 
 | File | What dvn reads |
 |---|---|
 | NumPy `.npy` | Versions 1 through 3, C or Fortran order. Booleans, signed and unsigned integers of 8 through 64 bits, and floats of 32 or 64 bits. Object arrays and archives (`.npz`) are skipped. |
-| FITS `.fits` | A single primary image, including unsigned integers stored with a sign offset. No extensions, blank pixel codes or other scaling. |
-| NIfTI `.nii` | Uncompressed single-file NIfTI-1 volumes with real integer or floating-point values and no scaling. |
+| FITS `.fits` | Primary images and image extensions, including `BSCALE`, `BZERO` and integer `BLANK` codes. A blank pixel is missing. Table extensions, including tile-compressed images, are skipped. |
+| NIfTI `.nii`, `.nii.gz` | Single-file NIfTI-1 volumes of integers and real numbers. The gzip checksum is checked before showing any rows. |
 | MRC and CCP4 `.mrc`, `.map` | Maps with a machine stamp and axis order, in modes 0, 1, 2 or 6. |
+| HDF5 `.h5`, `.hdf5` | Numeric datasets in groups, including chunked, shuffled and gzip-compressed data. External files are never opened. |
+| NetCDF `.nc`, `.nc4` | Numeric variables in classic, 64-bit offset, CDF-5 and HDF5-based NetCDF-4 files. |
 
-Headers can take up to 8 MiB and rows up to 65,536 columns. If dvn cannot read the values, it still stores and restores the file byte for byte.
+For HDF5 and NetCDF, dvn reads stored numeric values. It does not interpret attributes such as units, fill values or packing factors. An attribute change alone can leave every value unchanged. A table ID ignores row order and metadata. Use the file ID to check the whole file.
+
+Image headers can take up to 8 MiB and a single grid can have up to 65,536 columns. The HDF5 and NetCDF readers hold the file and its decoded numeric arrays in memory. Each must fit in one eighth of the reader's memory budget, up to 1 GiB each. If some datasets are skipped, dvn says so and withholds the table ID. Storage and checkout still preserve every byte.
 
 ## Data that must be destroyed
 

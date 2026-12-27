@@ -94,6 +94,6 @@ pub(super) fn read(head: &[u8]) -> Answer<Grid> {
         big,
         kind,
         bytes,
-        biased: false,
+        scale: super::Scale::PLAIN,
     })
 }

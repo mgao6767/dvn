@@ -375,7 +375,7 @@ impl Page<'_> {
                 }
             }
             Some(Known::Array(format)) => {
-                match crate::table::array::open(format, self.size, open(true)?)? {
+                match crate::table::array::open(format, self.size, open(true)?, limits.1)? {
                     Ok(mut array) => {
                         let note = array.note();
                         return self.sheet(&mut array, Some(note), out);
@@ -686,6 +686,14 @@ impl Page<'_> {
         let (from, to) = self.opts.range(1);
         let to = to.min(rows.count());
         if self.opts.table_id {
+            if !rows.complete() {
+                return Err(Error::invalid(format!(
+                    "{} has no table ID because some datasets were skipped",
+                    self.name
+                ))
+                .named("no-table-id")
+                .about(self.name.to_string()));
+            }
             let id = ident::of(rows, self.workers)?.map_err(|why| {
                 let name = self.name;
                 Error::invalid(format!("{name} has no table ID: {why}"))
@@ -729,7 +737,7 @@ impl Page<'_> {
         }
         // A program reads of such rows in the first line. If only a page told of them,
         // that line is written, and the answer does not count as complete.
-        let told = facts.marked || !rows.marked() || !self.opts.json;
+        let told = rows.complete() && (facts.marked || !rows.marked() || !self.opts.json);
         if !self.opts.json {
             let look = self.opts.look();
             let unread = rows.unread().into_iter().collect();

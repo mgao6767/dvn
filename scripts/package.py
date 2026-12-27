@@ -63,7 +63,10 @@ def copy_notices(metadata, cli_id, dest):
                          and p.name.upper().startswith(("LICENSE", "COPYING", "NOTICE", "UNLICENSE")))
         if not notices:
             # A package that names a license and leaves out its text gets the text from here.
-            standard = ROOT / "scripts" / "licenses" / f"{package['license']}.txt"
+            license_id = package["license"]
+            if license_id == "MIT OR Apache-2.0":
+                license_id = "Apache-2.0"
+            standard = ROOT / "scripts" / "licenses" / f"{license_id}.txt"
             if not standard.is_file():
                 raise RuntimeError(f"missing license text for {package['name']}")
             notices = [standard]

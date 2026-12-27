@@ -8,6 +8,7 @@
 //! A key that a version has twice does not tell which rows belong together, so nothing is
 //! compared then.
 use super::*;
+use std::cmp::Ordering;
 
 /// What is noted about a row.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -94,15 +95,38 @@ struct Twice {
     first: Option<(u64, u64)>,
 }
 impl Twice {
-    /// How many of these sorted rows have the key of the first one.
-    fn run(&mut self, rows: &[Row]) -> usize {
-        let len = rows.iter().take_while(|r| r.key == rows[0].key).count();
-        if len > 1 {
-            self.count += len as u64 - 1;
-            let found = (rows[1].at, rows[0].at);
-            self.first = Some(self.first.map_or(found, |first| first.min(found)))
+    /// Keep the earliest row of each key, so later batches can repeat it too.
+    fn reduce(&mut self, rows: &mut Vec<Row>) {
+        rows.sort_unstable();
+        rows.dedup_by(|later, first| {
+            if later.key != first.key {
+                return false;
+            }
+            self.count += 1;
+            let found = (later.at, first.at);
+            self.first = Some(self.first.map_or(found, |a| a.min(found)));
+            true
+        });
+    }
+}
+
+#[test]
+fn repeated_keys_take_one_place_each_across_batches() {
+    let mut seen = Twice::default();
+    let mut rows = Vec::new();
+    for batch in 0..10 {
+        for at in batch * 1000..(batch + 1) * 1000 {
+            rows.push(Row {
+                key: [at % 17, 0],
+                at,
+                values: [at, 0],
+            });
         }
-        len
+        seen.reduce(&mut rows);
+        assert_eq!(rows.len(), 17);
+        assert_eq!(seen.first, Some((17, 0)));
+        assert_eq!(seen.count, (batch + 1) * 1000 - 17);
+        assert!(rows.iter().all(|r| r.at == r.key[0] && r.values[0] == r.at));
     }
 }
 
@@ -181,6 +205,7 @@ impl Tables<'_> {
         keys: &[usize],
         round: (u64, u64),
         crew: Option<&Crew<'_>>,
+        twice: &mut Twice,
     ) -> Result<Option<Vec<Row>>> {
         let count = if new {
             self.new.count()
@@ -189,14 +214,38 @@ impl Tables<'_> {
         };
         // The count can come from a damaged header. Reserve at most a window
         // until the reader has seen the rows.
-        let mut all = Vec::with_capacity(most.min((count / round.1) as usize));
+        let expected = count.div_ceil(round.1) as usize;
+        let mut all = Vec::with_capacity(most.min(expected));
+        // Repetitions of a key all fall in the same round. When a round
+        // outgrows its share, count them before taking another batch.
+        // Leave slack so an uneven split of unique keys rarely sorts again.
+        let mut limit = expected + expected / 4;
+        let mut fit = |rows: &mut Vec<Row>| {
+            if rows.len() > limit {
+                twice.reduce(rows);
+                limit = limit.max(rows.len() + rows.len() / 4);
+            }
+        };
         let mut sound = true;
         match crew {
-            None => sound = self.mark(0..count, (new, most), keys, round, &mut all)?,
+            None => {
+                let batch = if round.1 == 1 {
+                    count.max(1) as usize
+                } else {
+                    BATCH
+                };
+                for at in (0..count).step_by(batch) {
+                    let rows = at..count.min(at + batch as u64);
+                    if !self.mark(rows, (new, most), keys, round, &mut all)? {
+                        return Ok(None);
+                    }
+                    fit(&mut all);
+                }
+            }
             Some(crew) => {
                 let columns = self.columns;
                 let width = self.old.width().max(self.new.width());
-                let stride = ((STRIDE / width) as u64).max(1);
+                let stride = (STRIDE / width).clamp(1, BATCH) as u64;
                 crate::parallel::ordered(
                     crew.limits,
                     |rows: &Range<u64>| {
@@ -222,6 +271,7 @@ impl Tables<'_> {
                     |(good, some)| {
                         sound &= good;
                         all.extend(some);
+                        fit(&mut all);
                         Ok(())
                     },
                     |push| {
@@ -233,7 +283,7 @@ impl Tables<'_> {
                 )?
             }
         }
-        all.sort_unstable();
+        twice.reduce(&mut all);
         Ok(sound.then_some(all))
     }
 }
@@ -281,8 +331,8 @@ pub(super) fn compare(
     }
     let mut tables = Tables { old, new, columns };
     let room = (report.room / 2).max(LEAST);
-    let all = (counts.0 + counts.1) as usize * size_of::<Row>();
-    let mut rounds = all.div_ceil(room).max(1) as u64;
+    let all = (counts.0 + counts.1) * size_of::<Row>() as u64;
+    let mut rounds = all.div_ceil(room as u64).max(1);
     let (mut added, mut removed, mut differ) = (Vec::new(), Vec::new(), Vec::new());
     let mut partners = Vec::new();
     let mut twice = (Twice::default(), Twice::default());
@@ -319,44 +369,45 @@ pub(super) fn compare(
     }
     for round in 0..rounds {
         let round = (round, rounds);
-        let Some(was) = tables.marks((false, most), keys, round, crew)? else {
+        let Some(was) = tables.marks((false, most), keys, round, crew, &mut twice.0)? else {
             return Ok(Err(ASTRAY));
         };
-        let Some(now) = tables.marks((true, most), keys, round, crew)? else {
+        if twice.0.first.is_some() {
+            continue;
+        }
+        let Some(now) = tables.marks((true, most), keys, round, crew, &mut twice.1)? else {
             return Ok(Err(ASTRAY));
         };
+        if twice.1.first.is_some() {
+            continue;
+        }
         // Only once both versions have been read, make room for the partner
         // of each old row, to see whether they keep their order.
         if round.0 == 0 {
             partners.resize(counts.0 as usize, NONE)
         }
         let (mut a, mut b) = (&was[..], &now[..]);
-        loop {
-            let order = match (a.first(), b.first()) {
-                (Some(x), Some(y)) => x.key.cmp(&y.key),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => break,
-            };
-            let (mut i, mut j) = (0, 0);
-            if order.is_le() {
-                i = twice.0.run(a)
-            }
-            if order.is_ge() {
-                j = twice.1.run(b)
-            }
-            match (i, j) {
-                (0, _) => added.push(b[0].at),
-                (_, 0) => removed.push(a[0].at),
-                _ => {
-                    partners[a[0].at as usize] = b[0].at as u32;
-                    if a[0].values != b[0].values {
-                        differ.push((b[0].at, a[0].at))
+        while let (Some(x), Some(y)) = (a.first(), b.first()) {
+            match x.key.cmp(&y.key) {
+                Ordering::Less => {
+                    removed.push(x.at);
+                    a = &a[1..]
+                }
+                Ordering::Greater => {
+                    added.push(y.at);
+                    b = &b[1..]
+                }
+                Ordering::Equal => {
+                    partners[x.at as usize] = y.at as u32;
+                    if x.values != y.values {
+                        differ.push((y.at, x.at))
                     }
+                    (a, b) = (&a[1..], &b[1..])
                 }
             }
-            (a, b) = (&a[i..], &b[j..])
         }
+        removed.extend(a.iter().map(|r| r.at));
+        added.extend(b.iter().map(|r| r.at));
     }
     for (new, twice) in [(false, &twice.0), (true, &twice.1)] {
         let Some((later, first)) = twice.first else {

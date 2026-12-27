@@ -4,12 +4,16 @@ use super::{Answer, BAD, Contents, Format, MANY, Type};
 use hdf5_reader::{Datatype, Hdf5File, OpenOptions};
 use std::collections::BTreeSet;
 
+pub(super) fn options(room: usize) -> OpenOptions {
+    OpenOptions::default()
+        .with_chunk_cache_bytes(room / 8)
+        .with_max_chunk_bytes(room / 2)
+        .with_max_read_bytes(room)
+        .with_max_object_header_bytes(room.min(8 << 20))
+}
+
 pub(super) fn read(file: Vec<u8>, out: &mut Contents) -> Answer<Format> {
-    let options = OpenOptions::default()
-        .with_chunk_cache_bytes(out.room / 8)
-        .with_max_chunk_bytes(out.room / 2)
-        .with_max_read_bytes(out.room)
-        .with_max_object_header_bytes(out.room.min(8 << 20));
+    let options = options(out.room);
     let file = Hdf5File::from_vec_with_options(file, options).map_err(|_| BAD)?;
     let root = file.root_group().map_err(|_| BAD)?;
     let nc = root

@@ -39,6 +39,8 @@ pub(crate) fn starts(head: &[u8]) -> Option<Format> {
         Some(Format::Hdf5)
     } else if matches!(head, [b'C', b'D', b'F', 1 | 2 | 5, ..]) {
         Some(Format::Netcdf)
+    } else if container::matlab::starts(head) {
+        Some(Format::Mat)
     } else if head.get(344..348) == Some(b"n+1\0") || gzip::nifti_header(head) {
         Some(Format::Nifti)
     } else if head.get(208..212) == Some(b"MAP ") && head.get(214..216) == Some(b"\0\0") {
@@ -54,6 +56,7 @@ enum Type {
     Unsigned,
     Float,
     Bool,
+    Text,
 }
 
 #[derive(PartialEq)]
@@ -85,6 +88,7 @@ impl Grid {
             Type::Unsigned => "uint",
             Type::Float => "float",
             Type::Bool => "bool",
+            Type::Text => "text",
         }
         .to_owned();
         kind.push_str(&(self.bytes * 8).to_string());
@@ -165,7 +169,9 @@ pub(crate) fn open<T: Text>(
 ) -> Result<Answer<Array<T>>> {
     match format {
         Format::Fits => return answer(fits::open(size, text)),
-        Format::Hdf5 | Format::Netcdf => return answer(container::open(format, size, text, room)),
+        Format::Hdf5 | Format::Netcdf | Format::Mat => {
+            return answer(container::open(format, size, text, room));
+        }
         Format::Nifti if text.after(0, size)?.starts_with(b"\x1f\x8b") => {
             return answer(gzip::open(size, text));
         }
@@ -238,7 +244,7 @@ impl<T> Array<T> {
             indirect: false,
             complete,
         };
-        if array.parts.len() > 1 || matches!(format, Format::Hdf5 | Format::Netcdf) {
+        if array.parts.len() > 1 || matches!(format, Format::Hdf5 | Format::Netcdf | Format::Mat) {
             array.stack()?;
             return Ok(array);
         }
@@ -320,6 +326,10 @@ impl<T: Text> Rows for Array<T> {
     fn holds(&self, column: usize) -> &'static str {
         if self.long && column < 2 {
             "text"
+        } else if self.long && self.parts.len() > 1 {
+            ""
+        } else if self.parts[0].grid.kind == Type::Text {
+            "text"
         } else if self.parts[0].grid.kind == Type::Bool {
             "boolean"
         } else {
@@ -339,6 +349,14 @@ impl<T: Text> Rows for Array<T> {
         Ok(true)
     }
     fn value(&self, column: usize, cell: &[u8]) -> Vec<u8> {
+        if self.long && column == 2 && self.sample(cell).0.grid.kind == Type::Text {
+            // Distinguish empty text from a missing value and "1" from 1.
+            return self.field(column, cell).map_or_else(Vec::new, |s| {
+                let mut value = vec![0];
+                value.extend(s.as_bytes());
+                value
+            });
+        }
         self.written_value(column, cell)
             .unwrap_or_default()
             .into_bytes()
@@ -355,10 +373,11 @@ impl<T: Text> Rows for Array<T> {
         }
     }
     fn show(&mut self, _: u64, column: usize, cell: &[u8]) -> Result<String> {
-        if self.long && column == 0 {
-            return Ok(crate::visible(
-                &self.written_value(column, cell).unwrap_or_default(),
-            ));
+        if self.long && (column == 0 || column == 2 && self.sample(cell).0.grid.kind == Type::Text)
+        {
+            return Ok(self
+                .field(column, cell)
+                .map_or_else(|| "null".into(), |s| crate::visible(&s)));
         }
         Ok(self
             .written_value(column, cell)

@@ -101,7 +101,7 @@ $ dvn diff --json
 | Bytes that are not UTF-8 | `{"base64":"..."}` |
 | A value that dvn does not read, such as a list in Parquet | `{"not_read":"nested"}` |
 
-For HDF5, NetCDF and FITS with several images, each file still has one `file` line. Its columns are `dataset`, `index` and `value` for HDF5. The first column is called `variable` for NetCDF and `image` for FITS. The index is a string of one-based coordinates separated by commas. For example, `["/run/counts","2,3","17"]` gives the value at row 2, column 3 of a matrix. If dvn skips datasets or non-image extensions, `complete` is `false` and there is no table ID.
+For HDF5, NetCDF, MATLAB and FITS with several images, each file still has one `file` line. Its columns are `dataset`, `index` and `value` for HDF5. The first column is called `variable` for NetCDF and MATLAB and `image` for FITS. The index is a string of one-based coordinates separated by commas. For example, `["/run/counts","2,3","17"]` gives the value at row 2, column 3 of a matrix. The format for a MATLAB workspace is `mat`. If dvn skips datasets or non-image extensions, `complete` is `false` and there is no table ID.
 
 ### Lines of `diff`
 

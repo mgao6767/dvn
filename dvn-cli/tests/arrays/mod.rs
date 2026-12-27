@@ -2,6 +2,7 @@
 use super::*;
 mod containers;
 mod images;
+mod matlab;
 
 pub(super) fn samples() -> Vec<(&'static str, Vec<u8>)> {
     let mut files = vec![
@@ -9,6 +10,7 @@ pub(super) fn samples() -> Vec<(&'static str, Vec<u8>)> {
         ("images.fits", images::images()),
     ];
     files.extend(containers::FILES.map(|(name, bytes, _)| (name, bytes.to_vec())));
+    files.extend(matlab::FILES.map(|(name, bytes)| (name, bytes.to_vec())));
     files
 }
 

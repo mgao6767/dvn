@@ -1,7 +1,7 @@
 //! A file with several grids is one table of (name, index, value).
 //! The ID in each cell refers to its grid, so the row walker need not
 //! copy a path, coordinates or a decoded sample until somebody asks.
-use super::{Answer, Array, Column, Format, Grid, Kind, Part, Result, SIZE, Text};
+use super::{Answer, Array, Column, Data, Format, Grid, Kind, Part, Result, SIZE, Text, Type};
 use std::{collections::BTreeMap, ops::Range};
 
 impl Grid {
@@ -29,13 +29,17 @@ impl<T> Array<T> {
     fn label(&self) -> &'static str {
         match self.format {
             Format::Fits => "image",
-            Format::Netcdf => "variable",
+            Format::Netcdf | Format::Mat => "variable",
             _ => "dataset",
         }
     }
     pub(super) fn stack(&mut self) -> Answer<()> {
         let mut at = 0u64;
         for part in &mut self.parts {
+            if !(1..=8).contains(&part.grid.bytes) {
+                return Err(SIZE);
+            }
+            self.indirect |= part.grid.kind == Type::Text;
             let count = part.grid.size().ok_or(SIZE)? / part.grid.bytes as u64;
             part.rows = at..at.checked_add(count).ok_or(SIZE)?;
             at = part.rows.end;
@@ -90,7 +94,7 @@ impl<T> Array<T> {
         }
         // A row encoded with another ordinal, type or scale may still mean
         // the same thing. Only take the byte shortcut for identical layouts.
-        new.indirect = self.parts.len() != new.parts.len()
+        new.indirect |= self.parts.len() != new.parts.len()
             || self
                 .parts
                 .iter()
@@ -144,6 +148,13 @@ impl<T> Array<T> {
             ),
             _ => {
                 let (p, raw) = self.sample(cell);
+                if p.grid.kind == Type::Text
+                    && let Data::Held(bytes) = &self.data
+                {
+                    let start = u32::from_le_bytes(raw[..4].try_into().unwrap()) as usize;
+                    let end = u32::from_le_bytes(raw[4..].try_into().unwrap()) as usize;
+                    return Some(std::str::from_utf8(bytes.get(start..end)?).ok()?.into());
+                }
                 p.grid.written(raw)
             }
         }

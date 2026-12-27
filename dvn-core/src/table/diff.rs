@@ -1194,6 +1194,7 @@ impl Tables<'_> {
                     | Format::Mrc
                     | Format::Hdf5
                     | Format::Netcdf
+                    | Format::Mat
             );
             if settled.is_empty() || changed > 1 && !grid {
                 let (steps, sure) = self.pair(&was, &now, &mut known);

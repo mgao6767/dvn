@@ -2523,15 +2523,48 @@ def check_stack(ctx, fmt, name, arrays):
     except Broken as error:
         ctx.broken(fmt, name, error)
         return
-    label = {"fits": "image", "hdf5": "dataset", "netcdf": "variable"}[fmt]
+    label = {"fits": "image", "hdf5": "dataset", "netcdf": "variable", "mat": "variable"}[fmt]
     rows = []
     for key, values in arrays:
-        for ix, value in np.ndenumerate(values):
-            index = reversed(ix) if fmt == "fits" else ix
+        for ix, value in np.ndenumerate(values.T if fmt == "mat" else values):
+            index = reversed(ix) if fmt in ("fits", "mat") else ix
             pos = ",".join(str(i + 1) for i in index) or "1"
-            ref = c_float(value, values.itemsize * 8) if values.dtype.kind == "f" else c_int(value)
+            if values.dtype.kind == "f":
+                ref = c_float(value, values.itemsize * 8)
+            elif values.dtype.kind in "US":
+                ref = c_text(str(value))
+            elif values.dtype.kind == "b":
+                ref = c_bool(value)
+            else:
+                ref = c_int(value)
             rows.append([c_text(key), c_text(pos), ref])
     check_table(ctx.tally, fmt, name, head, got, [label, "index", "value"], rows, Rules(), ctx.self_test)
+
+
+def run_mat(ctx):
+    import hdf5storage
+    import numpy as np
+    import scipy.io as io
+
+    for version in ("4", "6", "7", "7.3"):
+        name = f"workspace-{version}.mat"
+        path = os.path.join(ctx.folder, name)
+        a = np.arange(24, dtype="f8").reshape(6, 4) / 7
+        data = dict(a=a, z=a-2j*a, label=np.array(["delta", "alpha"]))
+        if version != "4":
+            data["count"] = np.array([[2**53 + 1, 2**64 - 1]], "u8")
+            data["cube"] = np.arange(60, dtype="i2").reshape(5, 4, 3)
+        if version == "7.3":
+            hdf5storage.savemat(path, data, store_python_metadata=False)
+            saved = hdf5storage.loadmat(path)
+        else:
+            io.savemat(path, data, format="4" if version == "4" else "5",
+                       do_compression=version == "7")
+            saved = io.loadmat(path)
+        arrays = [(k, saved[k]) for k in data if k not in ("z", "label")]
+        arrays += [("z.real", saved["z"].real), ("z.imag", saved["z"].imag),
+                   ("label", saved["label"].reshape(-1))]
+        check_stack(ctx, "mat", name, sorted(arrays))
 
 
 def run_hdf5(ctx):
@@ -2653,6 +2686,7 @@ FORMATS = [
     ("mrc", ["numpy", "mrcfile"], run_mrc),
     ("hdf5", ["numpy", "h5py"], run_hdf5),
     ("netcdf", ["numpy", "netCDF4"], run_netcdf),
+    ("mat", ["numpy", "scipy", "hdf5storage"], run_mat),
     ("stata", ["pandas", "pyreadstat"], run_stata),
     ("spss", ["pandas", "pyreadstat"], run_spss),
     ("xpt", ["pandas", "pyreadstat"], run_xpt),

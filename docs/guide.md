@@ -129,10 +129,32 @@ For HDF5, NetCDF and FITS with several images, each row gives the name, the inde
 | MRC and CCP4 `.mrc`, `.map` | Maps with a machine stamp and axis order, in modes 0, 1, 2 or 6. |
 | HDF5 `.h5`, `.hdf5` | Numeric datasets in groups, including chunked, shuffled and gzip-compressed data. External files are never opened. |
 | NetCDF `.nc`, `.nc4` | Numeric variables in classic, 64-bit offset, CDF-5 and HDF5-based NetCDF-4 files. |
+| MATLAB `.mat` | [MAT-file versions](https://www.mathworks.com/help/matlab/import_export/mat-file-versions.html) 4, 6, 7 and 7.3, including compressed files. |
 
 For HDF5 and NetCDF, dvn reads stored numeric values. It does not interpret attributes such as units, fill values or packing factors. An attribute change alone can leave every value unchanged. A table ID ignores row order and metadata. Use the file ID to check the whole file.
 
 Image headers can take up to 8 MiB and a single grid can have up to 65,536 columns. The HDF5 and NetCDF readers hold the file and its decoded numeric arrays in memory. Each must fit in one eighth of the reader's memory budget, up to 1 GiB each. If some datasets are skipped, dvn says so and withholds the table ID. Storage and checkout still preserve every byte.
+
+### MATLAB workspaces
+
+A MATLAB script can save several variables together. Try this at the MATLAB prompt in a dvn repository.
+
+```matlab
+price = [12 17 21; 14 19 23];
+store = {'North'; 'South'};
+save('sales.mat', 'price', 'store')
+!dvn add sales.mat
+!dvn commit -m "Save prices for both stores"
+price(2,3) = 25;
+save('sales.mat', 'price', 'store')
+!dvn diff -- sales.mat
+```
+
+Look for `price` at `2,3`. The third price for the second store changed from 23 to 25. `dvn show sales.mat` lists variables and their sizes. The first index varies fastest, as it does in MATLAB.
+
+A cell has a name such as `store{2,1}`. Structure fields and table variables use a dot, as in `sales.price`. Each row of a character matrix is one string. For a complex array `z`, `z.real` and `z.imag` give the two components separately. Dates give milliseconds since the Unix epoch, with fractional corrections and time zones when present.
+
+MAT-files and their decoded arrays use the same memory limits as HDF5. A sparse matrix must fit when expanded. dvn does not run saved functions. When the reader encounters an unsupported object, it reports an incomplete preview and withholds the table ID.
 
 ## Data that must be destroyed
 

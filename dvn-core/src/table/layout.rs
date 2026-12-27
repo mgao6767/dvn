@@ -44,6 +44,7 @@ pub(crate) enum Format {
     Mrc,
     Hdf5,
     Netcdf,
+    Mat,
 }
 impl Format {
     /// Whether rows go by the numbers of their lines.
@@ -70,6 +71,7 @@ impl Format {
             Self::Mrc => "mrc",
             Self::Hdf5 => "hdf5",
             Self::Netcdf => "netcdf",
+            Self::Mat => "mat",
         }
     }
 }
@@ -373,7 +375,8 @@ impl Layout {
             | Format::Nifti
             | Format::Mrc
             | Format::Hdf5
-            | Format::Netcdf => cell,
+            | Format::Netcdf
+            | Format::Mat => cell,
             Format::Stata | Format::StataOld | Format::StataEarly => until_zero(cell),
             // Blanks fill up a text. Some programs write zeros instead, and SAS, SPSS and
             // the libraries that read their files take both for the same.

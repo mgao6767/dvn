@@ -37,6 +37,7 @@ impl Scale {
         let n = uint(big, cell, 0, cell.len())?;
         let shift = 64 - 8 * cell.len();
         let stored = match kind {
+            Type::Text => return None,
             Type::Signed => Number::Whole(((n << shift) as i64 >> shift).into()),
             Type::Unsigned | Type::Bool => Number::Whole(n.into()),
             Type::Float if cell.len() == 4 => Number::Real(f32::from_bits(n as u32).into()),

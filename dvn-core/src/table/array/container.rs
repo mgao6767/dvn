@@ -1,4 +1,4 @@
-//! HDF5 and NetCDF files contain named arrays. Only local bytes are
+//! Containers hold named arrays. Only local bytes are
 //! supplied to the libraries. No path or external file resolver is set.
 use super::{
     Answer, Array, Data, Format, Grid, LARGE, Part, SIZE, Scale, Step, Stop, Text, Type, rows,
@@ -6,6 +6,8 @@ use super::{
 use crate::table::contained;
 
 mod hdf5;
+mod legacy;
+pub(super) mod matlab;
 mod netcdf;
 
 const BAD: &str = "the container cannot be read or uses an unsupported encoding";
@@ -21,6 +23,41 @@ struct Contents {
 }
 
 impl Contents {
+    // Store UTF-8 alongside the grids. A pair of offsets fits in a sample.
+    // Both offsets out of bounds denote a missing string.
+    fn strings<S: AsRef<str>>(
+        &mut self,
+        name: String,
+        shape: Vec<u64>,
+        values: impl IntoIterator<Item = Option<S>>,
+    ) -> Answer<()> {
+        let mut at = self.bytes.len();
+        let end = at + self.add(name, shape, Type::Text, 8)?.len();
+        for value in values {
+            if at == end {
+                return Err(SIZE);
+            }
+            if let Some(value) = value {
+                let data = value.as_ref().as_bytes();
+                let start = self.bytes.len();
+                if data.len() > self.room - start {
+                    return Err(LARGE);
+                }
+                self.bytes.extend(data);
+                let stop = self.bytes.len();
+                self.bytes[at..at + 4].copy_from_slice(&(start as u32).to_le_bytes());
+                self.bytes[at + 4..at + 8].copy_from_slice(&(stop as u32).to_le_bytes());
+            } else {
+                self.bytes[at..at + 8].fill(255);
+            }
+            at += 8;
+        }
+        if at != end {
+            return Err(SIZE);
+        }
+        Ok(())
+    }
+
     fn add(
         &mut self,
         name: String,
@@ -80,6 +117,7 @@ pub(super) fn open<T: Text>(
     };
     let format = contained(|| match format {
         Format::Hdf5 => hdf5::read(file, &mut out),
+        Format::Mat => matlab::read(file, &mut out),
         _ => netcdf::read(&file, &mut out),
     })
     .unwrap_or(Err(BAD))
@@ -88,12 +126,12 @@ pub(super) fn open<T: Text>(
     if out.parts.windows(2).any(|w| w[0].name == w[1].name) {
         return Err(Stop::Why("duplicate dataset names"));
     }
-    let mut notes = vec!["stored values only, without attributes or unit conversions".into()];
+    let mut notes = Vec::new();
+    if format != Format::Mat {
+        notes.push("stored values only, without attributes or unit conversions".into());
+    }
     if out.skipped > 0 {
-        notes.push(format!(
-            "skipped {} non-numeric or unsupported datasets",
-            out.skipped
-        ))
+        notes.push(format!("skipped {} unsupported datasets", out.skipped))
     }
     Array::collect(
         Data::Held(out.bytes),

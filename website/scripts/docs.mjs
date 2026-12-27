@@ -2,6 +2,8 @@
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import sharp from 'sharp';
+import { preview } from '../site.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const out = fileURLToPath(new URL('../src/content/docs/developers/', import.meta.url));
@@ -46,6 +48,12 @@ const read = (file) => readFileSync(root + file, 'utf8').replaceAll('\r\n', '\n'
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 cpSync(root + 'docs/images', images, { recursive: true });
+const logo = await sharp(images + 'logo-light.svg', { density: 144 }).png().toBuffer();
+await sharp({ create: { width: preview.width, height: preview.height, channels: 3, background: 'white' } })
+	.composite([{ input: logo }])
+	.png()
+	.toFile(root + 'website/public/' + preview.path);
+
 for (const [file, slug, title, description] of pages) {
 	const text = read(file);
 	if (!text.startsWith('# ')) throw new Error(`${file} does not begin with a title`);

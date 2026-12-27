@@ -2,7 +2,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { base, site } from '../site.mjs';
+import { base, preview, site } from '../site.mjs';
 
 const dist = fileURLToPath(new URL('../dist/', import.meta.url));
 const home = new URL(base, site).href;
@@ -27,9 +27,14 @@ function check(from, target) {
 	const id = decodeURIComponent(url.hash.slice(1));
 	if (id && file.endsWith('.html') && !ids(file).has(id)) broken.push(`${from}: ${target} has no such heading`);
 }
+check('', home + preview.path);
 for (const file of files) {
 	if (file.endsWith('.html')) {
-		for (const m of readFileSync(join(dist, file), 'utf8').matchAll(/\s(?:href|src)="([^"]+)"/g)) if (!/^(data|mailto|javascript):/.test(m[1])) check(file.replace(/index\.html$/, ''), m[1]);
+		const html = readFileSync(join(dist, file), 'utf8');
+		for (const m of html.matchAll(/\s(?:href|src)="([^"]+)"/g)) if (!/^(data|mailto|javascript):/.test(m[1])) check(file.replace(/index\.html$/, ''), m[1]);
+		for (const tag of ['property="og:image"', 'name="twitter:image"']) {
+			if (!html.includes(`<meta ${tag} content="${home}${preview.path}"`)) broken.push(`${file}: missing social image for ${tag}`);
+		}
 	} else if (/\.(md|txt)$/.test(file)) {
 		for (const m of readFileSync(join(dist, file), 'utf8').matchAll(/\]\((https?:[^)\s]+)\)/g)) check(file, m[1]);
 	}

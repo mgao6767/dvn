@@ -145,6 +145,8 @@ def wheel_readme(version):
     """Use the repository README. Relative links on PyPI need the release they came from."""
     def address(match):
         start, path = match.groups()
+        if start != "](":
+            path = path.removeprefix("https://raw.githubusercontent.com/mgao6767/dvn/main/")
         if path.startswith(("https://", "http://", "#", "mailto:")):
             return match.group()
         if start == "](":

@@ -1,13 +1,17 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
-  <img src="docs/images/logo-light.svg" alt="dvn" width="292">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/mgao6767/dvn/main/docs/images/logo-dark.svg">
+  <img src="https://raw.githubusercontent.com/mgao6767/dvn/main/docs/images/logo-light.svg" alt="dvn" width="292">
 </picture>
 
 ### Data versioning
 
 **Version control for datasets.** Keep every version of your data files. See which rows and columns changed.
+
+[![Release](https://img.shields.io/github/v/release/mgao6767/dvn.svg)](https://github.com/mgao6767/dvn/releases/latest)
+[![GitHub release downloads](https://img.shields.io/github/downloads/mgao6767/dvn/total.svg?label=GitHub%20downloads)](https://github.com/mgao6767/dvn/releases)
+[![Monthly PyPI downloads](https://img.shields.io/pypi/dm/dvn.svg?label=PyPI%20downloads)](https://pypi.org/project/dvn/)
 
 [![Tests](https://github.com/mgao6767/dvn/actions/workflows/test.yml/badge.svg)](https://github.com/mgao6767/dvn/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-78716c.svg)](LICENSE)
@@ -18,7 +22,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/images/diff.svg" alt="dvn diff lists two corrected rates, one removed row, one added row and a new column among 60,000 rows" width="900">
+  <img src="https://raw.githubusercontent.com/mgao6767/dvn/main/docs/images/diff.svg" alt="dvn diff lists two corrected rates, one removed row, one added row and a new column among 60,000 rows" width="900">
 </p>
 
 [Try two sample Stata files](https://mgao6767.github.io/dvn/recipes/compare-two-stata-dta-files/) or [follow the CSV walkthrough](https://mgao6767.github.io/dvn/start/first-project/). You can compare two files without starting a repository.
@@ -220,7 +224,7 @@ New variables, filtered rows and dropped years are counted as what they are, als
 **Looking into a file** works for the same formats, on the disk or in the history:
 
 <p align="center">
-  <img src="docs/images/show.svg" alt="dvn show prints the columns and the first rows of a Stata file" width="900">
+  <img src="https://raw.githubusercontent.com/mgao6767/dvn/main/docs/images/show.svg" alt="dvn show prints the columns and the first rows of a Stata file" width="900">
 </p>
 
 ```sh
@@ -319,7 +323,7 @@ git commit -m "Add 2024"         # the code and the lock
 From then on the data follows the branch, also after `git reset --hard`, `git stash`, `git cherry-pick` and `git revert`. `git diff` shows rows and columns:
 
 <p align="center">
-  <img src="docs/images/git.svg" alt="git switch brings the data of the branch, and git diff main shows the three rows that are missing in it" width="900">
+  <img src="https://raw.githubusercontent.com/mgao6767/dvn/main/docs/images/git.svg" alt="git switch brings the data of the branch, and git diff main shows the three rows that are missing in it" width="900">
 </p>
 
 `git:REV` stands for the data of a Git commit, branch or tag wherever dvn takes a revision:

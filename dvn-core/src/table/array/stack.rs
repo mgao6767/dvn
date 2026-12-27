@@ -149,6 +149,31 @@ impl<T> Array<T> {
     fn part(&self, cell: &[u8]) -> &Part {
         &self.parts[u32::from_le_bytes(cell[..4].try_into().unwrap()) as usize]
     }
+    fn entries(&self, part: &Part, count: usize) -> (&[[u8; 8]], &[u8]) {
+        let (raw, base) = match &self.data {
+            Data::Held(raw) => (raw, 0),
+            Data::Appended(_, start, raw) => (raw, *start),
+            _ => unreachable!("sparse arrays store their entries in memory"),
+        };
+        let (keys, values) = raw[(part.offset - base) as usize..].split_at(count * 8);
+        (keys.as_chunks::<8>().0, values)
+    }
+    pub(super) fn zeros(&self, row: u64) -> Option<(&'static str, u64)> {
+        let i = self.parts.partition_point(|p| p.rows.end <= row);
+        let part = self.parts.get(i)?;
+        let (keys, _) = self.entries(part, part.sparse?);
+        let start = row - part.rows.start;
+        let first = keys.partition_point(|k| u64::from_le_bytes(*k) < start);
+        let end = keys
+            .get(first)
+            .map_or(part.rows.end, |k| part.rows.start + u64::from_le_bytes(*k));
+        let zero = if part.grid.kind == Type::Bool {
+            "false"
+        } else {
+            "0"
+        };
+        Some((zero, end - row))
+    }
     pub(super) fn sample<'a>(&self, cell: &'a [u8]) -> (&Part, &'a [u8]) {
         let part = self.part(cell);
         (part, &cell[4..4 + part.grid.bytes])
@@ -206,13 +231,7 @@ impl<T: Text> Array<T> {
             if let super::Packing::Bits(bits) = part.grid.packing {
                 self.data.bits(bits, part.offset, start..end, &mut bytes)?;
             } else if let Some(count) = part.sparse {
-                let (raw, base) = match &self.data {
-                    Data::Held(raw) => (raw, 0),
-                    Data::Appended(_, start, raw) => (raw, *start),
-                    _ => unreachable!("sparse arrays store their entries in memory"),
-                };
-                let (keys, values) = raw[(part.offset - base) as usize..].split_at(count * 8);
-                let keys = keys.as_chunks::<8>().0;
+                let (keys, values) = self.entries(part, count);
                 let first = keys.partition_point(|k| u64::from_le_bytes(*k) < start);
                 bytes.clear();
                 bytes.resize((end - start) as usize * width, 0);

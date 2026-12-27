@@ -60,25 +60,98 @@ fn text_in_the_same_slot_is_compared_by_value() {
     );
 }
 
-#[test]
-fn a_sparse_matrix_can_be_paged_without_expanding_it() {
+fn sparse(rows: u32, value: f64) -> Vec<u8> {
     // Level 4 sparse triplets, followed by the dimensions.
     let mut file: Vec<u8> = [2u32, 2, 3, 0, 2]
         .into_iter()
         .flat_map(u32::to_le_bytes)
         .collect();
     file.extend(b"A\0");
-    for value in [3f64, 1000000., 2., 10000., 17., 0.] {
+    for value in [3f64, f64::from(rows), 2., 10000., value, 0.] {
         file.extend(value.to_le_bytes());
     }
+    file
+}
+
+#[test]
+fn a_sparse_matrix_can_be_paged_without_expanding_it() {
     let s = Sandbox::new();
-    fs::write(s.0.join("large.mat"), file).unwrap();
+    fs::write(s.0.join("large.mat"), sparse(1_000_000, 17.)).unwrap();
     let got = s.ok(&["show", "large.mat", "--rows", "1000002:1000004", "--json"]);
     for expected in [
         r#""rows":10000000000"#,
         r#"["A","2,2","0"]"#,
         r#"["A","3,2","17"]"#,
         r#"["A","4,2","0"]"#,
+    ] {
+        assert!(got.contains(expected), "{got}");
+    }
+}
+
+#[test]
+fn a_sparse_diff_visits_stored_values_and_lists_only_the_requested_rows() {
+    let s = Sandbox::new();
+    for (path, rows, value) in [
+        ("old.mat", 1_000_000, 17.),
+        ("edit.mat", 1_000_000, 15.),
+        ("big.mat", 1_000_001, 15.),
+    ] {
+        fs::write(s.0.join(path), sparse(rows, value)).unwrap();
+    }
+    let got = s.ok(&[
+        "diff", "--files", "old.mat", "edit.mat", "--json", "--limit", "2",
+    ]);
+    for expected in [
+        r#""changed":1"#,
+        r#""old_row":1000003,"new_row":1000003"#,
+        r#""old":["A","3,2","17"],"new":["A","3,2","15"]"#,
+    ] {
+        assert!(got.contains(expected), "{got}");
+    }
+    // A change of shape removes the old grid and adds the new one. Page
+    // across the boundary, then look up the stored value in the second grid.
+    let page = |range| {
+        s.ok(&[
+            "diff",
+            "--files",
+            "old.mat",
+            "big.mat",
+            "--json",
+            "--changes",
+            range,
+            "--limit",
+            "2",
+        ])
+    };
+    let got = page("10000000000:10000000002");
+    for expected in [
+        r#""added":10000010000,"removed":10000000000,"changed":0"#,
+        r#""matching":20000010000,"shown":2"#,
+        r#""n":10000000000,"change":"removed","old_row":10000000000"#,
+        r#""old":["A","1000000,10000","0"]"#,
+        r#""n":10000000001,"change":"added","new_row":1"#,
+        r#""new":["A","1,1","0"]"#,
+        r#""complete":false"#,
+    ] {
+        assert!(got.contains(expected), "{got}");
+    }
+    let got = page("10001000004:10001000004");
+    assert!(got.contains(r#""new":["A","3,2","15"]"#), "{got}");
+}
+
+#[test]
+fn the_variable_name_alone_cannot_identify_a_sample() {
+    let s = Sandbox::new();
+    fs::write(s.0.join("a.mat"), sparse(100_000, 2.)).unwrap();
+    fs::write(s.0.join("b.mat"), sparse(100_000, 3.)).unwrap();
+    let got = s.ok(&[
+        "diff", "--files", "a.mat", "b.mat", "--key", "variable", "--memory", "32MiB", "--json",
+        "--limit", "1",
+    ]);
+    for expected in [
+        "rows 1 and 2 of the old version",
+        "999,999,998 more repeat one",
+        r#""different":true"#,
     ] {
         assert!(got.contains(expected), "{got}");
     }

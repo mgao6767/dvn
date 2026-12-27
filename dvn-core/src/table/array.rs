@@ -409,6 +409,18 @@ impl<T: Text> Rows for Array<T> {
     fn count(&self) -> u64 {
         self.parts.last().unwrap().rows.end
     }
+    fn sparse(&self, row: u64) -> Option<(&'static str, u64)> {
+        self.zeros(row)
+    }
+    fn repetitions(&self, column: usize) -> Option<(u64, u64)> {
+        if !self.long || column != 0 {
+            return None;
+        }
+        let mut groups = self.parts.iter().filter(|p| !p.rows.is_empty());
+        let count = self.count() - groups.clone().count() as u64;
+        let first = groups.find(|p| p.rows.end - p.rows.start > 1)?;
+        Some((first.rows.start, count))
+    }
     fn coding(&self) -> (Format, bool) {
         (self.format, self.parts[0].grid.big)
     }

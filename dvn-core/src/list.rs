@@ -189,6 +189,38 @@ pub(crate) struct Kept {
     before: u64,
 }
 impl Kept {
+    /// A whole run of additions or removals. Count all of them, but
+    /// only make entries for the requested part of the run.
+    pub fn unpaired(&mut self, pick: &Pick, n: u64, mark: Change, rows: Range<u64>) -> Result<u64> {
+        let count = rows.end - rows.start;
+        n.checked_add(count)
+            .ok_or_else(|| bad("too many changes"))?;
+        if !pick.takes(mark, |_| false) {
+            return Ok(count);
+        }
+        let skip = pick.from.saturating_sub(1).saturating_sub(n).min(count);
+        let end = pick.to.saturating_sub(n).min(count);
+        self.matching += count;
+        self.before += skip;
+        for i in skip..end {
+            if self.list.len() == pick.most {
+                break;
+            }
+            if i % 16384 == 0 {
+                crate::watch::check()?;
+            }
+            let at = rows.start + i;
+            let row = |side| if mark == side { at..at + 1 } else { 0..0 };
+            self.list.push(Entry {
+                n: n + i + 1,
+                mark,
+                old: row(Change::Removed),
+                new: row(Change::Added),
+                net: 0,
+            })?;
+        }
+        Ok(count)
+    }
     /// Append what was found in the next part. `n` changes come before it, and `net` rows
     /// were added.
     pub fn join(&mut self, part: Found, pick: &Pick, n: u64, net: i64) -> Result<()> {

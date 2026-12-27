@@ -127,6 +127,16 @@ pub(crate) trait Rows {
     fn width(&self) -> usize;
     /// Rows of the whole table.
     fn count(&self) -> u64;
+    /// In a sparse grid, the implicit value and how many consecutive
+    /// positions have no stored entry, from this row on.
+    fn sparse(&self, _row: u64) -> Option<(&'static str, u64)> {
+        None
+    }
+    /// For a column of group names, the first row of the first repeated
+    /// name and the number of repetitions across all groups, if known.
+    fn repetitions(&self, _column: usize) -> Option<(u64, u64)> {
+        None
+    }
     /// The format and whether numbers are big-endian. Where this, the kind and the width of
     /// a column agree in two versions, equal bytes are equal values unless they are references.
     fn coding(&self) -> (Format, bool);
@@ -1166,6 +1176,21 @@ impl Tables<'_> {
         let mut now = Window::new(self.new.width());
         let mut known = Known::new(by);
         while !x.is_empty() || !y.is_empty() {
+            // Array spans pair the same coordinates of the same variable.
+            // A stored value on either side still needs the ordinary comparison.
+            if self.columns.renamed.is_empty()
+                && let Some((a, i)) = self.old.sparse(x.start)
+                && let Some((b, j)) = self.new.sparse(y.start)
+                && a == b
+                && x.end - x.start == y.end - y.start
+            {
+                let skip = i.min(j).min(x.end - x.start);
+                x.start += skip;
+                y.start += skip;
+                if x.is_empty() {
+                    break;
+                }
+            }
             let next = |r: &Range<u64>| r.start..r.end.min(r.start + most as u64);
             let (u, v) = (next(&x), next(&y));
             if !self.old.read(u.clone(), &mut was.bytes)?
@@ -2199,6 +2224,16 @@ pub(crate) fn compare(
     let mut sound = true;
     let Some(crew) = crew else {
         for part in plan.parts {
+            // A variable that came or went may have billions of implicit
+            // rows. Their count and positions are known without reading them.
+            if part.0.is_empty() && tables.new.sparse(part.1.start).is_some() {
+                tally.added += kept.unpaired(pick, tally.rows(), Mark::Added, part.1)?;
+                continue;
+            }
+            if part.1.is_empty() && tables.old.sparse(part.0.start).is_some() {
+                tally.removed += kept.unpaired(pick, tally.rows(), Mark::Removed, part.0)?;
+                continue;
+            }
             let mut found = Tally::new(columns.shared.len(), pick);
             if !tables.walk(part, (most, &[]), &mut found)? {
                 return Ok(Err(ASTRAY));

@@ -282,10 +282,28 @@ pub(super) fn compare(
     let mut tables = Tables { old, new, columns };
     let room = (report.room / 2).max(LEAST);
     let all = (counts.0 + counts.1) as usize * size_of::<Row>();
-    let rounds = all.div_ceil(room).max(1) as u64;
+    let mut rounds = all.div_ceil(room).max(1) as u64;
     let (mut added, mut removed, mut differ) = (Vec::new(), Vec::new(), Vec::new());
     let mut partners = Vec::new();
     let mut twice = (Twice::default(), Twice::default());
+    // A whole array shares a name. Sorting billions of copies of that
+    // name would put them all in the same round, however small the budget.
+    if let [key] = keys
+        && !columns.numbers
+    {
+        let pair = &columns.shared[*key];
+        for (side, column, seen) in [
+            (&*tables.old, pair.old, &mut twice.0),
+            (&*tables.new, pair.new, &mut twice.1),
+        ] {
+            if let Some((first, count)) = side.repetitions(column) {
+                seen.first = Some((first + 1, first));
+                seen.count = count;
+                rounds = 0;
+                break;
+            }
+        }
+    }
     for round in 0..rounds {
         let round = (round, rounds);
         let Some(was) = tables.marks((false, most), keys, round, crew)? else {

@@ -4,6 +4,15 @@ dvn follows [semantic versioning](https://semver.org). Before 1.0, a minor versi
 
 Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: where it says `dvn` for 0.3.0 or before, the command of that release was `rdv`, its folder `.rdv`, its lock `rdv.lock` and its variables `RDV_...`.
 
+## Unreleased
+
+- **`dvn commit -a` with Git.** If no tracked file changed, dvn now warns about new files that neither program tracks. It leaves out files ignored by Git or by `.dvnignore`. As before, use `dvn add` for a new file.
+- **NetCDF.** `show` and `diff` check every code in `missing_value` before applying the scale and offset. In 0.7.0 a second code could appear as a measurement, and a change to the list could go unnoticed. Single-precision packing now follows the precision of each operation. Recompute table IDs for affected files. File IDs and stored versions are unchanged.
+- **FITS and NetCDF.** Two missing codes or two samples with a zero scale can give the same reading. `diff` no longer counts a change between them as a changed measurement.
+- **HDF5.** A dataset with a null dataspace contributes no rows. It no longer prevents dvn from reading the other datasets in the file.
+- **Sparse MATLAB matrices.** `diff` skips runs of implicit zeros and can list a page of additions or removals without expanding the whole matrix. A file of a few hundred bytes could take minutes to compare.
+- **`diff --key`.** When many rows repeat a key, dvn can count repetitions in batches. It can tell that a variable name alone does not identify a sample without sorting every position in the array.
+
 ## 0.7.0 (2026-12-27)
 
 `dvn show` and `dvn diff` now read scientific arrays and images. You can see which variable changed in a MATLAB workspace or which pixels changed in an image. Existing repositories need no conversion.

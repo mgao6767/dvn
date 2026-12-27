@@ -60,7 +60,9 @@ This needs no project and no Python. dvn only reads the two files.
        2  F01   2024-02   -0.004     121
    ```
 
-Values are compared, not types. A column of whole numbers that became a column of decimal numbers is named, and its rows count as equal. Columns that hold lists or structures are not compared, and dvn says so.
+If a column of whole numbers became a column of decimal numbers, dvn names the change of type. Rows with the same numbers still count as equal.
+
+Since 0.7.1, dvn reads Brotli-compressed Parquet pages and common lists, structures and maps in both formats. An empty list `[]`, a list with one missing value `[null]` and a missing list are three different values. Parquet shows a separate column for each member of a structure. Feather shows the structure in one cell. Check the notes below the comparison for any columns dvn could not read.
 
 ## If something goes wrong
 

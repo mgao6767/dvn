@@ -4,7 +4,7 @@ dvn follows [semantic versioning](https://semver.org). Before 1.0, a minor versi
 
 Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: where it says `dvn` for 0.3.0 or before, the command of that release was `rdv`, its folder `.rdv`, its lock `rdv.lock` and its variables `RDV_...`.
 
-## Unreleased
+## 0.7.1 (2026-12-28)
 
 - **Parquet and Feather.** `show`, `diff` and `show --table-id` now read Brotli-compressed Parquet pages and common lists, structures and maps in both formats. Nested values appear as compact JSON text. A missing list, `[]` and `[null]` are distinct. Parquet keeps its column paths, with a separate column for each member and for the keys and values of a map. Feather keeps each map as a list of pairs in order, including repeated keys. Unsupported layouts still say which columns were skipped.
 - **Excel and R.** In `.xlsx` files, leading and trailing blanks in text survive even when the writer omits `xml:space="preserve"`. Recompute table IDs for affected workbooks. dvn also reads empty data frames that pyreadr writes without row names.

@@ -99,7 +99,8 @@ $ dvn diff --json
 | A missing value | `null`. Special missing values of SAS and Stata keep their names, such as `".a"` |
 | A value of delimited text | The characters between the delimiters as they are, with their quotes. An empty one is `""` |
 | Bytes that are not UTF-8 | `{"base64":"..."}` |
-| A value that dvn does not read, such as a list in Parquet | `{"not_read":"nested"}` |
+| A list, structure or map that dvn reads | Compact JSON as text, such as `"[1,null,3]"` |
+| A nested value that dvn cannot read | `{"not_read":"nested"}` |
 
 Files containing several arrays still have one `file` line. Each reading has a name, `index` and `value`. The index is a string of one-based coordinates separated by commas. For example, `["/run/counts","2,3","17"]` gives the value at row 2, column 3 of a matrix. The first column depends on the file.
 
@@ -273,7 +274,7 @@ Act on the name. It says more than the code, and for `file-not-found`, `not-a-fi
 It is not on crates.io. Take it from this repository with a tag, and read its documentation with `cargo doc --open -p dvn-core`:
 
 ```toml
-dvn-core = { git = "https://github.com/mgao6767/dvn", tag = "v0.7.0" }
+dvn-core = { git = "https://github.com/mgao6767/dvn", tag = "v0.7.1" }
 ```
 
 Before 1.0, a minor version may change the library, and the change log says so.

@@ -41,7 +41,7 @@ This needs no project. dvn only reads the files.
 - **Another ID does not always mean other data.** dvn takes no risk here. A text file holds text, so `6.0` in a CSV file is not `6`, and `007` is not `7`. A Stata or Parquet file holds numbers, and there `6.0` and `6` are one number. So a CSV file has the ID of its Stata file only if its numbers are written the short way.
 - A missing value and an empty text count as the same, because a text file cannot tell them apart.
 - Labels, formats of display and the types of the columns are no part of the ID.
-- A table with values that dvn does not read, such as lists in Parquet, has no ID. dvn says so and gives none.
+- Lists, structures and maps that dvn reads contribute to the ID. If any values cannot be read, dvn explains why and gives no ID for the table.
 
 The table ID is new and marked as experimental. Its definition, named `t1`, does not change: a later one would have another name at the front.
 

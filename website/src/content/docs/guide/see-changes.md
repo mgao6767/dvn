@@ -5,28 +5,28 @@ sidebar:
   label: See what changed
 ---
 
-After you [stage a file](/guide/staging/) with `dvn add`, `dvn diff` can say `identical` even though you have changes ready to commit. Choose the comparison you need.
+Use `dvn diff` after saving a file on disk. Once you [stage it](/guide/staging/) with `dvn add`, a plain `dvn diff` may say `identical`. The edits are still staged.
 
-| What you want to see | Command |
+| Command | What it compares |
 |---|---|
-| All tracked changes since the last commit | `dvn diff HEAD` |
-| What the next ordinary commit will save | `dvn diff --staged` |
-| Changes you have yet to stage | `dvn diff` |
+| `dvn diff` | Changes on disk since you last staged the file |
+| `dvn diff --staged` | Changes staged for the next commit |
+| `dvn diff HEAD` | All tracked changes since the last commit |
 
-For a large file, start with a summary. The examples below assume you have changed the file and have yet to stage it.
+To count changes in a large file before staging it, run the following command.
 
 ```sh
 dvn diff --limit 0
 ```
 
-```text title="dvn answers"
+```text wrap title="dvn answers"
 modified  data/loans.csv  rows: 1 added, 1 removed, 1 changed; columns: ltv added (228 -> 272 bytes)
   changed in: rate (1)
   line 1 was taken as the column names; values in columns that came or went are not compared
   0 of 3 changes shown. Next: --changes 1:3
 ```
 
-This tells you how many rows were added, removed and changed, which columns came or went, and in which columns values changed. The counts are always exact, however little is shown. Often this is enough: if you corrected one rate and it says 40,000 rows changed, something went wrong.
+One rate changed, one loan disappeared and another arrived. The new column is `ltv`. The counts cover the whole file even when you display no rows.
 
 ## Read the table
 

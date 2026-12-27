@@ -48,7 +48,7 @@ const read = (file) => readFileSync(root + file, 'utf8').replaceAll('\r\n', '\n'
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 cpSync(root + 'docs/images', images, { recursive: true });
-const logo = await sharp(images + 'logo-light.svg', { density: 144 }).png().toBuffer();
+const logo = await sharp(root + 'website/src/assets/logo-light.svg', { density: 144 }).png().toBuffer();
 await sharp({ create: { width: preview.width, height: preview.height, channels: 3, background: 'white' } })
 	.composite([{ input: logo }])
 	.png()

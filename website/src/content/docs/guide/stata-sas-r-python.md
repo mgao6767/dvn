@@ -1,35 +1,37 @@
 ---
-title: Stata, SAS, SPSS, R, Python and Excel files
-description: Which file formats dvn understands, how to keep new versions small, and how to save a version from a Stata, R or Python script.
+title: File formats and scripts
+description: Compare Stata, SAS, SPSS, R, Python and Excel files, keep revisions small and save a version at the end of a script.
 sidebar:
-  label: Stata, SAS, R, Python and Excel
+  label: File formats and scripts
 ---
 
-dvn works on the files that your programs write. Close a dataset that is open for writing before you save a version.
+dvn can restore any saved file byte for byte. For the formats below it can also [compare rows and columns](/guide/see-changes/). Finish writing the file before you run `dvn add`.
+
+[Jump to the end-of-script examples](#save-a-version-at-the-end-of-a-script)
 
 ## Which format to keep
 
-| Program | File | Rows and columns | New versions stay small |
-|---|---|---|---|
-| Any | CSV and other delimited text | Yes | Yes |
-| Stata | `.dta` | Yes | Yes |
-| SAS | `.sas7bdat` | Yes | Yes, if it is not compressed |
-| SAS | `.xpt` transport files, versions 5 and 8 | Yes | Yes |
-| R, Python | Parquet | Yes | No |
-| Excel | `.xlsx`, `.xlsm`, `.xlsb`, `.xls` | Yes, one sheet at a time | No |
-| R | `.rds` with a data frame | Yes | Yes, if it is not compressed |
-| SPSS | `.sav`, `.zsav` | Yes | No |
-| R, Python | Feather (`.feather`, `.arrow`) | Yes | No |
-| R | `.RData` | No | No |
+| File | What to expect |
+|---|---|
+| CSV, TSV and other delimited text | Small edits usually take little extra space. Keep the same delimiters and number formats. |
+| Stata `.dta` | Small edits usually stay small. A new save date can change the file even when every row matches. |
+| SAS `.sas7bdat` | Use `options compress=no;` before writing the dataset to keep revisions small. |
+| SAS transport `.xpt` | dvn reads versions 5 and 8. Small edits usually stay small. |
+| SPSS `.sav`, `.zsav` | Each revision can take about as much space as a full copy. |
+| Excel `.xlsx`, `.xlsm`, `.xlsb`, `.xls` | Compare one sheet at a time. For a large table that changes often, consider saving the sheet as CSV. |
+| R `.rds` | Save a data frame with `compress = FALSE` for smaller revisions. dvn can restore an `.RData` file but does not compare the objects inside it. |
+| Parquet | Small edits can change much of the file. See the [settings that reduce storage](/developers/reference/#tables). |
+| Feather `.feather`, `.arrow` | Budget for about a full copy per revision. |
 
-Every file can be kept and comes back exactly. The table says what else you get.
+dvn stores each distinct piece of a file once. Compression can change many pieces after a small edit. An uncompressed file may take more room on disk and less room in your version history.
 
-**Why compressed files take more room.** After a small change, a compressed file looks different almost everywhere, so each version costs about as much as a full copy. dvn compresses what it stores by itself, so keep your files uncompressed if you can.
+## Scientific data in the preview build
 
-- **SAS:** `options compress=no;` before you write the dataset.
-- **Excel:** dvn shows the rows that changed in a workbook, but each version costs a full copy. For a large table, save the sheet as CSV and let dvn keep that.
-- **R:** `saveRDS(loans, "data/loans.rds", compress = FALSE)`. An `.RData` file can hold many objects, so save each table with `saveRDS` instead.
-- **Parquet:** some [settings](/developers/reference/#tables) keep the change small.
+The [preview build](/developers/changes/#unreleased) adds comparisons for arrays and images. Start with `dvn show FILE` to see the dimensions and a sample of the values.
+
+- [NumPy, FITS, NIfTI and MRC](/developers/reference/#scientific-arrays) use the position of each value in a grid. A change to a pixel or voxel appears at its coordinates.
+- [HDF5, NetCDF, NumPy archives and multi-extension FITS](/developers/reference/#several-arrays-in-a-file) can contain several datasets. dvn reports which one changed and where.
+- [MATLAB workspaces](/developers/reference/#matlab-workspaces) use variable names and indices. dvn reads saved values without running MATLAB code.
 
 ## Save a version at the end of a script
 

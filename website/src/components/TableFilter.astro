@@ -1,0 +1,71 @@
+---
+import Icon from './Icon.astro';
+interface Props { kind: 'commands' | 'recipes' }
+const { kind } = Astro.props;
+const placeholder = kind === 'commands' ? 'Find a command, option or task' : 'Find a recipe by task or file format';
+---
+<div class="filter print:hidden" data-list-filter data-pagefind-ignore hidden>
+	<Icon name="filter" size={18} />
+	<input type="search" aria-label={`Filter ${kind}`} placeholder={placeholder} />
+	<output aria-live="polite"></output>
+</div>
+<script>
+	const filter = document.querySelector<HTMLElement>('[data-list-filter]');
+	const content = filter?.parentElement?.querySelector('.sl-markdown-content');
+	if (filter && content) {
+		const input = filter.querySelector('input')!;
+		const output = filter.querySelector('output')!;
+		// Keep the Markdown tables and their section links usable without JavaScript.
+		const groups = [...content.querySelectorAll<HTMLElement>(':scope > .level-h2')].map(heading => {
+			const elements = [heading];
+			let element = heading.nextElementSibling;
+			while (element instanceof HTMLElement && !element.matches('.level-h2')) {
+				elements.push(element);
+				element = element.nextElementSibling;
+			}
+			const title = heading.querySelector('h2')!.textContent;
+			const rows = elements.flatMap(el => [...el.querySelectorAll('tbody tr')].map(row => ({
+				row, text: (title + ' ' + row.textContent).toLowerCase(),
+			})));
+			return { elements, rows };
+		});
+		const total = groups.reduce((sum, group) => sum + group.rows.length, 0);
+		function update() {
+			const terms = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+			let count = 0;
+			for (const { elements, rows } of groups) {
+				const previous = count;
+				for (const { row, text } of rows) {
+					const match = terms.every(term => text.includes(term));
+					row.toggleAttribute('hidden', !match);
+					if (match) count++;
+				}
+				for (const el of elements) el.hidden = terms.length > 0 && count === previous;
+			}
+			output.textContent = terms.length ? (count ? count + ' of ' + total : 'No matches') : '';
+		}
+		if (total) {
+			filter.hidden = false;
+			input.addEventListener('input', update);
+			// A table-of-contents link should always take the reader to its heading.
+			document.addEventListener('click', event => {
+				if (input.value && (event.target as Element).closest('a[href^="#"]')) {
+					input.value = '';
+					update();
+				}
+			});
+			update();
+		}
+	}
+</script>
+<style>
+	.filter:not([hidden]) {
+		display: flex; align-items: center; gap: 0.65rem; border: 1px solid var(--line); background: var(--terminal);
+		color: var(--muted); padding-inline: 0.85rem;
+	}
+	.filter:focus-within { border-color: var(--accent); }
+	.filter :global(svg) { flex: none; }
+	input { min-width: 0; flex: 1; padding: 0; height: 2.85rem; outline: none; border: none; background: transparent; color: var(--ink); font: 1rem var(--body); }
+	input::placeholder { color: var(--muted); }
+	output { font: 0.81rem var(--mono); color: var(--accent); }
+</style>

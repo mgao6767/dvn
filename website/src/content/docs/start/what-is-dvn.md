@@ -7,7 +7,7 @@ sidebar:
 
 dvn remembers each version you save. You keep working with one file under one name, `loans.csv`, and dvn keeps its history behind it: what it looked like when you received it, after you cleaned it, and on the day you submitted the paper.
 
-You can then ask three things:
+With a saved version you can answer three questions.
 
 - **What changed?** dvn shows the rows and columns that differ between two versions.
 - **Can I have the old one?** You get any version back exactly as it was.
@@ -17,7 +17,12 @@ You can then ask three things:
 
 1. You put your data in a folder and tell dvn to look after it.
 2. Work as usual in Stata, SAS, R, Python or anything else. Save the file on disk.
-3. Run `dvn add loans.csv`, then `dvn commit -m "Correct loan rates"`. Repeat these two commands whenever you want to keep a version.
+3. Save a version. You can use the same two commands every time you revise the file.
+
+   ```sh
+   dvn add loans.csv
+   dvn commit -m "Correct loan rates"
+   ```
 
 dvn doesn't watch your files or save by itself. A version exists because you asked for one.
 

@@ -18,7 +18,7 @@ dvn is a command-line program without a pager, and without a prompt except `stas
 
 Copy this into the file that your agent reads at the start:
 
-```md
+```text wrap
 ## Data versions
 
 The data files of this project are versioned with dvn (`dvn --help`).

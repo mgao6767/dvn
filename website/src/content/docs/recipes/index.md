@@ -1,13 +1,11 @@
 ---
-title: "Recipes: short answers to common data tasks"
+title: Recipes for working with data
 description: Step-by-step recipes for keeping versions of CSV, Stata, SAS, SPSS, R, Parquet and Excel files and comparing them. No Git needed.
 sidebar:
   label: All recipes
 ---
 
-Each recipe solves one task in a few steps, with the commands to type and what dvn answers. You need [dvn installed](/start/install/) and a terminal [in the folder of your data](/start/install/#go-to-your-folder). You do not need to know Git.
-
-New to dvn? [Your first project](/start/first-project/) takes ten minutes and shows the idea.
+[Install dvn](/start/install/) and [open a terminal in your data folder](/start/install/#go-to-your-folder). Each recipe walks through one task. If you’re new to dvn, start with [your first project](/start/first-project/).
 
 ## Start keeping versions
 

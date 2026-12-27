@@ -1,132 +1,194 @@
 ---
-// Three versions of one small table, as dvn compares them. The logo's line of commits is the control.
-type Cell = string | [string, string];
-type Row = { mark: '' | '+' | '-' | '>'; cells: Cell[] };
-const rows = (text: string, mark: Row['mark'] = ''): Row[] => text.split('\n').map((line) => ({ mark, cells: line.split(',') }));
-const first = `1001,NY,2021,240000,3.10
-1002,CA,2021,515000,2.95
-1003,TX,2021,180000,3.25
-1004,NJ,2022,320000,49.8
-1005,FL,2022,275000,5.15
-1006,WA,2022,410000,4.85
-1007,IL,2023,199000,6.60
-1008,GA,2023,225000,6.75`;
-const versions = [
-	{
-		name: 'Data as received', command: 'dvn show data/loans.csv', says: 'Eight loans, five columns. This is the version to come back to.',
-		head: ['loan', 'state', 'year', 'amount', 'rate'], fresh: -1, rows: rows(first),
-	},
-	{
-		name: 'Correct a rate, add loan-to-value', command: 'dvn diff HEAD~1 HEAD', says: 'One rate corrected, one loan removed, one added, and a new column.',
-		head: ['loan', 'state', 'year', 'amount', 'rate', 'ltv'], fresh: 5,
-		rows: [
-			...rows('1001,NY,2021,240000,3.10,0.80\n1002,CA,2021,515000,2.95,0.75\n1003,TX,2021,180000,3.25,0.90'),
-			{ mark: '>', cells: ['1004', 'NJ', '2022', '320000', ['49.8', '4.98'], '0.80'] } as Row,
-			...rows('1005,FL,2022,275000,5.15,0.95'), ...rows('1006,WA,2022,410000,4.85,', '-'),
-			...rows('1007,IL,2023,199000,6.60,0.80\n1008,GA,2023,225000,6.75,0.85'), ...rows('1009,OH,2023,150000,6.90,0.90', '+'),
-		],
-	},
-	{
-		name: 'Keep 2022 and later', command: 'dvn diff HEAD~1 HEAD', says: 'Three loans removed. Nothing else changed.',
-		head: ['loan', 'state', 'year', 'amount', 'rate', 'ltv'], fresh: -1,
-		rows: [
-			...rows('1001,NY,2021,240000,3.10,0.80\n1002,CA,2021,515000,2.95,0.75\n1003,TX,2021,180000,3.25,0.90', '-'),
-			...rows('1004,NJ,2022,320000,4.98,0.80\n1005,FL,2022,275000,5.15,0.95\n1007,IL,2023,199000,6.60,0.80\n1008,GA,2023,225000,6.75,0.85\n1009,OH,2023,150000,6.90,0.90'),
-		],
-	},
-];
-const words = { '': '', '+': 'added', '-': 'removed', '>': 'changed' };
-const signs = { '': '', '+': '+', '-': '−', '>': '→' };
+import Icon from './Icon.astro';
+import { colours } from '../../scripts/colours.mjs';
+import transcript from './flights.txt?raw';
+
+// Captured with dvn 0.6.2 on two deliveries of a simulated flight log.
+const notes = {
+	status: 'On main, flights.csv has changed since the last commit. The revised file is still unstaged.',
+	diff: 'Flight 352 was two minutes late. Its delay was one of 153 values previously marked 999 (unknown).',
+	add: 'Stage the revised file. If you make more edits, run dvn add again to include them.',
+	commit: 'The commit stores 0 more bytes because dvn add already stored the revised file.',
+	log: 'The newest commit comes first. Compare it with the previous commit to count the changes.',
+	show: 'Read the saved version without changing any files. Line 44 now shows a delay of 2 minutes.',
+	checkout: 'Recover the previous version as original.csv. It still has 999 on line 44, and flights.csv stays intact.',
+	push: 'Send the revision to the shared repository. Only 3,445 bytes are new.',
+	pull: 'A co-author pulls the commit. Both copies now have the same flights.csv.',
+};
+const examples = transcript.trimEnd().split(/\r?\n\r?\n/).map(session => {
+	const command = session.split(/\s+/, 3)[2] as keyof typeof notes;
+	if (!notes[command]) throw new Error(`Missing example note for dvn ${command}`);
+	return { command, session, note: notes[command] };
+});
+const initial = 'diff';
+
+// Keep the counts together when the terminal summary wraps on a phone.
+const counts = /([\d,]+ added, [\d,]+ removed, [\d,]+ changed)/;
+
+function highlight(session: string) {
+	const lines = session.split(/\r?\n/);
+	const spans = colours(lines);
+	return lines.flatMap((line, i) => {
+		const parts = [];
+		let at = 0;
+		for (const [from, to, style] of spans[i]) {
+			parts.push({ text: line.slice(at, from), style: '' }, { text: line.slice(from, to), style });
+			at = to;
+		}
+		parts.push({ text: line.slice(at) + (i === lines.length - 1 ? '' : '\n'), style: line.startsWith('$ ') ? 'command' : '' });
+		return parts;
+	});
+}
 ---
-<div class="versions" data-now="1">
-	<div class="rail" role="tablist" aria-label="Versions of data/loans.csv" aria-orientation="vertical">
-		{versions.map((v, i) => (
-			<button type="button" role="tab" id={`tab-${i}`} aria-controls={`version-${i}`} aria-selected={i === 1 ? 'true' : 'false'} tabindex={i === 1 ? 0 : -1}>
-				<span class="node" aria-hidden="true"></span>
-				<span><b>{v.name}</b><small>Version {i + 1}{i === 2 && ', the latest'}</small></span>
-			</button>
-		))}
-	</div>
-	<div class="sheets">
-		{versions.map((v, i) => (
-			<div role="tabpanel" id={`version-${i}`} aria-labelledby={`tab-${i}`} class="sheet" hidden={i !== 1}>
-				<div class="scroll" tabindex="0" role="group" aria-label="Table">
-					<table>
-						<thead><tr><th><span class="sr">Change</span></th>{v.head.map((h, c) => <th class:list={{ fresh: c === v.fresh }}>{c === v.fresh && <span class="sr">new column </span>}{h}</th>)}</tr></thead>
-						<tbody>
-							{v.rows.map((r) => (
-								<tr class:list={[{ added: r.mark === '+', removed: r.mark === '-', changed: r.mark === '>' }]}>
-									<td class="mark"><span aria-hidden="true">{signs[r.mark]}</span><span class="sr">{words[r.mark]}</span></td>
-									{r.cells.map((c, n) => (
-										<td class:list={{ fresh: n === v.fresh && r.mark !== '-', edit: Array.isArray(c) }}>{Array.isArray(c) ? <><del>{c[0]}</del> <ins>{c[1]}</ins></> : c}</td>
-									))}
-								</tr>
-							))}
-						</tbody>
-					</table>
-				</div>
-				<p class="says"><span>{v.says}</span><code>{v.command}</code></p>
+<div class="versions">
+	<div class="bar">
+		<div class="tabs">
+			<button class="earlier" type="button" aria-label="Show earlier commands" aria-controls="commands"><Icon name="chevron" /></button>
+			<div id="commands" role="tablist" aria-label="dvn commands on a flight log">
+				{examples.map((item, i) => (
+					<button type="button" role="tab" id={`tab-${i}`} aria-controls={`version-${i}`} aria-selected={item.command === initial ? 'true' : 'false'} tabindex={item.command === initial ? 0 : -1}>{item.command}</button>
+				))}
 			</div>
-		))}
+			<button class="later" type="button" aria-label="Show later commands" aria-controls="commands"><Icon name="chevron" /></button>
+		</div>
+		<small>dvn 0.6.2 output · Simulated data</small>
 	</div>
+	{examples.map((item, i) => (
+		<div role="tabpanel" id={`version-${i}`} aria-labelledby={`tab-${i}`} aria-hidden={item.command !== initial ? 'true' : 'false'}>
+			<pre tabindex="0" aria-label="Terminal output" data-nosnippet><code>{highlight(item.session).map(part =>
+				!part.style ? part.text : <span class={part.style}>{part.text.split(counts).map((text, n) =>
+					n % 2 ? <span class="count">{text}</span> : text
+				)}</span>
+			)}</code></pre>
+			<p>{item.note}{(item.command === 'push' || item.command === 'pull') && <> <a href="/tutorials/share-changes/">Try it locally</a></>}</p>
+		</div>
+	))}
 </div>
 <script>
-	for (const box of document.querySelectorAll<HTMLElement>('.versions')) {
-		const tabs = [...box.querySelectorAll<HTMLButtonElement>('[role=tab]')];
-		const show = (now: number) => tabs.forEach((tab, i) => {
-			tab.setAttribute('aria-selected', String(i === now));
-			tab.tabIndex = i === now ? 0 : -1;
-			document.getElementById(tab.getAttribute('aria-controls')!)!.hidden = i !== now;
-		});
-		tabs.forEach((tab, i) => {
-			tab.addEventListener('click', () => show(i));
-			tab.addEventListener('keydown', (e) => {
-				const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
-				if (!step) return;
-				e.preventDefault();
-				const next = (i + step + tabs.length) % tabs.length;
-				show(next);
-				tabs[next].focus();
-			});
-		});
+	const list = document.querySelector<HTMLElement>('.versions .tabs')!;
+	const earlier = list.querySelector<HTMLButtonElement>('.earlier')!;
+	const later = list.querySelector<HTMLButtonElement>('.later')!;
+	const tabs = [...list.querySelectorAll<HTMLButtonElement>('[role=tab]')];
+
+	// Keep the swipe area stable as the chevrons appear and disappear.
+	function updateEdges() {
+		list.classList.toggle('more-left', list.scrollLeft > 1);
+		list.classList.toggle('more-right', list.scrollWidth - list.clientWidth - list.scrollLeft > 1);
 	}
+	list.addEventListener('scroll', updateEdges);
+	new ResizeObserver(updateEdges).observe(list);
+
+	function selectTab(next: number, inline: ScrollLogicalPosition = 'nearest') {
+		tabs.forEach((tab, i) => {
+			tab.setAttribute('aria-selected', String(i === next));
+			tab.tabIndex = i === next ? 0 : -1;
+			document.getElementById(tab.getAttribute('aria-controls')!)!.setAttribute('aria-hidden', String(i !== next));
+		});
+		if (list.scrollWidth > list.clientWidth) {
+			tabs[next].scrollIntoView({ block: 'nearest', inline });
+		}
+	}
+	// Jump to the first command beyond the visible part of the strip.
+	function reveal(forward: boolean) {
+		const edge = (forward ? later : earlier).getBoundingClientRect();
+		const ordered = forward ? tabs : [...tabs].reverse();
+		const target = ordered.find(tab => {
+			const rect = tab.getBoundingClientRect();
+			return forward ? rect.right > edge.left : rect.left < edge.right;
+		});
+		if (target) {
+			selectTab(tabs.indexOf(target), 'center');
+			target.focus({ preventScroll: true });
+		}
+	}
+	earlier.addEventListener('click', () => reveal(false));
+	later.addEventListener('click', () => reveal(true));
+	tabs.forEach((tab, i) => {
+		tab.addEventListener('click', () => selectTab(i));
+		tab.addEventListener('keydown', (e) => {
+			const next = { ArrowRight: (i + 1) % tabs.length, ArrowLeft: (i + tabs.length - 1) % tabs.length, Home: 0, End: tabs.length - 1 }[e.key];
+			if (next === undefined) return;
+			e.preventDefault();
+			selectTab(next);
+			tabs[next].focus();
+		});
+	});
 </script>
 <style>
-	.versions { display: grid; grid-template-columns: 17rem minmax(0, 1fr); background: var(--panel); border: 1px solid var(--line); border-radius: 18px; overflow: hidden; }
-	.rail { padding: 1.5rem 1rem 1.5rem 1.25rem; display: flex; flex-direction: column; }
-	.rail button { position: relative; flex: 1; display: flex; gap: 1rem; align-items: center; text-align: left; background: none; border: 0; padding: 0.75rem 0.5rem; font: inherit; color: var(--muted); cursor: pointer; border-radius: 10px; }
-	.rail b { display: block; font-weight: 600; line-height: 1.3; }
-	.rail small { font-size: 0.82rem; color: var(--muted); }
-	.node { flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--muted); border: 5px solid var(--panel); box-shadow: 0 0 0 3px transparent; z-index: 1; transition: background 0.15s; }
-	.rail button:not(:last-child)::after { content: ''; position: absolute; left: calc(0.5rem + 9px); top: 50%; width: 4px; height: 100%; background: var(--line); }
-	.rail button:hover, .rail [aria-selected='true'] { color: var(--ink); }
-	.rail [aria-selected='true'] .node { background: var(--button); border-width: 2px; }
-	.sheets { background: var(--raised); border-left: 1px solid var(--line); display: grid; min-height: 27.5rem; }
-	.sheet { display: flex; flex-direction: column; min-width: 0; }
-	.sheet[hidden] { display: none; }
-	.scroll { overflow-x: auto; flex: 1; padding: 0.75rem 0.75rem 0; }
-	table { width: 100%; border-collapse: separate; border-spacing: 0 2px; font-family: var(--mono); font-size: 0.86rem; font-variant-numeric: tabular-nums; }
-	th, td { padding: 0.42rem 0.8rem; text-align: right; white-space: nowrap; }
-	th { color: var(--muted); font-weight: 500; }
-	th.fresh { color: var(--add); }
-	td { color: var(--soft); }
-	td.fresh { background: var(--add-bg); color: var(--add); }
-	th.fresh { background: var(--add-bg); border-radius: 6px 6px 0 0; }
-	.mark { width: 2rem; font-weight: 700; padding-inline: 0.6rem 0; }
-	.added td { background: var(--add-bg); color: var(--add); }
-	.removed td { background: var(--del-bg); color: var(--del); text-decoration: line-through; }
-	.removed .mark { text-decoration: none; }
-	.changed .mark { color: var(--chg); }
-	tr td:first-child { border-radius: 6px 0 0 6px; } tr td:last-child { border-radius: 0 6px 6px 0; }
-	td.edit { background: var(--chg-bg); color: var(--chg); border-radius: 6px; }
-	ins { text-decoration: none; font-weight: 700; } del { opacity: 0.8; }
-	.says { margin: 0; padding: 0.9rem 1.5rem 1.1rem; display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; justify-content: space-between; align-items: baseline; }
-	.says span { color: var(--ink); font-weight: 500; } .says code { color: var(--muted); font-size: 0.82rem; }
-	.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-	@media (max-width: 56rem) {
-		.versions { grid-template-columns: minmax(0, 1fr); }
-		.rail { padding: 0.75rem; } .rail button { padding-block: 0.5rem; }
-		.sheets { border-left: 0; border-top: 1px solid var(--line); min-height: 0; }
-		th, td { padding-inline: 0.55rem; } table { font-size: 0.8rem; }
+	.versions { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; background: var(--terminal); border: 1px solid var(--line); }
+	.bar, .tabs, [role=tablist] { display: flex; align-items: center; }
+	[role=tablist] { flex: 1 0 auto; }
+	.earlier, .later { display: none; }
+	.bar { justify-content: space-between; background: var(--raised); border-bottom: 1px solid var(--line); }
+	button { font: 520 0.87rem var(--mono); min-height: 2.75rem; padding: 0 0.58rem; background: none; color: var(--soft); cursor: pointer; border: 0; }
+	button:hover { color: var(--ink); background: var(--bar); }
+	button[aria-selected=true] { color: var(--accent); background: var(--panel); box-shadow: inset 0 -2px currentColor; }
+	small { color: var(--muted); font-size: 0.75rem; padding-inline: 1rem; }
+	/* The longest transcript reserves the space so switching commands keeps Install in place. */
+	[role=tabpanel] { grid-area: 2 / 1; display: grid; grid-template-rows: 1fr auto; min-width: 0; }
+	[role=tabpanel][aria-hidden=true] { visibility: hidden; }
+	pre { color: var(--soft); padding: 1.2rem; margin: 0; overflow-x: auto; white-space: pre-wrap; font: clamp(0.81rem, 1.09vw, 0.875rem)/1.68 var(--mono); }
+	.command, .mark { color: var(--accent); }
+	.strong { color: var(--ink); font-weight: 580; }
+	.command + .strong { display: inline-block; max-width: 100%; text-wrap: balance; }
+	.count { display: inline-block; max-width: 100%; }
+	.soft { color: var(--muted); }
+	.add { color: var(--add); }
+	.del { color: var(--del); }
+	p { margin: 0; padding: 0.88rem 1.2rem; font-size: 0.8rem; line-height: 1.4; color: var(--muted); background: var(--panel); border-top: 1px solid var(--grid); }
+	@media (max-width: 60rem) {
+		pre { font-size: 0.88rem; }
+	}
+	@media (max-width: 74rem) {
+		.bar { display: contents; }
+		.tabs { grid-area: 1 / 1; background: var(--raised); border-bottom: 1px solid var(--line); }
+		button { flex: 1 0 auto; }
+		p { padding: 0.75rem 1rem 0.3rem; }
+		small { grid-area: 3 / 1; background: var(--panel); padding-bottom: 0.75rem; }
+	}
+	@media (max-width: 38rem) {
+		.tabs {
+			--control: 2.75rem;
+			--visible: 6;
+			container-type: inline-size;
+			overflow-x: auto;
+			overscroll-behavior-x: contain;
+			scrollbar-width: none;
+		}
+		.tabs::-webkit-scrollbar { display: none; }
+		/* Fit whole commands between the edge of the phone and the chevron. */
+		[role=tab] {
+			flex: 0 0 calc((100cqi - var(--control)) / var(--visible));
+			padding-inline: 0;
+			font-size: min(4vw, 0.88rem);
+			scroll-margin-inline: var(--control);
+		}
+		.earlier, .later {
+			display: grid;
+			place-items: center;
+			visibility: hidden;
+			position: sticky;
+			flex: 0 0 var(--control);
+			padding: 0;
+			color: var(--accent);
+			background: var(--raised);
+		}
+		.earlier { left: 0; margin-right: calc(-1 * var(--control)); border-right: 1px solid var(--line); box-shadow: 0.4rem 0 0.55rem var(--raised); }
+		.later { right: 0; margin-left: calc(-1 * var(--control)); border-left: 1px solid var(--line); box-shadow: -0.4rem 0 0.55rem var(--raised); }
+		.earlier :global(svg) { transform: rotate(90deg); }
+		.later :global(svg) { transform: rotate(-90deg); }
+		.more-left .earlier, .more-right .later { visibility: visible; }
+	}
+	@media (max-width: 31rem) {
+		.tabs { --visible: 5; }
+	}
+	@media (max-width: 26rem) {
+		.tabs { --visible: 4; }
+	}
+	@media (max-width: 36rem) {
+		p { padding-block: 0.55rem 0.15rem; }
+		small { padding-bottom: 0.55rem; }
+		.versions { margin-inline: -1rem; border-inline: 0; }
+		pre { font-size: min(3.36vw, 0.9rem); padding: 0.68rem 1rem; line-height: 1.46; }
 	}
 </style>

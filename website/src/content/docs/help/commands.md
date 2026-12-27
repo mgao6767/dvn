@@ -5,7 +5,7 @@ sidebar:
   label: All commands
 ---
 
-`dvn help diff` explains the command `diff` with all its options, and so on for each one.
+Run `dvn help diff` to see every option for `diff`. Replace `diff` with any command below.
 
 ## Every day
 
@@ -15,9 +15,9 @@ sidebar:
 | `dvn status -sb` | Show the branch and a short list of changes. `??` marks untracked files |
 | `dvn diff` | Show the rows and columns that changed and are not staged |
 | `dvn diff --staged` | Show what is staged for the next version |
-| `dvn add -u` | Stage every tracked file that changed: the next version takes them as they are now |
+| `dvn add -u` | Stage changes and removals of tracked files |
 | `dvn commit -m "Note"` | Save a version of what is staged |
-| `dvn commit -am "Note"` | Save changes and removals of all tracked files. Add new files first |
+| `dvn commit -am "Note"` | Save changes and removals of tracked files. Run `dvn add FILE` first for a new file. |
 | `dvn commit -m "Note" -- FILE` | Save a new version of this file only |
 | `dvn log` | List the versions, the latest first |
 | `dvn log -- FILE` | List the versions that changed this file |
@@ -86,16 +86,18 @@ A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn st
 
 ## Share
 
+[Practice pushing and pulling in two folders](/tutorials/share-changes/) or [set up a shared repository](/guide/coauthors/).
+
 | Command | What it does |
 |---|---|
 | `dvn init --bare FOLDER` | Make a shared repository without files of its own, for a group to send versions to |
 | `dvn clone FOLDER` | Make your own copy of a repository, with its versions and files. `HOST:FOLDER` names one on a server that you reach with `ssh`, and `https://...` one behind a web server or published on a website. `-b NAME` starts on another branch |
 | `dvn remote add NAME ADDRESS` | Give another repository a name, to push to it and pull from it |
-| `dvn push` | Send your versions to the repository that you cloned |
-| `dvn pull` | Bring the versions of the others and merge them into yours |
+| `dvn push` | Send commits on the current branch to its remote. Use `dvn push -u origin main` the first time you publish `main` |
+| `dvn pull` | Fetch commits from the remote and merge them into your current branch |
 | `dvn pull --rebase` | Bring them and put your versions after theirs, without a merge |
 | `dvn push --all` | Send every branch, not only the one you are on |
-| `dvn fetch` | Bring them without changing your files |
+| `dvn fetch` | Download new commits without changing your working files |
 | `dvn remote -v` | List the repositories that this one exchanges versions with |
 | `dvn update-server-info` | Write the list of names that a website needs. dvn does this by itself, so you need it only for a repository that an older dvn changed |
 | `dvn config user.name "NAME"` | Say who makes the versions here. Also `user.email` |
@@ -112,10 +114,10 @@ A file named `.dvnignore`, written like a `.gitignore`, names files that `dvn st
 
 | Command | What it does |
 |---|---|
-| `dvn git on` | Tie Git commits to their data. Once in each clone, with no `dvn init` before |
-| `dvn git off` | Stop that |
-| `dvn status --lock` | Say whether the data is that of the code |
-| `dvn checkout --lock` | Bring the data that belongs to the code |
+| `dvn git on` | Tie Git commits to their data. Run once in each Git clone. You can skip `dvn init` |
+| `dvn git off` | Stop linking new Git commits to data versions |
+| `dvn status --lock` | Check whether the files match the version in `dvn.lock` |
+| `dvn checkout --lock` | Restore the version named in `dvn.lock` |
 
 With `dvn git on`, Git has the staging area of the project. `dvn add` only tracks files, `dvn commit -m "Note"` saves all tracked files as they are now, and what stages or unstages, such as `dvn add -u`, `dvn reset` and `--staged`, answers `follows-git`.
 

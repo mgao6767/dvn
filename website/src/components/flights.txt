@@ -1,0 +1,70 @@
+$ dvn status
+on main
+not staged: 1 file
+  modified  flights.csv
+  To commit them: dvn add PATH and then dvn commit, or dvn commit -a
+
+$ dvn diff --limit 4
+modified  flights.csv  rows: 68 added, 10 removed, 153 changed (567,377 -> 568,114 bytes)
+  changed in: delay (153)
+  #  line  @@   day  flight  port  delay
+  1    44  ->     1     352  BOS   999->2
+  2    58  +++    1     366  JFK   2
+  3    98  ---    1     407  BOS   3
+  4   282  ->     3     391  JFK   999->28
+  changes 1 to 4 of 231. Next: --changes 5:8
+
+$ dvn add flights.csv
+staged 1 file; 3,445 bytes stored
+  modified  flights.csv
+$ dvn status
+on main
+staged: 1 file
+  modified  flights.csv
+
+$ dvn commit -m "Update flight delays"
+committed e22162b2dda5  0 added, 1 modified, 0 removed; 0 bytes stored  on main
+$ dvn status
+on main
+clean: 1 file
+
+$ dvn log --oneline
+e22162b2dda5 (HEAD, main) Update flight delays
+dc8d7e392850 First delivery
+$ dvn diff HEAD~1 HEAD --limit 0
+modified  flights.csv  rows: 68 added, 10 removed, 153 changed (567,377 -> 568,114 bytes)
+  changed in: delay (153)
+  0 of 231 changes shown. Next: --changes 1:100
+
+$ dvn show HEAD:flights.csv --rows 42:46
+HEAD:flights.csv  csv  36,491 lines, 4 columns, 568,114 bytes
+  columns: day, flight, port, delay
+  line  day  flight  port  delay
+    42    1     350  SFO      28
+    43    1     351  JFK      -7
+    44    1     352  BOS       2
+    45    1     353  LAX      64
+    46    1     354  ORD      -4
+  lines 42 to 46 of 36,491. Next: --rows 47:51
+
+$ dvn checkout HEAD~1 --output original.csv -- flights.csv
+wrote 567,377 bytes to original.csv
+$ dvn show original.csv --rows 44
+original.csv  csv  36,433 lines, 4 columns, 567,377 bytes
+  columns: day, flight, port, delay
+  line  day  flight  port  delay
+    44    1     352  BOS     999
+  line 44 of 36,433. Next: --rows 45
+
+$ dvn push
+pushed main to origin, dc8d7e392850 -> e22162b2dda5: 1 commit, 2 chunks, 3,445 bytes
+$ dvn status
+on main
+up to date with origin/main
+clean: 1 file
+
+$ dvn pull
+fetched origin: 1 commit, 2 chunks, 3,445 bytes
+  forward  origin/main  dc8d7e392850 -> e22162b2dda5
+moved main forward to e22162b2dda5: 1 file changed
+  modified  flights.csv

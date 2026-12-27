@@ -1,0 +1,32 @@
+---
+import MarkdownContent from '@astrojs/starlight/components/MarkdownContent.astro';
+import TableFilter from './TableFilter.astro';
+const { id } = Astro.locals.starlightRoute;
+const filter = id === 'help/commands' ? 'commands' : id === 'recipes' ? 'recipes' : null;
+---
+{filter && <TableFilter kind={filter} />}
+<MarkdownContent><slot /></MarkdownContent>
+<script>
+	// Keep flags such as --staged together when an inline command wraps on a phone.
+	for (const code of document.querySelectorAll('.sl-markdown-content :not(pre) > code')) {
+		if (code.childElementCount) continue;
+		const parts = code.textContent.split(/(?<!\S)(--?[\w-]+)/);
+		if (parts.length === 1) continue;
+		code.replaceChildren(...parts.map((part, i) => {
+			if (i % 2 === 0) return part;
+			const option = document.createElement('span');
+			option.className = 'dvn-option';
+			option.textContent = part;
+			return option;
+		}));
+	}
+
+	// A wide table or a terminal transcript needs keyboard scrolling only when it overflows.
+	const observer = new ResizeObserver(entries => {
+		for (const { target } of entries) {
+			if (target.scrollWidth > target.clientWidth) target.setAttribute('tabindex', '0');
+			else target.removeAttribute('tabindex');
+		}
+	});
+	for (const element of document.querySelectorAll('.sl-markdown-content :is(pre, table)')) observer.observe(element);
+</script>

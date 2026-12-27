@@ -6,9 +6,17 @@ sidebar:
 next: false
 ---
 
-Did lending pass a million dollars in 2022? A revised spreadsheet has just arrived. The number of rows is the same, but the answer has changed.
+Two deliveries contain eight loans each. One puts 2022 lending above a million dollars. The other puts it below. Find the missing loan and keep the data behind both results.
 
-[Install dvn](/start/install/) and choose a starting point. Each pair of lessons uses eight invented loans. Only the Git lessons need Git.
+[Install dvn](/start/install/) and pick a starting point. Each track has two lessons. Only the Git track requires Git.
+
+| Start with | What you’ll learn |
+|---|---|
+| [A spreadsheet](#i-keep-copies-in-a-folder) | Compare files and save your first correction. |
+| [A published dataset](#i-want-a-dataset-to-try) | Pull a revision and reproduce both results. |
+| [A script](#i-run-scripts) | Check the output of Stata, SAS, R or Python after each run. |
+| [A Git project](#i-already-use-git) | Match a data version to a commit or tag. |
+| [A co-author](#i-share-data-with-co-authors) | Review edits and resolve a conflict. |
 
 ## I want a dataset to try
 
@@ -18,7 +26,7 @@ Start in a terminal with one command. It gives you a folder called `loan-review`
 dvn clone -b first https://mgao6767.github.io/dvn/samples/loans.dvn loan-review
 ```
 
-The website is read-only. You can edit files, make branches and save versions in your own copy. For practice sending changes, use the [co-author lessons](#i-share-data-with-co-authors).
+You can edit files, create branches and save versions locally. The website accepts no pushes. For practice sending changes, use the [co-author lessons](#i-share-data-with-co-authors).
 
 1. [Pull a revision and find out why the answer changed](/tutorials/pull-a-revision/)
 2. [Keep both results with the data behind them](/tutorials/reproduce-a-result/)

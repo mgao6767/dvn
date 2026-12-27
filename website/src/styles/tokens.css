@@ -1,19 +1,45 @@
-/* The colours of the logo: stone, and one orange. Green and red only ever mean added and removed. */
 :root {
-	--ink: #fafaf9; --soft: #d6d3d1; --muted: #a8a29e; --line: #34302d; --page: #12100f; --panel: #1c1917; --raised: #292524;
-	--accent: #ff8a3d; --button: #f76707; --on-button: #1c0a00;
-	--add: #7ee2a0; --add-bg: #12321f; --del: #ffa198; --del-bg: #3d1614; --chg: #ffc078; --chg-bg: #3d2409;
-	--display: 'Bricolage Grotesque Variable', var(--body);
 	--body: 'Instrument Sans Variable', system-ui, sans-serif;
 	--mono: 'JetBrains Mono Variable', ui-monospace, Consolas, monospace;
+	--page: #161719; --panel: #202124; --raised: #2a2c30; --bar: #37393e; --terminal: #101113;
+	--line: #404247; --grid: #333539; --ink: #f5f5f6; --soft: #d4d5d9; --muted: #abafb6;
+	--accent: #ffb545; --chg: var(--accent); --chg-bg: #393122;
+	--add: #71dba4; --add-bg: #192e27; --del: #ff9187; --del-bg: #362324;
 }
 :root[data-theme='light'] {
-	--ink: #1c1917; --soft: #44403c; --muted: #6b645e; --line: #e2dfdc; --page: #ffffff; --panel: #f6f5f4; --raised: #ffffff;
-	--accent: #c2410c; --button: #d9480f; --on-button: #ffffff;
-	--add: #14693a; --add-bg: #e0f5e7; --del: #b42318; --del-bg: #fde8e6; --chg: #a33c06; --chg-bg: #ffeddc;
+	--page: #fff; --panel: #f7f7f8; --raised: #ebedef; --bar: #e1e3e6; --terminal: #fafafa;
+	--line: #c6c9ce; --grid: #dfe1e4; --ink: #161719; --soft: #3e4146; --muted: #575b63;
+	--accent: #8b5100; --chg-bg: #fff0d4;
+	--add: #116640; --add-bg: #e1f6ec; --del: #a42320; --del-bg: #fceae8;
 }
 /* What a terminal shows as -> or --- must look the same here. */
 code, pre, kbd, table, .versions { font-variant-ligatures: none; font-feature-settings: 'calt' 0, 'liga' 0; }
+/* The installer and the guides both use Expressive Code. */
+.expressive-code .frame { box-shadow: none; }
+.expressive-code .frame:not(.has-title):has([data-language="sh"],[data-language="powershell"]) {
+	border-inline-start: 2px solid var(--accent);
+}
+.expressive-code pre:is([data-language="sh"],[data-language="powershell"]) .ec-line span { color: var(--ink) !important; }
+.expressive-code pre:is([data-language="sh"],[data-language="powershell"]) .ec-line span:first-child { color: var(--accent) !important; }
+.expressive-code .frame .header .title { font-weight: 520; }
+.expressive-code .frame .copy { inset-inline-end: 0.3rem; }
+.expressive-code .frame:not(.has-title):not(.is-terminal) .copy { inset-block-start: 0.25rem; }
+.expressive-code .frame .copy button {
+	width: 2.5rem; height: 2.5rem; border-radius: 0; color: var(--muted);
+	background: transparent; opacity: 1;
+}
+.expressive-code .frame .copy button:is(:hover,:focus-visible) { color: var(--accent); }
+.expressive-code .frame .copy button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.expressive-code .frame .copy button::before, .expressive-code .frame .copy button div { display: none; }
+.expressive-code .frame .copy button::after {
+	background-color: currentColor; margin: 0; mask-size: 1.12rem; mask-position: center;
+}
+/* Keep the success message available to screen readers without covering the command. */
+.expressive-code .frame .copy [aria-live] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.expressive-code .frame .copy:has(.feedback.show) button::after {
+	background-color: var(--add);
+	mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.25'%3E%3Cpath d='m3 12 6 6L21 6'/%3E%3C/svg%3E");
+}
 /* The colours of a terminal, for what dvn answers. */
 .expressive-code .dvn-strong, .expressive-code .dvn-strong span { color: var(--ink) !important; font-weight: 700; }
 .expressive-code .dvn-soft, .expressive-code .dvn-soft span { color: var(--muted) !important; }

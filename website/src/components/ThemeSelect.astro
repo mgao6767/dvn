@@ -1,0 +1,25 @@
+---
+import Icon from './Icon.astro';
+---
+<label class="choice">
+	<Icon name="sun" size={18} />
+	<Icon name="moon" size={18} />
+	<select data-theme-choice aria-label="Color theme">
+		<option value="dark">Dark</option>
+		<option value="light">Light</option>
+		<option value="auto">System</option>
+	</select>
+	<Icon name="chevron" size={15} />
+</label>
+<script is:inline>
+	document.currentScript.previousElementSibling.querySelector('select').value = document.documentElement.dataset.preference;
+</script>
+<style>
+	.choice { display: inline-flex; align-items: center; position: relative; color: var(--soft); }
+	select { appearance: none; background: none; color: inherit; border: none; font: 500 0.92rem var(--body); padding: 0 1.25rem 0 1.55rem; min-height: 2.75rem; cursor: pointer; }
+	option { color: var(--ink); background: var(--panel); }
+	.choice :global(svg) { position: absolute; pointer-events: none; left: 0; }
+	.choice :global(svg:last-child) { left: auto; right: 0; }
+	:global(html[data-theme=dark]) .choice :global(svg:first-child),
+	:global(html[data-theme=light]) .choice :global(svg:nth-child(2)) { display: none; }
+</style>

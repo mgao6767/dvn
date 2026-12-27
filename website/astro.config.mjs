@@ -14,19 +14,24 @@ export default defineConfig({
 		starlight({
 			title: 'dvn',
 			description: 'Data versioning and version control for datasets. Keep every version of your data files and see which rows and columns changed.',
-			logo: { light: './src/assets/logo-light.svg', dark: './src/assets/logo-dark.svg', replacesTitle: true, alt: 'dvn' },
+			logo: { light: './src/assets/logo-light.svg', dark: './src/assets/logo-dark.svg', replacesTitle: true, alt: '' },
 			favicon: '/favicon.svg',
 			head: socialImage.map((attrs) => ({ tag: 'meta', attrs })),
 			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/mgao6767/dvn' }],
 			editLink: { baseUrl: 'https://github.com/mgao6767/dvn/edit/main/website/' },
 			customCss: [
-				'@fontsource-variable/bricolage-grotesque/index.css',
 				'@fontsource-variable/instrument-sans/index.css',
 				'@fontsource-variable/jetbrains-mono/index.css',
 				'./src/styles/tokens.css',
 				'./src/styles/docs.css',
 			],
-			components: { Pagination: './src/components/Pagination.astro' },
+			components: {
+				Header: './src/components/DocsHeader.astro',
+				MarkdownContent: './src/components/DocsContent.astro',
+				ThemeProvider: './src/components/ThemeProvider.astro',
+				ThemeSelect: './src/components/ThemeSelect.astro',
+				Pagination: './src/components/Pagination.astro',
+			},
 			sidebar: [
 				{ label: 'Start here', items: ['start/what-is-dvn', 'start/install', 'start/first-project'] },
 				{

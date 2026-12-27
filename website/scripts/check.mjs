@@ -28,6 +28,28 @@ function check(from, target) {
 	if (id && file.endsWith('.html') && !ids(file).has(id)) broken.push(`${from}: ${target} has no such heading`);
 }
 check('', home + preview.path);
+// The homepage, social cards and sitemap should all point at the same published URL.
+const front = readFileSync(join(dist, 'index.html'), 'utf8');
+for (const tag of [`<link rel="canonical" href="${home}"`, `<meta property="og:url" content="${home}"`]) {
+	if (!front.includes(tag)) broken.push(`index.html: missing ${tag}`);
+}
+if (!readFileSync(join(dist, 'sitemap-0.xml'), 'utf8').includes(`<loc>${home}</loc>`)) broken.push('sitemap: missing homepage');
+const schema = front.match(/<script type="application\/ld\+json">([\s\S]+?)<\/script>/)?.[1];
+const graph = schema && JSON.parse(schema)['@graph'];
+for (const type of ['WebSite', 'SoftwareApplication']) {
+	if (!graph?.some(entry => entry['@type'] === type && entry.name === 'dvn' && entry.url === home)) {
+		broken.push(`index.html: missing or incorrect ${type} data`);
+	}
+}
+// Compare what the copy buttons actually send to the clipboard with the README.
+const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
+const guide = readFileSync(join(dist, 'start/install/index.html'), 'utf8');
+const installers = readme.split('## Install')[1].split('## Quick start')[0].split(/\r?\n/).filter(line => /^(?:irm |curl |brew install |pip install |cargo install )/.test(line));
+for (const line of installers) {
+	const data = `data-code="${line}"`;
+	if (!guide.includes(data)) broken.push(`Install guide: missing copyable command ${line}`);
+	if (!line.startsWith('cargo ') && !front.includes(data)) broken.push(`Homepage: missing copyable command ${line}`);
+}
 for (const file of files) {
 	if (file.endsWith('.html')) {
 		const html = readFileSync(join(dist, file), 'utf8');

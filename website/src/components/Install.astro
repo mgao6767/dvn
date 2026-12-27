@@ -1,43 +1,93 @@
 ---
+import { Code } from '@astrojs/starlight/components';
+import Icon from './Icon.astro';
+
 const from = 'https://github.com/mgao6767/dvn/releases/latest/download/';
 const ways = [
-	{ id: 'windows', name: 'Windows', where: 'Open PowerShell from the Start menu, paste this line and press Enter.', line: `irm ${from}install.ps1 | iex` },
-	{ id: 'mac', name: 'Mac', where: 'Open Terminal from the Launchpad, paste this line and press Enter.', line: `curl -LsSf ${from}install.sh | sh` },
-	{ id: 'linux', name: 'Linux', where: 'Open a terminal, paste this line and press Enter.', line: `curl -LsSf ${from}install.sh | sh` },
+	{ id: 'windows', name: 'Windows', shell: 'PowerShell', line: `irm ${from}install.ps1 | iex` },
+	{ id: 'unix', name: 'macOS / Linux', line: `curl -LsSf ${from}install.sh | sh` },
+	{ id: 'brew', name: 'Homebrew', line: 'brew install mgao6767/dvn/dvn' },
+	{ id: 'pip', name: 'pip', line: 'pip install dvn' },
 ];
 ---
-<div class="install">
-	<div class="systems" role="group" aria-label="Your computer">
-		{ways.map((w, i) => <button type="button" data-for={w.id} aria-pressed={i === 0 ? 'true' : 'false'}>{w.name}</button>)}
+<section class="install" id="install" aria-labelledby="install-title">
+	<div class="controls">
+		<h2 id="install-title">Install dvn</h2>
+		<div class="methods" role="radiogroup" aria-label="Installation method">
+			{ways.map((w, i) => (
+				<label>
+					<input type="radio" name="method" value={w.id} checked={i === 0} />
+					{w.name}{w.shell && <span> {w.shell}</span>}
+				</label>
+			))}
+		</div>
+		<a href="/start/install/">All install options <Icon name="arrow" size={16} /></a>
 	</div>
 	{ways.map((w, i) => (
 		<div data-way={w.id} hidden={i !== 0}>
-			<p>{w.where}</p>
-			<div class="line"><code>{w.line}</code><button type="button" class="copy" data-copy={w.line}>Copy</button></div>
+			<Code code={w.line} lang={w.shell ? 'powershell' : 'sh'} />
 		</div>
 	))}
-</div>
+	<div class="try">
+		<a href="/tutorials/check-a-delivery/">Compare two sample CSVs <Icon name="arrow" size={16} /></a>
+		<span>No repository needed.</span>
+	</div>
+</section>
 <script>
-	for (const box of document.querySelectorAll('.install')) {
-		const pick = (id: string) => {
-			box.querySelectorAll<HTMLElement>('[data-for]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.for === id)));
-			box.querySelectorAll<HTMLElement>('[data-way]').forEach((w) => (w.hidden = w.dataset.way !== id));
-		};
-		box.querySelectorAll<HTMLElement>('[data-for]').forEach((b) => b.addEventListener('click', () => pick(b.dataset.for!)));
-		const agent = navigator.userAgent;
-		pick(/Mac/.test(agent) ? 'mac' : /Linux|X11/.test(agent) && !/Android/.test(agent) ? 'linux' : 'windows');
-		box.querySelectorAll<HTMLElement>('[data-copy]').forEach((b) => b.addEventListener('click', async () => {
-			try { await navigator.clipboard.writeText(b.dataset.copy!); b.textContent = 'Copied'; } catch { b.textContent = 'Select and copy'; }
-			setTimeout(() => (b.textContent = 'Copy'), 2000);
-		}));
+	const install = document.getElementById('install')!;
+	const methods = install.querySelectorAll<HTMLInputElement>('input[name=method]');
+	const commands = install.querySelectorAll<HTMLElement>('[data-way]');
+	function pick() {
+		const method = install.querySelector<HTMLInputElement>('input:checked')!;
+		for (const code of commands) code.hidden = code.dataset.way !== method.value;
 	}
+	if (/Mac|Linux|X11/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)) {
+		install.querySelector<HTMLInputElement>('input[value=unix]')!.checked = true;
+	}
+	pick();
+	for (const method of methods) method.addEventListener('change', pick);
 </script>
 <style>
-	.systems { display: inline-flex; gap: 0.25rem; padding: 0.25rem; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
-	.systems button { font: inherit; font-weight: 600; border: 0; background: none; color: var(--muted); padding: 0.4rem 1rem; border-radius: 9px; cursor: pointer; }
-	.systems [aria-pressed='true'] { background: var(--raised); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
-	p { margin: 1rem 0 0.75rem; color: var(--soft); }
-	.line { display: flex; align-items: center; gap: 1rem; background: #1c1917; border: 1px solid var(--line); border-radius: 12px; padding: 0.75rem 0.75rem 0.75rem 1.25rem; }
-	.line code { flex: 1; min-width: 0; overflow-wrap: anywhere; color: #f5f5f4; font-size: 0.86rem; line-height: 1.6; padding-block: 0.2rem; }
-	.copy { flex: none; font: inherit; font-size: 0.9rem; font-weight: 600; color: #1c0a00; background: #ff8a3d; border: 0; border-radius: 8px; padding: 0.45rem 0.9rem; cursor: pointer; }
+	.install { grid-column: 1 / -1; grid-row: 2; scroll-margin-top: 1rem; min-width: 0; }
+	.controls, .methods, label, a { display: flex; align-items: center; }
+	.controls { gap: 0 2rem; margin-bottom: 0.5rem; }
+	h2 { font-size: 1.4rem; }
+	.controls a { margin-left: auto; }
+	.try { display: flex; align-items: center; flex-wrap: wrap; column-gap: 0.75rem; margin-top: 0.25rem; }
+	.try span { font-size: 0.875rem; color: var(--muted); }
+	a { gap: 0.35rem; font-size: 0.94rem; text-decoration: none; min-height: 2.75rem; }
+	a:hover { text-decoration: underline; }
+	.methods { gap: 1.5rem; }
+	label { position: relative; min-height: 2.75rem; font: 540 0.96rem var(--body); cursor: pointer; }
+	label span { margin-left: 0.25em; }
+	input { position: absolute; inset: 0; margin: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+	label:has(:checked) { color: var(--accent); box-shadow: inset 0 -2px currentColor; }
+	label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+	label:hover { color: var(--accent); }
+	.install :global(.expressive-code) { --ec-codeFontSize: 0.91rem; }
+	.install :global(.frame pre) { background: var(--raised); }
+	.install :global(.frame .code) { text-wrap: balance; }
+	@media (max-width: 54rem) {
+		.controls { flex-wrap: wrap; }
+		.methods { width: 100%; order: 1; }
+	}
+	@media (max-width: 36rem) {
+		h2 { font-size: 1.25rem; }
+		.controls { gap: 0 0.5rem; margin-bottom: 0; }
+		a, label { min-height: 2.46rem; }
+		.methods { gap: 0; justify-content: space-between; }
+		label { font-size: 0.92rem; min-width: 2.1rem; justify-content: center; }
+		label span { display: none; }
+		.try { column-gap: 0.55rem; }
+		.try a { font-size: 0.9rem; }
+		.try span { font-size: 0.8rem; }
+		.install :global(.expressive-code) { --ec-codeFontSize: 0.81rem; }
+	}
+	@media (max-width: 23rem) {
+		.try span { display: none; }
+	}
+	@media (max-width: 22rem) {
+		h2 { font-size: 1.1rem; }
+		a, label { font-size: 0.84rem; }
+	}
 </style>

@@ -5,9 +5,15 @@ sidebar:
   label: Work with co-authors
 ---
 
-There are two ways. If the data has a repository of its own, dvn takes versions from one person to the next, with `push` and `pull` as in Git. If you use Git for the code, Git does that for the code, and dvn ties the data to it.
+When you and a co-author each have a clone, `dvn push` sends your commits to the shared repository. Your co-author runs `dvn pull` to bring those commits into their copy.
 
-You can [try both sides on one computer](/tutorials/share-changes/) before setting up a shared folder. If you only need to read someone else's data, [pull a revision from this website](/tutorials/pull-a-revision/).
+| What you have | Where to start |
+|---|---|
+| Two people and a shared drive | [Share a repository](#share-a-repository) |
+| A published dataset | [Pull a revision from the website](/tutorials/pull-a-revision/). The example is read-only. |
+| Code in Git | [Check the data against dvn.lock](#if-you-use-git-for-your-code) |
+
+You can [practice pushing and pulling on one computer](/tutorials/share-changes/). The tutorial uses two folders and a local repository.
 
 ## Share a repository
 
@@ -39,17 +45,17 @@ dvn push     # send your versions
 dvn pull     # bring the versions of the others
 ```
 
-```text
+```text wrap
 pushed main to origin, 68fd760c1233 -> e156c9acdd7d: 1 commit, 1 chunk, 1,204 bytes
 ```
 
-`origin` is the name of the repository that you cloned. `dvn status` says how you stand to it, for example `ahead of origin/main by 1 commit`.
+`origin` names the repository you cloned. Run `dvn status` to check whether your branch is ahead of it or behind it. For example, `ahead of origin/main by 1 commit` means you have one commit to push.
 
 ### When a co-author pushed first
 
 Then your push is refused, and nothing is lost:
 
-```text
+```text wrap
 error[not-fast-forward]: origin has commits on main that are not here, and the push would drop them
   bring them and merge: dvn pull origin main
 ```

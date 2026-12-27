@@ -1,0 +1,23 @@
+<script is:inline>
+	(() => {
+		const root = document.documentElement;
+		const system = matchMedia('(prefers-color-scheme: light)');
+		let preference = null;
+		try { preference = localStorage.getItem('starlight-theme'); } catch {}
+		// Starlight used an empty string for the system preference.
+		root.dataset.preference = preference === '' ? 'auto' : preference || 'dark';
+		function apply() {
+			const choice = root.dataset.preference;
+			root.dataset.theme = choice === 'light' || (choice === 'auto' && system.matches) ? 'light' : 'dark';
+		}
+		apply();
+		system.addEventListener('change', apply);
+		document.addEventListener('change', event => {
+			if (!event.target.matches('[data-theme-choice]')) return;
+			root.dataset.preference = event.target.value;
+			try { localStorage.setItem('starlight-theme', event.target.value); } catch {}
+			apply();
+			for (const select of document.querySelectorAll('[data-theme-choice]')) select.value = event.target.value;
+		});
+	})();
+</script>

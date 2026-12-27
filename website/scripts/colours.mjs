@@ -1,6 +1,6 @@
 // Colours what dvn answers as a terminal does.
 import { ExpressiveCodeAnnotation } from '@astrojs/starlight/expressive-code';
-import { addClassName, h } from '@astrojs/starlight/expressive-code/hast';
+import { addClassName, h, select } from '@astrojs/starlight/expressive-code/hast';
 
 const states = {
 	added: 'add', same: 'add', written: 'add', removed: 'del', missing: 'del',
@@ -126,6 +126,15 @@ export const dvnColours = () => ({
 	hooks: {
 		// Without this, words such as "for" in an answer look like code.
 		preprocessLanguage: ({ codeBlock }) => { if (codeBlock.language === 'console') codeBlock.language = 'text'; },
+		// Prefer a slash to a break within a URL. The copy button still gets the original line.
+		postprocessRenderedLine: ({ codeBlock, line, renderData }) => {
+			if (!['sh', 'powershell'].includes(codeBlock.language) || !line.text.includes('https://')) return;
+			const code = select('.code', renderData.lineAst);
+			const command = line.text.match(/^(\w+)( .+)$/);
+			if (!code || !command) return;
+			const parts = command[2].split(/(?<=\w\/)/);
+			code.children = [h('span', command[1]), h('span', parts.flatMap((part, i) => i ? [h('wbr'), part] : [part]))];
+		},
 		annotateCode: ({ codeBlock }) => {
 			if (codeBlock.language !== 'text') return;
 			const lines = codeBlock.getLines();

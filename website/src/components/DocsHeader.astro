@@ -1,0 +1,36 @@
+---
+import Search from '@astrojs/starlight/components/Search.astro';
+import SiteTitle from '@astrojs/starlight/components/SiteTitle.astro';
+import SocialIcons from '@astrojs/starlight/components/SocialIcons.astro';
+import ThemeSelect from './ThemeSelect.astro';
+import { navigation, release } from '../project';
+
+const section = Astro.locals.starlightRoute.id?.split('/')[0];
+---
+<div class="mast">
+	<SiteTitle />
+	{release && <a class="release" href="/developers/changes/" aria-label={`Release notes for v${release}`}>v{release}</a>}
+	<nav aria-label="Documentation sections" class="print:hidden">
+		{navigation.map(link => <a href={link.href} aria-current={link.sections.includes(section) ? 'location' : undefined}>{link.label}</a>)}
+	</nav>
+	<div class="search print:hidden"><Search /></div>
+	<div class="tools sl-hidden md:sl-flex print:hidden"><SocialIcons /><ThemeSelect /></div>
+</div>
+<style>
+	.mast, .tools, nav, a { align-items: center; }
+	.mast { height: 100%; display: flex; gap: 0.8rem; }
+	a { color: var(--soft); text-decoration: none; display: flex; }
+	a:hover, [aria-current] { color: var(--accent); }
+	.release { font: 0.8rem var(--mono); color: var(--muted); min-height: 2.75rem; }
+	nav { display: none; height: 100%; margin-left: clamp(0.75rem, 3vw, 3rem); gap: clamp(1rem, 2vw, 2rem); }
+	nav a { height: 100%; font-size: 0.93rem; font-weight: 540; }
+	[aria-current] { box-shadow: inset 0 -2px var(--accent); }
+	.search { margin-left: auto; }
+	.tools { gap: 1.2rem; }
+	@media (min-width: 50rem) {
+		.search { width: clamp(12rem, 20vw, 21rem); }
+	}
+	@media (min-width: 68rem) {
+		nav { display: flex; }
+	}
+</style>

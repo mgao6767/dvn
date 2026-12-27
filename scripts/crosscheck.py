@@ -68,7 +68,7 @@ KNOWN: dict[tuple[str, str | None], tuple[list[tuple[object, str]], str]] = {}
 
 # What no library here can write, or what dvn says it does not read. These never fail.
 NOT_COVERED = [
-    ("sas7bdat", "no Python library writes it, so none is generated. Files that SAS wrote are checked where a package brings them or --native names them"),
+    ("sas7bdat", "check-diff.py generates pairs with pyreadstat. Files that SAS wrote are checked where a package brings them or --native names them"),
     ("SAS transport (.xpt) with several tables", "dvn says it does not read them"),
     ("R save() files (.RData)", "dvn says it does not read them, only saveRDS files"),
     ("R files packed with xz or bzip2", "dvn says it does not read them"),
@@ -2655,10 +2655,20 @@ def run_netcdf(ctx):
             f.createVariable("quality", "i2", ("time",))[:] = np.arange(12) - 5
             packed = f.createVariable("packed", "i2", ("x",), fill_value=-99)
             packed[:] = [10, 0, -15, 23, 34, -99, 8]
+            packed.missing_value = np.array([-15, 34], dtype="i2")
             packed.scale_factor = 0.25
             packed.add_offset = 5.
+            flags = f.createVariable("flags", "i2", ("x",))
+            flags[:] = [-1, 8, -2, -3, 3, 4, 5]
+            flags.missing_value = np.array([-1, -2], dtype="i2")
+            flags.setncattr("_Unsigned", "true")
+            depth = f.createVariable("depth", "f4", ("x",))
+            depth[:] = [0., -0., -1., 1., -2., np.nan, 3.]
+            depth.missing_value = np.array([0., -2., np.nan], dtype="f4")
             if fmt in ["NETCDF4", "NETCDF3_64BIT_DATA"]:
-                f.createVariable("counts", "u8", ("x",))[:] = np.arange(7, dtype="u8") + 2**53
+                counts = f.createVariable("counts", "u8", ("x",))
+                counts[:] = np.arange(7, dtype="u8") + 2**53
+                counts.missing_value = np.array([2**53 + 1, 2**53 + 5], dtype="u8")
         with netCDF4.Dataset(path) as f:
             arrays = [(key, v[:]) for key, v in sorted(f.variables.items())]
             check_stack(ctx, "netcdf", name, arrays)

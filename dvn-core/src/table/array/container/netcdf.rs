@@ -1,6 +1,7 @@
 //! NetCDF classic, 64-bit offsets and CDF-5. Let the reader deinterleave
 //! the variables of an unlimited dimension. Keep integer data as integers.
-use super::{Answer, BAD, Contents, Format, LARGE, SIZE, Scale, Type};
+use super::{Answer, BAD, Contents, Format, Grid, LARGE, SIZE, Scale, Type};
+use crate::table::diff::Number;
 use netcdf_reader::{NcAttrValue, NcFile, NcType};
 
 pub(super) fn read(file: &[u8], out: &mut Contents) -> Answer<Format> {
@@ -57,61 +58,79 @@ pub(super) fn read(file: &[u8], out: &mut Contents) -> Answer<Format> {
         let attr = |name: &str| variable.attribute(name).map(|a| &a.value);
         let number = |name: &str| attr(name).and_then(NcAttrValue::as_f64);
         let grid = &mut out.parts.last_mut().unwrap().grid;
-        let code = |name: &str| match attr(name)? {
-            NcAttrValue::Int64s(values) => Some(i128::from(*values.first()?)),
-            NcAttrValue::UInt64s(values) => Some(i128::from(*values.first()?)),
-            _ => Some(marker(grid.kind, grid.bytes, number(name)?)),
-        };
-        grid.scale = packing(
-            number("scale_factor"),
-            number("add_offset"),
-            code("_FillValue"),
-            code("missing_value"),
+        grid.scale = Scale::new(
+            number("scale_factor").unwrap_or(1.),
+            number("add_offset").unwrap_or(0.),
         )?;
-        if matches!(attr("_Unsigned"),Some(NcAttrValue::Chars(s)) if s.eq_ignore_ascii_case("true"))
-        {
-            unsigned(grid);
+        for name in ["_FillValue", "missing_value"] {
+            let Some(a) = attr(name) else { continue };
+            macro_rules! codes {
+                ($v:expr, $kind:ident) => {
+                    markers(
+                        grid,
+                        $v.iter().map(|&v| Number::$kind(v.into())),
+                        &mut out.room,
+                        out.bytes.len(),
+                    )?
+                };
+            }
+            match a {
+                NcAttrValue::Bytes(v) => codes!(v, Whole),
+                NcAttrValue::Shorts(v) => codes!(v, Whole),
+                NcAttrValue::Ints(v) => codes!(v, Whole),
+                NcAttrValue::Int64s(v) => codes!(v, Whole),
+                NcAttrValue::UBytes(v) => codes!(v, Whole),
+                NcAttrValue::UShorts(v) => codes!(v, Whole),
+                NcAttrValue::UInts(v) => codes!(v, Whole),
+                NcAttrValue::UInt64s(v) => codes!(v, Whole),
+                NcAttrValue::Floats(v) => codes!(v, Real),
+                NcAttrValue::Doubles(v) => codes!(v, Real),
+                _ => (),
+            }
         }
+        let unsigned = matches!(
+            attr("_Unsigned"),
+            Some(NcAttrValue::Chars(s)) if s.eq_ignore_ascii_case("true")
+        );
+        finish(grid, unsigned);
     }
     Ok(Format::Netcdf)
 }
 
-pub(super) fn marker(kind: Type, bytes: usize, value: f64) -> i128 {
-    if kind != Type::Float {
-        return value as i128;
+// A variable can have a list of missing codes as well as a fill value.
+// Compare them in the stored type, before applying the scale and offset.
+pub(super) fn markers(
+    grid: &mut Grid,
+    values: impl ExactSizeIterator<Item = Number>,
+    room: &mut usize,
+    used: usize,
+) -> Answer<()> {
+    if values.len() > (*room - used) / size_of::<i128>() {
+        return Err(LARGE);
     }
-    if value.is_nan() {
-        return i128::MAX;
+    *room -= values.len() * size_of::<i128>();
+    let missing = &mut grid.scale.missing;
+    missing.try_reserve_exact(values.len()).map_err(|_| LARGE)?;
+    for value in values {
+        missing.push(match (grid.kind, value) {
+            (Type::Float, _) if grid.bytes == 4 => Scale::code(value.real() as f32 as f64),
+            (Type::Float, _) => Scale::code(value.real()),
+            (_, Number::Whole(n)) => n,
+            (_, Number::Real(v)) if v.fract() == 0. => v as i128,
+            _ => continue,
+        });
     }
-    let value = if bytes == 4 {
-        value as f32 as f64
-    } else {
-        value
-    };
-    value.to_bits().into()
+    Ok(())
 }
 
-pub(super) fn packing(
-    factor: Option<f64>,
-    offset: Option<f64>,
-    blank: Option<i128>,
-    missing: Option<i128>,
-) -> Answer<Scale> {
-    let mut scale = Scale::new(factor.unwrap_or(1.), offset.unwrap_or(0.))?;
-    scale.blank = blank;
-    scale.missing = missing;
-    Ok(scale)
-}
-
-pub(super) fn unsigned(grid: &mut super::Grid) {
-    if grid.kind == Type::Signed {
+pub(super) fn finish(grid: &mut Grid, unsigned: bool) {
+    if unsigned && grid.kind == Type::Signed {
         grid.kind = Type::Unsigned;
         let mask = (1i128 << (grid.bytes * 8)) - 1;
-        for code in [&mut grid.scale.blank, &mut grid.scale.missing]
-            .into_iter()
-            .flatten()
-        {
+        for code in &mut grid.scale.missing {
             *code &= mask;
         }
     }
+    grid.scale.missing.sort_unstable();
+    grid.scale.missing.dedup();
 }

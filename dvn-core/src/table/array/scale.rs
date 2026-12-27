@@ -2,12 +2,12 @@
 //! the measurements. A FITS blank code belongs to the stored samples.
 use super::{Answer, Number, Type, uint};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Scale {
     pub factor: f64,
     pub offset: f64,
     pub blank: Option<i128>,
-    pub missing: Option<i128>,
+    pub missing: Vec<i128>,
     // The unsigned FITS convention works even for all 64 bits.
     pub biased: bool,
 }
@@ -16,7 +16,7 @@ impl Scale {
         factor: 1.,
         offset: 0.,
         blank: None,
-        missing: None,
+        missing: Vec::new(),
         biased: false,
     };
 
@@ -31,11 +31,11 @@ impl Scale {
         })
     }
 
-    pub fn scaled(self) -> bool {
+    pub fn scaled(&self) -> bool {
         (self.factor, self.offset) != (1., 0.)
     }
 
-    pub fn number(self, kind: Type, big: bool, cell: &[u8]) -> Option<Number> {
+    pub fn number(&self, kind: Type, big: bool, cell: &[u8]) -> Option<Number> {
         let n = uint(big, cell, 0, cell.len())?;
         let shift = 64 - 8 * cell.len();
         let stored = match kind {
@@ -48,10 +48,9 @@ impl Scale {
         };
         let code = match stored {
             Number::Whole(n) => n,
-            Number::Real(v) if v.is_nan() => i128::MAX,
-            Number::Real(v) => v.to_bits().into(),
+            Number::Real(v) => Self::code(v),
         };
-        if Some(code) == self.blank || Some(code) == self.missing {
+        if Some(code) == self.blank || self.missing.binary_search(&code).is_ok() {
             return None;
         }
         if let Number::Whole(v) = stored {
@@ -76,6 +75,17 @@ impl Scale {
             Some(Number::Real(stored.real() * self.factor + self.offset))
         } else {
             Some(stored)
+        }
+    }
+
+    // Either sign of zero matches a zero marker. All NaNs match a NaN marker.
+    pub fn code(value: f64) -> i128 {
+        if value.is_nan() {
+            i128::MAX
+        } else if value == 0. {
+            0
+        } else {
+            value.to_bits().into()
         }
     }
 }

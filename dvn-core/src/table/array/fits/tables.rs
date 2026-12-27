@@ -307,7 +307,7 @@ impl Field {
         let stride = self.width * names.len();
         for (i, name) in names.into_iter().enumerate() {
             let into = out.add(name, shape.clone(), self.kind, self.width)?;
-            let mut scale = self.scale;
+            let mut scale = self.scale.clone();
             if i == 1 {
                 scale.offset = 0.
             }

@@ -1,6 +1,6 @@
 //! NetCDF-4 uses an HDF5 container. Its dimension-only datasets are
 //! bookkeeping, not measurements.
-use super::{Answer, BAD, Contents, Format, Grid, LARGE, MANY, SIZE, Type, netcdf};
+use super::{Answer, BAD, Contents, Format, Grid, LARGE, MANY, SIZE, Scale, Type, netcdf};
 use hdf5_reader::{
     ByteOrder, Dataset, Datatype, Hdf5File, OpenOptions, messages::datatype::StringSize,
 };
@@ -108,7 +108,12 @@ fn datasets(
             let into = out.add(name, shape, kind, width)?;
             d.read_native_bytes_into(into).map_err(|_| BAD)?;
             if nc {
-                packing(&d, &mut out.parts.last_mut().unwrap().grid)?
+                packing(
+                    &d,
+                    &mut out.parts.last_mut().unwrap().grid,
+                    &mut out.room,
+                    out.bytes.len(),
+                )?
             }
         } else if nc
             && matches!(
@@ -182,27 +187,28 @@ pub(super) fn numeric(dtype: &Datatype) -> Option<(Type, usize, bool)> {
     Some((kind, *n as usize, *order == ByteOrder::BigEndian))
 }
 
-fn packing(d: &Dataset, grid: &mut Grid) -> Answer<()> {
+fn packing(d: &Dataset, grid: &mut Grid, room: &mut usize, used: usize) -> Answer<()> {
     let number = |name: &str| d.attribute(name).ok()?.read_as_f64().ok();
-    let code = |name: &str| {
-        let a = d.attribute(name).ok()?;
-        match numeric(&a.datatype)? {
-            (Type::Unsigned, 8, _) => a.read_scalar::<u64>().ok().map(i128::from),
-            (Type::Signed, 8, _) => a.read_scalar::<i64>().ok().map(i128::from),
-            _ => Some(netcdf::marker(grid.kind, grid.bytes, number(name)?)),
-        }
-    };
-    grid.scale = netcdf::packing(
-        number("scale_factor"),
-        number("add_offset"),
-        code("_FillValue"),
-        code("missing_value"),
+    grid.scale = Scale::new(
+        number("scale_factor").unwrap_or(1.),
+        number("add_offset").unwrap_or(0.),
     )?;
-    if d.attribute("_Unsigned")
-        .and_then(|a| a.read_string())
-        .is_ok_and(|s| s.eq_ignore_ascii_case("true"))
-    {
-        netcdf::unsigned(grid);
+    for name in ["_FillValue", "missing_value"] {
+        let Ok(a) = d.attribute(name) else { continue };
+        let Some((kind, width, big)) = numeric(&a.datatype) else {
+            continue;
+        };
+        let raw = a.raw_data.chunks_exact(width);
+        if !raw.remainder().is_empty() || raw.len() as u64 != a.num_elements().map_err(|_| BAD)? {
+            return Err(BAD);
+        }
+        let codes = raw.map(|cell| Scale::PLAIN.number(kind, big, cell).unwrap());
+        netcdf::markers(grid, codes, room, used)?;
     }
+    let unsigned = d
+        .attribute("_Unsigned")
+        .and_then(|a| a.read_string())
+        .is_ok_and(|s| s.eq_ignore_ascii_case("true"));
+    netcdf::finish(grid, unsigned);
     Ok(())
 }

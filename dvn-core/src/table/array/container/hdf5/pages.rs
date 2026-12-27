@@ -78,7 +78,7 @@ impl Index {
             scale: Scale::PLAIN,
         };
         if nc {
-            packing(&d, &mut grid)?;
+            packing(&d, &mut grid, &mut out.room, out.bytes.len())?;
         }
         let offset = self.end;
         self.end = self.end.checked_add(grid.size().ok_or(SIZE)?).ok_or(SIZE)?;

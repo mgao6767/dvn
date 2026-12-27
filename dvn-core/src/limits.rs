@@ -7,6 +7,11 @@ use std::path::Path;
 
 /// Least memory that a commit of the longest chunks can work with.
 const LEAST_MIB: usize = 32;
+const MOST_MIB: usize = if usize::BITS >= 64 {
+    1 << 20
+} else {
+    isize::MAX as usize / MIB
+};
 /// With less, a few workers wait for memory: four of them took a third longer to commit an
 /// edited table with 64 MiB.
 const FEWEST_BY_DEFAULT_MIB: usize = 128;
@@ -55,19 +60,21 @@ impl Default for Limits {
     }
 }
 impl Limits {
-    /// The default memory for this many threads: what they can use, but no more than an
-    /// eighth of the memory that this process may have.
+    /// Allow up to half of the machine's or container's RAM. The budget
+    /// is a ceiling. Large tables can use it even with a single worker.
     pub fn with_threads(threads: usize) -> Self {
-        let wanted = Shares::wanted(threads.clamp(1, MOST_WORKERS));
-        let eighth = crate::space::memory().map_or(usize::MAX, |bytes| {
-            usize::try_from(bytes / 8 / MIB as u64).unwrap_or(usize::MAX)
-        });
+        Self::automatic(threads, crate::space::memory())
+    }
+    fn automatic(threads: usize, available: Option<u64>) -> Self {
+        let memory_mib = match available {
+            Some(bytes) => {
+                (bytes / 2 / MIB as u64).clamp(LEAST_MIB as u64, MOST_MIB as u64) as usize
+            }
+            None => Shares::wanted(threads.clamp(1, MOST_WORKERS)).max(FEWEST_BY_DEFAULT_MIB),
+        };
         Self {
             threads,
-            memory_mib: wanted
-                .max(FEWEST_BY_DEFAULT_MIB)
-                .min(eighth)
-                .max(LEAST_MIB * 2),
+            memory_mib,
             drive: Drive::Auto,
         }
     }
@@ -75,7 +82,7 @@ impl Limits {
         if !(1..=256).contains(&self.threads) {
             return Err(Error::invalid("use 1–256 threads"));
         }
-        if !(LEAST_MIB..=1 << 20).contains(&self.memory_mib) {
+        if !(LEAST_MIB..=MOST_MIB).contains(&self.memory_mib) {
             return Err(Error::invalid(format!(
                 "use at least {LEAST_MIB} MiB of memory"
             )));
@@ -273,6 +280,22 @@ mod tests {
                     before = s.workers;
                 }
             }
+        }
+    }
+    #[test]
+    fn automatic_memory_follows_ram_even_with_one_worker() {
+        for threads in [1, 20, 64] {
+            let budget = |bytes| {
+                Limits::automatic(threads, Some(bytes))
+                    .check()
+                    .unwrap()
+                    .memory_mib
+            };
+            assert_eq!(budget(32 << 30), (16 << 10).min(MOST_MIB));
+            assert_eq!(budget(512 << 20), 256);
+            assert_eq!(budget(48 << 20), LEAST_MIB);
+            assert_eq!(budget(u64::MAX), MOST_MIB);
+            assert!(Limits::automatic(threads, None).check().is_ok());
         }
     }
     #[test]

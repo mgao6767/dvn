@@ -67,7 +67,7 @@ Limits:
           Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
 
       --memory <SIZE>
-          Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+          Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
 
       --drive <KIND>
           What kind of drive holds the repository [default: auto] [env: DVN_DRIVE]
@@ -138,7 +138,7 @@ Limits:
           Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
 
       --memory <SIZE>
-          Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+          Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
 
       --drive <KIND>
           What kind of drive holds the repository [default: auto] [env: DVN_DRIVE]
@@ -163,7 +163,7 @@ Options:
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
-      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+      --memory <SIZE>  Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn rm --help
@@ -184,7 +184,7 @@ Options:
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
-      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+      --memory <SIZE>  Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn status --help
@@ -205,7 +205,7 @@ Options:
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
-      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+      --memory <SIZE>  Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn commit --help
@@ -257,7 +257,7 @@ Limits:
           Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
 
       --memory <SIZE>
-          Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+          Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
 
       --drive <KIND>
           What kind of drive holds the repository [default: auto] [env: DVN_DRIVE]
@@ -289,7 +289,7 @@ Options:
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
-      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+      --memory <SIZE>  Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn show --help
@@ -340,7 +340,7 @@ Limits:
           Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
 
       --memory <SIZE>
-          Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+          Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
 
       --drive <KIND>
           What kind of drive holds the repository [default: auto] [env: DVN_DRIVE]
@@ -462,7 +462,7 @@ Limits:
           Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
 
       --memory <SIZE>
-          Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+          Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
 
       --drive <KIND>
           What kind of drive holds the repository [default: auto] [env: DVN_DRIVE]
@@ -526,7 +526,7 @@ Options:
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
-      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+      --memory <SIZE>  Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn switch --help
@@ -547,7 +547,7 @@ Options:
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
-      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+      --memory <SIZE>  Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn restore --help
@@ -570,7 +570,7 @@ Options:
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
-      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+      --memory <SIZE>  Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn checkout --help
@@ -618,7 +618,7 @@ Limits:
           Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
 
       --memory <SIZE>
-          Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+          Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
 
       --drive <KIND>
           What kind of drive holds the repository [default: auto] [env: DVN_DRIVE]
@@ -653,7 +653,7 @@ Options:
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
-      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+      --memory <SIZE>  Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn verify --help
@@ -670,7 +670,7 @@ Options:
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
-      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+      --memory <SIZE>  Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn recover --help
@@ -685,7 +685,7 @@ Options:
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
-      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+      --memory <SIZE>  Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn gc --help
@@ -701,7 +701,7 @@ Options:
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
-      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+      --memory <SIZE>  Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn tag --help
@@ -722,7 +722,7 @@ Options:
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
-      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+      --memory <SIZE>  Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn git --help
@@ -753,7 +753,7 @@ Limits:
           Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
 
       --memory <SIZE>
-          Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+          Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
 
       --drive <KIND>
           What kind of drive holds the repository [default: auto] [env: DVN_DRIVE]
@@ -787,7 +787,7 @@ Options:
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
-      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+      --memory <SIZE>  Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn git off --help
@@ -802,7 +802,7 @@ Options:
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
-      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+      --memory <SIZE>  Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn symbolic-ref --help
@@ -822,7 +822,7 @@ Options:
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
-      --memory <SIZE>  Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+      --memory <SIZE>  Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
 
 $ dvn nonsense

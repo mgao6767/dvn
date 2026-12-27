@@ -140,7 +140,7 @@ struct LimitArgs {
     /// Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
     #[arg(long, global = true, value_name = "N", help_heading = "Limits")]
     threads: Option<usize>,
-    /// Memory for buffers and caches, such as 64MiB or 2GiB [env: DVN_MEMORY]
+    /// Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
     #[arg(long, global = true, value_name = "SIZE", value_parser = mebibytes)]
     #[arg(help_heading = "Limits")]
     memory: Option<usize>,

@@ -956,7 +956,7 @@ impl<T: Text> Walk<'_, T> {
         if !class.iter().any(|class| class == "data.frame") {
             return Err(Stop::Why(NO_FRAME));
         }
-        let (Some(names), Some(mut rows)) = (names, rows) else {
+        let Some(names) = names else {
             return Err(Stop::Why(DAMAGED));
         };
         if names.len() != columns.len() {
@@ -965,6 +965,20 @@ impl<T: Text> Walk<'_, T> {
         for (column, name) in columns.iter_mut().zip(names) {
             column.name = name.unwrap_or_else(|| b"NA".into())
         }
+        let Some(mut rows) = rows else {
+            // pyreadr leaves out row.names when it writes an empty frame. Only
+            // accept it when the columns themselves establish the row count.
+            if columns.is_empty() || columns.iter().any(|c| c.len != 0) {
+                return Err(Stop::Why(DAMAGED));
+            }
+            return Ok(Frame {
+                rows: 0,
+                columns,
+                class,
+                numbers: None,
+                others,
+            });
+        };
         let mut count = rows.len;
         let mut numbers = None;
         match rows.stored {

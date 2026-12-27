@@ -125,13 +125,23 @@ fn a_file_without_a_whole_table_has_no_id() {
     };
     let said = refused(&["--json", "show", "bytes.bin", "--table-id"]);
     assert!(said.contains("\"error\":\"no-table-id\""), "{said}");
-    // Nor is a table with a column of lists, which dvn does not read.
-    fs::write(s.0.join("lists.parquet"), Trades::new(100).file(50, true)).unwrap();
-    let said = refused(&["show", "lists.parquet", "--table-id"]);
-    assert!(said.contains("has values that dvn does not read"), "{said}");
     // A part of a table is not the table.
     for part in [&["--rows", "1"][..], &["--limit", "1"], &["--columns", "a"]] {
         let args = [&["show", "t.csv", "--table-id"][..], part].concat();
         assert!(refused(&args).contains("--table-id"), "{part:?}")
     }
+}
+
+#[test]
+fn a_list_is_part_of_the_table_id() {
+    let s = Sandbox::new();
+    let mut trades = Trades::new(100);
+    let file = s.0.join("lists.parquet");
+    fs::write(&file, trades.file(50, true)).unwrap();
+    let first = id(&s, "lists.parquet");
+    fs::write(&file, trades.file(33, false)).unwrap();
+    assert_eq!(first, id(&s, "lists.parquet"));
+    trades.tags[72] = 700;
+    fs::write(&file, trades.file(33, false)).unwrap();
+    assert_ne!(first, id(&s, "lists.parquet"));
 }

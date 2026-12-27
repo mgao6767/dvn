@@ -74,6 +74,48 @@ def table(path, values, case):
     return read.to_numpy().tolist()
 
 
+def nested(path, values, case):
+    """A missing parent, an empty list and missing members are distinct.
+    Check each leaf of Parquet and each whole value of Feather."""
+    import pyarrow as pa
+    import pyarrow.feather as pf
+    import pyarrow.parquet as pq
+
+    old = path.parent.name == "old"
+    tags = [["a", "b"], [], None, [None], ["null"], ["a,b"], ['"'], ["東京"]]
+    points = [{"x": 1}, None, {"x": None}, None] * 2
+    pairs = [[("a", 1), ("a", 2)], [], None, [("b", None)]] * 2
+    if not old:
+        tags[0], tags[1], tags[2], tags[3] = ["a,b"], None, [None], []
+        points[5], points[6] = points[6], points[5]
+        pairs[4] = [("a", 2), ("a", 1)]
+        pairs[7] = [("different", None)]
+    # With no non-null element Arrow gives the child the type Null.
+    empty = [[None] if old else [], [], None, [None, None]] * 2
+    table = pa.table({"id": range(8), "tags": tags, "point": points, "empty": empty,
+                      "pairs": pa.array(pairs, pa.map_(pa.string(), pa.int64()))})
+    parquet = path.suffix == ".parquet"
+    if parquet:
+        pq.write_table(table, path, row_group_size=3 if old else 5, use_dictionary=old,
+                       compression="brotli" if old else "zstd", data_page_version="1.0" if old else "2.0")
+        rows = pq.read_table(path).to_pylist()
+    else:
+        pf.write_feather(table, path, chunksize=3 if old else 5, compression="lz4" if old else "zstd")
+        rows = pf.read_table(path).to_pylist()
+
+    def text(v):
+        return None if v is None else json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+
+    result = []
+    for row in rows:
+        pairs = row["pairs"]
+        tail = [text(pairs)]
+        if parquet:
+            tail = [None if pairs is None else text([p[i] for p in pairs]) for i in range(2)]
+        result.append([row["id"], text(row["tags"]), text(row["point"]), text(row["empty"]), *tail])
+    return result
+
+
 def grid(path, values, case):
     """The first axis varies fastest in NIfTI, the last one in a C-order NumPy file."""
     if path.suffix == ".npy":
@@ -147,6 +189,7 @@ def arrays(path, values, case):
 
 WRITERS = [
     (table, "csv tsv dta sas7bdat xpt sav zsav rds parquet feather xls xlsx"),
+    (nested, "nested.parquet nested.feather"),
     (grid, "npy fits nii nii.gz mrc"),
     (arrays, "npz mat h5 nc nc4"),
 ]

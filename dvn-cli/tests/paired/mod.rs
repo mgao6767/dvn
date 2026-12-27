@@ -549,10 +549,12 @@ fn a_key_works_in_parquet_files() {
     let mut new = old.clone();
     new.venue[70] = "east";
     new.price[80] = Some(1e9);
+    new.tags[80] = 101;
     new.price.iter_mut().flatten().for_each(|v| *v += 0.0001);
     new.id.reverse();
     new.price.reverse();
     new.venue.reverse();
+    new.tags.reverse();
     new.remove(0);
     let s = Sandbox::new();
     fs::write(s.0.join("a.parquet"), old.file(30_000, true)).unwrap();
@@ -566,6 +568,7 @@ fn a_key_works_in_parquet_files() {
         "\n  2  49,929  ->      71",
         "\n  3  50,000  ---  50000",
         "->east",
+        "[80]->[101]",
         "rows that both versions have are in another order",
     ] {
         assert!(found.contains(expected), "{expected}: {found}")

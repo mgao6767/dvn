@@ -9,6 +9,7 @@
 //! date as a date, and of a formula its last result. A text that reads like something else,
 //! such as a number, starts with an apostrophe, which is how Excel marks it too. So two
 //! cells are the same text only if they hold the same value of the same kind.
+mod spaces;
 use super::diff::Answer;
 use super::layout::Format;
 use crate::{
@@ -212,8 +213,6 @@ fn packed<T: Text>(
     if whole > room as u64 {
         return Ok(Opened::Refused(LARGE));
     }
-    let mut bytes = archive.into_inner();
-    bytes.at = 0;
     // The two readers are two types with the same functions.
     macro_rules! cells {
         ($book:expr, $format:expr) => {{
@@ -241,6 +240,15 @@ fn packed<T: Text>(
             })
         }};
     }
+    if !binary {
+        match spaces::preserve(&mut archive, room) {
+            Ok(Some(marked)) => return cells!(Xlsx::new(marked), Format::Excel),
+            Ok(None) => {}
+            Err(why) => return Ok(Opened::Refused(why)),
+        }
+    }
+    let mut bytes = archive.into_inner();
+    bytes.at = 0;
     match binary {
         false => cells!(Xlsx::new(bytes), Format::Excel),
         true => cells!(Xlsb::new(bytes), Format::Xlsb),

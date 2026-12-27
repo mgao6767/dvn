@@ -6,6 +6,8 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 
 ## Unreleased
 
+- **Parquet and Feather.** `show`, `diff` and `show --table-id` now read Brotli-compressed Parquet pages and common lists, structures and maps in both formats. Nested values appear as compact JSON text. A missing list, `[]` and `[null]` are distinct. Parquet keeps its column paths, with a separate column for each member and for the keys and values of a map. Feather keeps each map as a list of pairs in order, including repeated keys. Unsupported layouts still say which columns were skipped.
+- **Excel and R.** In `.xlsx` files, leading and trailing blanks in text survive even when the writer omits `xml:space="preserve"`. Recompute table IDs for affected workbooks. dvn also reads empty data frames that pyreadr writes without row names.
 - **`dvn commit -a` with Git.** If no tracked file changed, dvn now warns about new files that neither program tracks. It leaves out files ignored by Git or by `.dvnignore`. As before, use `dvn add` for a new file.
 - **NetCDF.** `show` and `diff` check every code in `missing_value` before applying the scale and offset. In 0.7.0 a second code could appear as a measurement, and a change to the list could go unnoticed. Single-precision packing now follows the precision of each operation. Recompute table IDs for affected files. File IDs and stored versions are unchanged.
 - **FITS and NetCDF.** Two missing codes or two samples with a zero scale can give the same reading. `diff` no longer counts a change between them as a changed measurement.

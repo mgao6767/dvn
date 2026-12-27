@@ -5,8 +5,9 @@
 //! states how much memory it wants: what it says is checked against `LIMIT`, and against
 //! the bytes that are there, before anything is allocated or given to the crate.
 //!
-//! Lists and structures are not decoded. Whatever cannot be read gives a reason, never a
-//! guess.
+//! A nested column has a value for each member or list element. Its levels put those
+//! values back into rows.
+mod nested;
 use super::{
     diff::{Answer, Number},
     layout::{date, plain},
@@ -17,6 +18,7 @@ use crate::{
     rows::{Text, show, spelled},
 };
 use bytes::Bytes;
+use nested::{Batch, Shape};
 use num_bigint::BigInt;
 use parquet::{
     basic::{Encoding, Repetition, Type as Physical},
@@ -91,11 +93,11 @@ enum Kind {
     Bytes,
 }
 impl Kind {
-    /// What a column holds, or None if it is a list. An annotation that does not fit the
+    /// What the leaf holds. An annotation that does not fit the
     /// stored type is ignored.
     fn of(node: &Node<'_>) -> Option<Self> {
         let [stored, length, repetition, converted, scale, _] = node.says;
-        if !matches!(repetition, None | Some(0 | 1)) {
+        if !matches!(repetition, None | Some(0..=2)) {
             return None;
         }
         let long = matches!(stored?, 6 | 7);
@@ -466,29 +468,31 @@ pub(crate) struct Cells {
     /// Whether cells of numbers tell how large they are.
     pub near: bool,
     optional: bool,
+    shape: Option<Shape>,
     stored: Physical,
     /// Length of a value, if its type sets one.
     length: usize,
     say: ColumnDescPtr,
 }
 /// Say to the crate what a column holds.
-fn say(stored: Physical, length: usize, optional: bool) -> Answer<ColumnDescPtr> {
+fn say(stored: Physical, length: usize, definition: i16, repetition: i16) -> Answer<ColumnDescPtr> {
     let leaf = Type::primitive_type_builder("", stored)
         .with_length(length as i32)
-        .with_repetition(match optional {
-            true => Repetition::OPTIONAL,
-            false => Repetition::REQUIRED,
+        .with_repetition(match (definition, repetition) {
+            (0, _) => Repetition::REQUIRED,
+            (_, 0) => Repetition::OPTIONAL,
+            _ => Repetition::REPEATED,
         })
         .build()
         .map_err(|_| DAMAGED)?;
     let path = ColumnPath::new(Vec::new());
-    let say = ColumnDescriptor::new(Arc::new(leaf), optional.into(), 0, path);
+    let say = ColumnDescriptor::new(Arc::new(leaf), definition, repetition, path);
     Ok(Arc::new(say))
 }
 impl Cells {
     /// A null byte, which is 0 for a null, and the value or its hash.
     pub fn width(&self) -> usize {
-        match self.loose || self.kind.wide() {
+        match self.shape.is_some() || self.loose || self.kind.wide() {
             _ if self.shown => 0,
             true => 33,
             false => 9,
@@ -508,10 +512,13 @@ impl Cells {
     }
     /// Whether it holds numbers of 32 bits.
     pub fn narrow(&self) -> bool {
-        self.kind == Kind::Single
+        self.shape.is_none() && self.kind == Kind::Single
     }
     /// What kind of values it holds, for a program.
     pub fn holds(&self) -> &'static str {
+        if self.shape.is_some() {
+            return "nested";
+        }
         match self.kind {
             Kind::Bool => "boolean",
             Kind::Int | Kind::Unsigned | Kind::Half | Kind::Single | Kind::Double => "number",
@@ -532,11 +539,16 @@ impl Cells {
         Ok(cells)
     }
     fn of(footer: &Footer<'_>, column: usize) -> Answer<Self> {
-        let [node] = &footer.columns[column][..] else {
-            return Err(NESTED);
-        };
+        let path = &footer.columns[column];
+        let node = path.last().ok_or(DAMAGED)?;
         let kind = Kind::of(node).ok_or(NESTED)?;
-        let [stored, length, repetition, ..] = node.says;
+        let shape = Shape::of(path)?;
+        let definition = path
+            .iter()
+            .filter(|n| matches!(n.says[2], Some(1 | 2)))
+            .count() as i16;
+        let repeated = path.iter().any(|n| n.says[2] == Some(2));
+        let [stored, length, ..] = node.says;
         let (stored, length) = match stored {
             Some(0) => (Physical::BOOLEAN, 0),
             Some(1) => (Physical::INT32, 4),
@@ -551,24 +563,24 @@ impl Cells {
             },
             _ => return Err(DAMAGED),
         };
-        let optional = repetition == Some(1);
         Ok(Self {
             column,
             kind,
             loose: false,
             shown: false,
             near: false,
-            optional,
+            optional: definition != 0,
+            shape,
             stored,
             length,
-            say: say(stored, length, optional)?,
+            say: say(stored, length, definition, repeated.into())?,
         })
     }
     /// The same column of two versions, by its places. Equal values of both give equal
     /// cells, and other values give others.
     pub fn both(old: (&Footer<'_>, usize), new: (&Footer<'_>, usize)) -> Answer<(Self, Self)> {
         let (mut a, mut b) = (Self::of(old.0, old.1)?, Self::of(new.0, new.1)?);
-        let loose = !a.kind.alike(b.kind);
+        let loose = !a.kind.alike(b.kind) || a.shape != b.shape;
         (a.loose, b.loose) = (loose, loose);
         Ok((a, b))
     }
@@ -586,7 +598,8 @@ struct Head {
     /// In the second version of pages: nulls, and the bytes that tell where they are, which
     /// are never compressed. Those that tell about lists come first.
     second: Option<(u64, u64, u64)>,
-    levels: i64,
+    levels: (i64, i64),
+    rows: Option<u64>,
     packed: bool,
 }
 impl Head {
@@ -612,14 +625,15 @@ impl Head {
             values: 0,
             encoding: 0,
             second: None,
-            levels: 3,
+            rows: None,
+            levels: (3, 3),
             packed: true,
         };
         match (head.kind, says) {
             (0, Some((5, says))) => {
                 head.values = size_of(says[0])?;
                 head.encoding = says[1]?;
-                head.levels = says[2]?
+                head.levels = (says[2]?, says[3]?)
             }
             (2, Some((7, says))) => {
                 head.values = size_of(says[0])?;
@@ -627,6 +641,7 @@ impl Head {
             }
             (3, Some((8, says))) => {
                 head.values = size_of(says[0])?;
+                head.rows = Some(size_of(says[2]).filter(|&rows| rows <= head.values)?);
                 head.encoding = says[3]?;
                 head.second = Some((size_of(says[1])?, size_of(says[4])?, size_of(says[5])?));
                 head.packed = says[6] != Some(0)
@@ -637,21 +652,43 @@ impl Head {
         (head.values <= i32::MAX as u64).then_some(head)
     }
     /// Check the unpacked bytes of a page of values, as far as the crate would take their
-    /// word. Returns how many values may be decoded at a time.
-    fn check(&self, c: &Cells, bytes: &Bytes, dictionary: bool, limit: u64) -> Answer<usize> {
+    /// word. Returns how many values may be decoded at a time and, when the
+    /// length implies it, the count of non-null values to check after decoding.
+    fn check(
+        &self,
+        c: &Cells,
+        bytes: &Bytes,
+        dictionary: bool,
+        limit: u64,
+    ) -> Answer<(usize, Option<usize>)> {
         let nulls = self.second.map_or(0, |s| s.0);
         let most = self.values.checked_sub(nulls).ok_or(DAMAGED)?;
-        let from = match self.second {
-            Some((_, defined, 0)) => defined,
-            Some(_) => return Err(DAMAGED),
-            None if !c.optional => 0,
-            None if self.levels != 3 => return Err(DAMAGED),
-            None => {
-                let n = bytes.first_chunk().ok_or(DAMAGED)?;
-                4 + u64::from(u32::from_le_bytes(*n))
+        let repeated = c.say.max_rep_level() > 0;
+        let mut from = 0;
+        match self.second {
+            Some((_, defined, rep)) => {
+                if (!repeated && rep != 0) || (!c.optional && defined != 0) {
+                    return Err(DAMAGED);
+                }
+                from = usize::try_from(defined.checked_add(rep).ok_or(DAMAGED)?)
+                    .map_err(|_| DAMAGED)?;
             }
-        };
-        let values = bytes.get(from as usize..).ok_or(DAMAGED)?;
+            None if c.optional && self.levels.0 != 3 || repeated && self.levels.1 != 3 => {
+                return Err(DAMAGED);
+            }
+            None => {
+                for _ in 0..usize::from(c.optional) + usize::from(repeated) {
+                    let n = bytes
+                        .get(from..)
+                        .and_then(|b| b.first_chunk())
+                        .ok_or(DAMAGED)?;
+                    from = (from + 4)
+                        .checked_add(u32::from_le_bytes(*n) as usize)
+                        .ok_or(DAMAGED)?;
+                }
+            }
+        }
+        let values = bytes.get(from..).ok_or(DAMAGED)?;
         let part = |from: usize| bytes.slice_ref(&values[from..]);
         let counted = |bytes: &[u8]| {
             let (count, end) = differences(bytes).ok_or(DAMAGED)?;
@@ -667,6 +704,7 @@ impl Head {
             c.stored,
             Physical::BYTE_ARRAY | Physical::FIXED_LEN_BYTE_ARRAY
         );
+        let mut expected = None;
         let mut longest = c.length.max(1);
         match (self.encoding, c.stored) {
             (0, _) => {}
@@ -691,13 +729,14 @@ impl Head {
             }
             (9, _) if c.length != 0 && values.len().is_multiple_of(c.length) => {
                 let count = (values.len() / c.length) as u64;
+                expected = Some(count as usize);
                 if count > most || (!c.optional || self.second.is_some()) && count != most {
                     return Err(DAMAGED);
                 }
             }
             _ => return Err(DAMAGED),
         }
-        Ok((SPARE / longest).clamp(1, STEP))
+        Ok(((SPARE / longest).clamp(1, STEP), expected))
     }
 }
 /// How many numbers a list of packed differences holds, and where it ends.
@@ -723,7 +762,7 @@ fn differences(bytes: &[u8]) -> Option<(u64, usize)> {
 /// each text repeats of the one before, and `rests` how much follows in `room` bytes.
 /// Returns the longest one.
 fn lengths(fronts: Option<Bytes>, rests: Bytes, count: u64, mut room: usize) -> Answer<usize> {
-    let say = say(Physical::INT32, 4, false)?;
+    let say = say(Physical::INT32, 4, 0, 0)?;
     let list = |bytes| {
         let feed = Feed::default();
         feed.with(|pages| {
@@ -742,7 +781,7 @@ fn lengths(fronts: Option<Bytes>, rests: Bytes, count: u64, mut room: usize) -> 
     let mut levels = Vec::new();
     let mut next = |(from, into): &mut (ColumnReader, Vec<i32>), n: usize| {
         let mut values = Values::Short(std::mem::take(into));
-        let read = guarded(|| values.read(from, n, &mut levels))?;
+        let read = guarded(|| values.read(from, n, &mut levels, None))?;
         match values {
             Values::Short(values) if read.0 == n && values.len() == n => *into = values,
             _ => return Err(DAMAGED),
@@ -801,6 +840,27 @@ fn unpack(
             let whole = unpacked.read_exact(out).is_ok();
             // Nothing may follow, and the checksum at the end is read with this.
             (whole && matches!(unpacked.read(&mut [0]), Ok(0))).then_some(out.len())
+        }
+        4 => {
+            use brotli_decompressor::{
+                BrotliDecompressStream, BrotliResult, BrotliState, StandardAlloc,
+            };
+            // Only the standard window. A stream must occupy the whole page and
+            // fit the output buffer the header allowed it.
+            let mut state =
+                BrotliState::new_strict(StandardAlloc {}, StandardAlloc {}, StandardAlloc {});
+            let (mut left, mut written) = (bytes.len(), 0);
+            let result = BrotliDecompressStream(
+                &mut left,
+                &mut 0,
+                bytes,
+                &mut out.len(),
+                &mut written,
+                out,
+                &mut 0,
+                &mut state,
+            );
+            (left == 0 && matches!(result, BrotliResult::ResultSuccess)).then_some(written)
         }
         5 => framed(bytes, out).or_else(|| lz4_flex::block::decompress_into(bytes, out).ok()),
         6 => {
@@ -904,28 +964,32 @@ impl Values {
         from: &mut ColumnReader,
         rows: usize,
         levels: &mut Vec<i16>,
+        repeats: Option<&mut Vec<i16>>,
     ) -> Decoded<(usize, usize)> {
         fn typed<T: DataType>(
             from: &mut ColumnReaderImpl<T>,
             rows: usize,
             levels: &mut Vec<i16>,
+            repeats: Option<&mut Vec<i16>>,
             into: &mut Vec<T::T>,
         ) -> Decoded<(usize, usize)> {
             into.clear();
             levels.clear();
-            let (rows, values, _) = from.read_records(rows, Some(levels), None, into)?;
+            let (rows, values, _) = from.read_records(rows, Some(levels), repeats, into)?;
             Ok((rows, values))
         }
         use ColumnReader as R;
         match (from, self) {
-            (R::BoolColumnReader(r), Self::Bool(v)) => typed(r, rows, levels, v),
-            (R::Int32ColumnReader(r), Self::Short(v)) => typed(r, rows, levels, v),
-            (R::Int64ColumnReader(r), Self::Long(v)) => typed(r, rows, levels, v),
-            (R::Int96ColumnReader(r), Self::Old(v)) => typed(r, rows, levels, v),
-            (R::FloatColumnReader(r), Self::Single(v)) => typed(r, rows, levels, v),
-            (R::DoubleColumnReader(r), Self::Double(v)) => typed(r, rows, levels, v),
-            (R::ByteArrayColumnReader(r), Self::Bytes(v)) => typed(r, rows, levels, v),
-            (R::FixedLenByteArrayColumnReader(r), Self::Fixed(v)) => typed(r, rows, levels, v),
+            (R::BoolColumnReader(r), Self::Bool(v)) => typed(r, rows, levels, repeats, v),
+            (R::Int32ColumnReader(r), Self::Short(v)) => typed(r, rows, levels, repeats, v),
+            (R::Int64ColumnReader(r), Self::Long(v)) => typed(r, rows, levels, repeats, v),
+            (R::Int96ColumnReader(r), Self::Old(v)) => typed(r, rows, levels, repeats, v),
+            (R::FloatColumnReader(r), Self::Single(v)) => typed(r, rows, levels, repeats, v),
+            (R::DoubleColumnReader(r), Self::Double(v)) => typed(r, rows, levels, repeats, v),
+            (R::ByteArrayColumnReader(r), Self::Bytes(v)) => typed(r, rows, levels, repeats, v),
+            (R::FixedLenByteArrayColumnReader(r), Self::Fixed(v)) => {
+                typed(r, rows, levels, repeats, v)
+            }
             _ => Ok((0, 0)),
         }
     }
@@ -1075,7 +1139,7 @@ impl Open {
     ) -> Answer<usize> {
         let rows = (self.rows.end - self.row).min(rows.min(self.step) as u64) as usize;
         let reader = &mut self.reader;
-        let (read, count) = guarded(|| values.read(reader, rows, levels))?;
+        let (read, count) = guarded(|| values.read(reader, rows, levels, None))?;
         let (bytes, sound) = values.bytes(c.length);
         self.text += bytes;
         if read != rows || !sound {
@@ -1107,6 +1171,7 @@ struct Place {
     page: Option<(Head, u64)>,
     dictionary: Option<(Head, u64)>,
     open: Option<Open>,
+    batch: Option<Batch>,
 }
 
 /// The rows of one version. Each is a run of cells of fixed widths, so that two rows with
@@ -1141,7 +1206,11 @@ impl<'a, 'f, T: Text> Rows<'a, 'f, T> {
         }
         let kind = self.columns[column].kind;
         let mut text = None;
-        values.each(&self.levels, |_, raw| text = Some(raw.show(kind, exact)));
+        if let Some(batch) = self.batch(column) {
+            text = batch.cell(row).map(str::to_owned)
+        } else {
+            values.each(&self.levels, |_, raw| text = Some(raw.show(kind, exact)));
+        }
         self.settle(column, before);
         Ok(Ok(text))
     }
@@ -1153,7 +1222,10 @@ impl<'a, 'f, T: Text> Rows<'a, 'f, T> {
             return Ok(Err(why));
         }
         let kind = self.columns[column].kind;
-        let mut found = None;
+        let mut found = self
+            .batch(column)
+            .and_then(|b| b.cell(row))
+            .map(|s| s.as_bytes().to_vec());
         values.each(&self.levels, |_, raw| {
             found = Some(match kind {
                 Kind::Text | Kind::Bytes => raw.bytes().to_vec(),
@@ -1208,7 +1280,13 @@ impl<'a, 'f, T: Text> Rows<'a, 'f, T> {
                     Err(why) => return Ok(Err(why)),
                 };
                 let done = (row - rows.start) as usize * width + start;
-                self.write(column, &values, &mut into[done..], width);
+                self.write(
+                    column,
+                    row..row + n as u64,
+                    &values,
+                    &mut into[done..],
+                    width,
+                );
                 row += n as u64
             }
             self.settle(column, before);
@@ -1217,8 +1295,25 @@ impl<'a, 'f, T: Text> Rows<'a, 'f, T> {
         Ok(Ok(()))
     }
     /// Write the cells of the rows that were decoded last. A null is all zeros already.
-    fn write(&mut self, column: usize, values: &Values, into: &mut [u8], width: usize) {
+    fn write(
+        &mut self,
+        column: usize,
+        rows: Range<u64>,
+        values: &Values,
+        into: &mut [u8],
+        width: usize,
+    ) {
         let c = &self.columns[column];
+        if let Some(batch) = self.batch(column) {
+            for (n, row) in rows.enumerate() {
+                if let Some(text) = batch.cell(row) {
+                    let cell = &mut into[n * width..][..33];
+                    cell[0] = 2;
+                    cell[1..].copy_from_slice(blake3::hash(text.as_bytes()).as_bytes())
+                }
+            }
+            return;
+        }
         let (kind, loose, near) = (c.kind, c.loose, c.near && c.holds() == "number");
         if c.width() == 9 {
             values.each(&self.levels, |n, raw| {
@@ -1247,10 +1342,13 @@ impl<'a, 'f, T: Text> Rows<'a, 'f, T> {
             cell[1..].copy_from_slice(&hash)
         })
     }
+    fn batch(&self, column: usize) -> Option<&Batch> {
+        self.places[column].as_ref()?.batch.as_ref()
+    }
     /// Bytes that are held for a column.
     fn size(&self, column: usize) -> usize {
         let open = self.places[column].as_ref().and_then(|p| p.open.as_ref());
-        open.map_or(0, Open::size)
+        open.map_or(0, Open::size) + self.batch(column).map_or(0, Batch::size)
     }
     /// Keep the page of a column for the next rows, or give it back if too much is held.
     /// The columns that were kept first stay, so that they gain at every step. `before` is
@@ -1260,7 +1358,13 @@ impl<'a, 'f, T: Text> Rows<'a, 'f, T> {
         if self.held > self.most
             && let Some(place) = &mut self.places[column]
         {
-            self.held -= place.open.take().map_or(0, |open| open.size())
+            self.held -= place.open.take().map_or(0, |open| open.size());
+            if self.held > self.most
+                && let Some(batch) = place.batch.take()
+            {
+                self.held -= batch.size();
+                self.places[column] = None
+            }
         }
     }
     /// Decode up to `most` values of a column from this row on. Returns how many it were.
@@ -1286,6 +1390,11 @@ impl<'a, 'f, T: Text> Rows<'a, 'f, T> {
             return Ok(Err(why));
         }
         let c = &self.columns[column];
+        if place.batch.is_some() {
+            let count = (place.rows.end - row).min(most as u64);
+            self.places[column] = Some(place);
+            return Ok(Ok(count as usize));
+        }
         let read = place.open.as_mut().map_or(Err(DAMAGED), |open| {
             open.skip(c, row)?;
             open.read(c, most, values, &mut self.levels)
@@ -1314,6 +1423,7 @@ impl<'a, 'f, T: Text> Rows<'a, 'f, T> {
             page: None,
             dictionary: None,
             open: None,
+            batch: None,
         })
     }
     /// Go on to the page that holds a row, and open it.
@@ -1332,6 +1442,19 @@ impl<'a, 'f, T: Text> Rows<'a, 'f, T> {
                 2 if place.dictionary.is_some() => return Ok(Err(DAMAGED)),
                 2 => place.dictionary = Some((head, from)),
                 0 | 3 => {
+                    if self.columns[column].shape.is_some() {
+                        place.page = Some((head, from));
+                        if let Err(why) = self.open(column, place)? {
+                            return Ok(Err(why));
+                        }
+                        let end = self.starts[place.group + 1];
+                        if let Err(why) =
+                            place.collect(&self.columns[column], end, self.limit as usize)
+                        {
+                            return Ok(Err(why));
+                        }
+                        continue;
+                    }
                     let first = place.rows.end;
                     if head.values > self.starts[place.group + 1] - first {
                         return Ok(Err(DAMAGED));
@@ -1342,7 +1465,7 @@ impl<'a, 'f, T: Text> Rows<'a, 'f, T> {
                 _ => {}
             }
         }
-        if matches!(&place.open, Some(open) if open.rows == place.rows) {
+        if place.batch.is_some() || matches!(&place.open, Some(open) if open.rows == place.rows) {
             return Ok(Ok(()));
         }
         self.open(column, place)
@@ -1447,13 +1570,8 @@ impl<'a, 'f, T: Text> Rows<'a, 'f, T> {
         };
         let c = &self.columns[column];
         Ok((|| {
-            let step = head.check(c, &bytes, dictionary.is_some(), self.limit)?;
+            let (step, count) = head.check(c, &bytes, dictionary.is_some(), self.limit)?;
             let (values, encoding) = (head.values as u32, encoding(head.encoding)?);
-            // Levels are in front, and what is left are values of one length.
-            let count = (head.encoding == 9 && c.optional && head.second.is_none()).then(|| {
-                let levels = bytes.first_chunk().map_or(0, |n| u32::from_le_bytes(*n));
-                (bytes.len() - 4 - levels as usize) / c.length
-            });
             let page = match head.second {
                 None => Page::DataPage {
                     buf: bytes,
@@ -1463,14 +1581,14 @@ impl<'a, 'f, T: Text> Rows<'a, 'f, T> {
                     rep_level_encoding: Encoding::RLE,
                     statistics: None,
                 },
-                Some((nulls, defined, _)) => Page::DataPageV2 {
+                Some((nulls, defined, repeated)) => Page::DataPageV2 {
                     buf: bytes,
                     num_values: values,
                     encoding,
                     num_nulls: nulls as u32,
-                    num_rows: values,
+                    num_rows: head.rows.ok_or(DAMAGED)? as u32,
                     def_levels_byte_len: defined as u32,
-                    rep_levels_byte_len: 0,
+                    rep_levels_byte_len: repeated as u32,
                     is_compressed: false,
                     statistics: None,
                 },
@@ -1490,7 +1608,11 @@ impl<'a, 'f, T: Text> Rows<'a, 'f, T> {
             };
             match open {
                 // The crate has read the page before to its end and knows the dictionary.
-                Some(last) if last.row == last.rows.end && known == next.dictionary.is_some() => {
+                Some(last)
+                    if c.shape.is_none()
+                        && last.row == last.rows.end
+                        && known == next.dictionary.is_some() =>
+                {
                     next.reader = last.reader;
                     next.feed = last.feed;
                     next.feed.with(|pages| pages.push_back(next.page.clone()));
@@ -2159,6 +2281,20 @@ pub(super) mod tests {
         assert!(refused > 100)
     }
     #[test]
+    fn small_nested_values_share_one_buffer() {
+        let mut part = column("x", Data::Long(vec![Some(1); 300]));
+        part.nested = true;
+        let bytes = file(&[part], &[300], false);
+        with(&bytes, |footer| {
+            let mut rows = Rows::new(footer, Mem(&bytes), cells(footer), (6000, LIMIT));
+            let first = rows.show(0, 0, false).unwrap().unwrap();
+            assert_eq!(first.as_deref(), Some(r#"{"x":1}"#));
+            assert!(rows.batch(0).is_some());
+            assert_eq!(rows.show(299, 0, false).unwrap().unwrap(), first);
+        })
+        .unwrap()
+    }
+    #[test]
     fn pages_cannot_ask_for_memory() {
         let mut c = column("", Data::Bytes(vec![Some(vec![])]));
         c.required = true;
@@ -2171,7 +2307,8 @@ pub(super) mod tests {
             values,
             encoding,
             second: None,
-            levels: 3,
+            rows: None,
+            levels: (3, 3),
             packed: false,
         };
         // Blocks of 128 numbers in 4 parts, 2^31 - 1 numbers, all of them zero.
@@ -2181,11 +2318,11 @@ pub(super) mod tests {
         let few = Bytes::from_static(&[0x80, 1, 4, 2, 0, 0, 0, 0, 0, 0]);
         assert_eq!(differences(&few), Some((2, 10)));
         assert_eq!(head(3, 6).check(&c, &few, false, LIMIT), Err(DAMAGED));
-        assert_eq!(head(2, 6).check(&c, &few, false, LIMIT), Ok(STEP));
+        assert_eq!(head(2, 6).check(&c, &few, false, LIMIT), Ok((STEP, None)));
         assert_eq!(head(2, 8).check(&c, &few, false, LIMIT), Err(DAMAGED));
         // A text of one byte, one that is longer by so many (doubled, and less one if
         // negative), and two bytes for both.
-        for (longer, sound) in [(0, Ok(STEP)), (2, Err(DAMAGED)), (3, Err(DAMAGED))] {
+        for (longer, sound) in [(0, Ok((STEP, None))), (2, Err(DAMAGED)), (3, Err(DAMAGED))] {
             let texts = vec![0x80, 1, 4, 2, 2, longer, 0, 0, 0, 0, b'a', b'b'];
             let found = head(2, 6).check(&c, &texts.into(), false, LIMIT);
             assert_eq!(found, sound)
@@ -2196,13 +2333,24 @@ pub(super) mod tests {
         std::io::Write::write_all(&mut gzip, &zeros).unwrap();
         let mut zstd = vec![0; 1 << 20];
         let n = zstd_safe::compress(&mut zstd[..], &zeros, 1).unwrap();
-        for (codec, bytes) in [(2, gzip.finish().unwrap()), (6, zstd[..n].to_vec())] {
+        let brotli = vec![91, 255, 255, 15, 64, 2, 32, 30, 11, 36, 247, 254, 1];
+        for (codec, bytes) in [
+            (2, gzip.finish().unwrap()),
+            (4, brotli),
+            (6, zstd[..n].to_vec()),
+        ] {
             let unpacked = |n| unpack(codec, &bytes, &mut vec![1; n], &mut None);
             assert_eq!(unpacked(1 << 20), Ok(()));
             assert_eq!(unpacked(1000), Err(DAMAGED));
             assert_eq!(unpacked((1 << 20) + 1), Err(DAMAGED));
+            let mut trailing = bytes;
+            trailing.push(0);
+            assert_eq!(
+                unpack(codec, &trailing, &mut vec![1; 1 << 20], &mut None),
+                Err(DAMAGED)
+            );
         }
-        assert_eq!(unpack(4, &[], &mut [], &mut None), Err(PACKED));
+        assert_eq!(unpack(3, &[], &mut [], &mut None), Err(PACKED));
     }
     /// Files of 60 rows in two row groups, written by pyarrow 21 with each compression.
     pub const PACKED_FILES: [(&str, &[u8]); 5] = [
@@ -2229,15 +2377,11 @@ pub(super) mod tests {
     ];
     #[test]
     fn packed_files_are_read() {
-        for (codec, bytes) in PACKED_FILES {
+        for (_, bytes) in PACKED_FILES {
             with(bytes, |footer| {
                 let room = (usize::MAX, LIMIT);
                 let mut rows = Rows::new(footer, Mem(bytes), cells(footer), room);
                 for row in 0..60 {
-                    if codec == "brotli" {
-                        assert_eq!(rows.show(row, 1, false).unwrap(), Err(PACKED));
-                        continue;
-                    }
                     let mut show = |column| rows.show(row, column, false).unwrap().unwrap();
                     let n = (row % 7 != 3).then(|| (row * row).to_string());
                     let s = || format!("{}{}", "word ".repeat(row as usize % 4), row % 9);

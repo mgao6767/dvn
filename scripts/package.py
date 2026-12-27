@@ -61,6 +61,17 @@ def copy_notices(metadata, cli_id, dest):
         source = Path(package["manifest_path"]).parent
         notices = sorted(p for p in source.iterdir() if p.is_file()
                          and p.name.upper().startswith(("LICENSE", "COPYING", "NOTICE", "UNLICENSE")))
+        if not notices and package["name"] == "alloc-stdlib":
+            # This crate lives below alloc-no-stdlib and depends on it. Only
+            # the parent crate ships the LICENSE at the root of their repository.
+            for dep in nodes[item]["deps"]:
+                parent = packages[dep["pkg"]]
+                if (parent["name"] == "alloc-no-stdlib" and parent["repository"] == package["repository"]
+                        and parent["license"] == package["license"]):
+                    notice = Path(parent["manifest_path"]).with_name("LICENSE")
+                    if notice.is_file():
+                        notices = [notice]
+                        break
         if not notices:
             # A package that names a license and leaves out its text gets the text from here.
             license_id = package["license"]

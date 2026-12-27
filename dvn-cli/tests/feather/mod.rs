@@ -98,10 +98,11 @@ fn two_feather_files_are_compared_by_rows_and_by_a_key() {
         told.contains("columns of another type: firm (Int64 -> Float64)"),
         "{told}"
     );
-    assert!(
-        told.contains("nested columns are not compared: tags"),
-        "{told}"
-    );
+    assert!(!told.contains("not compared"), "{told}");
+    let tags = s.ok(&["show", "old.feather", "--columns", "tags", "--json"]);
+    for value in ["\"[1,2]\"", "\"[]\"", "null", "\"[3]\""] {
+        assert!(tags.contains(&format!(r#""values":[{value}]"#)), "{tags}")
+    }
     assert!(
         told.contains("0.5->0.75") && told.contains("104->105"),
         "{told}"
@@ -121,7 +122,7 @@ fn two_feather_files_are_compared_by_rows_and_by_a_key() {
         same.contains("rows: 0 added, 0 removed, 0 changed"),
         "{same}"
     );
-    assert_eq!(same.matches("unchanged").count(), 1, "{same}");
+    assert!(same.contains("no value differs"), "{same}");
     let json = s.ok(&[&files[..], &["--json"]].concat());
     assert!(json.contains(r#""format":"feather""#), "{json}");
 }

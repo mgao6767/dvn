@@ -52,8 +52,9 @@ enum Kind {
     Stamp(bool),
     Time,
     Text,
-    /// Lists, structures and all else that is no single value.
+    /// Lists, structures and maps, kept as JSON text.
     Nested,
+    Other,
 }
 impl Kind {
     fn of(kind: &DataType) -> Self {
@@ -68,16 +69,27 @@ impl Kind {
             Time32(_) | Time64(_) => Self::Time,
             Utf8 | LargeUtf8 | Utf8View => Self::Text,
             Binary | LargeBinary | BinaryView | FixedSizeBinary(_) => Self::Text,
-            Dictionary(_, values) => Self::of(values),
-            _ => Self::Nested,
+            Dictionary(_, values) if !values.is_nested() => Self::of(values),
+            List(field) | LargeList(field) | FixedSizeList(field, _) | Map(field, _)
+                if Self::member(field.data_type()) =>
+            {
+                Self::Nested
+            }
+            Struct(fields) if fields.iter().all(|field| Self::member(field.data_type())) => {
+                Self::Nested
+            }
+            _ => Self::Other,
         }
+    }
+    fn member(kind: &DataType) -> bool {
+        !matches!(kind, DataType::Dictionary(..)) && Self::of(kind) != Self::Other
     }
     /// Bytes of its cells.
     fn width(self) -> usize {
         match self {
-            Self::Nested => 0,
+            Self::Other => 0,
             Self::Stamp(_) => STAMP,
-            Self::Text | Self::Decimal => TEXTUAL,
+            Self::Text | Self::Decimal | Self::Nested => TEXTUAL,
             _ => NUMBER,
         }
     }
@@ -89,7 +101,7 @@ impl Kind {
             Self::Stamp(_) => "datetime",
             Self::Time => "time",
             Self::Text => "text",
-            Self::Nested => "nested",
+            Self::Nested | Self::Other => "nested",
         }
     }
 }
@@ -212,7 +224,7 @@ impl Own {
     }
 }
 
-/// Give the values of these rows of a column, in order. False if it holds no single values.
+/// Give the values of these rows of a column, in order.
 fn each(array: &dyn Array, rows: Range<usize>, f: &mut dyn FnMut(Item<'_>)) -> bool {
     use DataType::*;
     macro_rules! values {
@@ -326,6 +338,20 @@ fn each(array: &dyn Array, rows: Range<usize>, f: &mut dyn FnMut(Item<'_>)) -> b
         LargeBinary => values!(array.as_binary::<i64>(), |v| Item::Text(v)),
         BinaryView => values!(array.as_binary_view(), |v| Item::Text(v)),
         FixedSizeBinary(_) => values!(array.as_fixed_size_binary(), |v| Item::Text(v)),
+        List(_) | LargeList(_) | FixedSizeList(..) | Struct(_) | Map(..) => {
+            let mut text = String::new();
+            for i in rows {
+                if array.is_null(i) {
+                    f(Item::Missing)
+                } else {
+                    text.clear();
+                    if nested(array, i, &mut text).is_none() {
+                        return false;
+                    }
+                    f(Item::Text(text.as_bytes()))
+                }
+            }
+        }
         Dictionary(..) => {
             let coded = array.as_any_dictionary();
             let values = coded.values();
@@ -344,6 +370,90 @@ fn each(array: &dyn Array, rows: Range<usize>, f: &mut dyn FnMut(Item<'_>)) -> b
         _ => return false,
     }
     true
+}
+
+/// A map is a list of pairs. Making an object of it would lose repeated keys,
+/// non-text keys and the order of the entries.
+fn nested(array: &dyn Array, i: usize, out: &mut String) -> Option<()> {
+    use crate::json::{push_bytes, push_quoted};
+    use DataType::*;
+    const MOST: usize = 16 << 20;
+    if out.len() >= MOST {
+        return None;
+    }
+    // An array of type Null has no validity bitmap.
+    if *array.data_type() == Null || array.is_null(i) {
+        out.push_str("null");
+        return Some(());
+    }
+    let comma = |out: &mut String, n| {
+        if n != 0 {
+            out.push(',')
+        }
+    };
+    match array.data_type() {
+        Struct(fields) => {
+            let values = array.as_struct();
+            out.push('{');
+            for (n, field) in fields.iter().enumerate() {
+                comma(out, n);
+                push_quoted(out, field.name());
+                out.push(':');
+                nested(values.column(n).as_ref(), i, out)?;
+            }
+            out.push('}')
+        }
+        Map(..) => {
+            let entries = array.as_map().value(i);
+            out.push('[');
+            for n in 0..entries.len() {
+                comma(out, n);
+                out.push('[');
+                nested(entries.column(0).as_ref(), n, out)?;
+                out.push(',');
+                nested(entries.column(1).as_ref(), n, out)?;
+                out.push(']')
+            }
+            out.push(']')
+        }
+        List(_) | LargeList(_) | FixedSizeList(..) => {
+            let values = match array.data_type() {
+                List(_) => array.as_list::<i32>().value(i),
+                LargeList(_) => array.as_list::<i64>().value(i),
+                _ => array.as_fixed_size_list().value(i),
+            };
+            out.push('[');
+            for n in 0..values.len() {
+                comma(out, n);
+                nested(values.as_ref(), n, out)?;
+            }
+            out.push(']')
+        }
+        data => {
+            let kind = Kind::of(data);
+            let mut value = None;
+            each(array, i..i + 1, &mut |item| {
+                value = match item {
+                    Item::Text(text) if kind == Kind::Decimal => std::str::from_utf8(text)
+                        .ok()
+                        .map(|text| out.push_str(text)),
+                    Item::Text(text) if text.len() <= MOST => {
+                        push_bytes(out, text);
+                        Some(())
+                    }
+                    item => written(kind, item, false, false).map(|text| match kind {
+                        Kind::Bool => out.push_str(&text),
+                        Kind::Number if !matches!(item, Item::Real(v) if !v.is_finite()) => {
+                            out.push_str(&text)
+                        }
+                        _ => push_quoted(out, &text),
+                    }),
+                }
+            });
+            value?;
+        }
+    }
+    (out.len() <= MOST).then_some(())
 }
 
 /// A number, a date or a time as text. None for a text and for what is missing.
@@ -545,7 +655,7 @@ impl<T: Text> Side<T> {
                 start: width as u32,
                 width: kind.width() as u32,
                 kind: match kind {
-                    Kind::Nested => Shown::Other,
+                    Kind::Other => Shown::Other,
                     _ => Shown::Decoded,
                 },
             });
@@ -738,7 +848,7 @@ impl<T: Text> Side<T> {
         Ok(found.map(|own| f(kind, own.item())))
     }
     fn shown(&mut self, at: (u64, usize), cell: &[u8], exact: bool) -> Result<String> {
-        if self.fields[at.1].kind == Kind::Nested {
+        if self.fields[at.1].kind == Kind::Other {
             return Ok(diff::SKIPPED.into());
         }
         let single = self.fields[at.1].says == "Float32";
@@ -804,7 +914,7 @@ impl<T: Text> Rows for Side<T> {
         self.shown((row, column), cell, true)
     }
     fn full(&mut self, row: u64, column: usize, cell: &[u8]) -> Result<Value> {
-        if self.fields[column].kind == Kind::Nested {
+        if self.fields[column].kind == Kind::Other {
             return Ok(Value::NotRead("nested"));
         }
         let single = self.fields[column].says == "Float32";
@@ -870,7 +980,7 @@ fn notes<T>(a: &Side<T>, b: &Side<T>, pairs: &[(usize, usize)]) -> Vec<String> {
             })
             .collect(),
     );
-    let nested = both().filter(|(x, y, _)| x.kind == Kind::Nested || y.kind == Kind::Nested);
+    let nested = both().filter(|(x, y, _)| x.kind == Kind::Other || y.kind == Kind::Other);
     say(
         "nested columns are not compared",
         nested.map(|(_, _, j)| name(j)).collect(),
@@ -914,11 +1024,11 @@ pub(crate) fn describe<T: Text + Send>(
         Err(why) => return Ok(Err(why)),
     };
     let shared = diff::matched(&was, &now, &renamed);
-    // A column that is nested in one version has no cells in the other either.
+    // A column that cannot be read in one version has no cells in the other either.
     for &(i, j) in &shared {
-        if old.fields[i].kind == Kind::Nested || new.fields[j].kind == Kind::Nested {
+        if old.fields[i].kind == Kind::Other || new.fields[j].kind == Kind::Other {
             for (side, n) in [(&mut old, i), (&mut new, j)] {
-                side.fields[n].kind = Kind::Nested;
+                side.fields[n].kind = Kind::Other;
                 side.columns[n].kind = Shown::Other
             }
         }

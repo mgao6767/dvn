@@ -17,8 +17,9 @@ With --require-all that fails the run. With --self-test the script also changes 
 of the reference, one of every kind in every column, and fails if the comparison does
 not notice: this shows that the comparison can fail at all.
 
-The reference is what the library reads back from the file, not what the script meant
-to write: a writer may change a value, and that is no fault of dvn.
+The reference is what the library reads back from the file. For two SPSS range
+endpoints the script also reads the stored doubles. For escaped carriage returns
+it checks what openpyxl reads against the text given to XlsxWriter.
 
 How a cell is compared depends on its type in the file, never on what makes a run pass:
 
@@ -32,10 +33,6 @@ How a cell is compared depends on its type in the file, never on what makes a ru
 
 Where dvn documents another view of a value than the library has, the rule is written
 out at the place that applies it, with the word "Rule:". Search for it to see them all.
-
-A difference that is understood and reported is listed in KNOWN. It is printed under
-"Known differences" on every run and does not fail the run. An entry of KNOWN that no
-longer differs fails the run, so that it gets removed.
 
 Exit code 0: every cell agreed. 1: a mismatch, or with --require-all a skipped format.
 """
@@ -60,12 +57,6 @@ from fractions import Fraction
 
 SEED = 20260101
 
-# Differences that are understood. The key is (file, column), and a column of None
-# stands for the file as a whole. An entry lists each difference by its row and by what
-# dvn shows there, and says who is right. Any other difference of the same column is a
-# mismatch like every other, and a listed one that is not seen fails the run.
-KNOWN: dict[tuple[str, str | None], tuple[list[tuple[object, str]], str]] = {}
-
 # What no library here can write, or what dvn says it does not read. These never fail.
 NOT_COVERED = [
     ("sas7bdat", "check-diff.py generates pairs with pyreadstat. Files that SAS wrote are checked where a package brings them or --native names them"),
@@ -73,7 +64,6 @@ NOT_COVERED = [
     ("R save() files (.RData)", "dvn says it does not read them, only saveRDS files"),
     ("R files packed with xz or bzip2", "dvn says it does not read them"),
     ("Binary and oversized Stata strL sections", "only long strings stored as text within the reader's limits are generated"),
-    ("Parquet packed with Brotli, and nested columns", "dvn says it does not read them: their cells count as not read"),
     ("Excel .xlsb", "no Python library writes it"),
     ("Formulas in Excel", "openpyxl and xlwt write no cached result for dvn to show"),
 ]
@@ -304,6 +294,8 @@ def compare(dvn, ref, rules):
         # with "not_read". These cells are counted apart and never taken as compared.
         ok = isinstance(dvn, dict) and "not_read" in dvn
         return None if ok else "should say not_read"
+    if isinstance(dvn, dict) and "not_read" in dvn:
+        return "dvn did not read the cell"
     if kind == "null":
         return None if dvn is None else "should be null"
     if dvn is None:
@@ -532,8 +524,6 @@ class Tally:
         self.cells = {}
         self.unread = {}
         self.mismatches = []  # (format, file, row, column, dvn, library, why)
-        self.known = []
-        self.stale = []
         self.skipped = []  # (format, why)
         self.notes = []
         self.mutations = 0
@@ -626,16 +616,11 @@ def check_table(tally, fmt, file, head, rows, names, table, rules, self_test, ro
             differs(n + first_row, "-", f"{len(values)} values", f"{len(want)} values", "another number of values")
             continue
         for column, (value, ref) in enumerate(zip(values, want)):
-            if ref[0] == "maybe":
-                # dvn may say that it did not read the cell. A value that it does give
-                # is compared like any other.
-                said = isinstance(value, dict) and "not_read" in value
-                ref = NESTED if said else ref[1]
             why = compare(value, ref, rules)
             label = names[column] if column < len(names) and names[column] is not None else column + 1
             if why:
                 differs(n + first_row, label, short(value), show_ref(ref), why)
-            if ref[0] == "nested":
+            if isinstance(value, dict) and "not_read" in value:
                 unread += 1
             else:
                 cells += 1
@@ -647,24 +632,7 @@ def check_table(tally, fmt, file, head, rows, names, table, rules, self_test, ro
                 if not why and compare(value, mutated(ref), rules) is None:
                     tally.missed.append((file, n + first_row, label, show_ref(ref)))
     tally.add(fmt, files=1, cells=cells, unread=unread)
-    file_away(tally, file, found)
-
-
-def file_away(tally, file, found):
-    """Sort the differences of one file into new ones and known ones."""
-    hit = set()
-    for item in found:
-        row, column, dvn = item[2], item[3], item[4]
-        key = next((k for k in ((file, column), (file, None)) if k in KNOWN), None)
-        if key is None or (row, dvn) not in KNOWN[key][0]:
-            tally.mismatches.append(item)
-        else:
-            hit.add((key, row, dvn))
-            tally.known.append((key, item))
-    for key, (listed, _) in KNOWN.items():
-        for row, dvn in listed:
-            if key[0] == file and (key, row, dvn) not in hit:
-                tally.stale.append((key, row, dvn))
+    tally.mismatches.extend(found)
 
 
 # ---------------------------------------------------------------------------------
@@ -724,49 +692,47 @@ def arrow_cells(table):
             cells = [NULL if v is None else c_int(v) for v in column.cast(pa.int64()).to_pylist()]
         elif t.is_decimal(kind):
             cells = [NULL if v is None else c_decimal(v, kind.scale) for v in column.to_pylist()]
+        elif t.is_nested(kind):
+            cells = column.to_pylist()
         else:
-            # Rule: lists, structs and maps are not read. Every cell says so, also one
-            # that is missing.
-            cells = [NESTED] * len(column)
+            raise ValueError(f"unhandled Arrow type {kind}")
         columns.append(cells)
     names = [field.name for field in table.schema]
     rows = [list(row) for row in zip(*columns)] if columns else []
     return names, rows
 
 
-def leaves(kind):
-    """How many columns of values a type of Arrow is in Parquet."""
+def nested_cells(table, names, rows, parquet):
+    """Rule: a nested cell is compact JSON text. A missing parent stays missing.
+    Parquet names each leaf by its path, so a map gives two lists in entry order
+    and a struct gives one object per member, even when the member is null."""
     import pyarrow.types as t
 
-    if t.is_struct(kind):
-        return sum(leaves(kind.field(i).type) for i in range(kind.num_fields))
-    if t.is_map(kind):
-        return leaves(kind.key_type) + leaves(kind.item_type)
-    if t.is_list(kind) or t.is_large_list(kind) or t.is_fixed_size_list(kind):
-        return leaves(kind.value_type)
-    return 1
+    if not any(t.is_nested(field.type) for field in table.schema):
+        return [spelled(n) for n in names], rows
 
+    def cell(value):
+        return NULL if value is None else c_text(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
-def parquet_columns(schema, names, rows, got):
-    """Rule: Parquet stores a nested column as one column for each kind of value in
-    it. dvn lists these, and names each by the path to it, such as "ls.list.element"
-    or "st.x". So a nested column of the library stands for as many columns of dvn as
-    it has such parts, and their names must start with its name and a point."""
-    import pyarrow.types as t
-
-    out_names, picks, at = [], [], 0
-    for n, field in enumerate(schema):
-        count = leaves(field.type) if t.is_nested(field.type) else 1
-        for _ in range(count):
-            name = names[n]
-            if t.is_nested(field.type) and at < len(got) and isinstance(got[at], str) and got[at].startswith(spelled(field.name) + "."):
-                name = None
-            out_names.append((name, at))
-            picks.append(n)
-            at += 1
-    # A name of None stands for the name that dvn gave, which was checked above.
-    final = [got[i] if name is None else spelled(name) for name, i in out_names]
-    return final, [[row[n] for n in picks] for row in rows]
+    columns, paths = [], []
+    for n, field in enumerate(table.schema):
+        kind = field.type
+        values = [row[n] for row in rows]
+        if not t.is_nested(kind):
+            paths.append(names[n])
+            columns.append(values)
+        elif parquet and t.is_struct(kind):
+            for member in kind:
+                paths.append(f"{field.name}.{member.name}")
+                columns.append([NULL if v is None else cell({member.name: v[member.name]}) for v in values])
+        elif parquet and t.is_map(kind):
+            for i, part in enumerate(("key", "value")):
+                paths.append(f"{field.name}.key_value.{part}")
+                columns.append([NULL if v is None else cell([pair[i] for pair in v]) for v in values])
+        else:
+            paths.append(field.name + ".list.element" if parquet else field.name)
+            columns.append([cell(v) for v in values])
+    return [spelled(n) for n in paths], [list(row) for row in zip(*columns)]
 
 
 def arrow_types_table(r):
@@ -889,21 +855,12 @@ def run_arrow(ctx, fmt, files):
         # The cells are compared as text, in which NaN equals NaN.
         if "int96" not in name and "v1" not in name and repr(arrow_cells(written)) != repr((names, rows)):
             ctx.tally.notes.append(f"{name}: the library reads back another table than it was given")
-        if "brotli" in name:
-            # Rule: the guide says a column that is packed with Brotli cannot be read,
-            # and its cells say so. A writer leaves some pages unpacked, and what dvn
-            # reads of those has to be right.
-            rows = [[("maybe", cell) for cell in row] for row in rows]
         try:
             head, got = dvn_show(ctx.dvn, ctx.folder, name)
         except Broken as error:
             ctx.broken(fmt, name, error)
             continue
-        got_names = [column.get("name") for column in head["columns"]]
-        if fmt == "parquet":
-            names, rows = parquet_columns(table.schema, names, rows, got_names)
-        else:
-            names = [spelled(n) for n in names]
+        names, rows = nested_cells(table, names, rows, fmt == "parquet")
         check_table(ctx.tally, fmt, name, head, got, names, rows, rules, ctx.self_test)
 
 
@@ -1168,7 +1125,7 @@ def run_text(ctx):
                     if unquoted(value) == field + "x":
                         ctx.tally.missed.append((name, line, column + 1, field))
         ctx.tally.add("text", files=1, cells=cells)
-        file_away(ctx.tally, name, found)
+        ctx.tally.mismatches.extend(found)
 
 
 # ---------------------------------------------------------------------------------
@@ -1401,14 +1358,6 @@ def run_stata(ctx):
 # below it as the ends of a range.
 SPSS_LARGEST = 1.7976931348623153e308
 
-KNOWN[("highest_lowest.sav", "real")] = (
-    [(1, "'1.7976931348623157e308'"), (2, "'-1.7976931348623155e308'")],
-    "The file holds the largest double and the second lowest one as values: their bytes "
-    "are in it. dvn shows these numbers. readstat, and so pyreadstat, gives both as "
-    "missing, because SPSS names them HIGHEST and LOWEST for the ends of ranges. Only "
-    "the lowest double is the missing value of SPSS, so dvn is taken to be right."
-)
-
 
 def run_spss(ctx):
     import pandas as pd
@@ -1437,7 +1386,8 @@ def run_spss(ctx):
     write("edges.zsav", edges, compress=True)
     # The largest double, and the second lowest one. SPSS uses them as the ends of a
     # range, HIGHEST and LOWEST. Its missing value is the lowest double.
-    write("highest_lowest.sav", pd.DataFrame({"n": [1.0, 2.0, 3.0], "real": [1.7976931348623157e308, -1.7976931348623155e308, 2.5]}))
+    ends = pd.DataFrame({"n": [1.0, 2.0, 3.0], "real": [1.7976931348623157e308, -1.7976931348623155e308, 2.5]})
+    write("highest_lowest.sav", ends)
     formats = pd.DataFrame({"money": [1.5, -2.25, None, 1e6], "share": [0.1, 0.25, 1.0, None], "wide": [1.0, 22.0, 333.0, None]})
     write("formats.sav", formats, variable_format={"money": "DOLLAR12.2", "share": "PCT8.1", "wide": "N8"})
     world = pd.DataFrame({
@@ -1465,6 +1415,17 @@ def run_spss(ctx):
     for name in files:
         path = os.path.join(ctx.folder, name)
         names, rows, _ = readstat_cells(pyreadstat.read_sav, path, tagged=False)
+        if name == "highest_lowest.sav":
+            # ReadStat reports the two range endpoints as missing. Check all three
+            # uncompressed records against the writer and use their actual doubles.
+            import struct
+
+            with open(path, "rb") as data:
+                data.seek(-16 * len(ends), os.SEEK_END)
+                records = list(struct.iter_unpack("=dd", data.read()))
+            assert records == list(ends.itertuples(index=False, name=None))
+            assert len(rows) == len(records)
+            rows = [[c_float(n), c_float(value)] for n, value in records]
         try:
             head, got = dvn_show(ctx.dvn, ctx.folder, name)
         except Broken as error:
@@ -1553,15 +1514,6 @@ def run_xpt(ctx):
 # ---------------------------------------------------------------------------------
 
 
-KNOWN[("zero_rows_pyreadr.rds", None)] = (
-    [("-", "the answer is not complete: rows cannot be shown: the file is damaged, or R wrote it in a way that dvn does not know")],
-    "A data frame without rows as pyreadr writes it: without the attribute row.names, "
-    "which every data frame of R has. dvn says the file is damaged or written in a way "
-    "that it does not know, and shows nothing. pyreadr reads it. The file is not what R "
-    "writes, so this is no wrong reading: zero_rows.rds, which R wrote, is read."
-)
-
-
 def run_r(ctx):
     import numpy as np
     import pandas as pd
@@ -1607,8 +1559,10 @@ def run_r(ctx):
         names, columns = [], []
         # Rule: the guide says row names that are text are a column of their own,
         # "row.names". pyreadr writes them as text and reads them as the index.
-        names.append("row.names")
-        columns.append([c_text(str(v)) for v in frame.index])
+        # For zero rows it writes no row names at all.
+        if len(frame.index):
+            names.append("row.names")
+            columns.append([c_text(str(v)) for v in frame.index])
         for column in frame.columns:
             series = frame[column]
             kind = series.dtype
@@ -1974,7 +1928,7 @@ def check_sheet(ctx, fmt, file, sheet, grid, named):
                 if not why and excel_compare(value, excel_mutated(ref)) is None:
                     ctx.tally.missed.append((label, n + 1, column + 1, excel_show(ref)))
     ctx.tally.add(fmt, cells=cells)
-    file_away(ctx.tally, label, found)
+    ctx.tally.mismatches.extend(found)
 
 
 def excel_sheets(r, emoji_in_long=True, fine_moments=True):
@@ -2079,15 +2033,6 @@ def mark_blanks(path, target=None):
             book.writestr(info.filename, data)
 
 
-KNOWN[("blank_unmarked.xlsx", 2)] = (
-    [(29, short(""))],
-    "A text of one blank that the workbook does not mark with xml:space to be kept. "
-    "Excel writes that mark, and with it dvn shows the blank. Without it calamine, "
-    "which reads workbooks for dvn, drops a text of blanks alone, and dvn shows an "
-    "empty text. openpyxl keeps the blank. No file of Excel is like this."
-)
-
-
 def run_xlsx(ctx):
     import openpyxl
 
@@ -2130,15 +2075,6 @@ def run_xlsx(ctx):
             check_sheet(ctx, "xlsx", name, sheet, grid, named)
 
 
-KNOWN[("by_xlsxwriter.xlsx [tricky]", 2)] = (
-    [(27, short("carriage\\rreturn"))],
-    "A text with a carriage return in it. XlsxWriter writes that character as _x000D_, "
-    "as Excel does and as the standard of the format says. dvn reads it as the carriage "
-    "return and shows \\r. openpyxl gives the seven characters _x000D_ as they are. "
-    "dvn is right."
-)
-
-
 def run_xlsx_shared(ctx):
     """Workbooks as XlsxWriter writes them. Like Excel itself it keeps every text once,
     in a list that the cells point into. openpyxl writes each text into its cell."""
@@ -2179,7 +2115,20 @@ def run_xlsx_shared(ctx):
     ctx.tally.add("xlsx shared", files=1)
     for sheet, named in [(None, True)] + [(title, named) for title, _, named in chosen]:
         page = book[sheet] if sheet else book.worksheets[0]
-        grid = trimmed_grid([[excel_cell(cell.value, cell.data_type == "e") for cell in row] for row in page.iter_rows()])
+        # openpyxl gives the escape for a carriage return literally. Check the
+        # spelling against the writer's input before taking its character.
+        source = next(rows for title, rows, _ in chosen if title == page.title)
+
+        def shared(cell, i, j):
+            value = cell.value
+            if i < len(source) and j < len(source[i]):
+                original = source[i][j]
+                if isinstance(original, str) and "\r" in original:
+                    assert value in (original, original.replace("\r", "_x000D_"))
+                    value = original
+            return excel_cell(value, cell.data_type == "e")
+
+        grid = trimmed_grid([[shared(cell, i, j) for j, cell in enumerate(row)] for i, row in enumerate(page.iter_rows())])
         check_sheet(ctx, "xlsx shared", name, sheet, grid, named)
 
 
@@ -2472,7 +2421,7 @@ def run_table_id(ctx):
         found.append(("table ID", "id_wide.parquet", "-", None, sides["id_wide.parquet"], "another ID", "numbers of 64 bits have the ID of other numbers of 32 bits"))
     if other == first:
         found.append(("table ID", "id_changed.feather", "-", None, other, "another ID", "a table with another value has the same ID"))
-    file_away(ctx.tally, "table ID", found)
+    ctx.tally.mismatches.extend(found)
 
 
 # ---------------------------------------------------------------------------------
@@ -2835,7 +2784,7 @@ class Context:
     def broken(self, fmt, file, error):
         """dvn gave no table for a file. That counts as a mismatch of the whole file."""
         self.tally.add(fmt, files=1)
-        file_away(self.tally, file, [(fmt, file, "-", None, str(error), "a table", "dvn did not show the file")])
+        self.tally.mismatches.append((fmt, file, "-", None, str(error), "a table", "dvn did not show the file"))
 
 
 def missing_modules(modules):
@@ -2908,25 +2857,7 @@ def report(tally, version, args):
         print("\nNotes:")
         for note in tally.notes:
             print(f"  {note}")
-    if tally.known:
-        print("\n" + "=" * 78)
-        print("KNOWN DIFFERENCES. These do not fail the run, and they are not settled.")
-        print("=" * 78)
-        by_key = {}
-        for key, item in tally.known:
-            by_key.setdefault(key, []).append(item)
-        for key, items in by_key.items():
-            where = key[0] if key[1] is None else f"{key[0]}, column {key[1]}"
-            print(f"\n  {where}: {len(items)} differences")
-            print(f"    {KNOWN[key][1]}")
-            for _, _, row, column, dvn, library, why in items:
-                print(f"    row {row}, column {column}: dvn {dvn}, library {library}: {why}")
     failed = False
-    if tally.stale:
-        failed = True
-        print("\nKnown differences that were not seen. Remove them from KNOWN:")
-        for key, row, dvn in tally.stale:
-            print(f"  {key[0]}, column {key[1]}, row {row}: dvn no longer shows {dvn}")
     if args.self_test:
         print(f"\nSelf test: {tally.mutations:,} changed reference cells, {len(tally.missed)} not noticed")
         for file, row, column, ref in tally.missed[:50]:

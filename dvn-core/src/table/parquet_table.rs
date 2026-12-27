@@ -525,8 +525,8 @@ mod tests {
         check(
             packed(4),
             packed(1),
-            "rows: 60 (same); 2 columns\n\
-             \x20 stored bytes differ in: n (2 of 2 row groups), s (2 of 2) (the values may be the same: it is compressed in a way that dvn does not know)\n",
+            "rows: 0 added, 0 removed, 0 changed; 60 rows, 2 columns\n\
+             \x20 stored in another way, with the same values: n (2 of 2 row groups), s (2 of 2)\n",
         );
     }
     #[test]
@@ -542,26 +542,19 @@ mod tests {
             &old,
             &file(&next, &[300, 200], false),
             "rows: 0 added, 0 removed, 1 changed; 500 rows, 4 columns\n\
-             \x20 row  @@   id  s.part          name                price\n\
-             \x20   9  ->    8  (not compared)  aaaword64aaaword64  2->3\n\
-             \x20 nested columns are not compared, but their stored bytes are the same: s.part\n",
+             \x20 row  @@   id  s.part      name                price\n\
+             \x20   9  ->    8  {\"part\":2}  aaaword64aaaword64  2->3\n",
         );
         change(&mut next[1], |v| v[400] = Some(3.0));
-        check(
-            &old,
-            &file(&next, &[300, 200], false),
-            "rows: 0 added, 0 removed, 1 changed; 500 rows, 4 columns\n\
-             \x20 row  @@   id  s.part          name                price\n\
-             \x20   9  ->    8  (not compared)  aaaword64aaaword64  2->3\n\
-             \x20 nested columns are not compared, and their stored bytes differ: s.part\n",
-        );
+        let said = say(&old, &file(&next, &[300, 200], false), ONE);
+        assert!(said.contains("0 added, 0 removed, 2 changed"), "{said}");
+        assert!(said.contains(r#"{"part":100}->{"part":3}"#), "{said}");
         check(
             &old,
             &file(&without(&first, 7..8), &[299, 200], false),
             "rows: 0 added, 1 removed, 0 changed; 500 -> 499 rows, 4 columns\n\
-             \x20 row  @@   id  s.part          name      price\n\
-             \x20   8  ---   7  (not compared)  aaword49   1.75\n\
-             \x20 nested columns are not compared, and their stored bytes differ: s.part\n",
+             \x20 row  @@   id  s.part         name      price\n\
+             \x20   8  ---   7  {\"part\":1.75}  aaword49   1.75\n",
         );
         // A column that has the name of a member.
         let mut next = first.clone();

@@ -1369,21 +1369,16 @@ fn rows_of_parquet_files_are_compared() {
     let expected = [
         "modified  t.parquet  rows: 0 added, 0 removed, 2 changed; 100,000 rows, 4 columns\n\
          \x20 changed in: price (1), venue (1)\n\
-         \x20 nested columns are not compared, but their stored bytes are the same: tags\n\
          \x20 #     row  @@      id  price       venue        tags\n\
-         \x20 1       3  ->       3  18.5->null  north        (not compared)\n\
-         \x20 2  70,002  ->   70002  509.25      south->east  (not compared)\n",
+         \x20 1       3  ->       3  18.5->null  north        [2]\n\
+         \x20 2  70,002  ->   70002  509.25      south->east  [70001]\n",
         "modified  t.parquet  rows: 0 added, 1 removed, 0 changed; 100,000 -> 99,999 rows, 4 columns\n\
-         \x20 nested columns are not compared, and their stored bytes differ: tags\n\
          \x20 #     row  @@      id  price  venue  tags\n\
-         \x20 1  45,001  ---  45001    250         (not compared)\n",
+         \x20 1  45,001  ---  45001    250         [45000]\n",
         "modified  t.parquet  rows: 0 added, 0 removed, 0 changed; 99,999 rows, 4 columns\n\
-         \x20 nested columns are not compared, and their stored bytes differ: tags\n\
-         \x20 stored in another way, with the same values: id (4 of 4 row groups), price (4 of 4), venue (4 of 4)\n\
-         \x20 all other values in the rows are unchanged\n",
+         \x20 stored in another way, with the same values: id (4 of 4 row groups), price (4 of 4), venue (4 of 4), tags (4 of 4)\n",
         "modified  t.parquet  rows: 0 added, 0 removed, 0 changed; 99,999 rows, 4 columns\n\
-         \x20 nested columns are not compared, and their stored bytes differ: tags\n\
-         \x20 all other values in the rows are unchanged\n",
+         \x20 no row differs, but they are in other row groups than before\n",
         "modified  t.parquet  rows: 99,999 (same); 4 columns\n\
          \x20 the row groups differ, so columns were not compared\n\
          \x20 changed rows are not listed: a page is damaged, or stored in a way that dvn does not know\n",

@@ -15,6 +15,7 @@ arrow-buffer = { version = "60", default-features = false }
 arrow-ipc = { version = "60", default-features = false, features = ["lz4", "zstd"] }
 arrow-schema = { version = "60", default-features = false }
 blake3 = "1.8.9"
+brotli-decompressor = "6.4.2"
 bytes = "1.12"
 calamine = { version = "0.41", default-features = false }
 fitsio-pure = "0.31.3"
@@ -32,6 +33,8 @@ memchr = "2.8"
 num-bigint = "0.5"
 # Without its codecs, which do not bound what a page unpacks to.
 parquet = { version = "60.2", default-features = false }
+# Inspect whitespace in the same XML that calamine reads.
+quick-xml = "0.42"
 dvn-cuda = { path = "../dvn-cuda", optional = true }
 snap = "1.1"
 tempfile = "3"

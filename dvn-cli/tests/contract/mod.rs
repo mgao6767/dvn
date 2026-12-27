@@ -1379,7 +1379,7 @@ fn parts_of_parquet_files_add_up() {
         new.venue[n] = "new"
     }
     (0..40).for_each(|n| new.remove(n * 100));
-    // Lists are not compared, so they stay as they were for the rows that stay.
+    new.tags[500] = 123;
     parts_add_up(
         "parquet",
         old.file(4_000, true),

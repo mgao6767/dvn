@@ -134,7 +134,7 @@ def arrays(path, values, case):
             # Conversely, switching between two missing codes changes no reading.
             old = path.parent.name == "old"
             v[1, 1] = -3
-            v[2, 2] = -1 if old else -2
+            v[2, 2] = -1 if old or case % 4 == 0 else -2
             codes = [-1, -2] if old or case % 2 else [-1, -2, -3]
             v.missing_value = np.array(codes, dtype="i4")
             v.scale_factor = 0.25
@@ -225,7 +225,10 @@ def run(dvn, root, case):
         for ext in types.split():
             name = f"data.{ext}"
             a = write(root / "old" / name, before, case)
-            b = write(root / "new" / name, after, case)
+            # With only a change of missing_value, even a whole block of
+            # identical samples can have a different reading.
+            metadata = ext in ("nc", "nc4") and case % 4 == 0
+            b = write(root / "new" / name, before if metadata else after, case)
             want = changes(a, b)
             expected[name] = want
             lines = command("diff", "--files", "old/" + name, "new/" + name,

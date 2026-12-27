@@ -1202,6 +1202,16 @@ impl Tables<'_> {
             {
                 return Ok(End::Astray);
             }
+            // Equal bytes need no list of steps when the rows still line
+            // up and each sample has the same meaning in both versions.
+            if self.columns.still
+                && x.end - x.start == y.end - y.start
+                && was.bytes.len() == (u.end - u.start) as usize * was.row
+                && was.bytes == now.bytes
+            {
+                (x.start, y.start) = (u.end, v.end);
+                continue;
+            }
             let whole = u.end == x.end && v.end == y.end;
             // As many rows as before: they are compared in place, unless a row came and
             // another one went, which shows in how much differs.

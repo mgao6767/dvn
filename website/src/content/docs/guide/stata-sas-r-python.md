@@ -25,9 +25,9 @@ dvn can restore any saved file byte for byte. For the formats below it can also 
 
 dvn stores each distinct piece of a file once. Compression can change many pieces after a small edit. An uncompressed file may take more room on disk and less room in your version history.
 
-## Scientific data in the preview build
+## Scientific arrays and images
 
-The [preview build](/developers/changes/#unreleased) adds comparisons for arrays and images. Start with `dvn show FILE` to see the dimensions and a sample of the values.
+With dvn 0.7.0 or later, run `dvn show FILE` to see the dimensions and a sample of the values. To compare two files before starting a repository, use `dvn diff --no-index OLD NEW`.
 
 - [NumPy, FITS, NIfTI and MRC](/developers/reference/#scientific-arrays) use the position of each value in a grid. A change to a pixel or voxel appears at its coordinates.
 - [HDF5, NetCDF, NumPy archives and multi-extension FITS](/developers/reference/#several-arrays-in-a-file) can contain several datasets. dvn reports which one changed and where.

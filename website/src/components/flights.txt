@@ -23,14 +23,14 @@ staged: 1 file
   modified  flights.csv
 
 $ dvn commit -m "Update flight delays"
-committed e22162b2dda5  0 added, 1 modified, 0 removed; 0 bytes stored  on main
+committed 9ddb006f178a  0 added, 1 modified, 0 removed; 0 bytes stored  on main
 $ dvn status
 on main
 clean: 1 file
 
 $ dvn log --oneline
-e22162b2dda5 (HEAD, main) Update flight delays
-dc8d7e392850 First delivery
+9ddb006f178a (HEAD, main) Update flight delays
+08a2f25a5d70 First delivery
 $ dvn diff HEAD~1 HEAD --limit 0
 modified  flights.csv  rows: 68 added, 10 removed, 153 changed (567,377 -> 568,114 bytes)
   changed in: delay (153)
@@ -57,7 +57,7 @@ original.csv  csv  36,433 lines, 4 columns, 567,377 bytes
   line 44 of 36,433. Next: --rows 45
 
 $ dvn push
-pushed main to origin, dc8d7e392850 -> e22162b2dda5: 1 commit, 2 chunks, 3,445 bytes
+pushed main to origin, 08a2f25a5d70 -> 9ddb006f178a: 1 commit, 2 chunks, 3,445 bytes
 $ dvn status
 on main
 up to date with origin/main
@@ -65,6 +65,6 @@ clean: 1 file
 
 $ dvn pull
 fetched origin: 1 commit, 2 chunks, 3,445 bytes
-  forward  origin/main  dc8d7e392850 -> e22162b2dda5
-moved main forward to e22162b2dda5: 1 file changed
+  forward  origin/main  08a2f25a5d70 -> 9ddb006f178a
+moved main forward to 9ddb006f178a: 1 file changed
   modified  flights.csv

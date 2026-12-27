@@ -4,13 +4,14 @@ dvn follows [semantic versioning](https://semver.org). Before 1.0, a minor versi
 
 Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: where it says `dvn` for 0.3.0 or before, the command of that release was `rdv`, its folder `.rdv`, its lock `rdv.lock` and its variables `RDV_...`.
 
-## Unreleased
+## 0.7.0 (2026-12-27)
 
+`dvn show` and `dvn diff` now read scientific arrays and images. You can see which variable changed in a MATLAB workspace or which pixels changed in an image. Existing repositories need no conversion.
+
+- **MATLAB.** Compare variables in [MAT-files](https://github.com/mgao6767/dvn/blob/v0.7.0/docs/guide.md#matlab-workspaces) by name and one-based index, including sparse and complex arrays, text, cells, structures, tables and stored class properties. dvn can show a saved function's description and captured values without running it.
+- **Scientific arrays.** `dvn show` and `dvn diff` read [NumPy arrays, FITS images, NIfTI volumes and MRC maps](https://github.com/mgao6767/dvn/blob/v0.7.0/docs/guide.md#scientific-arrays). FITS and NIfTI measurements include scaling, and `.nii.gz` works directly. Storage and checkout are unchanged.
+- **Several arrays in one file.** `show` and `diff` match [NumPy archives, HDF5 datasets, NetCDF variables and FITS images and tables](https://github.com/mgao6767/dvn/blob/v0.7.0/docs/guide.md#several-arrays-in-a-file) by name and coordinates. The readers include structured fields, strings, complex values, NetCDF packing and missing codes, tile-compressed FITS images, NIfTI-2 and gzip-compressed MRC maps.
 - **Memory.** By default, dvn can use up to half the machine's RAM for buffers, caches and readers. On Linux it respects the container's memory limit. Use `--memory` or `DVN_MEMORY` to set a different budget. Large numeric arrays in MATLAB, HDF5 and NetCDF-4 files can be read in sections.
-
-- **MATLAB.** Compare variables in [MAT-files](docs/guide.md#matlab-workspaces) by name and one-based index, including sparse and complex arrays, text, cells, structures, tables and stored class properties. dvn can show a saved function's description and captured values without running it.
-- **Scientific arrays.** `dvn show` and `dvn diff` read [NumPy arrays, FITS images, NIfTI volumes and MRC maps](docs/guide.md#scientific-arrays). FITS and NIfTI measurements include scaling, and `.nii.gz` works directly. Storage and checkout are unchanged.
-- **Several arrays in one file.** `show` and `diff` match [NumPy archives, HDF5 datasets, NetCDF variables and FITS images and tables](docs/guide.md#several-arrays-in-a-file) by name and coordinates. The readers include structured fields, strings, complex values, NetCDF packing and missing codes, tile-compressed FITS images, NIfTI-2 and gzip-compressed MRC maps.
 - **Numeric comparisons.** `diff --tolerance` could hide a change when two decimals rounded to the same floating-point number, or when a large reading increased the allowance for rounding. It now compares written decimals directly and keeps the tolerance absolute.
 
 ## 0.6.2 (2026-12-27)

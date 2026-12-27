@@ -3,7 +3,7 @@ import Icon from './Icon.astro';
 import { colours } from '../../scripts/colours.mjs';
 import transcript from './flights.txt?raw';
 
-// Captured with dvn 0.6.2 on two deliveries of a simulated flight log.
+// Captured with dvn 0.7.0 on two deliveries of a simulated flight log.
 const notes = {
 	status: 'On main, flights.csv has changed since the last commit. The revised file is still unstaged.',
 	diff: 'Flight 352 was two minutes late. Its delay was one of 153 values previously marked 999 (unknown).',
@@ -51,7 +51,7 @@ function highlight(session: string) {
 			</div>
 			<button class="later" type="button" aria-label="Show later commands" aria-controls="commands"><Icon name="chevron" /></button>
 		</div>
-		<small>dvn 0.6.2 output · Simulated data</small>
+		<small>dvn 0.7.0 output · Simulated data</small>
 	</div>
 	{examples.map((item, i) => (
 		<div role="tabpanel" id={`version-${i}`} aria-labelledby={`tab-${i}`} aria-hidden={item.command !== initial ? 'true' : 'false'}>

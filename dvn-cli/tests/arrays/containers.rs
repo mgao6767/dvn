@@ -54,3 +54,52 @@ fn containers_name_their_arrays() {
         assert!(names.iter().all(|n| got.contains(n)), "{name} {got}");
     }
 }
+
+pub(super) const MIXED: [(&str, &[u8]); 3] = [
+    ("mixed.h5", include_bytes!("mixed.h5")),
+    ("mixed.nc", include_bytes!("mixed.nc")),
+    ("mixed.nc4", include_bytes!("mixed.nc4")),
+];
+
+#[test]
+fn mixed_fields_are_included_in_the_table() {
+    let s = Sandbox::new();
+    for (name, bytes) in MIXED {
+        fs::write(s.0.join(name), bytes).unwrap();
+        let got = s.ok(&["show", name, "--limit", "100", "--json"]);
+        let expected: &[&str] = if name.ends_with("h5") {
+            &[
+                r#"["/labels","2","two"]"#,
+                r#"["/ok","1","true"]"#,
+                r#"["/sample.code","2","B"]"#,
+                r#"["/sample.count","1","-3"]"#,
+                r#"["/sample.x","2,2","6"]"#,
+                r#"["/signal.imag","2","-9"]"#,
+                r#"["/ragged[2]","3","5"]"#,
+                r#"["/links","2","/sample"]"#,
+            ]
+        } else {
+            &[
+                r#"["code","2","CD2"]"#,
+                r#"["temp","1","14"]"#,
+                r#"["temp","2",null]"#,
+            ]
+        };
+        for value in expected {
+            assert!(got.contains(value), "{name}: {value} missing from {got}");
+        }
+        if name.ends_with("nc4") {
+            assert!(got.contains(r#"["site","1","one"]"#), "{got}")
+        }
+        assert!(got.contains(r#""complete":true"#), "{got}");
+    }
+}
+
+#[test]
+fn converting_a_classic_file_to_netcdf4_preserves_the_readings() {
+    let s = Sandbox::new();
+    let versions = [FILES[1].1.to_vec(), FILES[2].1.to_vec()];
+    commit(&s, "run.nc", &versions, &[]);
+    let diff = s.ok(&["diff", "HEAD~1", "HEAD"]);
+    assert!(diff.contains("0 added, 0 removed, 0 changed"), "{diff}");
+}

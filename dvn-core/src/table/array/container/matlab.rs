@@ -127,7 +127,7 @@ fn variable(out: &mut Contents, name: String, v: &Value, depth: usize) -> Answer
                 part(out, name, a.real())?;
             }
         }
-        Value::Unsupported { .. } => out.skipped += 1,
+        Value::Unsupported { .. } => out.skip(&name),
     }
     Ok(())
 }
@@ -206,17 +206,87 @@ fn sparse(
     } else {
         (Type::Float, 8)
     };
-    let into = out.add(name, shape, kind, width)?;
+    let mut entries = Vec::new();
     for (row, col, value) in values {
         if row >= rows || col >= cols {
             return Err(SIZE);
         }
-        let at = (col * rows + row) * width;
+        if entries.len() >= (out.room - out.bytes.len()) / (8 + width) {
+            return Err(LARGE);
+        }
+        let index = (col as u64)
+            .checked_mul(rows as u64)
+            .and_then(|n| n.checked_add(row as u64))
+            .ok_or(SIZE)?;
+        entries.push((index, value));
+    }
+    entries.sort_unstable_by_key(|e| e.0);
+    if entries.windows(2).any(|w| w[0].0 == w[1].0) {
+        return Err(BAD);
+    }
+    let count = entries.len();
+    let into = out.add(name, vec![count as u64], kind, width + 8)?;
+    let (keys, values) = into.split_at_mut(count * 8);
+    for ((key, dst), (index, value)) in keys
+        .as_chunks_mut::<8>()
+        .0
+        .iter_mut()
+        .zip(values.chunks_exact_mut(width))
+        .zip(entries)
+    {
+        *key = index.to_le_bytes();
         if logical {
-            into[at] = (value != 0.) as u8;
+            dst[0] = (value != 0.) as u8;
         } else {
-            into[at..at + 8].copy_from_slice(&value.to_ne_bytes());
+            dst.copy_from_slice(&value.to_ne_bytes());
         }
     }
+    let part = out.parts.last_mut().unwrap();
+    part.sparse = Some(count);
+    part.grid.bytes = width;
+    part.grid.shape = shape;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use matio_rs::pure::{DateTime, Numeric, StringArray, Table, Version};
+
+    #[test]
+    fn matlab_tables_expose_their_columns_and_row_names() {
+        for version in [Version::V7, Version::V73] {
+            let mut file = MatFile::new().version(version);
+            let labels =
+                StringArray::new(vec![2, 1], vec![Some("green".to_owned()), None]).unwrap();
+            let times = DateTime::new(vec![2, 1], vec![-1., 1.25])
+                .unwrap()
+                .with_time_zone("UTC");
+            let counts = Numeric::new(vec![2, 1], vec![7u64, 9]).unwrap();
+            let table = Table::new([
+                ("label", Value::String(labels)),
+                ("time", Value::DateTime(times)),
+                ("n", Value::Numeric(counts)),
+            ])
+            .unwrap()
+            .with_row_names(["first", "second"])
+            .unwrap();
+            file.insert("events", Value::Table(table)).unwrap();
+            let mut out = Contents::new(16 << 20);
+            read(file.to_bytes().unwrap(), &mut out).unwrap();
+            assert_eq!(out.skipped, 0);
+            for name in [
+                "events.label",
+                "events.time.millis",
+                "events.n",
+                "events.Properties.RowNames",
+                "events.time.TimeZone",
+            ] {
+                assert!(
+                    out.parts.iter().any(|p| p.name == name),
+                    "{name} in {version:?}"
+                );
+            }
+        }
+    }
 }

@@ -13,6 +13,11 @@ fn matlab_coordinates_and_values_survive_a_change_of_file_version() {
         let s = Sandbox::new();
         let versions = [pair[0].1.to_vec(), pair[1].1.to_vec()];
         commit(&s, "run.mat", &versions, &[]);
+        let id = |path: &str| {
+            let answer = s.ok(&["show", path, "--table-id"]);
+            answer.split_once("table ID: ").unwrap().1.trim().to_owned()
+        };
+        assert_eq!(id("HEAD~1:run.mat"), id("run.mat"));
         for name in ["HEAD~1:run.mat", "run.mat"] {
             let got = s.ok(&["show", name, "--json", "--limit", "100"]);
             for value in [
@@ -53,4 +58,28 @@ fn text_in_the_same_slot_is_compared_by_value() {
         diff.contains("1 changed") && diff.contains("red->new"),
         "{diff}"
     );
+}
+
+#[test]
+fn a_sparse_matrix_can_be_paged_without_expanding_it() {
+    // Level 4 sparse triplets, followed by the dimensions.
+    let mut file: Vec<u8> = [2u32, 2, 3, 0, 2]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    file.extend(b"A\0");
+    for value in [3f64, 1000000., 2., 10000., 17., 0.] {
+        file.extend(value.to_le_bytes());
+    }
+    let s = Sandbox::new();
+    fs::write(s.0.join("large.mat"), file).unwrap();
+    let got = s.ok(&["show", "large.mat", "--rows", "1000002:1000004", "--json"]);
+    for expected in [
+        r#""rows":10000000000"#,
+        r#"["A","2,2","0"]"#,
+        r#"["A","3,2","17"]"#,
+        r#"["A","4,2","0"]"#,
+    ] {
+        assert!(got.contains(expected), "{got}");
+    }
 }

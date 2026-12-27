@@ -29,7 +29,7 @@ use std::{
 
 /// Whether a file starts as a workbook since Excel 2007 does, which is a ZIP archive.
 pub(crate) fn zipped(head: &[u8]) -> bool {
-    head.starts_with(b"PK\x03\x04")
+    head.starts_with(b"PK\x03\x04") && !super::array::archive(head)
 }
 /// Whether a file starts as a workbook before Excel 2007 does. So do documents of Word,
 /// and a workbook of today that has a password.

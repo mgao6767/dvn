@@ -885,6 +885,16 @@ fn table_of<'a>(
     }
     let format = match (known(before), known(after)) {
         (None, None) => return Ok(Table::Other),
+        // NetCDF-4 has an HDF5 signature. The container reader checks
+        // the actual format after opening both files.
+        (
+            Some(Known::Array(table::layout::Format::Netcdf)),
+            Some(Known::Array(table::layout::Format::Hdf5)),
+        )
+        | (
+            Some(Known::Array(table::layout::Format::Hdf5)),
+            Some(Known::Array(table::layout::Format::Netcdf)),
+        ) => Known::Array(table::layout::Format::Netcdf),
         (Some(a), Some(b)) if a == b || !a.alone() && !b.alone() => b,
         _ => {
             return Ok(Table::Refused(

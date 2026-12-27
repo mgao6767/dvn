@@ -1,6 +1,6 @@
 //! Reuse the seekable gzip decoder of the R reader. Validate the length
 //! and checksum once, keeping only a cursor at the start of the voxels.
-use super::{Array, Data, Format, HEADER, SIZE, nifti};
+use super::{Array, Data, Format, HEADER, SIZE, mrc, nifti};
 use crate::{
     Result, bad,
     rows::Text,
@@ -8,15 +8,23 @@ use crate::{
 };
 use std::{io::Read, ops::Range};
 
-pub(super) fn nifti_header(head: &[u8]) -> bool {
+pub(super) fn format(head: &[u8]) -> Option<Format> {
     if !head.starts_with(b"\x1f\x8b\x08") {
-        return false;
+        return None;
     }
     let mut header = [0; 348];
     flate2::read::GzDecoder::new(head)
         .read_exact(&mut header)
-        .is_ok()
-        && &header[344..] == b"n+1\0"
+        .ok()?;
+    if header.starts_with(b"SIMPLE  = ") {
+        Some(Format::Fits)
+    } else if nifti::starts(&header) {
+        Some(Format::Nifti)
+    } else if mrc::starts(&header) {
+        Some(Format::Mrc)
+    } else {
+        None
+    }
 }
 
 pub(super) struct Packed<T> {
@@ -38,18 +46,24 @@ fn take<T: Text>(cursor: &mut Cursor, text: &mut T, into: &mut [u8]) -> Step<()>
     Ok(())
 }
 
-pub(super) fn open<T: Text>(size: u64, mut text: T) -> Step<Array<T>> {
+pub(super) fn open<T: Text>(format: Format, size: u64, mut text: T) -> Step<Array<T>> {
     let mut cursor = Cursor::open(size, &mut text)?;
-    let mut head = cursor.array::<352>(&mut text)?.to_vec();
-    let end = nifti::offset(&head).map_err(Stop::Why)?;
+    let (first, offset, read): (usize, super::Header<u64>, super::Header<super::Grid>) =
+        match format {
+            Format::Mrc => (1024, mrc::offset, mrc::read),
+            _ => (352, nifti::offset, nifti::read),
+        };
+    let mut head = vec![0; first];
+    take(&mut cursor, &mut text, &mut head)?;
+    let end = offset(&head).map_err(Stop::Why)?;
     if end > HEADER {
         return Err(Stop::Why("the array header exceeds 8 MiB"));
     }
     head.resize(end as usize, 0);
-    take(&mut cursor, &mut text, &mut head[352..])?;
-    let grid = nifti::read(&head).map_err(Stop::Why)?;
+    take(&mut cursor, &mut text, &mut head[first..])?;
+    let grid = read(&head).map_err(Stop::Why)?;
     let start = cursor.copy()?;
-    cursor.skip(grid.size().ok_or(Stop::Why(SIZE))?, &mut text)?;
+    cursor.skip(grid.stored().ok_or(Stop::Why(SIZE))?, &mut text)?;
     cursor.end(&mut text)?;
     let packed = Packed {
         text,
@@ -57,7 +71,7 @@ pub(super) fn open<T: Text>(size: u64, mut text: T) -> Step<Array<T>> {
         start,
         at: 0,
     };
-    Array::new(Data::Packed(Box::new(packed)), Format::Nifti, grid, head).map_err(Stop::Why)
+    Array::new(Data::Packed(Box::new(packed)), format, grid, head).map_err(Stop::Why)
 }
 
 impl<T: Text> Packed<T> {

@@ -1189,6 +1189,7 @@ impl Tables<'_> {
             let grid = matches!(
                 self.old.coding().0,
                 Format::Npy
+                    | Format::Npz
                     | Format::Fits
                     | Format::Nifti
                     | Format::Mrc

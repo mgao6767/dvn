@@ -11,21 +11,37 @@ pub(super) mod matlab;
 mod netcdf;
 
 const BAD: &str = "the container cannot be read or uses an unsupported encoding";
-const MANY: &str = "the file contains too many groups or datasets";
+pub(super) const MANY: &str = "the file contains too many groups or datasets";
 
 /// All arrays share a budget. Check the product of the dimensions before
 /// the library allocates or decodes the contents of a dataset.
-struct Contents {
-    parts: Vec<Part>,
-    bytes: Vec<u8>,
-    room: usize,
+pub(super) struct Contents {
+    pub(super) parts: Vec<Part>,
+    pub(super) bytes: Vec<u8>,
+    pub(super) room: usize,
     skipped: usize,
+    examples: Vec<String>,
 }
 
 impl Contents {
+    pub(super) fn new(memory: usize) -> Self {
+        Self {
+            parts: Vec::new(),
+            bytes: Vec::new(),
+            room: (memory / 8).min(1 << 30),
+            skipped: 0,
+            examples: Vec::new(),
+        }
+    }
+    pub(super) fn skip(&mut self, name: &str) {
+        self.skipped += 1;
+        if self.examples.len() < 5 {
+            self.examples.push(crate::visible(name));
+        }
+    }
     // Store UTF-8 alongside the grids. A pair of offsets fits in a sample.
     // Both offsets out of bounds denote a missing string.
-    fn strings<S: AsRef<str>>(
+    pub(super) fn strings<S: AsRef<str>>(
         &mut self,
         name: String,
         shape: Vec<u64>,
@@ -58,7 +74,7 @@ impl Contents {
         Ok(())
     }
 
-    fn add(
+    pub(super) fn add(
         &mut self,
         name: String,
         shape: Vec<u64>,
@@ -69,6 +85,7 @@ impl Contents {
             return Err(MANY);
         }
         let grid = Grid {
+            packing: super::Packing::Plain,
             shape,
             kind,
             bytes,
@@ -86,6 +103,7 @@ impl Contents {
             .map_err(|_| LARGE)?;
         self.bytes.resize(offset + n as usize, 0);
         self.parts.push(Part {
+            sparse: None,
             name,
             grid,
             offset: offset as u64,
@@ -102,22 +120,18 @@ pub(super) fn open<T: Text>(
     mut text: T,
     memory: usize,
 ) -> Step<Array<T>> {
-    let room = (memory / 8).min(1 << 30);
-    if size > room as u64 {
+    let mut out = Contents::new(memory);
+    if size > out.room as u64 {
         return Err(Stop::Why(LARGE));
     }
     let mut file = Vec::with_capacity(size as usize);
     rows::read(&mut text, 0..size, &mut file)?;
     drop(text);
-    let mut out = Contents {
-        parts: Vec::new(),
-        bytes: Vec::new(),
-        room,
-        skipped: 0,
-    };
     let format = contained(|| match format {
         Format::Hdf5 => hdf5::read(file, &mut out),
+        Format::Netcdf if file.starts_with(b"\x89HDF\r\n\x1a\n") => hdf5::read(file, &mut out),
         Format::Mat => matlab::read(file, &mut out),
+        Format::Npz | Format::Npy => super::numpy::arrays(format, &file, &mut out),
         _ => netcdf::read(&file, &mut out),
     })
     .unwrap_or(Err(BAD))
@@ -127,11 +141,23 @@ pub(super) fn open<T: Text>(
         return Err(Stop::Why("duplicate dataset names"));
     }
     let mut notes = Vec::new();
-    if format != Format::Mat {
+    if format == Format::Hdf5 {
         notes.push("stored values only, without attributes or unit conversions".into());
+    } else if format == Format::Netcdf {
+        notes.push("explicit fill and missing codes excluded, no unit conversions".into());
     }
     if out.skipped > 0 {
-        notes.push(format!("skipped {} unsupported datasets", out.skipped))
+        let suffix = if out.skipped == 1 { "" } else { "s" };
+        let more = if out.skipped > out.examples.len() {
+            ", ..."
+        } else {
+            ""
+        };
+        notes.push(format!(
+            "skipped {} unsupported item{suffix} ({}{more})",
+            out.skipped,
+            out.examples.join(", ")
+        ))
     }
     Array::collect(
         Data::Held(out.bytes),

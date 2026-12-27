@@ -1,6 +1,14 @@
-//! The three entries of a NumPy .npy header. Read only plain scalars
-//! and tuples of dimensions. Object arrays can contain Python pickles.
-use super::{Answer, BAD, Grid, TYPE, Type, uint};
+//! The three entries of a NumPy .npy header. Parse a small grammar of
+//! literals. Never evaluate the header or deserialize Python objects.
+use super::{
+    Answer, BAD, Format, Grid, HEADER, LARGE, SIZE, TYPE, Type, container::Contents, uint,
+};
+use std::{
+    borrow::Cow,
+    io::{Cursor, Read},
+};
+mod fields;
+use fields::Dtype;
 
 pub(super) fn offset(head: &[u8]) -> Answer<u64> {
     match head[6..8] {
@@ -21,8 +29,20 @@ fn quoted<'a>(text: &mut &'a str) -> Answer<&'a str> {
 }
 
 pub(super) fn read(head: &[u8]) -> Answer<Grid> {
+    let (dtype, shape, first) = header(head)?;
+    match dtype {
+        Dtype::Scalar(s) => scalar(&s, shape, first),
+        _ => Err(TYPE),
+    }
+}
+
+fn header(head: &[u8]) -> Answer<(Dtype, Vec<u64>, bool)> {
     let at = if head[6] == 1 { 10 } else { 12 };
-    let text = str::from_utf8(&head[at..]).map_err(|_| BAD)?;
+    let text: Cow<'_, str> = if head[6] < 3 && !head[at..].is_ascii() {
+        Cow::Owned(head[at..].iter().copied().map(char::from).collect())
+    } else {
+        Cow::Borrowed(str::from_utf8(&head[at..]).map_err(|_| BAD)?)
+    };
     let mut text = text
         .strip_suffix('\n')
         .ok_or(BAD)?
@@ -36,7 +56,7 @@ pub(super) fn read(head: &[u8]) -> Answer<Grid> {
         let key = quoted(&mut text)?;
         text = text.strip_prefix(':').ok_or(BAD)?.trim_start();
         match key {
-            "descr" if dtype.is_none() => dtype = Some(quoted(&mut text).map_err(|_| TYPE)?),
+            "descr" if dtype.is_none() => dtype = Some(fields::parse(&mut text, 0)?),
             "fortran_order" if first.is_none() => {
                 if let Some(rest) = text.strip_prefix("True") {
                     first = Some(true);
@@ -71,7 +91,12 @@ pub(super) fn read(head: &[u8]) -> Answer<Grid> {
             text = text.strip_prefix(',').ok_or(BAD)?.trim_start();
         }
     }
-    let (order, kind, bytes) = match dtype.ok_or(BAD)?.as_bytes() {
+    Ok((dtype.ok_or(BAD)?, shape.ok_or(BAD)?, first.ok_or(BAD)?))
+}
+
+fn scalar(dtype: &str, shape: Vec<u64>, first: bool) -> Answer<Grid> {
+    let (order, kind, bytes) = match dtype.as_bytes() {
+        [order, b'c', b'1', b'6'] => (*order, b'c', 16),
         [order, kind, n @ (b'1' | b'2' | b'4' | b'8')] => (*order, *kind, usize::from(n - b'0')),
         _ => return Err(TYPE),
     };
@@ -81,19 +106,108 @@ pub(super) fn read(head: &[u8]) -> Answer<Grid> {
         b'|' if bytes == 1 => false,
         _ => return Err(TYPE),
     };
+    let mut packing = super::Packing::Plain;
+    let mut bytes = bytes;
     let kind = match kind {
         b'i' => Type::Signed,
         b'u' => Type::Unsigned,
-        b'f' if bytes >= 4 => Type::Float,
+        b'f' if bytes >= 2 => Type::Float,
+        b'c' if bytes >= 8 => {
+            bytes /= 2;
+            packing = super::COMPLEX;
+            Type::Float
+        }
         b'b' if bytes == 1 => Type::Bool,
         _ => return Err(TYPE),
     };
     Ok(Grid {
-        shape: shape.ok_or(BAD)?,
-        first: first.ok_or(BAD)?,
+        packing,
+        shape,
+        first,
         big,
         kind,
         bytes,
         scale: super::Scale::PLAIN,
     })
+}
+
+pub(super) fn arrays(format: Format, file: &[u8], out: &mut Contents) -> Answer<Format> {
+    if format == Format::Npy {
+        member("", file, out)?;
+        return Ok(format);
+    }
+    let mut archive = zip::ZipArchive::new(Cursor::new(file)).map_err(|_| BAD)?;
+    if archive.len() > 4096 {
+        return Err(super::container::MANY);
+    }
+    let mut left = out.room;
+    for i in 0..archive.len() {
+        let mut item = archive.by_index(i).map_err(|_| BAD)?;
+        if item.is_dir() {
+            continue;
+        }
+        let Some(name) = item
+            .name()
+            .map_err(|_| BAD)?
+            .strip_suffix(".npy")
+            .map(str::to_owned)
+        else {
+            out.skip(&item.name().map_err(|_| BAD)?);
+            continue;
+        };
+        if item.size() > left as u64 {
+            return Err(LARGE);
+        }
+        let mut bytes = Vec::new();
+        let limit = item.size() + 1;
+        (&mut item)
+            .take(limit)
+            .read_to_end(&mut bytes)
+            .map_err(|_| BAD)?;
+        if bytes.len() as u64 != item.size() {
+            return Err(SIZE);
+        }
+        left -= bytes.len();
+        match member(&name, &bytes, out) {
+            Err(TYPE) => out.skip(&name),
+            other => other?,
+        }
+    }
+    Ok(format)
+}
+
+fn member(name: &str, file: &[u8], out: &mut Contents) -> Answer<()> {
+    if file.len() < 12 || !file.starts_with(b"\x93NUMPY") {
+        return Err(BAD);
+    }
+    let end = offset(file)?;
+    if end > HEADER {
+        return Err(LARGE);
+    }
+    let (head, raw) = file.split_at_checked(end as usize).ok_or(SIZE)?;
+    let (dtype, shape, first) = header(head)?;
+    let width = dtype.width()?;
+    let size = shape
+        .iter()
+        .try_fold(width as u64, |n, &d| n.checked_mul(d))
+        .ok_or(SIZE)?;
+    if size != raw.len() as u64 {
+        return Err(SIZE);
+    }
+    // Records in an archive may have subarrays with their own C order.
+    // Normalize the outer grid once, leaving each record intact.
+    if first && shape.len() > 1 && !raw.is_empty() {
+        let mut ordered = vec![0; raw.len()];
+        for (i, src) in raw.chunks_exact(width).enumerate() {
+            let (mut ix, mut pos) = (i, 0usize);
+            for &d in &shape {
+                pos = pos * d as usize + ix % d as usize;
+                ix /= d as usize;
+            }
+            ordered[pos * width..(pos + 1) * width].copy_from_slice(src);
+        }
+        dtype.read(out, name, shape, &ordered)
+    } else {
+        dtype.read(out, name, shape, raw)
+    }
 }

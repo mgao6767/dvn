@@ -28,7 +28,11 @@ impl Grid {
 impl<T> Array<T> {
     fn label(&self) -> &'static str {
         match self.format {
+            Format::Fits if self.parts.iter().any(|p| !p.grid.first) => "array",
             Format::Fits => "image",
+            Format::Npy if matches!(self.data, Data::Held(_)) => "field",
+            Format::Npz => "array",
+            Format::Mrc | Format::Nifti | Format::Npy => "component",
             Format::Netcdf | Format::Mat => "variable",
             _ => "dataset",
         }
@@ -73,7 +77,7 @@ impl<T> Array<T> {
             })
             .collect::<Vec<_>>();
         if self.parts.iter().any(|p| p.grid.scale.scaled()) {
-            names.push("image scales and offsets applied".into());
+            names.push("scales and offsets applied".into());
         }
         let plural = if self.parts.len() == 1 { "" } else { "s" };
         format!("{}{}: {}", self.label(), plural, names.join(", "))
@@ -84,6 +88,10 @@ impl<T> Array<T> {
         }
         if !new.long {
             new.stack()?
+        }
+        if self.format == Format::Fits && self.label() != new.label() {
+            self.columns[0].name = "array".into();
+            new.columns[0].name = "array".into();
         }
         let mut pairs = BTreeMap::new();
         for part in &self.parts {
@@ -104,6 +112,13 @@ impl<T> Array<T> {
         let mut header = false;
         for (name, (a, b)) in pairs {
             match (a, b) {
+                (Some(a), Some(b))
+                    if (a.grid.first != b.grid.first && a.grid.shape.len() > 1)
+                        || (self.format == Format::Mrc
+                            && super::mrc::axes(&a.header) != super::mrc::axes(&b.header)) =>
+                {
+                    return Err("the arrays have a different shape or axis order");
+                }
                 (Some(a), Some(b)) if a.grid.shape == b.grid.shape => {
                     spans.push((a.rows.clone(), b.rows.clone()));
                     header |= a.header != b.header;
@@ -149,7 +164,7 @@ impl<T> Array<T> {
             _ => {
                 let (p, raw) = self.sample(cell);
                 if p.grid.kind == Type::Text
-                    && let Data::Held(bytes) = &self.data
+                    && let Data::Held(bytes) | Data::Appended(_, _, bytes) = &self.data
                 {
                     let start = u32::from_le_bytes(raw[..4].try_into().unwrap()) as usize;
                     let end = u32::from_le_bytes(raw[4..].try_into().unwrap()) as usize;
@@ -172,10 +187,34 @@ impl<T: Text> Array<T> {
             }
             let start = rows.start.max(part.rows.start) - part.rows.start;
             let end = rows.end.min(part.rows.end) - part.rows.start;
-            let at = |n| part.offset + n * part.grid.bytes as u64;
-            self.data.read(at(start)..at(end), &mut bytes)?;
+            let width = part.grid.bytes;
+            let (stride, skip) = match part.grid.packing {
+                super::Packing::Components(names) => (width * names.len(), width * i),
+                _ => (width, 0),
+            };
+            let at = |n| part.offset + n * stride as u64;
+            if let super::Packing::Bits(bits) = part.grid.packing {
+                self.data.bits(bits, part.offset, start..end, &mut bytes)?;
+            } else if let (Some(count), Data::Held(raw)) = (part.sparse, &self.data) {
+                let (keys, values) = raw[part.offset as usize..].split_at(count * 8);
+                let keys = keys.as_chunks::<8>().0;
+                let first = keys.partition_point(|k| u64::from_le_bytes(*k) < start);
+                bytes.clear();
+                bytes.resize((end - start) as usize * width, 0);
+                for (i, key) in keys.iter().enumerate().skip(first) {
+                    let index = u64::from_le_bytes(*key);
+                    if index >= end {
+                        break;
+                    }
+                    let pos = (index - start) as usize * width;
+                    bytes[pos..pos + width].copy_from_slice(&values[i * width..(i + 1) * width]);
+                }
+            } else {
+                self.data.read(at(start)..at(end), &mut bytes)?;
+            }
             let id = (i as u32).to_le_bytes();
-            for (n, sample) in (start..end).zip(bytes.chunks_exact(part.grid.bytes)) {
+            for (n, item) in (start..end).zip(bytes.chunks_exact(stride)) {
+                let sample = &item[skip..skip + width];
                 into.extend(id);
                 into.extend(id);
                 into.extend(n.to_le_bytes());

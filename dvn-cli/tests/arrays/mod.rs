@@ -1,15 +1,22 @@
 //! Numeric arrays are compared at the same positions, even when a row moves.
 use super::*;
+mod archive;
+mod components;
 mod containers;
 mod images;
 mod matlab;
 
 pub(super) fn samples() -> Vec<(&'static str, Vec<u8>)> {
     let mut files = vec![
+        ("orders.npy", archive::RECORDS.to_vec()),
+        ("shop.npz", archive::ARCHIVE.to_vec()),
         ("t.nii.gz", images::packed(&volume())),
+        ("v2.nii", components::volume2()),
         ("images.fits", images::images()),
+        ("sky.fits", include_bytes!("sky.fits").to_vec()),
     ];
     files.extend(containers::FILES.map(|(name, bytes, _)| (name, bytes.to_vec())));
+    files.extend(containers::MIXED.map(|(name, bytes)| (name, bytes.to_vec())));
     files.extend(matlab::FILES.map(|(name, bytes)| (name, bytes.to_vec())));
     files
 }

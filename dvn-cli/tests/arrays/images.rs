@@ -113,7 +113,7 @@ fn integer_scaling_keeps_low_bits() {
 fn skipped_extensions_leave_the_result_incomplete() {
     let mut bytes = images();
     bytes.extend(cards(&[
-        ("XTENSION", "'BINTABLE'"),
+        ("XTENSION", "'UNKNOWN '"),
         ("BITPIX", "8"),
         ("NAXIS", "2"),
         ("NAXIS1", "4"),
@@ -158,4 +158,29 @@ fn a_fits_file_may_start_with_an_empty_image() {
         got.contains(r#""changed":1"#) && got.contains(r#""new":["ERROR","2,2","16"]"#),
         "{got}"
     );
+}
+
+#[test]
+fn compressed_images_and_tables_share_the_preview() {
+    let s = Sandbox::new();
+    let bytes = include_bytes!("sky.fits");
+    for data in [bytes.to_vec(), packed(bytes)] {
+        fs::write(s.0.join("sky"), data).unwrap();
+        let got = s.ok(&["show", "sky", "--limit", "100", "--json"]);
+        for value in [
+            r#""name":"array""#,
+            r#"["SCI","5,4","19"]"#,
+            r#"["CAT.star","2","Sirius  "]"#,
+            r#"["CAT.flux","1","2.75"]"#,
+            r#"["RUN.id","1","9007199254740993"]"#,
+            r#"["RUN.ok","2","true"]"#,
+            r#"["RUN.pair","2,1","3"]"#,
+            r#"["RUN.count","1","11.5"]"#,
+            r#"["RUN.count","2",null]"#,
+            r#"["RUN.values[2]","3","2"]"#,
+            r#""complete":true"#,
+        ] {
+            assert!(got.contains(value), "{value} missing in {got}");
+        }
+    }
 }

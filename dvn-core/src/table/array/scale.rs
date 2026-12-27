@@ -7,6 +7,7 @@ pub(super) struct Scale {
     pub factor: f64,
     pub offset: f64,
     pub blank: Option<i128>,
+    pub missing: Option<i128>,
     // The unsigned FITS convention works even for all 64 bits.
     pub biased: bool,
 }
@@ -15,6 +16,7 @@ impl Scale {
         factor: 1.,
         offset: 0.,
         blank: None,
+        missing: None,
         biased: false,
     };
 
@@ -40,13 +42,19 @@ impl Scale {
             Type::Text => return None,
             Type::Signed => Number::Whole(((n << shift) as i64 >> shift).into()),
             Type::Unsigned | Type::Bool => Number::Whole(n.into()),
+            Type::Float if cell.len() == 2 => Number::Real(half::f16::from_bits(n as u16).to_f64()),
             Type::Float if cell.len() == 4 => Number::Real(f32::from_bits(n as u32).into()),
             Type::Float => Number::Real(f64::from_bits(n)),
         };
+        let code = match stored {
+            Number::Whole(n) => n,
+            Number::Real(v) if v.is_nan() => i128::MAX,
+            Number::Real(v) => v.to_bits().into(),
+        };
+        if Some(code) == self.blank || Some(code) == self.missing {
+            return None;
+        }
         if let Number::Whole(v) = stored {
-            if Some(v) == self.blank {
-                return None;
-            }
             if self.biased {
                 return Some(Number::Whole(v + (1i128 << (63 - shift))));
             }

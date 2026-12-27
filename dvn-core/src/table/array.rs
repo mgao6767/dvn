@@ -31,6 +31,8 @@ const LARGE: &str = "the arrays exceed the memory available to the reader";
 pub(crate) fn starts(head: &[u8]) -> Option<Format> {
     if head.starts_with(b"\x93NUMPY") {
         Some(Format::Npy)
+    } else if archive(head) {
+        Some(Format::Npz)
     } else if head.starts_with(b"SIMPLE  = ")
         && head.get(10..30).is_some_and(|v| v.trim_ascii() == b"T")
     {
@@ -41,13 +43,27 @@ pub(crate) fn starts(head: &[u8]) -> Option<Format> {
         Some(Format::Netcdf)
     } else if container::matlab::starts(head) {
         Some(Format::Mat)
-    } else if head.get(344..348) == Some(b"n+1\0") || gzip::nifti_header(head) {
+    } else if nifti::starts(head) {
         Some(Format::Nifti)
-    } else if head.get(208..212) == Some(b"MAP ") && head.get(214..216) == Some(b"\0\0") {
+    } else if mrc::starts(head) {
         Some(Format::Mrc)
+    } else if (9..usize::BITS)
+        .map(|n| 1usize << n)
+        .take_while(|&n| n < head.len())
+        .any(|n| head[n..].starts_with(b"\x89HDF\r\n\x1a\n"))
+    {
+        Some(Format::Hdf5)
     } else {
-        None
+        gzip::format(head)
     }
+}
+
+// np.savez writes the array name in the first ZIP local header.
+pub(crate) fn archive(head: &[u8]) -> bool {
+    head.starts_with(b"PK\x03\x04")
+        && uint(false, head, 26, 2)
+            .and_then(|n| head.get(30..30 + n as usize))
+            .is_some_and(|s| s.ends_with(b".npy"))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -59,8 +75,17 @@ enum Type {
     Text,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
+enum Packing {
+    Plain,
+    Bits(u8),
+    Components(&'static [&'static str]),
+}
+const COMPLEX: Packing = Packing::Components(&["real", "imag"]);
+
+#[derive(Clone, PartialEq)]
 struct Grid {
+    packing: Packing,
     shape: Vec<u64>,
     first: bool,
     big: bool,
@@ -69,6 +94,14 @@ struct Grid {
     scale: Scale,
 }
 impl Grid {
+    fn stored(&self) -> Option<u64> {
+        let n = self.size()?;
+        match self.packing {
+            Packing::Plain => Some(n),
+            Packing::Bits(bits) => Some(n.div_ceil(8 / u64::from(bits))),
+            Packing::Components(names) => n.checked_mul(names.len() as u64),
+        }
+    }
     fn size(&self) -> Option<u64> {
         self.shape
             .iter()
@@ -116,7 +149,7 @@ impl Grid {
         Some(match self.number(cell)? {
             Number::Whole(n) if self.kind == Type::Bool => (n != 0).to_string(),
             Number::Whole(n) => n.to_string(),
-            Number::Real(v) if self.bytes == 4 && !self.scale.scaled() => plain(v as f32, v),
+            Number::Real(v) if self.bytes <= 4 && !self.scale.scaled() => plain(v as f32, v),
             Number::Real(v) => plain(v, v),
         })
     }
@@ -127,10 +160,35 @@ enum Data<T> {
     Plain(T),
     Packed(Box<gzip::Packed<T>>),
     Held(Vec<u8>),
+    // FITS can mix streamable images with decoded tables and tiles.
+    Appended(Box<Self>, u64, Vec<u8>),
 }
 impl<T: Text> Data<T> {
+    fn bits(&mut self, bits: u8, offset: u64, range: Range<u64>, into: &mut Vec<u8>) -> Result<()> {
+        let per = 8 / u64::from(bits);
+        let start = range.start / per;
+        let mut raw = Vec::new();
+        self.read(offset + start..offset + range.end.div_ceil(per), &mut raw)?;
+        into.clear();
+        for i in range {
+            let b = raw[(i / per - start) as usize];
+            into.push((b >> ((i % per) * u64::from(bits))) & ((1 << bits) - 1));
+        }
+        Ok(())
+    }
+
     fn read(&mut self, range: Range<u64>, into: &mut Vec<u8>) -> Result<()> {
         match self {
+            Self::Appended(source, start, bytes) => {
+                if range.start < *start {
+                    return source.read(range, into);
+                }
+                into.clear();
+                into.extend_from_slice(
+                    &bytes[(range.start - *start) as usize..(range.end - *start) as usize],
+                );
+                Ok(())
+            }
             Self::Plain(text) => rows::read(text, range, into),
             Self::Packed(gz) => gz.read(range, into),
             Self::Held(bytes) => {
@@ -143,6 +201,8 @@ impl<T: Text> Data<T> {
 }
 
 struct Part {
+    // Sparse values follow their sorted, zero-based linear indices.
+    sparse: Option<usize>,
     name: String,
     grid: Grid,
     offset: u64,
@@ -168,20 +228,20 @@ pub(crate) fn open<T: Text>(
     room: usize,
 ) -> Result<Answer<Array<T>>> {
     match format {
-        Format::Fits => return answer(fits::open(size, text)),
-        Format::Hdf5 | Format::Netcdf | Format::Mat => {
+        Format::Fits => return answer(fits::open(size, text, room)),
+        Format::Hdf5 | Format::Netcdf | Format::Mat | Format::Npz => {
             return answer(container::open(format, size, text, room));
         }
-        Format::Nifti if text.after(0, size)?.starts_with(b"\x1f\x8b") => {
-            return answer(gzip::open(size, text));
+        Format::Nifti | Format::Mrc if text.after(0, size)?.starts_with(b"\x1f\x8b") => {
+            return answer(gzip::open(format, size, text));
         }
         _ => {}
     }
-    answer(single(format, size, text))
+    answer(single(format, size, text, room))
 }
 
 type Header<R> = fn(&[u8]) -> Answer<R>;
-fn single<T: Text>(format: Format, size: u64, mut text: T) -> Step<Array<T>> {
+fn single<T: Text>(format: Format, size: u64, mut text: T, room: usize) -> Step<Array<T>> {
     let (first, offset, read): (u64, Header<u64>, Header<Grid>) = match format {
         Format::Npy => (12, numpy::offset, numpy::read),
         Format::Mrc => (1024, mrc::offset, mrc::read),
@@ -201,8 +261,11 @@ fn single<T: Text>(format: Format, size: u64, mut text: T) -> Step<Array<T>> {
         return Err(Stop::Why("the array header exceeds 8 MiB"));
     }
     rows::read(&mut text, 0..end, &mut head)?;
-    let grid = read(&head).map_err(Stop::Why)?;
-    if grid.size() != Some(size - end) {
+    let grid = match read(&head) {
+        Err(TYPE) if format == Format::Npy => return container::open(format, size, text, room),
+        other => other.map_err(Stop::Why)?,
+    };
+    if grid.stored() != Some(size - end) {
         return Err(Stop::Why(SIZE));
     }
     Array::new(Data::Plain(text), format, grid, head).map_err(Stop::Why)
@@ -215,7 +278,27 @@ impl<T> Array<T> {
         } else {
             0
         };
+        if let Packing::Components(names) = grid.packing {
+            let mut parts = Vec::new();
+            for &name in names {
+                let mut grid = grid.clone();
+                // (a + bi) * slope + intercept
+                if name == "imag" {
+                    grid.scale.offset = 0.;
+                }
+                parts.push(Part {
+                    sparse: None,
+                    name: name.into(),
+                    grid,
+                    offset,
+                    header: header.clone(),
+                    rows: 0..0,
+                });
+            }
+            return Self::collect(data, format, parts, Vec::new(), true);
+        }
         let part = Part {
+            sparse: None,
             name: String::new(),
             grid,
             offset,
@@ -232,7 +315,7 @@ impl<T> Array<T> {
         complete: bool,
     ) -> Answer<Self> {
         if parts.is_empty() {
-            return Err("there is no numeric array to read");
+            return Err("there is no supported array to read");
         }
         let mut array = Self {
             data,
@@ -244,7 +327,12 @@ impl<T> Array<T> {
             indirect: false,
             complete,
         };
-        if array.parts.len() > 1 || matches!(format, Format::Hdf5 | Format::Netcdf | Format::Mat) {
+        if array.parts.len() > 1
+            || format == Format::Npz
+            || format == Format::Npy && matches!(array.data, Data::Held(_))
+            || matches!(format, Format::Hdf5 | Format::Netcdf | Format::Mat)
+            || format == Format::Fits && !array.parts[0].grid.first
+        {
             array.stack()?;
             return Ok(array);
         }
@@ -256,7 +344,11 @@ impl<T> Array<T> {
             shape => shape[shape.len() - 1],
         };
         if cols == 0 || cols > COLUMNS as u64 {
-            return Err("the length of the array row is not supported");
+            if part.name.is_empty() {
+                part.name = "value".into();
+            }
+            array.stack()?;
+            return Ok(array);
         }
         part.rows = 0..grid.size().ok_or(SIZE)? / grid.bytes as u64 / cols;
         array.columns = (0..cols as usize)
@@ -266,7 +358,7 @@ impl<T> Array<T> {
                 width: grid.bytes as u32,
                 kind: match grid.kind {
                     _ if grid.scale.scaled() => Kind::Double,
-                    Type::Float if grid.bytes == 4 => Kind::Float,
+                    Type::Float if grid.bytes <= 4 => Kind::Float,
                     Type::Float => Kind::Double,
                     Type::Bool => Kind::Decoded,
                     _ => Kind::Int,
@@ -343,6 +435,16 @@ impl<T: Text> Rows for Array<T> {
         if self.long {
             return self.lines(rows, into);
         }
+        if let Packing::Bits(bits) = self.parts[0].grid.packing {
+            let w = self.width() as u64;
+            self.data.bits(
+                bits,
+                self.parts[0].offset,
+                rows.start * w..rows.end * w,
+                into,
+            )?;
+            return Ok(true);
+        }
         let at = |i| self.parts[0].offset + i * self.width() as u64;
         let range = at(rows.start)..at(rows.end);
         self.data.read(range, into)?;
@@ -367,6 +469,9 @@ impl<T: Text> Rows for Array<T> {
                 return None;
             }
             let (part, raw) = self.sample(cell);
+            if part.grid.kind == Type::Bool {
+                return None;
+            }
             part.grid.number(raw)
         } else {
             self.parts[0].grid.number(cell)

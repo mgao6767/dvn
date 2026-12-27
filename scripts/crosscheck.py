@@ -10,7 +10,8 @@ of the columns, the number of rows and every cell. All data is generated here fr
 fixed seed. Nothing is downloaded and no file outside the working folder is read.
 
 The libraries are pandas, pyarrow, pyreadstat, pyreadr, openpyxl, XlsxWriter, xlwt, xlrd,
-NumPy, Astropy, NiBabel, mrcfile and R itself if Rscript is installed.
+NumPy, Astropy, NiBabel, mrcfile, h5py, hdf5plugin, netCDF4, SciPy,
+hdf5storage and R itself if Rscript is installed.
 A format whose library is missing is skipped and named.
 With --require-all that fails the run. With --self-test the script also changes cells
 of the reference, one of every kind in every column, and fails if the comparison does
@@ -2502,6 +2503,7 @@ def run_numpy(ctx):
         np.array([True, False, True]),
         np.array([0, 2**53 + 1, 2**64 - 1], dtype=">u8"),
         np.array([-0., 1e-35, np.inf, -np.inf, np.nan], dtype="<f4"),
+        np.array([0, 1/3, -0.015, 0.00001, 65504], dtype=">f2"),
         np.arange(60, dtype=">i2").reshape(3, 4, 5) - 30,
         np.asfortranarray(np.arange(60).reshape(3, 4, 5) / 7),
     ]
@@ -2513,8 +2515,30 @@ def run_numpy(ctx):
         a = np.load(path, allow_pickle=False)
         check_array(ctx, "npy", name, a, np.isfortran(a))
 
+    for dtype in [">c8", "<c16"]:
+        name = f"complex-{dtype[1:]}.npy"
+        path = os.path.join(ctx.folder, name)
+        a = np.arange(24).reshape(3, 8)
+        np.save(path, (a + 1j * (a - 3)).astype(dtype))
+        a = np.load(path, allow_pickle=False)
+        check_stack(ctx, "npy", name, [("real", a.real), ("imag", a.imag)])
 
-def check_stack(ctx, fmt, name, arrays):
+
+def run_npz(ctx):
+    import numpy as np
+
+    for version, save in enumerate([np.savez, np.savez_compressed]):
+        name = f"measurements-{version}.npz"
+        path = os.path.join(ctx.folder, name)
+        record = np.array([("north", 2**53 + 1), ("south", 7)], dtype=[("site", "U5"), ("id", ">u8")])
+        save(path, sample=record, signal=np.asfortranarray(np.arange(18).reshape(3, 6)))
+        with np.load(path, allow_pickle=False) as f:
+            arrays = [("sample." + key, f["sample"][key]) for key in record.dtype.names]
+            arrays.append(("signal", f["signal"]))
+            check_stack(ctx, "npz", name, sorted(arrays))
+
+
+def check_stack(ctx, fmt, name, arrays, label=None):
     """The library supplies each array. Its own subscripts identify every sample."""
     import numpy as np
 
@@ -2523,13 +2547,17 @@ def check_stack(ctx, fmt, name, arrays):
     except Broken as error:
         ctx.broken(fmt, name, error)
         return
-    label = {"fits": "image", "hdf5": "dataset", "netcdf": "variable", "mat": "variable"}[fmt]
+    label = label or {"fits": "image", "hdf5": "dataset", "netcdf": "variable",
+             "mat": "variable", "npz": "array"}.get(fmt, "component")
     rows = []
     for key, values in arrays:
-        for ix, value in np.ndenumerate(values.T if fmt == "mat" else values):
-            index = reversed(ix) if fmt in ("fits", "mat") else ix
+        ordered = values.T if fmt in ("mat", "nifti") else values
+        for ix, value in np.ndenumerate(ordered):
+            index = reversed(ix) if fmt in ("fits", "mat", "nifti", "mrc") else ix
             pos = ",".join(str(i + 1) for i in index) or "1"
-            if values.dtype.kind == "f":
+            if np.ma.is_masked(ordered[ix]):
+                ref = NULL
+            elif values.dtype.kind == "f":
                 ref = c_float(value, values.itemsize * 8)
             elif values.dtype.kind in "US":
                 ref = c_text(str(value))
@@ -2569,6 +2597,7 @@ def run_mat(ctx):
 
 def run_hdf5(ctx):
     import h5py
+    import hdf5plugin
     import numpy as np
 
     for layout in ["earliest", "latest"]:
@@ -2576,6 +2605,12 @@ def run_hdf5(ctx):
         path = os.path.join(ctx.folder, name)
         with h5py.File(path, "w", libver=layout) as f:
             f["time"] = np.arange(8, dtype=">i4")
+            f["labels"] = ["north", "south"]
+            f.create_dataset("packed", data=np.arange(128, dtype="i4") % 7, compression="lzf", shuffle=True)
+            f.create_dataset("blocks", data=np.arange(128, dtype="i4") % 7, **hdf5plugin.LZ4(nbytes=64))
+            f.create_dataset("zstd", data=np.arange(128, dtype="i4") % 7, **hdf5plugin.Zstd())
+            f["ok"] = np.array([True, False])
+            f["records"] = np.array([(2, 1.25), (3, 4.5)], dtype=[("x", ">i4"), ("y", "<f8")])
             f["run/scale"] = np.float64(-0.25)
             f["run/count"] = np.array([2**53 + 1, 2**64 - 1], dtype=">u8")
             samples = np.arange(120, dtype="f4").reshape(8, 5, 3) / 7
@@ -2584,7 +2619,12 @@ def run_hdf5(ctx):
             arrays = []
             def collect(key, item):
                 if isinstance(item, h5py.Dataset):
-                    arrays.append(("/" + key, np.asarray(item[()])))
+                    if item.dtype.names:
+                        arrays.extend((f"/{key}.{field}", item[field]) for field in item.dtype.names)
+                    elif h5py.check_string_dtype(item.dtype):
+                        arrays.append(("/" + key, np.asarray(item.asstr()[()], dtype=str)))
+                    else:
+                        arrays.append(("/" + key, np.asarray(item[()])))
             f.visititems(collect)
             check_stack(ctx, "hdf5", name, sorted(arrays))
 
@@ -2603,10 +2643,13 @@ def run_netcdf(ctx):
             options = {"zlib": True} if fmt.startswith("NETCDF4") else {}
             f.createVariable("field", "f8", ("time", "x"), **options)[:] = np.arange(84).reshape(12, 7) / 11
             f.createVariable("quality", "i2", ("time",))[:] = np.arange(12) - 5
+            packed = f.createVariable("packed", "i2", ("x",), fill_value=-99)
+            packed[:] = [10, 0, -15, 23, 34, -99, 8]
+            packed.scale_factor = 0.25
+            packed.add_offset = 5.
             if fmt in ["NETCDF4", "NETCDF3_64BIT_DATA"]:
                 f.createVariable("counts", "u8", ("x",))[:] = np.arange(7, dtype="u8") + 2**53
         with netCDF4.Dataset(path) as f:
-            f.set_auto_maskandscale(False)
             arrays = [(key, v[:]) for key, v in sorted(f.variables.items())]
             check_stack(ctx, "netcdf", name, arrays)
 
@@ -2636,6 +2679,39 @@ def run_fits(ctx):
     with fits.open(path) as f:
         check_stack(ctx, "fits", name, [(h.name, h.data) for h in f if isinstance(h, fits.ImageHDU)])
 
+    for codec in ("RICE_1", "GZIP_1", "GZIP_2", "PLIO_1", "HCOMPRESS_1"):
+        name = f"sky-{codec}.fits"
+        path = os.path.join(ctx.folder, name)
+        a = np.arange(20*20, dtype="i4").reshape(20, 20)
+        image = fits.CompImageHDU(a, compression_type=codec, name="SCI")
+        fits.HDUList([fits.PrimaryHDU(), image]).writeto(path)
+        check_array(ctx, "fits", name, fits.getdata(path), False)
+
+    name = "groups.fits"
+    path = os.path.join(ctx.folder, name)
+    data = np.arange(24, dtype="f4").reshape(2, 3, 4)
+    groups = fits.GroupData(data, bitpix=-32, parnames=["UU", "VV"],
+                            pardata=[np.array([1, 2]), np.array([3, 4])])
+    fits.GroupsHDU(groups).writeto(path)
+    with fits.open(path) as f:
+        g = f[0].data
+        check_stack(ctx, "fits", name, [("PRIMARY.UU[1]", g.par("UU")),
+                                        ("PRIMARY.VV[2]", g.par("VV")), ("PRIMARY.data", g.data)], "array")
+
+    name = "catalog.fits.gz"
+    path = os.path.join(ctx.folder, name)
+    cat = fits.TableHDU.from_columns([
+        fits.Column(name="star", format="A8", array=["Vega", "Sirius"]),
+        fits.Column(name="flux", format="F8.2", array=[2.75, 3.5]),
+    ], name="CAT")
+    run = fits.BinTableHDU.from_columns([
+        fits.Column(name="id", format="K", array=[2**53+1, 2**53+2]),
+        fits.Column(name="ok", format="L", array=[False, True]),
+    ], name="RUN")
+    fits.HDUList([fits.PrimaryHDU(), cat, run]).writeto(path)
+    with fits.open(path) as f:
+        check_stack(ctx, "fits", name, [(h.name + "." + c, h.data[c]) for h in f[1:] for c in h.columns.names], "array")
+
 
 def run_nifti(ctx):
     import nibabel as nib
@@ -2659,20 +2735,36 @@ def run_nifti(ctx):
         check_array(ctx, "nifti", name, np.asarray(nib.load(path).dataobj), True)
 
 
+    for dtype in ("c8", "c16"):
+        name = f"complex-{dtype}.nii.gz"
+        path = os.path.join(ctx.folder, name)
+        a = np.arange(24).reshape(2, 3, 4)
+        image = nib.Nifti2Image((a + 1j * a).astype(dtype), np.eye(4))
+        image.header.set_slope_inter(0.5, 2)
+        nib.save(image, path)
+        a = np.asarray(nib.load(path).dataobj)
+        check_stack(ctx, "nifti", name, [("real", a.real), ("imag", a.imag)])
+
+
 def run_mrc(ctx):
     import mrcfile
     import numpy as np
 
-    for dtype in ["i1", "i2", "u2", "f4"]:
+    for dtype in ["i1", "i2", "u2", "f2", "f4", "c8"]:
         name = f"map-{dtype}.mrc"
         path = os.path.join(ctx.folder, name)
         data = np.arange(120).reshape(3, 5, 8).astype(dtype)
         if dtype.startswith("i"):
             data -= 60
+        if dtype == "c8":
+            data.imag = data.real - 42
         with mrcfile.new(path) as image:
             image.set_data(data)
         with mrcfile.open(path) as image:
-            check_array(ctx, "mrc", name, image.data, False)
+            if dtype == "c8":
+                check_stack(ctx, "mrc", name, [("real", image.data.real), ("imag", image.data.imag)])
+            else:
+                check_array(ctx, "mrc", name, image.data, False)
 
 
 FORMATS = [
@@ -2681,10 +2773,11 @@ FORMATS = [
     ("parquet", ["pyarrow", "numpy"], run_parquet),
     ("feather", ["pyarrow", "numpy"], run_feather),
     ("npy", ["numpy"], run_numpy),
+    ("npz", ["numpy"], run_npz),
     ("fits", ["numpy", "astropy"], run_fits),
     ("nifti", ["numpy", "nibabel"], run_nifti),
     ("mrc", ["numpy", "mrcfile"], run_mrc),
-    ("hdf5", ["numpy", "h5py"], run_hdf5),
+    ("hdf5", ["numpy", "h5py", "hdf5plugin"], run_hdf5),
     ("netcdf", ["numpy", "netCDF4"], run_netcdf),
     ("mat", ["numpy", "scipy", "hdf5storage"], run_mat),
     ("stata", ["pandas", "pyreadstat"], run_stata),

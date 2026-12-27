@@ -2,6 +2,10 @@
 //! Their directions in space are given separately by MAPC, MAPR and MAPS.
 use super::{Answer, BAD, Grid, TYPE, Type, uint};
 
+pub(super) fn starts(head: &[u8]) -> bool {
+    head.get(208..212) == Some(b"MAP ") && head.get(214..216) == Some(b"\0\0")
+}
+
 fn order(head: &[u8]) -> Answer<bool> {
     match head[212..214] {
         [0x44, 0x44 | 0x41] => Ok(false),
@@ -37,10 +41,19 @@ pub(super) fn read(head: &[u8]) -> Answer<Grid> {
         0 => (Type::Signed, 1),
         1 => (Type::Signed, 2),
         2 => (Type::Float, 4),
+        3 => (Type::Signed, 2),
+        4 => (Type::Float, 4),
         6 => (Type::Unsigned, 2),
+        12 => (Type::Float, 2),
+        101 => (Type::Unsigned, 1),
         _ => return Err(TYPE),
     };
     Ok(Grid {
+        packing: match word(12) {
+            3 | 4 => super::COMPLEX,
+            101 => super::Packing::Bits(4),
+            _ => super::Packing::Plain,
+        },
         shape: shape.into(),
         first: true,
         big,

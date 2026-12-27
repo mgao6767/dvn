@@ -4,7 +4,10 @@ use super::{
     Answer, Array, BAD, Data, Format, Grid, HEADER, Part, SIZE, Scale, Step, Stop, TYPE, Text,
     Type, rows,
 };
-use std::collections::BTreeSet;
+use super::{LARGE, container::Contents};
+use std::{collections::BTreeSet, io::Read};
+
+mod tables;
 
 const BLOCK: u64 = 2880;
 
@@ -24,6 +27,7 @@ struct Unit {
     name: String,
     grid: Option<Grid>,
     bytes: u64,
+    random: Option<(u64, u64)>,
 }
 
 fn read(head: &[u8], index: usize) -> Answer<Unit> {
@@ -71,6 +75,7 @@ fn read(head: &[u8], index: usize) -> Answer<Unit> {
     };
     let (mut factor, mut zero, mut blank, mut version) = (None, None, None, None);
     let (mut extra, mut groups) = (None, None);
+    let mut random = false;
     let mut seen = BTreeSet::new();
     for card in cards.by_ref() {
         let key = card[..8].trim_ascii_end();
@@ -104,7 +109,8 @@ fn read(head: &[u8], index: usize) -> Answer<Unit> {
             b"SIMPLE" | b"BITPIX" | b"NAXIS" => return Err(BAD),
             b"PCOUNT" => extra = Some(v.parse::<u64>().map_err(|_| BAD)?),
             b"GCOUNT" => groups = Some(v.parse::<u64>().map_err(|_| BAD)?),
-            b"GROUPS" if v != "F" => return Err("FITS random groups cannot be read"),
+            b"GROUPS" if v == "T" && index == 0 => random = true,
+            b"GROUPS" if v != "F" => return Err(BAD),
             b"EXTNAME" if !v.is_empty() => name = v.into(),
             b"EXTVER" => version = Some(v.parse::<u64>().map_err(|_| BAD)?),
             b"BLANK" if image => blank = Some(v.parse::<i128>().map_err(|_| BAD)?),
@@ -124,7 +130,11 @@ fn read(head: &[u8], index: usize) -> Answer<Unit> {
         (_, Some(x), Some(g)) if g > 0 => (x, g),
         _ => return Err(BAD),
     };
-    if image && (extra != 0 || groups != 1) {
+    if random {
+        if axes < 2 || shape.remove(0) != 0 || extra > 999 {
+            return Err(BAD);
+        }
+    } else if image && (extra != 0 || groups != 1) {
         return Err(BAD);
     }
     let samples = if axes == 0 {
@@ -159,6 +169,7 @@ fn read(head: &[u8], index: usize) -> Answer<Unit> {
         }
         scale.blank = blank;
         Some(Grid {
+            packing: super::Packing::Plain,
             shape,
             first: true,
             big: true,
@@ -173,10 +184,31 @@ fn read(head: &[u8], index: usize) -> Answer<Unit> {
         name,
         grid,
         bytes: length,
+        random: random.then_some((extra, groups)),
     })
 }
 
-pub(super) fn open<T: Text>(size: u64, mut text: T) -> Step<Array<T>> {
+pub(super) fn open<T: Text>(mut size: u64, mut text: T, room: usize) -> Step<Array<T>> {
+    let mut extra = Contents::new(room);
+    let mut data = if text.after(0, size)?.starts_with(b"\x1f\x8b") {
+        if size > extra.room as u64 {
+            return Err(Stop::Why(LARGE));
+        }
+        let mut packed = Vec::new();
+        rows::read(&mut text, 0..size, &mut packed)?;
+        let mut bytes = Vec::new();
+        flate2::read::MultiGzDecoder::new(packed.as_slice())
+            .take(extra.room as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Stop::Why("invalid FITS gzip stream"))?;
+        if bytes.len() > extra.room {
+            return Err(Stop::Why(LARGE));
+        }
+        size = bytes.len() as u64;
+        Data::Held(bytes)
+    } else {
+        Data::Plain(text)
+    };
     let mut parts = Vec::new();
     let mut names = BTreeSet::new();
     let mut at = 0u64;
@@ -195,7 +227,7 @@ pub(super) fn open<T: Text>(size: u64, mut text: T) -> Step<Array<T>> {
             if size - at < BLOCK {
                 return Err(Stop::Why(SIZE));
             }
-            rows::read(&mut text, at..at + BLOCK, &mut block)?;
+            data.read(at..at + BLOCK, &mut block)?;
             header.extend_from_slice(&block);
             at += BLOCK;
             if block
@@ -214,9 +246,25 @@ pub(super) fn open<T: Text>(size: u64, mut text: T) -> Step<Array<T>> {
             .and_then(|v| v.checked_add(padding))
             .filter(|&v| v <= size)
             .ok_or(Stop::Why(SIZE))?;
-        if let Some(grid) = unit.grid {
+        if let Some((params, groups)) = unit.random {
+            if unit.bytes > extra.room as u64 {
+                return Err(Stop::Why(LARGE));
+            }
+            let mut raw = Vec::new();
+            data.read(at..at + unit.bytes, &mut raw)?;
+            let grid = unit.grid.ok_or(Stop::Why(BAD))?;
+            tables::groups(
+                &mut extra,
+                &header,
+                &raw,
+                grid,
+                params as usize,
+                groups as usize,
+            )
+            .map_err(Stop::Why)?;
+        } else if let Some(grid) = unit.grid {
             if padding > 0 {
-                rows::read(&mut text, end - padding..end, &mut block)?;
+                data.read(end - padding..end, &mut block)?;
                 if block.iter().any(|&b| b != 0) {
                     return Err(Stop::Why("unexpected data after the FITS image"));
                 }
@@ -229,21 +277,58 @@ pub(super) fn open<T: Text>(size: u64, mut text: T) -> Step<Array<T>> {
                 }
             }
             parts.push(Part {
+                sparse: None,
                 name,
                 grid,
                 offset: at,
                 header,
                 rows: 0..0,
             });
+        } else if index > 0
+            && matches!(
+                value(&header[..80]).map_err(Stop::Why)?,
+                "TABLE" | "BINTABLE"
+            )
+            && unit.bytes != 0
+        {
+            if unit.bytes > extra.room as u64 {
+                return Err(Stop::Why(LARGE));
+            }
+            let mut bytes = Vec::new();
+            data.read(at..at + unit.bytes, &mut bytes)?;
+            let mut name = unit.name;
+            if !names.insert(name.clone()) {
+                name.push_str(&format!(" (HDU {index})"));
+            }
+            crate::table::contained(|| tables::read(&mut extra, &header, &bytes, &name))
+                .unwrap_or(Err(BAD))
+                .map_err(Stop::Why)?;
         } else if unit.bytes != 0 {
             skipped += 1
+        }
+        for mut part in extra.parts.drain(..) {
+            part.offset = part.offset.checked_add(size).ok_or(Stop::Why(SIZE))?;
+            parts.push(part);
+            if parts.len() > 4096 {
+                return Err(Stop::Why(super::container::MANY));
+            }
         }
         at = end;
         index += 1;
     }
     let mut notes = Vec::new();
     if skipped != 0 {
-        notes.push(format!("skipped {skipped} non-image FITS extensions"))
+        let suffix = if skipped == 1 { "" } else { "s" };
+        notes.push(format!(
+            "skipped {skipped} unsupported FITS extension{suffix}"
+        ))
     }
-    Array::collect(Data::Plain(text), Format::Fits, parts, notes, skipped == 0).map_err(Stop::Why)
+    if !extra.bytes.is_empty() {
+        data = Data::Appended(Box::new(data), size, extra.bytes);
+    }
+    let mut seen = BTreeSet::new();
+    if parts.iter().any(|p| !seen.insert(&p.name)) {
+        return Err(Stop::Why("duplicate FITS names"));
+    }
+    Array::collect(data, Format::Fits, parts, notes, skipped == 0).map_err(Stop::Why)
 }

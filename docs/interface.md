@@ -101,7 +101,19 @@ $ dvn diff --json
 | Bytes that are not UTF-8 | `{"base64":"..."}` |
 | A value that dvn does not read, such as a list in Parquet | `{"not_read":"nested"}` |
 
-For HDF5, NetCDF, MATLAB and FITS with several images, each file still has one `file` line. Its columns are `dataset`, `index` and `value` for HDF5. The first column is called `variable` for NetCDF and MATLAB and `image` for FITS. The index is a string of one-based coordinates separated by commas. For example, `["/run/counts","2,3","17"]` gives the value at row 2, column 3 of a matrix. The format for a MATLAB workspace is `mat`. If dvn skips datasets or non-image extensions, `complete` is `false` and there is no table ID.
+Files containing several arrays still have one `file` line. Each reading has a name, `index` and `value`. The index is a string of one-based coordinates separated by commas. For example, `["/run/counts","2,3","17"]` gives the value at row 2, column 3 of a matrix. The first column depends on the file.
+
+| `format` | First column | Example |
+|---|---|---|
+| `hdf5` | `dataset` | `/run/counts` |
+| `netcdf`, `mat` | `variable` | `price` |
+| `npz` | `array` | `orders.product` |
+| `npy` with records or text | `field` | `product` |
+| `fits` with several images | `image` | `SCI` |
+| `fits` with tables or random groups | `array` | `CAT.flux` |
+| `npy`, `mrc`, `nifti` with complex or color samples | `component` | `imag` or `blue` |
+
+If dvn skips datasets or extensions, `complete` is `false` and there is no table ID. NetCDF values reflect scale and offset attributes. Fill codes appear as JSON `null`.
 
 ### Lines of `diff`
 

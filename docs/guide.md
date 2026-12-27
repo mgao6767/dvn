@@ -91,6 +91,7 @@ Start with `dvn show FILE`. For one image it gives the dimensions and a preview.
 
 ```console
 $ dvn show spectrum.npy --rows 101:110
+$ dvn show measurements.npz --limit 10
 $ dvn diff --no-index raw.fits corrected.fits --tolerance 0.001
 $ dvn show volume.nii.gz --rows 257:260 --columns 1,2,3
 $ dvn diff HEAD~1 HEAD -- density.mrc
@@ -112,28 +113,32 @@ $ dvn diff --no-index monday.nc tuesday.nc
 $ dvn diff HEAD~1 HEAD -- sky.fits
 ```
 
-For HDF5, NetCDF and FITS with several images, each row gives the name, the index within that array and the value. For example, a change in the second row and second column of a count matrix can look like this.
+For HDF5, NetCDF, MATLAB, NumPy archives and FITS with several arrays, each row gives the name, the index within that array and the value. For example, a change in the second row and second column of a count matrix can look like this.
 
 ```text
   #  row  @@   dataset      index  value
   1    6  ->   /run/counts  2,2    17->19
 ```
 
-`row` counts from the start of the file's preview table. `index` gives one-based coordinates in the array's own axis order. Use `--rows` to page through the file. By default `diff` matches all numeric arrays by name and index, so adding a dataset does not shift the comparison of the others. A change in shape removes the old grid and adds the new one.
+`row` counts from the start of the file's preview table. `index` gives one-based coordinates in the array's own axis order. Use `--rows` to page through the file. By default `diff` matches arrays by name and index, so adding a dataset does not shift the comparison of the others. A change in shape removes the old grid and adds the new one.
+
+An archive written with `numpy.savez` or `numpy.savez_compressed` holds several named arrays. A structured array can also have fields. For example, `orders.product` names the product field of `orders`. A FITS file can have both images and tables. In that case, `SCI` might be a telescope image and `CAT.flux` a column of measurements in the star catalogue. A list of readings of varying length gets one name per row, such as `RUN.values[2]`.
+
+For complex numbers, `show` gives the real and imaginary parts separately. For color images, it gives the red, green, blue and optional alpha channels. `diff --tolerance` applies to each component.
 
 | File | What dvn reads |
 |---|---|
-| NumPy `.npy` | Versions 1 through 3, C or Fortran order. Booleans, signed and unsigned integers of 8 through 64 bits, and floats of 32 or 64 bits. Object arrays and archives (`.npz`) are skipped. |
-| FITS `.fits` | Primary images and image extensions, including `BSCALE`, `BZERO` and integer `BLANK` codes. A blank pixel is missing. Table extensions, including tile-compressed images, are skipped. |
-| NIfTI `.nii`, `.nii.gz` | Single-file NIfTI-1 volumes of integers and real numbers. The gzip checksum is checked before showing any rows. |
-| MRC and CCP4 `.mrc`, `.map` | Maps with a machine stamp and axis order, in modes 0, 1, 2 or 6. |
-| HDF5 `.h5`, `.hdf5` | Numeric datasets in groups, including chunked, shuffled and gzip-compressed data. External files are never opened. |
-| NetCDF `.nc`, `.nc4` | Numeric variables in classic, 64-bit offset, CDF-5 and HDF5-based NetCDF-4 files. |
+| NumPy `.npy`, `.npz` | Versions 1 through 3, C or Fortran order. Booleans, 8–64 bit integers, 16–64 bit floats, complex numbers, text, dates, durations and structured fields. dvn never loads Python pickles. |
+| FITS `.fits`, `.fits.gz` | Primary images, random groups, image extensions, ASCII and binary tables and tile-compressed images. Integer `BLANK` and `TNULL` codes are missing. Fixed-width ASCII text retains its padding. |
+| NIfTI `.nii`, `.nii.gz` | Single-file NIfTI-1 and NIfTI-2 volumes with binary, integer, real, complex, RGB or RGBA samples. The gzip checksum is checked before showing any rows. |
+| MRC and CCP4 `.mrc`, `.map` | Plain and gzip-compressed maps with a machine stamp and axis order. Modes 0, 1, 2, 3, 4, 6, 12 and 101 include complex numbers, half precision and packed 4-bit values. |
+| HDF5 `.h5`, `.hdf5` | Grouped arrays, text, enumerations, compound records, lists and local object references. Includes chunked and shuffled data with gzip, LZF, LZ4 or Zstandard compression. External files and plugins are never opened. |
+| NetCDF `.nc`, `.nc4` | Variables in classic, 64-bit offset, CDF-5 and HDF5-based NetCDF-4 files. The last axis of a character array gives each string's width. |
 | MATLAB `.mat` | [MAT-file versions](https://www.mathworks.com/help/matlab/import_export/mat-file-versions.html) 4, 6, 7 and 7.3, including compressed files. |
 
-For HDF5 and NetCDF, dvn reads stored numeric values. It does not interpret attributes such as units, fill values or packing factors. An attribute change alone can leave every value unchanged. A table ID ignores row order and metadata. Use the file ID to check the whole file.
+For NetCDF, dvn checks explicit `_FillValue` and `missing_value` codes before applying `scale_factor` and `add_offset`. For example, if `-999` means missing, `show` gives a null even if the scale is 0.5. Generic HDF5 datasets show stored values. dvn does not convert units. A table ID ignores row order and metadata. Use the file ID to check the whole file.
 
-Image headers can take up to 8 MiB and a single grid can have up to 65,536 columns. The HDF5 and NetCDF readers hold the file and its decoded numeric arrays in memory. Each must fit in one eighth of the reader's memory budget, up to 1 GiB each. If some datasets are skipped, dvn says so and withholds the table ID. Storage and checkout still preserve every byte.
+When a grid would need more than 65,536 columns, dvn shows one value per row with its coordinates. Image headers can take up to 8 MiB. The HDF5, NetCDF, MATLAB and NumPy archive readers hold the file and its decoded arrays in memory. Each must fit in one eighth of the reader's memory budget, up to 1 GiB each. The same limit applies to structured NumPy arrays, FITS tables, decoded tiles and gzip-wrapped FITS files. If some datasets are skipped, dvn says so and withholds the table ID. Storage and checkout still preserve every byte.
 
 ### MATLAB workspaces
 
@@ -154,7 +159,7 @@ Look for `price` at `2,3`. The third price for the second store changed from 23 
 
 A cell has a name such as `store{2,1}`. Structure fields and table variables use a dot, as in `sales.price`. Each row of a character matrix is one string. For a complex array `z`, `z.real` and `z.imag` give the two components separately. Dates give milliseconds since the Unix epoch, with fractional corrections and time zones when present.
 
-MAT-files and their decoded arrays use the same memory limits as HDF5. A sparse matrix must fit when expanded. dvn does not run saved functions. When the reader encounters an unsupported object, it reports an incomplete preview and withholds the table ID.
+Sparse matrices store only selected entries. dvn fills in zeros as it reads the requested rows. For example, `dvn show model.mat --rows 1000001:1000010` can inspect part of a large sparse matrix without expanding it in memory. A full comparison still visits every position. dvn does not run saved functions. When the reader encounters an unsupported object, it reports an incomplete preview and withholds the table ID.
 
 ## Data that must be destroyed
 

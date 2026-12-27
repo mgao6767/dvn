@@ -30,7 +30,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - run: pip install pandas pyarrow pyreadstat pyreadr openpyxl xlsxwriter xlwt xlrd numpy astropy nibabel mrcfile h5py netCDF4 scipy hdf5storage
+      - run: pip install pandas pyarrow pyreadstat pyreadr openpyxl xlsxwriter xlwt xlrd numpy astropy nibabel mrcfile h5py netCDF4 scipy hdf5storage hdf5plugin
       # R writes the dates, times and missing values that pyreadr cannot write.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends r-base-core r-cran-foreign r-cran-haven
       # A format that was skipped for want of a library fails the run.

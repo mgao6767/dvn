@@ -39,6 +39,7 @@ pub(crate) enum Format {
     /// A Feather file, whose reader shows its values.
     Feather,
     Npy,
+    Npz,
     Fits,
     Nifti,
     Mrc,
@@ -66,6 +67,7 @@ impl Format {
             Self::Spss => "spss",
             Self::Feather => "feather",
             Self::Npy => "npy",
+            Self::Npz => "npz",
             Self::Fits => "fits",
             Self::Nifti => "nifti",
             Self::Mrc => "mrc",
@@ -371,6 +373,7 @@ impl Layout {
             | Format::Xlsb
             | Format::Feather
             | Format::Npy
+            | Format::Npz
             | Format::Fits
             | Format::Nifti
             | Format::Mrc

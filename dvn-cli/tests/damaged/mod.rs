@@ -9,8 +9,8 @@
 //! run again. More cases after a change to a reader:
 //! `DVN_DAMAGED=1000-3000 cargo test --release -p dvn-cli --test tables more_damaged -- --ignored`
 use super::{
-    Random, Sandbox, Trades, csv, long_stata, numbers, packed_rds, panel, rds, sas, sas_binary,
-    sas_char, stata, xlsx,
+    Random, Sandbox, Trades, arrays, csv, long_stata, numbers, packed_rds, panel, rds, sas,
+    sas_binary, sas_char, stata, xlsx,
 };
 use dvn_core::{DiffOptions, Limits, ShowOptions, diff_files, show_file};
 use std::{
@@ -28,6 +28,10 @@ fn formats() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("t.csv", text),
         ("t.tsv", tabs.into_bytes()),
+        ("t.npy", arrays::numpy("|u1", "3, 2", &[0, 1, 2, 3, 4, 5])),
+        ("t.fits", arrays::fits(&[0, 1, 0, 2, 255, 254, 0, 4])),
+        ("t.nii", arrays::volume()),
+        ("t.mrc", arrays::density()),
         ("t.sas7bdat", sas(&table)),
         ("c.sas7bdat", sas_char(&table)),
         ("b.sas7bdat", sas_binary(&table)),

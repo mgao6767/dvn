@@ -374,6 +374,15 @@ impl Page<'_> {
                     Err(reason) => why = Some(("parquet", reason)),
                 }
             }
+            Some(Known::Array(format)) => {
+                match crate::table::array::open(format, self.size, open(true)?)? {
+                    Ok(mut array) => {
+                        let note = array.note();
+                        return self.sheet(&mut array, Some(note), out);
+                    }
+                    Err(reason) => why = Some((format.name(), reason)),
+                }
+            }
             Some(Known::Feather) => {
                 let mut job = |rows: &mut dyn Rows| self.sheet(rows, None, out);
                 match crate::table::feather::single(self.size, open, limits.1, &mut job)? {

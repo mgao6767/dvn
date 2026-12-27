@@ -112,7 +112,7 @@ A `file` line comes before the rows of that file. Files that did not change have
 | `old_id`, `new_id` | What the contents are. Use them only to see whether contents are equal |
 | `old_id_profile`, `new_id_profile` | `fixed` if that side has only its [fixed ID](#comparing-ids), omitted otherwise |
 | `old_bytes`, `new_bytes` | Sizes |
-| `format` | `csv`, `tsv`, `text`, `sas`, `xpt`, `stata`, `rds`, `spss`, `feather`, `parquet`, `xlsx`, `xlsb`, `xls`, or `null` if dvn does not know it |
+| `format` | `csv`, `tsv`, `text`, `sas`, `xpt`, `stata`, `rds`, `spss`, `feather`, `parquet`, `xlsx`, `xlsb`, `xls`, `npy`, `fits`, `nifti`, `mrc`, or `null` if dvn does not know it |
 | `compared` | `rows`, `columns` or `bytes` if rows could not be compared, or `none` if there is only one version. A note gives the reason |
 | `old_rows`, `new_rows` | Rows in the table, or `null` where dvn did not count them, as in text |
 | `added`, `removed`, `changed` | All changed rows, whatever the options, or `null` if rows were not compared |

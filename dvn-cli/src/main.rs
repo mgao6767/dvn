@@ -41,6 +41,8 @@ const DIFF: &str = "\
 In files of lines and in SAS, Stata, SPSS, R, Parquet, Feather and Excel files, diff shows
 the rows that differ as a table: +++ added, --- removed, -> changed, with old->new in each
 cell that changed.
+For NumPy arrays, FITS images, NIfTI volumes and MRC maps, diff compares values at
+the same positions. The shape, axis order and element type must agree.
 Above the names of the columns, ! marks a row that says which ones were added (+++),
 removed (---) or moved (:). Columns that do not fit are left out as ..., those without
 changes first. Lines are numbered from 1, or given by their byte if counting them would
@@ -96,12 +98,14 @@ data. Then every commit of Git says which data belongs to it:
   dvn diff git:v1                   what changed in the data since the Git tag v1
   dvn status --lock                 whether the files are those of dvn.lock";
 const SHOW: &str = "\
-Shows CSV and other text, SAS, Stata, SPSS, R, Parquet, Feather and Excel files, from the disk
-or from history:
+Shows rows from a file on disk or in history. Reads CSV and other text, SAS, Stata,
+SPSS, R, Parquet, Feather and Excel files, NumPy arrays, FITS images, NIfTI volumes
+and MRC maps.
 
   dvn show loans.dta
   dvn show HEAD~3:loans.sas7bdat --rows 501:520 --columns loan,rate
   dvn show book.xlsx --sheet Notes
+  dvn show volume.nii --rows 257:260 --columns 1,2,3
 
 In files of text, rows are lines, and line 1 often holds the names of the columns.";
 

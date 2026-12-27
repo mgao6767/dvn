@@ -812,11 +812,15 @@ pub(crate) enum Known {
     Rds,
     Spss,
     Feather,
+    Array(table::layout::Format),
 }
 impl Known {
     /// Whether it can only be compared with its own kind.
     fn alone(self) -> bool {
-        matches!(self, Self::Parquet | Self::Rds | Self::Spss | Self::Feather)
+        matches!(
+            self,
+            Self::Parquet | Self::Rds | Self::Spss | Self::Feather | Self::Array(_)
+        )
     }
 }
 /// What the first bytes of a file say it is.
@@ -836,6 +840,8 @@ pub(crate) fn known(head: &[u8]) -> Option<Known> {
         Some(Known::Spss)
     } else if table::feather::starts(head) {
         Some(Known::Feather)
+    } else if let Some(format) = table::array::starts(head) {
+        Some(Known::Array(format))
     } else if table::r::is_r(head) {
         Some(Known::Rds)
     } else {
@@ -890,6 +896,13 @@ fn table_of<'a>(
         // Every worker reads for itself.
         let open = |which: bool| Ok(if which { new } else { old }.side()?.pair());
         let (sizes, room) = ((size(old), size(new)), (limits, TABLE));
+        if let Known::Array(format) = format {
+            let told = table::array::describe(format, sizes, &open, TABLE, report)?;
+            return Ok(match told {
+                Ok(()) => Table::Told,
+                Err(why) => Table::Refused(why.into()),
+            });
+        }
         if format == Known::Feather {
             let told = table::feather::describe(sizes, &open, room, report)?;
             return Ok(match told {

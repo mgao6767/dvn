@@ -39,13 +39,13 @@ New repositories use content-defined chunking, deduplicate across paths and revi
 - `status` names the branch, then what is staged, what changed and is not staged, and what is not tracked. `status -s` prints the short form of Git. Both take a file with the same size, time and identity as unchanged. Use `status --exact` if a script can preserve the time of a file it rewrites.
 - `commit` takes the staged bytes without reading the working files again. If nothing is staged, it checks for unstaged edits before reporting that nothing changed. `stash -p` and `rebase` also check for edits even when file sizes and times match.
 - `show REV` shows a commit as `log` does, and then what it changed as `diff` does, against the commit before it. A file of that name on the disk comes first.
-- `show FILE` shows the columns and the first 20 rows of a CSV, SAS, Stata, SPSS, R, Parquet, Feather or Excel file or of other text, from the disk or, as `show HEAD~3:loans.dta`, from a commit. `--rows 501:520`, `--limit`, `--columns` and `--full` choose what to show.
+- `show FILE` shows the columns and the first 20 rows of a CSV, SAS, Stata, SPSS, R, Parquet, Feather or Excel file, other text or a [scientific array](#scientific-arrays), from the disk or, as `show HEAD~3:loans.dta`, from a commit. `--rows 501:520`, `--limit`, `--columns` and `--full` choose what to show.
 - In a CSV file, a note in double quotes can take several lines. If it starts on line 2 and ends on line 4, `dvn show loans.csv --rows 2` gives the entire record. The next record starts on line 5. `--limit 2` shows two records however many lines they take. The same applies to tabs, semicolons and vertical bars between fields.
 - `commit -m MESSAGE` records what is staged. With nothing staged and a changed file it ends with `nothing-staged`. `commit -a` records every tracked file as it is now and leaves out those that are gone. A file with a new name needs `add` first. `commit -m MESSAGE -- PATH` commits only these files as they are now and does not read the others, which keep their changes for a later commit.
 - `commit` names the branch. On no branch it warns and `switch -c NAME` keeps the work. If `commit -a` finds no changes, it warns of any untracked files.
 - After a script writes a file, run `dvn add FILE` and `dvn commit -m "Update"` every time. Each `add` reads the file and stages its current bytes. The commit takes that copy even if the file changes again. If nothing changed, there is no new version.
 - `log -- PATH` lists only the commits that changed a file.
-- `diff` shows the rows that differ as a table, for delimited text, SAS, Stata, SPSS, R, Parquet and Feather files. [How to read it](#reading-a-diff). Without revisions it compares the working files with the index, which is the last commit if nothing is staged. `diff --staged` compares the index with the last commit, `diff REV` compares the working files with a commit, as `diff HEAD` with the last one, and `diff A B` or `diff A..B` compares two commits. [Any two files](#comparing-any-two-files) can be compared as well. An old row and a new row at the same place count as one changed row if their first fields are equal or if at least half of their fields are. The first line of each file counts the rows and names the columns that were added or removed. The first line gives the column names if none of its fields is a number and the row below it has one, or if an option asks for a column that is among them. Otherwise columns go by number. Rows of which only the line break changed are counted and not listed. Lines without columns, such as JSON lines, are shown whole.
+- `diff` shows the rows that differ as a table, for delimited text, SAS, Stata, SPSS, R, Parquet, Feather and Excel files. For [scientific arrays](#scientific-arrays) it compares values at the same positions. [How to read it](#reading-a-diff). Without revisions it compares the working files with the index, which is the last commit if nothing is staged. `diff --staged` compares the index with the last commit, `diff REV` compares the working files with a commit, as `diff HEAD` with the last one, and `diff A B` or `diff A..B` compares two commits. [Any two files](#comparing-any-two-files) can be compared as well. An old row and a new row at the same place count as one changed row if their first fields are equal or if at least half of their fields are. The first line of each file counts the rows and names the columns that were added or removed. The first line gives the column names if none of its fields is a number and the row below it has one, or if an option asks for a column that is among them. Otherwise columns go by number. Rows of which only the line break changed are counted and not listed. Lines without columns, such as JSON lines, are shown whole.
 - If the columns of a table have other names or another order than before, rows are compared by the names both versions share. A renamed column counts as one removed and one added, unless [`--rename`](#rows-in-another-order-new-names-and-rounding) says what it is: `diff` does not guess. SAS and Stata files are compared in the same way, with dates and numbers written out. If a SAS file marks rows as deleted and `diff` cannot tell them from the others, it says so. Compressed SAS files (`COMPRESS=CHAR` or `BINARY`) are unpacked while they are compared, also against a version that is not compressed or compressed in the other way.
 - Stata keeps long strings (`strL`) apart from the rows. A change to one string can affect several rows. `diff` counts each of them. Moving the same text from an ordinary string to a long one leaves the table ID unchanged. In 0.6.1 and earlier, dvn skips all long strings.
 - If the long strings include binary data or exceed the limits below, `diff` names the columns it skips. In that case `0 changed` covers only the values compared. Use `diff --exit-code` to check for any change to the file, including the skipped values.
@@ -84,6 +84,30 @@ $ dvn diff HEAD~3:prices.csv HEAD:prices_v2.csv  # two files in the history
 - In `REV:PATH` the path is relative to the current folder, as everywhere in dvn.
 - The order of rows matters, because a dataset in another order is another file. Rows are paired in the order of the files. Added columns, filtered rows and dropped years do not disturb that: rows without an equal partner are paired by the columns that stayed the same. Two files that are sorted differently show most rows as removed and added, unless [`--key`](#rows-in-another-order-new-names-and-rounding) says which rows belong together.
 - Delimited text is compared with delimited text, Parquet with Parquet, R files with R files, workbooks with workbooks, and SAS and Stata files also with each other, by the names of their columns. For other pairs, such as CSV and Parquet, `diff` says that the formats differ. If two text files separate their columns with different characters, whole lines are compared.
+
+## Scientific arrays
+
+`show` gives the dimensions and says which axis runs across the columns. Try it on a spectrum, an image or a density map. The files can be on disk or in a commit.
+
+```console
+$ dvn show spectrum.npy --rows 101:110
+$ dvn diff --no-index raw.fits corrected.fits --tolerance 0.001
+$ dvn show volume.nii --rows 257:260 --columns 1,2,3
+$ dvn diff HEAD~1 HEAD -- density.mrc
+```
+
+A vector has one value per row. In a grid, consecutive values along the fastest axis make up one row. For example, a NIfTI volume of `128 x 256 x 10` has 128 columns and 2,560 rows. The first slice occupies rows 1 through 256. Row 257 starts the second slice. All numbers start at 1.
+
+By default `diff` compares the same positions in the two files. A peak moving from sample 10 to sample 11 changes both readings. The format, element type, shape and axis order must agree. If the image header changed, check the spacing, orientation and units before interpreting the differences. dvn does not align or resample images. A table ID ignores row order and image metadata. Use the file ID to check the whole file.
+
+| File | What dvn reads |
+|---|---|
+| NumPy `.npy` | Versions 1 through 3, C or Fortran order. Booleans, signed and unsigned integers of 8 through 64 bits, and floats of 32 or 64 bits. Object arrays and archives (`.npz`) are skipped. |
+| FITS `.fits` | A single primary image, including unsigned integers stored with a sign offset. No extensions, blank pixel codes or other scaling. |
+| NIfTI `.nii` | Uncompressed single-file NIfTI-1 volumes with real integer or floating-point values and no scaling. |
+| MRC and CCP4 `.mrc`, `.map` | Maps with a machine stamp and axis order, in modes 0, 1, 2 or 6. |
+
+Headers can take up to 8 MiB and rows up to 65,536 columns. If dvn cannot read the values, it still stores and restores the file byte for byte.
 
 ## Data that must be destroyed
 

@@ -356,6 +356,24 @@ fn a_column_is_compared_under_two_names() {
     assert!(error.starts_with("error[unknown-column]: "), "{error}")
 }
 #[test]
+fn tolerance_preserves_the_last_decimal_place() {
+    let old = "id,x\na,9007199254740993\nb,1.00000000000000001\nc,1e-400\nd,12345678901234567890123456789012345678\ne,4.50\n";
+    let new =
+        "id,x\na,9007199254740992.0\nb,1\nc,0\nd,12345678901234567890123456789012345679\ne,4.5\n";
+    for opts in [
+        &["--tolerance", "0"][..],
+        &["--key", "id", "--tolerance", "0"],
+    ] {
+        let (found, _) = texts(old, new, opts);
+        assert!(found.contains("4 changed"), "{found}");
+        assert!(found.contains("x (4)"), "{found}");
+    }
+    let old = "id,x\na,1e16\nb,1\nc,1\nd,0\n";
+    let new = "id,x\na,10000000000000002.0\nb,1.01\nc,1.01000000000000001\nd,0.010000000000000000000000000000000001\n";
+    let (found, _) = texts(old, new, &["--tolerance", "0.01"]);
+    assert!(found.contains("3 changed"), "{found}");
+}
+#[test]
 fn numbers_within_a_tolerance_are_equal() {
     let old = "id,x,code\na,1,007\nb,2.5,7\nc,,1\nd,1e3,x\ne,5,5\n";
     let new = "id,x,code\na,1.01,7\nb,2.52,7.0\nc,0,1\nd,1000.0,x\ne,5,5\n";

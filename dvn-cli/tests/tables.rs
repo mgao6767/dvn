@@ -6,6 +6,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+mod arrays;
 mod contract;
 mod damaged;
 mod excel;

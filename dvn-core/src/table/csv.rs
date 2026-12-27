@@ -5,7 +5,7 @@
 //! the value without its quotes. A file in which any row has another number of fields is
 //! refused, because nobody could say which column a value belongs to.
 use super::{
-    diff::{self, Crew, Number, Plan, Readers, Rows, Value},
+    diff::{self, Crew, Plan, Readers, Rows, Value},
     layout::{Column, Format, Kind},
 };
 use crate::{
@@ -19,7 +19,8 @@ use std::{borrow::Cow, collections::BTreeSet, ops::Range};
 const STEP: u64 = 256;
 /// Bytes that no row is longer than.
 const LONGEST: usize = 4 << 20;
-/// Bytes of a cell: a length and a text, or `FAR`, a hash and the number that it is.
+/// A length and a text, or `FAR` and a hash. With a tolerance, a long number
+/// follows its hash in full, without the spaces around it.
 const CELL: usize = 33;
 const FAR: u8 = 255;
 const NO_TEXT: &str = "the file is not lines of text";
@@ -119,10 +120,12 @@ fn unquoted(field: &[u8]) -> Cow<'_, [u8]> {
         _ => Cow::Borrowed(field),
     }
 }
-fn number(text: &[u8]) -> Option<Number> {
+fn number(text: &[u8]) -> Option<&[u8]> {
     let text = text.trim_ascii();
-    // Rust reads words such as `inf` and `nan` as numbers as well.
-    if !matches!(text.first()?, b'0'..=b'9' | b'-' | b'+' | b'.') || text.len() > 400 {
+    if !matches!(text.first()?, b'0'..=b'9' | b'-' | b'+' | b'.')
+        || text.len() > 400
+        || text.contains(&0)
+    {
         return None;
     }
     // A code such as 007 is another one than 7.
@@ -130,19 +133,11 @@ fn number(text: &[u8]) -> Option<Number> {
     if let [b'0', b'0'..=b'9', ..] = digits.unwrap_or(text) {
         return None;
     }
-    let text = std::str::from_utf8(text).ok()?;
-    match text.parse() {
-        Ok(whole) => Some(Number::Whole(whole)),
-        Err(_) => text
-            .parse()
-            .ok()
-            .filter(|v: &f64| v.is_finite())
-            .map(Number::Real),
-    }
+    Some(text)
 }
-fn cell(value: &[u8], into: &mut Vec<u8>) {
+fn cell(value: &[u8], width: usize, into: &mut Vec<u8>) {
     let from = into.len();
-    into.resize(from + CELL, 0);
+    into.resize(from + width, 0);
     let cell = &mut into[from..];
     if value.len() < CELL {
         cell[0] = value.len() as u8;
@@ -151,12 +146,16 @@ fn cell(value: &[u8], into: &mut Vec<u8>) {
     }
     cell[0] = FAR;
     cell[1..17].copy_from_slice(&blake3::hash(value).as_bytes()[..16]);
-    let number = number(value).map_or(f64::NAN, |n| n.real());
-    cell[17..25].copy_from_slice(&number.to_le_bytes())
+    if let Some(text) = number(value)
+        && let Some(space) = cell[17..].get_mut(..text.len())
+    {
+        space.copy_from_slice(text)
+    }
 }
 
 /// What is known of a file after it was read once.
 struct Sheet {
+    widths: Vec<usize>,
     size: u64,
     table_id: bool,
     /// Compare the same bytes as the line walker, including the outer quotes.
@@ -217,9 +216,15 @@ impl Start {
 }
 impl Sheet {
     /// Read the whole file.
-    fn read<T: Text>(lines: &mut Lines<T>, start: Start, named: bool) -> Step<Self> {
+    fn read<T: Text>(
+        lines: &mut Lines<T>,
+        start: Start,
+        named: bool,
+        tolerance: bool,
+    ) -> Step<Self> {
         let width = start.first.len();
         let mut sheet = Self {
+            widths: vec![CELL; width],
             size: lines.size,
             table_id: lines.table_id,
             verbatim: false,
@@ -254,7 +259,18 @@ impl Sheet {
             if std::mem::take(&mut first) || row.is_empty() && width > 1 {
                 continue;
             }
-            let found = fields(row, sheet.comma).count();
+            let found = fields(row, sheet.comma)
+                .enumerate()
+                .inspect(|&(i, field)| {
+                    if tolerance
+                        && i < width
+                        && field.len() >= CELL
+                        && let Some(text) = number(&unquoted(field))
+                    {
+                        sheet.widths[i] = sheet.widths[i].max(17 + text.len());
+                    }
+                })
+                .count();
             if found != width {
                 return Ok(Err(format!(
                     "line {} has {} fields and line 1 has {}",
@@ -294,11 +310,16 @@ struct Side<'a, T> {
 }
 impl<'a, T: Text> Side<'a, T> {
     fn new(sheet: &'a Sheet, text: T) -> Self {
-        let columns = sheet.names.iter().enumerate().map(|(n, name)| Column {
-            name: name.clone(),
-            start: (n * CELL) as u32,
-            width: CELL as u32,
-            kind: Kind::Decoded,
+        let mut start = 0;
+        let columns = sheet.names.iter().zip(&sheet.widths).map(|(name, &width)| {
+            let column = Column {
+                name: name.clone(),
+                start,
+                width: width as u32,
+                kind: Kind::Decoded,
+            };
+            start += column.width;
+            column
         });
         Self {
             sheet,
@@ -381,7 +402,10 @@ impl<T: Text> Rows for Side<'_, T> {
         &self.columns
     }
     fn width(&self) -> usize {
-        self.columns.len() * CELL + usize::from(self.sheet.verbatim)
+        self.columns
+            .last()
+            .map_or(0, |c| (c.start + c.width) as usize)
+            + usize::from(self.sheet.verbatim)
     }
     fn line_breaks(&self) -> bool {
         self.sheet.verbatim
@@ -407,11 +431,16 @@ impl<T: Text> Rows for Side<'_, T> {
             let from = into.len();
             let row = &self.lines.buffer[row];
             let body = content(row);
-            for field in fields(body, self.sheet.comma) {
+            for (i, field) in fields(body, self.sheet.comma).enumerate() {
                 if self.sheet.verbatim {
-                    cell(field, into)
+                    cell(field, CELL, into)
                 } else {
-                    cell(&unquoted(field), into)
+                    let width = self
+                        .sheet
+                        .widths
+                        .get(i)
+                        .ok_or_else(|| bad("a row cannot be read again"))?;
+                    cell(&unquoted(field), *width, into)
                 }
             }
             if self.sheet.verbatim {
@@ -426,16 +455,12 @@ impl<T: Text> Rows for Side<'_, T> {
         Ok(true)
     }
     fn value(&self, _: usize, cell: &[u8]) -> Vec<u8> {
-        cell.into()
+        cell[..CELL].into()
     }
-    fn amount(&self, _: usize, cell: &[u8]) -> Option<Number> {
-        match cell {
-            [FAR, rest @ ..] => {
-                let v = rest[16..24].first_chunk().copied().unwrap_or_default();
-                Some(Number::Real(f64::from_le_bytes(v))).filter(|n| !n.real().is_nan())
-            }
-            [n, rest @ ..] => number(&rest[..usize::from(*n)]),
-            [] => None,
+    fn decimal<'a>(&self, cell: &'a [u8]) -> Option<&'a [u8]> {
+        match cell[0] {
+            FAR => number(cell[17..].split(|&b| b == 0).next()?),
+            n => number(&cell[1..=usize::from(n)]),
         }
     }
     fn show(&mut self, row: u64, column: usize, _: &[u8]) -> Result<String> {
@@ -497,7 +522,7 @@ pub(crate) fn single<T: Text>(
         Err(why) => return Ok(Err(why)),
     };
     let named = start.names || names_among(wanted.iter(), &start.first);
-    let mut sheet = match Sheet::read(&mut lines, start, named)? {
+    let mut sheet = match Sheet::read(&mut lines, start, named, false)? {
         Ok(sheet) => sheet,
         Err(why) => return Ok(Err(why)),
     };
@@ -555,6 +580,7 @@ pub(crate) fn tables<T: Text + Send>(
             &mut Lines::new(open(*new)?, size(*new), false),
             start,
             named,
+            opts.tolerance.is_some(),
         )
     });
     let mut read = Vec::new();

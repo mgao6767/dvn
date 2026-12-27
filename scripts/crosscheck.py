@@ -9,8 +9,9 @@ file back with a library, reads it with `dvn show FILE --json`, and compares the
 of the columns, the number of rows and every cell. All data is generated here from a
 fixed seed. Nothing is downloaded and no file outside the working folder is read.
 
-The libraries are pandas, pyarrow, pyreadstat, pyreadr, openpyxl, XlsxWriter, xlwt and xlrd, and R
-itself if Rscript is installed. A format whose library is missing is skipped and named.
+The libraries are pandas, pyarrow, pyreadstat, pyreadr, openpyxl, XlsxWriter, xlwt, xlrd,
+NumPy, Astropy, NiBabel, mrcfile and R itself if Rscript is installed.
+A format whose library is missing is skipped and named.
 With --require-all that fails the run. With --self-test the script also changes cells
 of the reference, one of every kind in every column, and fails if the comparison does
 not notice: this shows that the comparison can fail at all.
@@ -2477,11 +2478,97 @@ def run_table_id(ctx):
 # The run.
 # ---------------------------------------------------------------------------------
 
+def check_array(ctx, fmt, name, array, first):
+    """Each line runs along the fastest axis. A vector has one value per row."""
+    try:
+        head, got = dvn_show(ctx.dvn, ctx.folder, name)
+    except Broken as error:
+        ctx.broken(fmt, name, error)
+        return
+    if first:
+        array = array.T
+    width = array.shape[-1] if array.ndim > 1 else 1
+    cell = {"b": c_bool, "i": c_int, "u": c_int,
+            "f": lambda v: c_float(v, array.itemsize * 8)}[array.dtype.kind]
+    rows = [[cell(v) for v in line] for line in array.reshape(-1, width)]
+    check_table(ctx.tally, fmt, name, head, got, [None] * width, rows, Rules(), ctx.self_test)
+
+
+def run_numpy(ctx):
+    import numpy as np
+
+    samples = [
+        np.array(7),
+        np.array([True, False, True]),
+        np.array([0, 2**53 + 1, 2**64 - 1], dtype=">u8"),
+        np.array([-0., 1e-35, np.inf, -np.inf, np.nan], dtype="<f4"),
+        np.arange(60, dtype=">i2").reshape(3, 4, 5) - 30,
+        np.asfortranarray(np.arange(60).reshape(3, 4, 5) / 7),
+    ]
+    for i, values in enumerate(samples):
+        name = f"array{i}.npy"
+        path = os.path.join(ctx.folder, name)
+        with open(path, "wb") as f:
+            np.lib.format.write_array(f, values, version=(1 + i % 3, 0), allow_pickle=False)
+        a = np.load(path, allow_pickle=False)
+        check_array(ctx, "npy", name, a, np.isfortran(a))
+
+
+def run_fits(ctx):
+    import numpy as np
+    from astropy.io import fits
+
+    for dtype in ["u1", "i2", "u2", "i4", "u4", "i8", "u8", "f4", "f8"]:
+        name = f"image-{dtype}.fits"
+        path = os.path.join(ctx.folder, name)
+        image = np.arange(120).reshape(3, 5, 8).astype(dtype)
+        if dtype.startswith("f"):
+            image /= 7
+        else:
+            image[0, 0, :2] = [np.iinfo(dtype).min, np.iinfo(dtype).max]
+        fits.writeto(path, image)
+        check_array(ctx, "fits", name, fits.getdata(path), False)
+
+
+def run_nifti(ctx):
+    import nibabel as nib
+    import numpy as np
+
+    for dtype in ["i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8", "f4", "f8"]:
+        name = f"volume-{dtype}.nii"
+        path = os.path.join(ctx.folder, name)
+        data = np.arange(120).reshape(3, 4, 5, 2).astype(dtype)
+        header = nib.Nifti1Header(endianness=">" if dtype.startswith("u") else "<")
+        header.set_data_dtype(dtype)
+        nib.save(nib.Nifti1Image(data, np.eye(4), header), path)
+        check_array(ctx, "nifti", name, np.asarray(nib.load(path).dataobj), True)
+
+
+def run_mrc(ctx):
+    import mrcfile
+    import numpy as np
+
+    for dtype in ["i1", "i2", "u2", "f4"]:
+        name = f"map-{dtype}.mrc"
+        path = os.path.join(ctx.folder, name)
+        data = np.arange(120).reshape(3, 5, 8).astype(dtype)
+        if dtype.startswith("i"):
+            data -= 60
+        with mrcfile.new(path) as image:
+            image.set_data(data)
+        with mrcfile.open(path) as image:
+            check_array(ctx, "mrc", name, image.data, False)
+
+
 FORMATS = [
     # name, modules of Python and programs that it needs, what it does
     ("text", ["pandas"], run_text),
     ("parquet", ["pyarrow", "numpy"], run_parquet),
     ("feather", ["pyarrow", "numpy"], run_feather),
+    ("npy", ["numpy"], run_numpy),
+    ("fits", ["numpy", "astropy"], run_fits),
+    ("nifti", ["numpy", "nibabel"], run_nifti),
+    ("mrc", ["numpy", "mrcfile"], run_mrc),
     ("stata", ["pandas", "pyreadstat"], run_stata),
     ("spss", ["pandas", "pyreadstat"], run_spss),
     ("xpt", ["pandas", "pyreadstat"], run_xpt),

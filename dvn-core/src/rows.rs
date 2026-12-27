@@ -1180,10 +1180,14 @@ pub(crate) fn settle<T: Text>(
     Ok(Some(out))
 }
 
-fn read<T: Text>(side: &mut T, range: Range<u64>, into: &mut Vec<u8>) -> Result<()> {
+pub(crate) fn read<T: Text>(side: &mut T, range: Range<u64>, into: &mut Vec<u8>) -> Result<()> {
     into.clear();
     while (into.len() as u64) < range.end - range.start {
-        into.extend_from_slice(side.after(range.start + into.len() as u64, range.end)?)
+        let part = side.after(range.start + into.len() as u64, range.end)?;
+        if part.is_empty() {
+            return Err(crate::bad("a file ended too early"));
+        }
+        into.extend_from_slice(part)
     }
     Ok(())
 }

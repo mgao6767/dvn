@@ -465,6 +465,9 @@ impl Rows for Ahead<'_> {
     fn amount(&self, column: usize, cell: &[u8]) -> Option<Number> {
         self.rows.amount(column, cell)
     }
+    fn decimal<'a>(&self, cell: &'a [u8]) -> Option<&'a [u8]> {
+        self.rows.decimal(cell)
+    }
     fn show(&mut self, row: u64, column: usize, cell: &[u8]) -> Result<String> {
         match self.shown.get(&(row, column)) {
             Some(text) => Ok(text.clone()),

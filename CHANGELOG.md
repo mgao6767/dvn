@@ -4,6 +4,11 @@ dvn follows [semantic versioning](https://semver.org). Before 1.0, a minor versi
 
 Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: where it says `dvn` for 0.3.0 or before, the command of that release was `rdv`, its folder `.rdv`, its lock `rdv.lock` and its variables `RDV_...`.
 
+## Unreleased
+
+- **Scientific arrays.** `dvn show` and `dvn diff` read [NumPy arrays, FITS images, NIfTI volumes and MRC maps](docs/guide.md#scientific-arrays). A shifted signal counts as changes at the affected positions. Storage and checkout are unchanged.
+- **Numeric comparisons.** `diff --tolerance` could hide a change when two decimals rounded to the same floating-point number, or when a large reading increased the allowance for rounding. It now compares written decimals directly and keeps the tolerance absolute.
+
 ## 0.6.2 (2026-12-27)
 
 This release fixes cases where untracking a file, popping a stash or pulling a Git project could lose staged data. It also catches edits that leave the file size and time untouched. If stored data is damaged, `dvn fsck --repair` can now restore it from a working file or a remote. Existing repositories need no conversion.

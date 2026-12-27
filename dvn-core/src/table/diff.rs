@@ -49,23 +49,69 @@ impl Number {
     }
     /// How far apart two numbers are, and whether that is no more than `most`.
     fn apart(self, other: Self, most: f64) -> (f64, bool) {
-        if let (Self::Whole(a), Self::Whole(b)) = (self, other) {
-            let far = a.abs_diff(b) as f64;
-            return (far, far <= most);
+        let integer = |number| match number {
+            Self::Whole(v) => Some(v),
+            Self::Real(v) if v.fract() == 0.0 && v >= i128::MIN as f64 && v < i128::MAX as f64 => {
+                Some(v as i128)
+            }
+            _ => None,
+        };
+        if let (Some(a), Some(b)) = (integer(self), integer(other)) {
+            let far = a.abs_diff(b);
+            return (far as f64, far <= most as u128);
         }
         let (a, b) = (self.real(), other.real());
         let far = (a - b).abs();
         if !far.is_finite() {
             return (far, false);
         }
-        // Few decimal numbers are exact in a file, and neither is their difference: 1.01 is a
-        // little more than 0.01 away from 1.
-        let slack = match most {
-            0.0 => 0.0,
-            _ => 2.0 * f64::EPSILON * a.abs().max(b.abs()),
-        };
-        (far, far <= most + slack)
+        // At the boundary, subtraction can put 1.01 just outside 0.01
+        // of 1. Check the decimals there instead of widening the tolerance.
+        let rounding = 2.0 * f64::EPSILON * a.abs().max(b.abs());
+        if most > 0.0 && (far - most).abs() <= rounding {
+            let written = |n| match n {
+                Self::Whole(v) => v.to_string(),
+                Self::Real(v) => v.to_string(),
+            };
+            if let Some(result) =
+                decimals(written(self).as_bytes(), written(other).as_bytes(), most)
+            {
+                return result;
+            }
+        }
+        (far, far <= most)
     }
+}
+
+/// Compare the written numbers before rounding the distance for display. In
+/// particular, converting the two readings to doubles first can erase a change.
+fn decimals(a: &[u8], b: &[u8], most: f64) -> Option<(f64, bool)> {
+    use num_bigint::BigInt;
+    let whole = |s: &[u8]| str::from_utf8(s).ok()?.parse::<i128>().ok();
+    if let (Some(a), Some(b)) = (whole(a), whole(b)) {
+        return Some(Number::Whole(a).apart(Number::Whole(b), most));
+    }
+    let read = |text: &[u8]| {
+        let (negative, digits, power) = keyed::parts(text)?;
+        if digits.is_empty() {
+            return Some((BigInt::from(0), 0));
+        }
+        // An exponent in the input must not decide how much memory we use.
+        if !(-1024..=1024).contains(&power) {
+            return None;
+        }
+        let n = BigInt::parse_bytes(&digits, 10)?;
+        Some((if negative { -n } else { n }, power))
+    };
+    let (a, x) = read(a)?;
+    let (b, y) = read(b)?;
+    let (limit, z) = read(most.to_string().as_bytes())?;
+    let base = x.min(y).min(z);
+    let scale = |n: BigInt, power| n * BigInt::from(10).pow((power - base) as u32);
+    let (a, b) = (scale(a, x), scale(b, y));
+    let distance = if a < b { b - a } else { a - b };
+    let near = distance <= scale(limit, z);
+    Some((format!("{distance}e{base}").parse().ok()?, near))
 }
 
 /// One version of a table, as rows that take equally many bytes each. The walker compares
@@ -95,6 +141,10 @@ pub(crate) trait Rows {
     fn value(&self, column: usize, cell: &[u8]) -> Vec<u8>;
     /// The number in a cell of a column that holds numbers. None if it is missing.
     fn amount(&self, _column: usize, _cell: &[u8]) -> Option<Number> {
+        None
+    }
+    /// A decimal as written, for which conversion to a double can lose digits.
+    fn decimal<'a>(&self, _cell: &'a [u8]) -> Option<&'a [u8]> {
         None
     }
     /// A cell of this row as text for a person.
@@ -624,7 +674,7 @@ impl Columns {
             let (a, b) = (&all[i], &others[j]);
             if a.kind != b.kind {
                 found.types.push(j)
-            } else if a.width != b.width {
+            } else if a.width != b.width && !old.holds(i).is_empty() {
                 found.widths.push(j)
             }
             if a.kind == Kind::Other || b.kind == Kind::Other {
@@ -830,8 +880,12 @@ impl Tables<'_> {
     /// values, and if there is no tolerance.
     fn apart(&self, pair: &Pair, a: &[u8], b: &[u8]) -> Option<(f64, bool)> {
         let most = self.columns.tolerance.filter(|_| pair.near)?;
-        let was = self.old.amount(pair.old, &a[pair.was.clone()])?;
-        let now = self.new.amount(pair.new, &b[pair.now.clone()])?;
+        let (a, b) = (&a[pair.was.clone()], &b[pair.now.clone()]);
+        if let Some(written) = self.old.decimal(a) {
+            return decimals(written, self.new.decimal(b)?, most);
+        }
+        let was = self.old.amount(pair.old, a)?;
+        let now = self.new.amount(pair.new, b)?;
         Some(was.apart(now, most))
     }
     /// Whether the values of a column count as equal. Which rows belong together does not
@@ -1127,7 +1181,12 @@ impl Tables<'_> {
                     if same { Step::Same(1) } else { Step::Changed }
                 }))
             }
-            if settled.is_empty() || changed > 1 {
+            // Moving a signal changes the readings at both positions.
+            let grid = matches!(
+                self.old.coding().0,
+                Format::Npy | Format::Fits | Format::Nifti | Format::Mrc
+            );
+            if settled.is_empty() || changed > 1 && !grid {
                 let (steps, sure) = self.pair(&was, &now, &mut known);
                 let place = self.cost(&was, &now, &settled);
                 // Rows that share less than half with what is in their place are others.

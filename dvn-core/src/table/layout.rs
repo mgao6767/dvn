@@ -38,6 +38,10 @@ pub(crate) enum Format {
     Spss,
     /// A Feather file, whose reader shows its values.
     Feather,
+    Npy,
+    Fits,
+    Nifti,
+    Mrc,
 }
 impl Format {
     /// Whether rows go by the numbers of their lines.
@@ -58,6 +62,10 @@ impl Format {
             Self::Xlsb => "xlsb",
             Self::Spss => "spss",
             Self::Feather => "feather",
+            Self::Npy => "npy",
+            Self::Fits => "fits",
+            Self::Nifti => "nifti",
+            Self::Mrc => "mrc",
         }
     }
 }
@@ -355,7 +363,11 @@ impl Layout {
             | Format::Excel
             | Format::Xls
             | Format::Xlsb
-            | Format::Feather => cell,
+            | Format::Feather
+            | Format::Npy
+            | Format::Fits
+            | Format::Nifti
+            | Format::Mrc => cell,
             Format::Stata | Format::StataOld | Format::StataEarly => until_zero(cell),
             // Blanks fill up a text. Some programs write zeros instead, and SAS, SPSS and
             // the libraries that read their files take both for the same.

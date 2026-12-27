@@ -2615,6 +2615,8 @@ def run_hdf5(ctx):
         path = os.path.join(ctx.folder, name)
         with h5py.File(path, "w", libver=layout) as f:
             f["time"] = np.arange(8, dtype=">i4")
+            f.create_dataset("not_yet_measured", dtype="f4")
+            f.create_dataset("no_samples", shape=(0, 3), dtype="f4")
             f["labels"] = ["north", "south"]
             f.create_dataset("packed", data=np.arange(128, dtype="i4") % 7, compression="lzf", shuffle=True)
             f.create_dataset("blocks", data=np.arange(128, dtype="i4") % 7, **hdf5plugin.LZ4(nbytes=64))
@@ -2629,6 +2631,8 @@ def run_hdf5(ctx):
             arrays = []
             def collect(key, item):
                 if isinstance(item, h5py.Dataset):
+                    if item.shape is None:
+                        return
                     if item.dtype.names:
                         arrays.extend((f"/{key}.{field}", item[field]) for field in item.dtype.names)
                     elif h5py.check_string_dtype(item.dtype):
@@ -2658,6 +2662,17 @@ def run_netcdf(ctx):
             packed.missing_value = np.array([-15, 34], dtype="i2")
             packed.scale_factor = 0.25
             packed.add_offset = 5.
+            single = f.createVariable("single", "i2", ("x",))
+            single[:] = [0, 3, -47, 1456, -951, -5, 111]
+            single.scale_factor = np.float32(0.1)
+            single.add_offset = np.float32(0.2)
+            # Unpacking multiplies first. A double offset widens the sum,
+            # while a 32-bit count already needs a double for the product.
+            for key, kind in [("mixed", "i2"), ("wide", "i4")]:
+                v = f.createVariable(key, kind, ("x",))
+                v[:] = [-47, 3, 7, -951, -5, 11, 20]
+                v.scale_factor = np.float32(0.1)
+                v.add_offset = np.float64(0.2) if key == "mixed" else np.float32(0.2)
             flags = f.createVariable("flags", "i2", ("x",))
             flags[:] = [-1, 8, -2, -3, 3, 4, 5]
             flags.missing_value = np.array([-1, -2], dtype="i2")

@@ -87,6 +87,13 @@ fn datasets(
     }
     for (name, d) in arrays {
         let mut shape = d.shape().to_vec();
+        // Null and scalar dataspaces both have no axes. Only a scalar
+        // supplies a sample. Keep the empty dataset in the inventory.
+        if shape.is_empty() && d.num_elements().map_err(|_| BAD)? == 0 {
+            let (kind, width, _) = numeric(d.dtype()).unwrap_or((Type::Text, 8, false));
+            out.add(name, vec![0], kind, width)?;
+            continue;
+        }
         if let Some(index) = pages.as_mut() {
             if let Some((kind, width, _)) = numeric(d.dtype())
                 && !(kind == Type::Float && width == 2)
@@ -188,10 +195,16 @@ pub(super) fn numeric(dtype: &Datatype) -> Option<(Type, usize, bool)> {
 }
 
 fn packing(d: &Dataset, grid: &mut Grid, room: &mut usize, used: usize) -> Answer<()> {
-    let number = |name: &str| d.attribute(name).ok()?.read_as_f64().ok();
-    grid.scale = Scale::new(
-        number("scale_factor").unwrap_or(1.),
-        number("add_offset").unwrap_or(0.),
+    let number = |name: &str| {
+        let a = d.attribute(name).ok()?;
+        let single = matches!(numeric(&a.datatype), Some((Type::Float, 4, _)));
+        Some((a.read_as_f64().ok()?, single))
+    };
+    grid.scale = Scale::packed(
+        grid.kind,
+        grid.bytes,
+        number("scale_factor"),
+        number("add_offset"),
     )?;
     for name in ["_FillValue", "missing_value"] {
         let Ok(a) = d.attribute(name) else { continue };

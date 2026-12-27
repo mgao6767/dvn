@@ -144,6 +144,10 @@ pub(crate) trait Rows {
     fn indirect(&self, _column: usize) -> bool {
         false
     }
+    /// Whether different codes in the same layout can mean the same value.
+    fn aliases(&self, _column: usize) -> bool {
+        false
+    }
     /// Replace what is in `into` by whole rows, one after another. False if they are not
     /// where they should be or their bytes make no sense.
     fn read(&mut self, rows: Range<u64>, into: &mut Vec<u8>) -> Result<bool>;
@@ -561,6 +565,8 @@ struct Pair {
     /// Whether the bytes are compared. Otherwise, as after a change of the width or the
     /// type, they are decoded first.
     exact: bool,
+    /// Whether equal bytes are enough even if unequal ones need decoding.
+    direct: bool,
     /// Whether it holds numbers that count as equal within the tolerance.
     near: bool,
 }
@@ -707,7 +713,8 @@ impl Columns {
                 Format::Stata | Format::StataOld | Format::StataEarly
             );
             let vague = stata && a.kind == Kind::Date && a.width == 4;
-            let exact = same && !vague;
+            let direct = same && !vague;
+            let exact = direct && !old.aliases(i) && !new.aliases(j);
             if exact {
                 let (x, y, n) = (a.start as usize, b.start as usize, a.width as usize);
                 match found.spans.last_mut() {
@@ -723,6 +730,7 @@ impl Columns {
                 was: place(a),
                 now: place(b),
                 exact,
+                direct,
                 near: false,
             });
         }
@@ -880,10 +888,8 @@ struct Tables<'a> {
 }
 impl Tables<'_> {
     fn agree(&self, pair: &Pair, a: &[u8], b: &[u8]) -> bool {
-        match pair.exact {
-            true => a[pair.was.clone()] == b[pair.now.clone()],
-            false => self.alike(pair, a, b),
-        }
+        pair.direct && a[pair.was.clone()] == b[pair.now.clone()]
+            || !pair.exact && self.alike(pair, a, b)
     }
     /// Whether the values of a column are equal, however they are stored.
     fn alike(&self, pair: &Pair, a: &[u8], b: &[u8]) -> bool {

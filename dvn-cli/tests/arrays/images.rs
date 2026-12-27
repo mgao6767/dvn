@@ -79,6 +79,29 @@ pub(in crate::arrays) fn images() -> Vec<u8> {
 }
 
 #[test]
+fn a_zero_scale_still_distinguishes_blanks() {
+    let s = Sandbox::new();
+    for (name, values) in [("old", [0, 2, 255, 255]), ("new", [0, 3, 0, 4])] {
+        let mut bytes = cards(&[
+            ("SIMPLE", "T"),
+            ("BITPIX", "16"),
+            ("NAXIS", "1"),
+            ("NAXIS1", "2"),
+            ("BSCALE", "0"),
+            ("BZERO", "10"),
+            ("BLANK", "-1"),
+        ]);
+        bytes.extend(values);
+        bytes.resize(5760, 0);
+        fs::write(s.0.join(name), bytes).unwrap();
+    }
+    let got = s.ok(&["diff", "--files", "old", "new", "--json"]);
+    for expected in [r#""changed":1"#, r#""old":[null],"new":["10"]"#] {
+        assert!(got.contains(expected), "{got}");
+    }
+}
+
+#[test]
 fn integer_scaling_keeps_low_bits() {
     let s = Sandbox::new();
     for (name, v) in [("old", 9007199254740992i64), ("new", 9007199254740993)] {

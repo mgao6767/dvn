@@ -151,7 +151,12 @@ impl Grid {
         Some(match self.number(cell)? {
             Number::Whole(n) if self.kind == Type::Bool => (n != 0).to_string(),
             Number::Whole(n) => n.to_string(),
-            Number::Real(v) if self.bytes <= 4 && !self.scale.scaled() => plain(v as f32, v),
+            Number::Real(v)
+                if self.scale.precision == scale::Precision::Single
+                    || self.bytes <= 4 && !self.scale.scaled() =>
+            {
+                plain(v as f32, v)
+            }
             Number::Real(v) => plain(v, v),
         })
     }
@@ -426,6 +431,15 @@ impl<T: Text> Rows for Array<T> {
     }
     fn indirect(&self, _: usize) -> bool {
         self.indirect
+    }
+    fn aliases(&self, column: usize) -> bool {
+        // A change of stored code need not change the reading. Names
+        // and coordinates still compare directly.
+        (!self.long || column == 2)
+            && self
+                .parts
+                .iter()
+                .any(|part| part.grid.scale.by_value(part.grid.kind))
     }
     fn named(&self) -> bool {
         self.long

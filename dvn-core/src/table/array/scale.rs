@@ -2,12 +2,20 @@
 //! the measurements. A FITS blank code belongs to the stored samples.
 use super::{Answer, Number, Type, uint};
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Precision {
+    Double,
+    Single,
+    SingleProduct,
+}
+
 #[derive(Clone, PartialEq)]
 pub(super) struct Scale {
     pub factor: f64,
     pub offset: f64,
     pub blank: Option<i128>,
     pub missing: Vec<i128>,
+    pub precision: Precision,
     // The unsigned FITS convention works even for all 64 bits.
     pub biased: bool,
 }
@@ -17,6 +25,7 @@ impl Scale {
         offset: 0.,
         blank: None,
         missing: Vec::new(),
+        precision: Precision::Double,
         biased: false,
     };
 
@@ -31,8 +40,34 @@ impl Scale {
         })
     }
 
+    // NetCDF applies the factor before adding the offset. A single-precision
+    // attribute keeps the operation in that precision if the operand fits.
+    // A double offset can widen the sum after an already rounded product.
+    pub fn packed(
+        kind: Type,
+        bytes: usize,
+        factor: Option<(f64, bool)>,
+        offset: Option<(f64, bool)>,
+    ) -> Answer<Self> {
+        let mut scale = Self::new(factor.map_or(1., |v| v.0), offset.map_or(0., |v| v.0))?;
+        if scale.scaled() && (bytes <= 2 || kind == Type::Float && bytes == 4) {
+            scale.precision = match (factor, offset) {
+                (Some((_, false)), _) | (None, Some((_, false))) => Precision::Double,
+                (_, Some((_, false))) => Precision::SingleProduct,
+                _ => Precision::Single,
+            };
+        }
+        Ok(scale)
+    }
+
     pub fn scaled(&self) -> bool {
         (self.factor, self.offset) != (1., 0.)
+    }
+
+    pub fn by_value(&self, kind: Type) -> bool {
+        self.factor == 0.
+            || self.missing.len() > 1
+            || kind == Type::Float && matches!(self.missing.first(), Some(&0 | &i128::MAX))
     }
 
     pub fn number(&self, kind: Type, big: bool, cell: &[u8]) -> Option<Number> {
@@ -52,6 +87,14 @@ impl Scale {
         };
         if Some(code) == self.blank || self.missing.binary_search(&code).is_ok() {
             return None;
+        }
+        if self.precision != Precision::Double {
+            let product = stored.real() as f32 * self.factor as f32;
+            return Some(Number::Real(if self.precision == Precision::Single {
+                f64::from(product + self.offset as f32)
+            } else {
+                f64::from(product) + self.offset
+            }));
         }
         if let Number::Whole(v) = stored {
             if self.biased {

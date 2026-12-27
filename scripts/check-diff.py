@@ -130,9 +130,12 @@ def arrays(path, values, case):
             f.createDimension("x", values.shape[1])
             v = f.createVariable(name, "i4", ("t", "x"), zlib=ext == ".nc4")
             v[:] = values
-            # The same sample becomes missing when only the list of codes changes.
+            # A sample becomes missing when only the list of codes changes.
+            # Conversely, switching between two missing codes changes no reading.
+            old = path.parent.name == "old"
             v[1, 1] = -3
-            codes = [-1, -2] if path.parent.name == "old" else [-1, -2, -3]
+            v[2, 2] = -1 if old else -2
+            codes = [-1, -2] if old or case % 2 else [-1, -2, -3]
             v.missing_value = np.array(codes, dtype="i4")
             v.scale_factor = 0.25
             f.createVariable("base", "i4", ("t",))[:] = values[:, 0]

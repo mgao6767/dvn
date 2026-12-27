@@ -56,11 +56,16 @@ pub(super) fn read(file: &[u8], out: &mut Contents) -> Answer<Format> {
             }
         }
         let attr = |name: &str| variable.attribute(name).map(|a| &a.value);
-        let number = |name: &str| attr(name).and_then(NcAttrValue::as_f64);
+        let number = |name: &str| {
+            let a = attr(name)?;
+            Some((a.as_f64()?, matches!(a, NcAttrValue::Floats(_))))
+        };
         let grid = &mut out.parts.last_mut().unwrap().grid;
-        grid.scale = Scale::new(
-            number("scale_factor").unwrap_or(1.),
-            number("add_offset").unwrap_or(0.),
+        grid.scale = Scale::packed(
+            grid.kind,
+            grid.bytes,
+            number("scale_factor"),
+            number("add_offset"),
         )?;
         for name in ["_FillValue", "missing_value"] {
             let Some(a) = attr(name) else { continue };

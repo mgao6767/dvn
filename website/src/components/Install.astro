@@ -48,10 +48,9 @@ const ways = [
 	for (const method of methods) method.addEventListener('change', pick);
 </script>
 <style>
-	.install { grid-column: 1 / -1; grid-row: 2; scroll-margin-top: 1rem; min-width: 0; }
+	.install { scroll-margin-top: calc(var(--space) * 0.65); }
 	.controls, .methods, label, a { display: flex; align-items: center; }
 	.controls { gap: 0 2rem; margin-bottom: 0.5rem; }
-	h2 { font-size: 1.4rem; }
 	.controls a { margin-left: auto; }
 	.try { display: flex; align-items: center; flex-wrap: wrap; column-gap: 0.75rem; margin-top: 0.25rem; }
 	.try span { font-size: 0.875rem; color: var(--muted); }
@@ -67,7 +66,7 @@ const ways = [
 	.install :global(.expressive-code) { --ec-codeFontSize: 0.91rem; }
 	.install :global(.frame pre) { background: var(--raised); }
 	.install :global(.frame .code) { text-wrap: balance; }
-	@media (max-width: 54rem) {
+	@media (max-width: 60rem) {
 		.controls { flex-wrap: wrap; }
 		.methods { width: 100%; order: 1; }
 	}

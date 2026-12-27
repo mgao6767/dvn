@@ -115,7 +115,7 @@ function highlight(session: string) {
 	});
 </script>
 <style>
-	.versions { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; background: var(--terminal); border: 1px solid var(--line); }
+	.versions { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; background: var(--terminal); border: 1px solid var(--line); container-type: inline-size; }
 	.bar, .tabs, [role=tablist] { display: flex; align-items: center; }
 	[role=tablist] { flex: 1 0 auto; }
 	.earlier, .later { display: none; }
@@ -139,7 +139,7 @@ function highlight(session: string) {
 	@media (max-width: 60rem) {
 		pre { font-size: 0.88rem; }
 	}
-	@media (max-width: 74rem) {
+	@container (max-width: 46rem) {
 		.bar { display: contents; }
 		.tabs { grid-area: 1 / 1; background: var(--raised); border-bottom: 1px solid var(--line); }
 		button { flex: 1 0 auto; }
@@ -188,7 +188,8 @@ function highlight(session: string) {
 	@media (max-width: 36rem) {
 		p { padding-block: 0.55rem 0.15rem; }
 		small { padding-bottom: 0.55rem; }
-		.versions { margin-inline: -1rem; border-inline: 0; }
+		.versions { margin-inline: calc(-1 * var(--gutter)); border-inline: 0; }
 		pre { font-size: min(3.36vw, 0.9rem); padding: 0.68rem 1rem; line-height: 1.46; }
+		p, small { padding-inline: var(--gutter); }
 	}
 </style>

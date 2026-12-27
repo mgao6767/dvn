@@ -4,7 +4,7 @@ import '@fontsource-variable/jetbrains-mono/index.css';
 import '../styles/tokens.css';
 import darkLogo from '../assets/logo-dark.svg?raw';
 import lightLogo from '../assets/logo-light.svg?raw';
-import { Code } from '@astrojs/starlight/components';
+import Revisions from '../components/Revisions.astro';
 import Icon from '../components/Icon.astro';
 import Install from '../components/Install.astro';
 import Formats from '../components/Formats.astro';
@@ -31,13 +31,6 @@ const schema = {
 		},
 	],
 };
-const workflows = [
-	{ title: 'Try a published dataset', body: 'Clone the original loan data, then follow the tutorial to pull a correction from the read-only sample repository.', command: `dvn clone -b first ${home}samples/loans.dvn loan-review`, href: '/tutorials/pull-a-revision/' },
-	{ title: 'Compare two files', body: 'Check a new delivery against the previous one before importing it. You can do this without a repository.', command: 'dvn diff --no-index old.csv new.csv', href: '/guide/compare-two-files/' },
-	{ title: 'Restore an earlier version', body: 'Recover loans.csv from the previous commit as old.csv. The current file stays in place.', command: 'dvn checkout HEAD~1 --output old.csv -- loans.csv', href: '/guide/go-back/' },
-	{ title: 'Reproduce a result', body: 'Tag the commit you used for a paper so you can return to the exact data you submitted.', command: 'dvn tag submitted', href: '/guide/papers/' },
-	{ title: 'Check the data against Git', body: 'See whether your data files match the version recorded in dvn.lock for the code you checked out.', command: 'dvn status --lock', href: '/tutorials/git-lock/' },
-];
 ---
 <!doctype html>
 <html lang="en">
@@ -70,9 +63,10 @@ const workflows = [
 					<img class="on-light" src={light} alt="" width="97" height="32" />
 					<img class="on-dark" src={dark} alt="" width="97" height="32" />
 				</a>
-				{release && <a class="release" href="/developers/changes/" aria-label={`Release notes for v${release}`}>v{release}</a>}
 				<nav id="navigation" aria-label="Main">
-					{navigation.map(link => <a href={link.href}>{link.label}</a>)}
+					{navigation.map(link => (
+						<a href={link.href} class:list={{ extra: link.sections.includes('developers') || link.sections.includes('ai') }}>{link.label}</a>
+					))}
 				</nav>
 				<div class="tools">
 					<a href={github}>GitHub <Icon name="external" size={15} /></a>
@@ -87,70 +81,47 @@ const workflows = [
 			</div>
 		</header>
 		<main id="main">
-			<section class="wide hero" aria-labelledby="title">
-				<div class="intro">
-					<div>
-						<h1 id="title">Version control for datasets</h1>
-						<p>dvn tracks files locally. See which rows changed and restore any version byte for byte.</p>
-					</div>
-					<div class="actions">
-						<a class="link" href="#install">Install</a>
-						<a class="link" href="/start/first-project/">Quick start <Icon name="arrow" /></a>
-					</div>
-				</div>
-				<div class="example">
-					<Versions />
-					<Install />
-					<Formats />
-				</div>
-			</section>
-
-			<section class="benchmark">
-				<div class="wide split">
-					<div>
-						<h2>Storage per revision</h2>
-						<p>dvn splits files into pieces and stores each distinct piece once. In a test with two million rows, inserting 100 rows into a 79 MB CSV added just 0.03 MB to the history.</p>
-						<a class="link" href="/developers/measurements/#tables">See the benchmark and method <Icon name="arrow" /></a>
-					</div>
-					<figure>
-						<figcaption>Storage on disk <span>CSV · 2 million rows · 7 columns</span></figcaption>
-						{[
-							{ label: 'Original file', size: 79 },
-							{ label: 'First commit', size: 15.1 },
-							{ label: 'Next commit, 100 rows added', size: 0.03 },
-						].map(({ label, size }) => (
-							<div class="measure">
-								<span>{label}</span><b>{size} MB</b>
-								<div aria-hidden="true"><i style={{ width: size / 79 * 100 + '%' }} /></div>
-							</div>
-						))}
-					</figure>
-				</div>
-			</section>
-
-			<section class="wide tasks">
-				<div class="heading">
-					<h2>Working with dvn</h2>
-					<a class="link" href="/recipes/">Browse all recipes <Icon name="arrow" /></a>
-				</div>
-				<div class="workflows">
-					{workflows.map(x => (
-						<div class="workflow">
-							<div>
-								<h3><a href={x.href}>{x.title} <Icon name="arrow" /></a></h3>
-								<p>{x.body}</p>
-							</div>
-							<Code code={x.command} lang="sh" />
+			<section class="hero" aria-labelledby="title">
+				<div class="wide cover">
+					<div class="intro">
+						<h1 id="title">Git for data<span>.</span></h1>
+						<p>Same code, different result? With dvn, you can compare dataset versions down to a single cell and restore the exact file you used.</p>
+						<div class="actions">
+							<a class="download" href="#install"><Icon name="download" /> Install dvn</a>
+							<a class="link" href="#example">See an example <Icon name="arrow" /></a>
 						</div>
-					))}
+					</div>
+					<Revisions />
 				</div>
 			</section>
 
-			<section class="wide storage">
-				<h2>Where your data lives</h2>
-				<p>dvn keeps history in the <code>.dvn</code> folder inside your project. It verifies stored data as it reads it back. You can restore any saved file byte for byte, even in formats without a table view.</p>
-				<p>History is local and unencrypted. Keep a separate backup of the entire project, including <code>.dvn</code>. <a href="/guide/keep-it-safe/">Storage and recovery guide</a></p>
+			<section class="wide example" id="example" aria-labelledby="question">
+				<div>
+					<h2 id="question">Why did the average delay change?</h2>
+					<p>The flight log grew by 58 rows. The airline also filled in 153 missing delay times, a change you’d miss if you only counted rows.</p>
+					<a class="link" href="/guide/compare-two-files/">Compare your own files <Icon name="arrow" /></a>
+				</div>
+				<Versions />
 			</section>
+
+			<div class="setup">
+				<div class="wide">
+					<Install />
+				</div>
+			</div>
+
+			<div class="wide learn">
+				<Formats />
+				<section aria-labelledby="learn-title">
+					<h2 id="learn-title">Keep a record of your work</h2>
+					<nav aria-labelledby="learn-title">
+						<a href="/start/first-project/">Save your first dataset <Icon name="arrow" /></a>
+						<a href="/guide/go-back/">Recover an earlier version <Icon name="arrow" /></a>
+						<a href="/tutorials/git-lock/">Match data to a Git commit <Icon name="arrow" /></a>
+						<a href="/guide/papers/">Reproduce a published result <Icon name="arrow" /></a>
+					</nav>
+				</section>
+			</div>
 		</main>
 		<footer>
 			<div class="wide bottom">
@@ -176,7 +147,7 @@ const workflows = [
 				<nav aria-label="Project">
 					<b>Project</b>
 					<a href={github}>GitHub</a>
-					<a href="/developers/changes/">Release notes</a>
+					<a href="/developers/changes/">Release notes {release && `(v${release})`}</a>
 					<a href="/developers/how-it-works/">How dvn works</a>
 					<a href={github + '/issues'}>Report an issue</a>
 				</nav>
@@ -214,10 +185,15 @@ const workflows = [
 </html>
 <style is:global>
 	*, *::before, *::after { box-sizing: border-box; }
-	html {
-		color-scheme: dark; scroll-behavior: smooth; -webkit-text-size-adjust: 100%;
+	html:root {
+		/* The homepage has no sticky documentation header above jump targets. */
+		scroll-padding-top: 0; color-scheme: dark; scroll-behavior: smooth; -webkit-text-size-adjust: 100%;
 	}
-	html[data-theme='light'] { color-scheme: light; }
+	html:root[data-theme='light'] {
+		color-scheme: light;
+		--page: #fffcf6; --panel: #f5f1e8; --raised: #ede8de; --bar: #e3ded3; --terminal: #fffefa;
+		--line: #d3cec3; --grid: #e0dbd0; --ink: #191916; --soft: #46453f; --muted: #636059;
+	}
 	body { margin: 0; background: var(--page); color: var(--soft); font: 1rem/1.55 var(--body); -webkit-font-smoothing: antialiased; }
 	h1, h2, h3 { color: var(--ink); font-weight: 600; letter-spacing: -0.018em; line-height: 1.2; margin: 0; text-wrap: balance; }
 	h2 { font-size: clamp(1.35rem, 1rem + 0.9vw, 1.75rem); }
@@ -226,23 +202,24 @@ const workflows = [
 	a { color: var(--accent); text-underline-offset: 0.2em; }
 	:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 	button:focus-visible, select:focus-visible { outline-offset: -2px; }
-	@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+	@media (prefers-reduced-motion: reduce) { html:root { scroll-behavior: auto; } }
 </style>
 <style>
-	.wide { width: min(73rem, 100% - clamp(2rem, 7vw, 8rem)); margin-inline: auto; }
+	.wide { width: min(73rem, 100% - clamp(2.5rem, 11vw, 10rem)); margin-inline: auto; }
 	.skip { position: absolute; left: -99rem; }
 	.skip:focus { left: 1rem; top: 1rem; background: var(--page); padding: 0.5rem 1rem; z-index: 2; }
-	header { position: relative; z-index: 1; background: var(--panel); border-bottom: 1px solid var(--line); }
-	.mast, #navigation, .tools, .tools a, .actions, .link, .release { display: flex; align-items: center; }
-	.mast { min-height: 3.8rem; gap: 0.9rem; }
+	header { position: relative; z-index: 1; background: var(--paper); }
+	.mast, #navigation, .tools, .tools a, .actions, .link, .download { display: flex; align-items: center; }
+	.mast { min-height: 4.9rem; gap: 0.9rem; }
 	.logo, .logo img { display: block; width: fit-content; }
 	.logo img { height: 1.72rem; width: auto; }
-	#navigation { gap: clamp(1.25rem, 2.5vw, 2rem); margin-left: clamp(1rem, 3vw, 2.75rem); }
-	header a, footer a, .link, .workflows a { color: inherit; text-decoration: none; }
+	#navigation { gap: clamp(1.25rem, 2.5vw, 2rem); margin-left: auto; }
+	/* Developer and agent links also live in the footer. Keep them in the mobile menu. */
+	#navigation .extra { display: none; }
+	header a, footer a, .link, .learn nav a { color: inherit; text-decoration: none; }
 	header a, .tools { font-size: 0.95rem; font-weight: 540; }
-	header a:hover, footer a:hover, .link:hover, .workflows a:hover { color: var(--accent); }
-	.release { color: var(--muted); font: 0.82rem var(--mono); min-height: 2.75rem; }
-	.tools { margin-left: auto; gap: 1rem; }
+	header a:hover, footer a:hover, .link:hover, .learn nav a:hover { color: var(--accent); }
+	.tools { margin-left: 1.25rem; gap: 1rem; }
 	.tools a { gap: 0.3rem; min-height: 2.75rem; }
 	.tools button { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; color: inherit; background: transparent; border: none; cursor: pointer; }
 	.tools button:hover { color: var(--accent); }
@@ -251,81 +228,75 @@ const workflows = [
 	#menu, #menu[aria-expanded=false] :global(svg:last-child), #menu[aria-expanded=true] :global(svg:first-child),
 	:global(html:not([data-theme='light'])) .on-light, :global(html[data-theme='light']) .on-dark { display: none; }
 
-	main { --space: clamp(2.5rem, 5vw, 4.5rem); }
-	main > section + section { margin-top: var(--space); }
-	.intro { display: flex; align-items: center; justify-content: space-between; gap: 1.25rem; padding-block: clamp(1.7rem, 2.6vw, 2.2rem) clamp(1.45rem, 2.2vw, 1.9rem); }
-	h1 { font-size: clamp(1.8rem, 3vw, 2.55rem); font-weight: 610; letter-spacing: -0.028em; }
-	.intro p { font-size: 1.08rem; margin: 0.65rem 0 0; max-width: 44rem; line-height: 1.5; text-wrap: balance; }
-	.actions { flex: none; gap: 1.25rem; }
-	.actions::before { content: ''; order: 1; border-left: 1px solid var(--line); height: 1.2rem; }
-	.actions .link { min-height: 2.75rem; font-size: 1rem; }
-	.actions .link:first-child { color: var(--accent); }
-	.actions .link:last-child { order: 2; }
-	.link { color: var(--ink); font-weight: 570; gap: 0.45rem; width: fit-content; font-size: 0.95rem; }
-	.link :global(svg) { color: var(--accent); flex: none; }
-	.link:hover { text-decoration: underline; }
-	.heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem 2rem; margin-bottom: 1.35rem; }
-	.example { display: grid; grid-template-columns: minmax(0, 2.45fr) minmax(17rem, 1fr); align-items: start; gap: 1.65rem clamp(1.5rem, 3.4vw, 3rem); }
-	.heading .link { flex-shrink: 0; }
-	p code { color: var(--ink); font-size: 0.92em; }
-	.split { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 1.5rem clamp(3rem, 7vw, 7rem); }
-	.split p { margin: 0.9rem 0 1rem; }
-	.benchmark { padding-block: var(--space); background: var(--panel); border-block: 1px solid var(--line); }
-	.benchmark .split { align-items: center; }
-	figure { margin: 0; }
-	figcaption { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 0 1rem; font-weight: 600; color: var(--ink); }
-	figcaption span { font-size: 0.88rem; color: var(--muted); font-weight: 450; }
-	.measure { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 0.35rem; margin-top: 1.1rem; font-size: 0.95rem; }
-	.measure b { color: var(--ink); font: 550 0.9rem var(--mono); }
-	.measure div { grid-column: 1 / -1; height: 0.5rem; background: var(--line); }
-	.measure i { display: block; height: 100%; min-width: 2px; background: var(--accent); }
-	.measure:first-of-type i { background: var(--muted); }
-	.workflow { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: center; gap: 0.85rem 3rem; padding-block: 1.25rem; border-top: 1px solid var(--line); }
-	.workflow h3 { font-size: 1.15rem; }
-	.workflow a { display: inline-flex; align-items: center; gap: 0.5rem; }
-	.workflow a :global(svg) { color: var(--accent); flex: none; }
-	.workflow p { margin: 0.45rem 0 0; font-size: 0.95rem; }
-	.storage { margin-top: calc(var(--space) - 1rem); border-top: 1px solid var(--line); padding-top: 2rem; display: grid; grid-template-columns: 1fr 1.6fr 1.6fr; gap: 0.75rem 2.5rem; }
-	.storage h2 { font-size: 1.3rem; }
-	.storage p { margin: 0; font-size: 0.95rem; }
-	footer { border-top: 1px solid var(--line); background: var(--panel); margin-top: clamp(2.25rem, 5vw, 4rem); padding-block: 2.75rem; font-size: 0.92rem; }
+	body { --paper: #191a1c; --amber: #ffb33c; --stop: var(--amber); }
+	:global(html[data-theme='light']) body { --paper: #f7f2e6; --stop: #e39004; }
+	main { --space: clamp(4rem, 7vw, 6rem); }
+	.hero { background: var(--paper); border-bottom: 1px solid var(--line); overflow: clip; }
+	.cover { display: grid; grid-template-columns: 1fr 1fr; align-items: center; min-height: clamp(31rem, 70svh, 45rem); padding-block: 3.75rem 5rem; }
+	h1 { font-size: clamp(3rem, 7.3vw, 6rem); font-weight: 600; letter-spacing: -0.038em; word-spacing: 0.035em; line-height: 1.04; }
+	h1 span { color: var(--stop); margin-left: 0.015em; }
+	.intro p { font-size: clamp(1.1rem, 1.6vw, 1.36rem); margin: 1.3rem 0 0; max-width: 23em; line-height: 1.52; }
+	.actions { gap: clamp(1.5rem, 2.5vw, 2.25rem); margin-top: 2rem; }
+	.download { min-height: 3rem; padding-inline: 1.4rem; gap: 0.65rem; text-decoration: none; background: var(--amber); color: #161719; font-weight: 630; }
+	.download:hover { background: #ffc565; }
+	.link { color: var(--ink); font-weight: 560; gap: 0.5rem; width: fit-content; min-height: 2.75rem; }
+	.link:hover, .learn nav a:hover { text-decoration: underline; }
+	.actions .link :global(svg) { transform: rotate(90deg); }
+	.example, .learn { display: grid; gap: clamp(2.5rem, 5vw, 5rem); padding-block: var(--space); }
+	.example { grid-template-columns: 1fr minmax(0, 2.3fr); }
+	.example h2 { font-size: clamp(2rem, 2.95vw, 2.6rem); letter-spacing: -0.024em; line-height: 1.1; }
+	.example p { max-width: 42rem; margin: 1.25rem 0 0.6rem; font-size: 1.06rem; }
+	.example :global(svg), .learn nav :global(svg) { color: var(--accent); }
+	.setup { background: var(--panel); border-block: 1px solid var(--line); padding-block: calc(var(--space) * 0.65); }
+	.learn { grid-template-columns: 1.3fr 1fr; }
+	.learn nav { margin-top: 1.5rem; }
+	.learn nav a { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; border-top: 1px solid var(--line); padding-block: 1rem; font-weight: 540; }
+	footer { border-top: 1px solid var(--line); background: var(--panel); padding-block: 2.75rem; font-size: 0.92rem; }
 	.bottom { display: grid; grid-template-columns: 1.6fr 1fr 1.15fr 0.8fr; gap: 2rem; }
 	footer p { color: var(--muted); }
 	footer p a { text-decoration: underline; }
 	footer nav { display: grid; align-content: start; gap: 0.55rem; }
 	footer b { color: var(--ink); font-weight: 600; margin-bottom: 0.2rem; }
 
-	@media (max-width: 60rem) {
-		.intro { flex-direction: column; align-items: start; gap: 0.55rem; padding-bottom: 1.25rem; }
-		.heading { flex-direction: column; align-items: start; gap: 0.65rem; }
-		.example, .split, .storage { grid-template-columns: minmax(0,1fr); }
-		.bottom { grid-template-columns: 1fr 1fr; }
+	@media (max-width: 68rem) {
+		.example { grid-template-columns: minmax(0, 1fr); gap: 1.75rem; max-width: 54rem; }
+		.example p { margin-block: 0.75rem 0.15rem; }
+	}
+	@media (max-width: 54rem) {
+		.learn { grid-template-columns: minmax(0,1fr); }
+		.bottom { grid-template-columns: 1fr 1fr; gap: 1.75rem 1.1rem; }
 		.mast { min-height: 3.35rem; gap: 0.65rem; }
 		.mast .logo img { height: 1.5rem; }
-		.release { font-size: 0.75rem; }
-		.tools { gap: 0; margin-right: -0.7rem; }
+		.tools { margin-left: auto; gap: 0; margin-right: -0.7rem; }
 		.tools a { margin-right: 0.45rem; font-size: 0.88rem; }
 		#theme { margin: 0; }
 		#menu { display: grid; }
 		#navigation { display: none; }
 		#navigation.open { display: grid; position: absolute; inset: 100% 0 auto; gap: 0; padding: 0.5rem 1rem; background: var(--panel); border-block: 1px solid var(--line); }
+		#navigation .extra { display: block; }
 		#navigation a { padding-block: 0.65rem; }
-		.workflow { grid-template-columns: minmax(0,1fr); }
-		.bottom { gap: 1.75rem 1.1rem; }
 		footer { padding-block: 2.25rem; }
 		footer p { margin-bottom: 0; }
 	}
+	@media (max-width: 50rem) {
+		.wide { width: min(35rem, 100% - 3rem); }
+		.cover { grid-template-columns: 1fr; min-height: 0; padding-block: clamp(3rem, 8svh, 5rem) clamp(2.25rem, 6svh, 4rem); gap: 2.25rem; }
+		h1 { font-size: min(15.4vw, 4.75rem); }
+		.intro p { font-size: 1.1rem; margin-top: 1rem; }
+		.actions { margin-top: 1.7rem; }
+		.learn, .example { padding-block: 3.25rem; }
+	}
 	@media (max-width: 36rem) {
-		.intro { padding-block: 1rem 0.45rem; gap: 0.15rem; }
-		h1 { font-size: min(7.1vw, 2rem); }
-		.intro p { font-size: 1rem; line-height: 1.45; margin-top: 0.55rem; }
-		.example { row-gap: 0.65rem; }
-		.actions { gap: 1rem; }
-		.workflow :global(.expressive-code) { --ec-codeFontSize: 0.81rem; }
-		.actions .link { font-size: 0.95rem; }
+		.wide { --gutter: 1.375rem; width: calc(100% - 2 * var(--gutter)); }
+		.mast { min-height: 3.8rem; }
+		.actions { gap: 1.25rem; font-size: 0.95rem; }
+		.download { min-height: 2.85rem; padding-inline: 1.1rem; }
 	}
 	@media (max-width: 22rem) {
 		.mast { gap: 0.45rem; }
+		.wide { --gutter: 1rem; }
+		.actions { gap: 0.9rem; font-size: 0.89rem; }
+		.download { padding-inline: 0.8rem; }
 		.tools a { margin-right: 0; }
 		.tools a :global(svg) { display: none; }
 		.bottom { grid-template-columns: 1fr; }

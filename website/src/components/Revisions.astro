@@ -1,0 +1,69 @@
+<!-- Three versions of a table. The highlighted cell follows the amber square in the dvn mark. -->
+<svg viewBox="0 0 580 444" aria-hidden="true">
+	<defs>
+		<linearGradient id="sheet" x1="0" y1="0" x2="0.55" y2="1">
+			<stop stop-color="var(--back)" />
+			<stop offset="1" stop-color="var(--front)" />
+		</linearGradient>
+		<linearGradient id="cell" x1="0" y1="0" x2="0.88" y2="1">
+			<stop stop-color="#ffd16c" />
+			<stop offset="1" stop-color="#ffa008" />
+		</linearGradient>
+		<linearGradient id="beam" x2="0" y2="1">
+			<stop stop-color="#ffad16" stop-opacity="0.9" />
+			<stop offset="1" stop-color="#ffae00" stop-opacity="0.22" />
+		</linearGradient>
+		<radialGradient id="fade">
+			<stop offset="0.5" stop-color="white" />
+			<stop offset="1" stop-color="white" stop-opacity="0" />
+		</radialGradient>
+		<mask id="vignette" maskUnits="userSpaceOnUse" x="-100" y="-80" width="780" height="604">
+			<ellipse cx="290" cy="222" rx="390" ry="302" fill="url(#fade)" />
+		</mask>
+		<pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse">
+			<circle cx="8" cy="8" r="0.9" fill="var(--rule)" />
+		</pattern>
+		<g id="table">
+			<path d="M58 151v4l210 95 252-114v-4" fill="var(--edge)" />
+			<path d="M268 246v4l252-114v-4" fill="#141416" opacity="0.3" />
+			<path d="M58 151l252-114 210 95-252 114Z" fill="url(#sheet)" stroke="var(--rule)" />
+			<path d="M58 151l252-114 42 19-252 114Z" fill="var(--edge)" opacity="0.25" />
+			<path d="M100 170l252-114M142 189l252-114M184 208l252-114M226 227l252-114
+				M100 132l210 95M142 113l210 95M184 94l210 95M226 75l210 95M268 56l210 95"
+				fill="none" stroke="var(--rule)" />
+			<path d="M268 208l42-19 42 19-42 19Z" fill="url(#cell)" stroke="#ffc04a" />
+		</g>
+		<g id="column" fill="url(#beam)">
+			<path d="M268 208l42 19v80l-42-19Z" />
+			<path d="M352 208l-42 19v80l42-19Z" opacity="0.6" />
+		</g>
+	</defs>
+	<rect x="-100" y="-80" width="780" height="604" fill="url(#dots)" mask="url(#vignette)" opacity="0.5" />
+	<path d="M58 151v160M520 132v160M268 246v160" stroke="var(--edge)" stroke-dasharray="3 5" />
+	<g class="sheets">
+		<use href="#table" y="160" opacity="0.75" />
+		<use href="#column" y="80" opacity="0.6" />
+		<use href="#table" y="80" />
+		<use href="#column" />
+		<use href="#table" />
+		<path d="M268 208v-40M310 227v-40M352 208v-40" stroke="var(--stop)" stroke-dasharray="3 4" />
+		<path fill="#ed8d00" d="M268 165l42 19v7l-42-19Z" />
+		<path fill="#c97000" d="M352 165l-42 19v7l42-19Z" />
+		<path fill="url(#cell)" d="M268 165l42-19 42 19-42 19Z" />
+	</g>
+</svg>
+<style>
+	svg {
+		--back: #232427; --front: #45474a; --edge: #a2a3a3; --rule: #717376;
+		display: block; width: 100%; overflow: visible;
+		--shadow: #0006;
+	}
+	.sheets { filter: drop-shadow(0 20px 16px var(--shadow)); }
+	:global(html[data-theme='light']) svg {
+		--back: #f9f6eb; --front: #fffefa; --edge: #aca48e; --rule: #b1a68f;
+		--shadow: #67461838;
+	}
+	@media (max-width: 50rem) {
+		svg { max-width: 26rem; justify-self: center; }
+	}
+</style>

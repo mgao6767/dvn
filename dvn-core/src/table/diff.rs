@@ -132,11 +132,9 @@ pub(crate) trait Rows {
     fn sparse(&self, _row: u64) -> Option<(&'static str, u64)> {
         None
     }
-    /// For a column of group names, the first row of the first repeated
-    /// name and the number of repetitions across all groups, if known.
-    fn repetitions(&self, _column: usize) -> Option<(u64, u64)> {
-        None
-    }
+    /// If a column holds the names of groups, visit each distinct name
+    /// and its rows in order, without expanding the groups.
+    fn groups(&self, _column: usize, _visit: &mut dyn FnMut(&str, Range<u64>)) {}
     /// The format and whether numbers are big-endian. Where this, the kind and the width of
     /// a column agree in two versions, equal bytes are equal values unless they are references.
     fn coding(&self) -> (Format, bool);

@@ -144,17 +144,52 @@ fn the_variable_name_alone_cannot_identify_a_sample() {
     let s = Sandbox::new();
     fs::write(s.0.join("a.mat"), sparse(100_000, 2.)).unwrap();
     fs::write(s.0.join("b.mat"), sparse(100_000, 3.)).unwrap();
-    let got = s.ok(&[
-        "diff", "--files", "a.mat", "b.mat", "--key", "variable", "--memory", "32MiB", "--json",
-        "--limit", "1",
-    ]);
-    for expected in [
-        "rows 1 and 2 of the old version",
-        "999,999,998 more repeat one",
-        r#""different":true"#,
-    ] {
-        assert!(got.contains(expected), "{got}");
+    for numbers in [false, true] {
+        let mut args = vec![
+            "diff", "--files", "a.mat", "b.mat", "--key", "variable", "--memory", "32MiB",
+            "--json", "--limit", "1",
+        ];
+        if numbers {
+            args.push("--key-numbers")
+        }
+        let got = s.ok(&args);
+        for expected in [
+            "rows 1 and 2 of the old version",
+            "999,999,998 more repeat one",
+            r#""different":true"#,
+        ] {
+            assert!(got.contains(expected), "{got}");
+        }
     }
+}
+
+#[test]
+fn numeric_variable_names_can_repeat_across_arrays() {
+    let s = Sandbox::new();
+    for (path, value) in [("a.mat", 1f64), ("b.mat", 2.)] {
+        let mut file = Vec::new();
+        for (name, n) in [("01", 1), ("1", 1), ("x", 3)] {
+            for word in [0, n, 1, 0, name.len() as u32 + 1] {
+                file.extend(word.to_le_bytes());
+            }
+            file.extend(name.bytes());
+            file.push(0);
+            for _ in 0..n {
+                file.extend(value.to_le_bytes());
+            }
+        }
+        fs::write(s.0.join(path), file).unwrap();
+    }
+    let mut args = vec![
+        "diff", "--files", "a.mat", "b.mat", "--key", "variable", "--json",
+    ];
+    let got = s.ok(&args);
+    assert!(got.contains("rows 3 and 4 of the old version"), "{got}");
+    assert!(got.contains("1 more repeat one"), "{got}");
+    args.push("--key-numbers");
+    let got = s.ok(&args);
+    assert!(got.contains("rows 1 and 2 of the old version"), "{got}");
+    assert!(got.contains("2 more repeat one"), "{got}");
 }
 
 #[test]

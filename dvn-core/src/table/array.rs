@@ -417,14 +417,14 @@ impl<T: Text> Rows for Array<T> {
     fn sparse(&self, row: u64) -> Option<(&'static str, u64)> {
         self.zeros(row)
     }
-    fn repetitions(&self, column: usize) -> Option<(u64, u64)> {
-        if !self.long || column != 0 {
-            return None;
+    fn groups(&self, column: usize, visit: &mut dyn FnMut(&str, Range<u64>)) {
+        if self.long && column == 0 {
+            for part in &self.parts {
+                if !part.rows.is_empty() {
+                    visit(&part.name, part.rows.clone())
+                }
+            }
         }
-        let mut groups = self.parts.iter().filter(|p| !p.rows.is_empty());
-        let count = self.count() - groups.clone().count() as u64;
-        let first = groups.find(|p| p.rows.end - p.rows.start > 1)?;
-        Some((first.rows.start, count))
     }
     fn coding(&self) -> (Format, bool) {
         (self.format, self.parts[0].grid.big)

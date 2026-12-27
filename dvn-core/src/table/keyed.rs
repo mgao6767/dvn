@@ -288,17 +288,30 @@ pub(super) fn compare(
     let mut twice = (Twice::default(), Twice::default());
     // A whole array shares a name. Sorting billions of copies of that
     // name would put them all in the same round, however small the budget.
-    if let [key] = keys
-        && !columns.numbers
-    {
+    if let [key] = keys {
         let pair = &columns.shared[*key];
         for (side, column, seen) in [
             (&*tables.old, pair.old, &mut twice.0),
             (&*tables.new, pair.new, &mut twice.1),
         ] {
-            if let Some((first, count)) = side.repetitions(column) {
-                seen.first = Some((first + 1, first));
-                seen.count = count;
+            let mut names = BTreeMap::new();
+            side.groups(column, &mut |name, rows| {
+                // With --key-numbers, even two different names may be
+                // the same key. Then every row of the second group repeats.
+                let first = if columns.numbers
+                    && let Some(key) = number(name.as_bytes())
+                {
+                    *names.entry(key).or_insert(rows.start)
+                } else {
+                    rows.start
+                };
+                let next = (first + 1).max(rows.start);
+                if next < rows.end {
+                    seen.first.get_or_insert((next, first));
+                    seen.count += rows.end - next;
+                }
+            });
+            if seen.first.is_some() {
                 rounds = 0;
                 break;
             }

@@ -8,6 +8,8 @@ use std::{
     io::{Cursor, Read},
 };
 mod fields;
+mod objects;
+const OBJECT: &str = "the NumPy object array has an unsupported value type";
 use fields::Dtype;
 
 pub(super) fn offset(head: &[u8]) -> Answer<u64> {
@@ -168,8 +170,13 @@ pub(super) fn arrays(format: Format, file: &[u8], out: &mut Contents) -> Answer<
             return Err(SIZE);
         }
         left -= bytes.len();
+        let before = (out.parts.len(), out.bytes.len());
         match member(&name, &bytes, out) {
-            Err(TYPE) => out.skip(&name),
+            Err(TYPE | OBJECT) => {
+                out.parts.truncate(before.0);
+                out.bytes.truncate(before.1);
+                out.skip(&name);
+            }
             other => other?,
         }
     }
@@ -186,6 +193,10 @@ fn member(name: &str, file: &[u8], out: &mut Contents) -> Answer<()> {
     }
     let (head, raw) = file.split_at_checked(end as usize).ok_or(SIZE)?;
     let (dtype, shape, first) = header(head)?;
+    if matches!(&dtype, Dtype::Scalar(s) if matches!(s.as_str(), "|O" | "|O4" | "|O8")) {
+        return objects::read(out, name, shape, first, raw)
+            .map_err(|why| if why == TYPE { OBJECT } else { why });
+    }
     let width = dtype.width()?;
     let size = shape
         .iter()

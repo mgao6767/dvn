@@ -34,7 +34,7 @@ pub(super) struct Packed<T> {
     at: u64,
 }
 
-fn take<T: Text>(cursor: &mut Cursor, text: &mut T, into: &mut [u8]) -> Step<()> {
+pub(super) fn take<T: Text>(cursor: &mut Cursor, text: &mut T, into: &mut [u8]) -> Step<()> {
     let mut rest = into;
     while !rest.is_empty() {
         let part = cursor.some(text)?;

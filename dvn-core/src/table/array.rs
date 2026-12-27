@@ -73,6 +73,7 @@ enum Type {
     Float,
     Bool,
     Text,
+    Object,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -122,6 +123,7 @@ impl Grid {
             Type::Float => "float",
             Type::Bool => "bool",
             Type::Text => "text",
+            Type::Object => "object",
         }
         .to_owned();
         kind.push_str(&(self.bytes * 8).to_string());
@@ -159,6 +161,8 @@ impl Grid {
 enum Data<T> {
     Plain(T),
     Packed(Box<gzip::Packed<T>>),
+    Mat(Box<container::matlab::Pages<T>>),
+    Hdf(Box<container::hdf5::pages::Pages<T>>),
     Held(Vec<u8>),
     // FITS can mix streamable images with decoded tables and tiles.
     Appended(Box<Self>, u64, Vec<u8>),
@@ -190,6 +194,8 @@ impl<T: Text> Data<T> {
                 Ok(())
             }
             Self::Plain(text) => rows::read(text, range, into),
+            Self::Mat(pages) => pages.read(range, into),
+            Self::Hdf(pages) => pages.read(range, into),
             Self::Packed(gz) => gz.read(range, into),
             Self::Held(bytes) => {
                 into.clear();
@@ -418,7 +424,7 @@ impl<T: Text> Rows for Array<T> {
     fn holds(&self, column: usize) -> &'static str {
         if self.long && column < 2 {
             "text"
-        } else if self.long && self.parts.len() > 1 {
+        } else if self.long && (self.parts.len() > 1 || self.parts[0].grid.kind == Type::Object) {
             ""
         } else if self.parts[0].grid.kind == Type::Text {
             "text"
@@ -451,6 +457,9 @@ impl<T: Text> Rows for Array<T> {
         Ok(true)
     }
     fn value(&self, column: usize, cell: &[u8]) -> Vec<u8> {
+        if self.long && column == 2 && self.sample(cell).0.grid.kind == Type::Object {
+            return self.literal(cell).unwrap_or_default().as_bytes().to_vec();
+        }
         if self.long && column == 2 && self.sample(cell).0.grid.kind == Type::Text {
             // Distinguish empty text from a missing value and "1" from 1.
             return self.field(column, cell).map_or_else(Vec::new, |s| {
@@ -469,6 +478,14 @@ impl<T: Text> Rows for Array<T> {
                 return None;
             }
             let (part, raw) = self.sample(cell);
+            if part.grid.kind == Type::Object {
+                let value = self.literal(cell)?;
+                return value
+                    .parse()
+                    .map(Number::Whole)
+                    .ok()
+                    .or_else(|| value.parse().map(Number::Real).ok());
+            }
             if part.grid.kind == Type::Bool {
                 return None;
             }
@@ -478,7 +495,10 @@ impl<T: Text> Rows for Array<T> {
         }
     }
     fn show(&mut self, _: u64, column: usize, cell: &[u8]) -> Result<String> {
-        if self.long && (column == 0 || column == 2 && self.sample(cell).0.grid.kind == Type::Text)
+        if self.long
+            && (column == 0
+                || column == 2
+                    && matches!(self.sample(cell).0.grid.kind, Type::Text | Type::Object))
         {
             return Ok(self
                 .field(column, cell)

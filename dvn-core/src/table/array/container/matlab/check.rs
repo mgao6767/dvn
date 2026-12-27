@@ -74,7 +74,7 @@ pub(super) fn file(mut file: Vec<u8>, room: usize) -> Answer<Vec<u8>> {
 
 // A short tag includes up to four bytes of data. Long tags and their
 // payloads are padded to eight bytes, except for a compressed payload.
-fn element<'a>(data: &mut &'a [u8], big: bool) -> Answer<(u64, &'a [u8])> {
+pub(super) fn element<'a>(data: &mut &'a [u8], big: bool) -> Answer<(u64, &'a [u8])> {
     let tag = uint(big, data, 0, 4).ok_or(BAD)?;
     let short = (tag >> 16) as usize;
     if short != 0 {
@@ -149,6 +149,28 @@ fn check(data: &mut [u8], big: bool, depth: usize, items: &mut usize) -> Answer<
         data[end..].fill(0);
         data[8..12].copy_from_slice(&word(flags - 1, big));
     }
+    if class == 16 {
+        // A function handle wraps a scalar struct describing the function.
+        // Keep the outer name and expose only the saved fields.
+        let mut tail = &data[at..];
+        let (tag, child) = element(&mut tail, big)?;
+        if tag != 14 || !tail.is_empty() || uint(big, child, 8, 4) != Some(2) {
+            return Err(BAD);
+        }
+        let mut fields = child;
+        for _ in 0..3 {
+            element(&mut fields, big)?;
+        }
+        let start = at + 8 + child.len() - fields.len();
+        let len = fields.len();
+        data.copy_within(start..start + len, at);
+        data[at + len..].fill(0);
+        data[8..12].copy_from_slice(&word(2, big));
+        return check(data, big, depth + 1, items);
+    }
+    if matches!(class, 2 | 3) {
+        fields(&mut data[at..end], big)?;
+    }
     let mut field = 0;
     while at < end {
         let mut tail = &data[at..end];
@@ -173,6 +195,58 @@ fn check(data: &mut [u8], big: bool, depth: usize, items: &mut usize) -> Answer<
         }
         field += 1;
         at = next;
+    }
+    Ok(())
+}
+
+// Some writers repeat a field name. Lookup by name would then return
+// the first value for every copy. Use SciPy's _1_name, _2_name convention.
+fn fields(data: &mut [u8], big: bool) -> Answer<()> {
+    let mut tail = &*data;
+    let width = uint(big, element(&mut tail, big)?.1, 0, 4).ok_or(BAD)? as usize;
+    let at = data.len() - tail.len();
+    let names = element(&mut tail, big)?.1;
+    if width == 0 || names.len() % width != 0 {
+        return Err(BAD);
+    }
+    if names.len() / width > 16384 || width > 4096 {
+        return Err(MANY);
+    }
+    if names.len() <= width {
+        return Ok(());
+    }
+    let mut seen = BTreeMap::new();
+    let mut replacements = Vec::new();
+    for (i, slot) in names.chunks_exact(width).enumerate() {
+        let key = slot.split(|b| *b == 0).next().unwrap();
+        let count = seen.entry(key).or_insert(0);
+        if *count > 0 {
+            let mut bytes = format!("_{count}_").into_bytes();
+            bytes.extend(key);
+            if bytes.len() >= width {
+                return Err("duplicate MATLAB field names");
+            }
+            replacements.push((i, bytes));
+        }
+        *count += 1;
+    }
+    if replacements
+        .iter()
+        .any(|(_, key)| seen.contains_key(key.as_slice()))
+    {
+        return Err("duplicate MATLAB field names");
+    }
+    let start = at
+        + if uint(big, data, at, 4).ok_or(BAD)? > 65535 {
+            4
+        } else {
+            8
+        };
+    for (i, bytes) in replacements {
+        let at = start + i * width;
+        let slot = data.get_mut(at..at + width).ok_or(BAD)?;
+        slot.fill(0);
+        slot[..bytes.len()].copy_from_slice(&bytes);
     }
     Ok(())
 }

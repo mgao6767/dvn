@@ -17,3 +17,22 @@ for version in (1, 2):
             f.createDimension("x", 2)
             f.createVariable("time", "i4", ("time",))[:] = [1, 2]
             f.createVariable("signal", "f4", ("time", "x"))[:] = [[0, 1], [2, version + 0.25]]
+
+# A small file with a large logical array. Only the last chunk is allocated.
+for suffix in ("h5", "nc4", "mat"):
+    path = here / f"paged.{suffix}"
+    options = {"userblock_size": 512} if suffix == "mat" else {}
+    with h5py.File(path, "w", **options) as f:
+        counts = f.create_dataset("counts", shape=(400000, 3), dtype=">i8",
+                                  chunks=(2048, 3), fillvalue=-1, compression="gzip")
+        counts[-1, :] = [7, 9, 2**53 + 1]
+        if suffix == "mat":
+            counts.attrs["MATLAB_class"] = np.bytes_("int64")
+        elif suffix == "nc4":
+            f.attrs["_NCProperties"] = np.bytes_("version=2")
+            counts.attrs["_FillValue"] = np.int64(-1)
+        else:
+            f["label"] = ["sample"]
+    if suffix == "mat":
+        with path.open("r+b") as f:
+            f.write(b"MATLAB 7.3 MAT-file".ljust(116) + bytes(9) + b"\x02IM")

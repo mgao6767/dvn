@@ -108,7 +108,7 @@ Files containing several arrays still have one `file` line. Each reading has a n
 | `hdf5` | `dataset` | `/run/counts` |
 | `netcdf`, `mat` | `variable` | `price` |
 | `npz` | `array` | `orders.product` |
-| `npy` with records or text | `field` | `product` |
+| `npy` with records, text or object values | `field` | `product` or `value` |
 | `fits` with several images | `image` | `SCI` |
 | `fits` with tables or random groups | `array` | `CAT.flux` |
 | `npy`, `mrc`, `nifti` with complex or color samples | `component` | `imag` or `blue` |

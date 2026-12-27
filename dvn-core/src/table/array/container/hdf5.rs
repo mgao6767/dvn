@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod fields;
 mod filters;
+pub(in crate::table::array) mod pages;
 
 pub(super) fn options(room: usize) -> OpenOptions {
     OpenOptions::default()
@@ -21,6 +22,15 @@ pub(super) fn options(room: usize) -> OpenOptions {
 pub(super) fn read(file: Vec<u8>, out: &mut Contents) -> Answer<Format> {
     let options = options(out.room);
     let file = Hdf5File::from_vec_with_options(file, options).map_err(|_| BAD)?;
+    datasets(file, out, false, None)
+}
+
+fn datasets(
+    file: Hdf5File,
+    out: &mut Contents,
+    mat: bool,
+    mut pages: Option<&mut pages::Index>,
+) -> Answer<Format> {
     let root = file.root_group().map_err(|_| BAD)?;
     let nc = root
         .raw_attributes()
@@ -44,9 +54,18 @@ pub(super) fn read(file: Vec<u8>, out: &mut Contents) -> Answer<Format> {
             return Err(MANY);
         }
         for child in groups {
+            if mat {
+                if !child.name().starts_with('#') {
+                    out.skip(child.name());
+                }
+                continue;
+            }
             pending.push((format!("{path}{}/", child.name()), child))
         }
         for dataset in datasets {
+            if mat && dataset.name().starts_with('#') {
+                continue;
+            }
             if nc
                 && dataset
                     .attribute("NAME")
@@ -57,7 +76,7 @@ pub(super) fn read(file: Vec<u8>, out: &mut Contents) -> Answer<Format> {
             {
                 continue;
             }
-            let prefix = if nc { "" } else { "/" };
+            let prefix = if nc || mat { "" } else { "/" };
             let name = format!("{prefix}{path}{}", dataset.name());
             objects.insert(dataset.address(), name.clone());
             arrays.push((name, dataset));
@@ -68,6 +87,20 @@ pub(super) fn read(file: Vec<u8>, out: &mut Contents) -> Answer<Format> {
     }
     for (name, d) in arrays {
         let mut shape = d.shape().to_vec();
+        if let Some(index) = pages.as_mut() {
+            if let Some((kind, width, _)) = numeric(d.dtype())
+                && !(kind == Type::Float && width == 2)
+                && !shape.is_empty()
+                && !shape.contains(&0)
+            {
+                index.add(name, d, out, mat, nc)?;
+                continue;
+            }
+            if mat || d.raw_byte_len().map_err(|_| BAD)? > out.room - out.bytes.len() {
+                out.skip(&name);
+                continue;
+            }
+        }
         if d.raw_byte_len().map_err(|_| BAD)? > out.room {
             return Err(LARGE);
         }
@@ -112,10 +145,16 @@ pub(super) fn read(file: Vec<u8>, out: &mut Contents) -> Answer<Format> {
             reader.read(name, shape, d.dtype(), &raw, 0)?;
         }
     }
-    Ok(if nc { Format::Netcdf } else { Format::Hdf5 })
+    Ok(if mat {
+        Format::Mat
+    } else if nc {
+        Format::Netcdf
+    } else {
+        Format::Hdf5
+    })
 }
 
-fn numeric(dtype: &Datatype) -> Option<(Type, usize, bool)> {
+pub(super) fn numeric(dtype: &Datatype) -> Option<(Type, usize, bool)> {
     let (kind, n, order) = match dtype {
         Datatype::FixedPoint {
             size: size @ (1 | 2 | 4 | 8),

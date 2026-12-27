@@ -2531,10 +2531,13 @@ def run_npz(ctx):
         name = f"measurements-{version}.npz"
         path = os.path.join(ctx.folder, name)
         record = np.array([("north", 2**53 + 1), ("south", 7)], dtype=[("site", "U5"), ("id", ">u8")])
-        save(path, sample=record, signal=np.asfortranarray(np.arange(18).reshape(3, 6)))
+        labels = np.array([["west", None, ""], ["west", 2**53 + 1, 2.75]], dtype=object, order="F")
+        save(path, sample=record, signal=np.asfortranarray(np.arange(18).reshape(3, 6)), labels=labels)
         with np.load(path, allow_pickle=False) as f:
             arrays = [("sample." + key, f["sample"][key]) for key in record.dtype.names]
             arrays.append(("signal", f["signal"]))
+            # Compare with the input directly. Never unpickle a file.
+            arrays.append(("labels", labels))
             check_stack(ctx, "npz", name, sorted(arrays))
 
 
@@ -2555,8 +2558,15 @@ def check_stack(ctx, fmt, name, arrays, label=None):
         for ix, value in np.ndenumerate(ordered):
             index = reversed(ix) if fmt in ("fits", "mat", "nifti", "mrc") else ix
             pos = ",".join(str(i + 1) for i in index) or "1"
-            if np.ma.is_masked(ordered[ix]):
+            if np.ma.is_masked(ordered[ix]) or value is None:
                 ref = NULL
+            elif values.dtype.kind == "O":
+                if isinstance(value, str):
+                    ref = c_text(value)
+                elif isinstance(value, float):
+                    ref = c_float(value, 64)
+                else:
+                    ref = c_int(value)
             elif values.dtype.kind == "f":
                 ref = c_float(value, values.itemsize * 8)
             elif values.dtype.kind in "US":

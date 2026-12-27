@@ -4,14 +4,14 @@ use super::{Answer, BAD, Contents, SIZE, Type, sparse};
 use crate::table::{array::Scale, layout::uint};
 
 pub(super) struct Header<'a> {
-    big: bool,
-    kind: Type,
-    width: usize,
-    class: u64,
-    rows: usize,
-    cols: usize,
-    complex: bool,
-    name: &'a str,
+    pub(super) big: bool,
+    pub(super) kind: Type,
+    pub(super) width: usize,
+    pub(super) class: u64,
+    pub(super) rows: usize,
+    pub(super) cols: usize,
+    pub(super) complex: bool,
+    pub(super) name: &'a str,
 }
 
 pub(super) fn header(file: &[u8]) -> Option<Header<'_>> {

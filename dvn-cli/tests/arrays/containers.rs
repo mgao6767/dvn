@@ -103,3 +103,46 @@ fn converting_a_classic_file_to_netcdf4_preserves_the_readings() {
     let diff = s.ok(&["diff", "HEAD~1", "HEAD"]);
     assert!(diff.contains("0 added, 0 removed, 0 changed"), "{diff}");
 }
+
+#[test]
+fn large_hdf5_datasets_read_only_the_requested_range() {
+    let s = Sandbox::new();
+    for (path, file, expected, missing) in [
+        (
+            "paged.h5",
+            include_bytes!("paged.h5").as_slice(),
+            r#"["/counts","400000,3","9007199254740993"]"#,
+            r#"["/counts","399999,3","-1"]"#,
+        ),
+        (
+            "paged.nc4",
+            include_bytes!("paged.nc4").as_slice(),
+            r#"["counts","400000,3","9007199254740993"]"#,
+            r#"["counts","399999,3",null]"#,
+        ),
+        (
+            "paged.mat",
+            include_bytes!("paged.mat").as_slice(),
+            r#"["counts","3,400000","9007199254740993"]"#,
+            r#"["counts","3,399999","-1"]"#,
+        ),
+    ] {
+        fs::write(s.0.join(path), file).unwrap();
+        let got = s.ok(&[
+            "--memory",
+            "32",
+            "show",
+            path,
+            "--rows",
+            "1199997:1200001",
+            "--json",
+        ]);
+        assert!(
+            got.contains(expected) && got.contains(missing),
+            "{path} {got}"
+        );
+        if path == "paged.h5" {
+            assert!(got.contains(r#"["/label","1","sample"]"#), "{got}");
+        }
+    }
+}

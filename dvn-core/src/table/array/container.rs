@@ -5,7 +5,15 @@ use super::{
 };
 use crate::table::contained;
 
-mod hdf5;
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn automatic_memory_can_grow_past_a_gibibyte_without_reserving_it() {
+    let contents = Contents::new(16 << 30);
+    assert_eq!(contents.room, 2 << 30);
+    assert_eq!(contents.bytes.capacity(), 0);
+}
+
+pub(super) mod hdf5;
 mod legacy;
 pub(super) mod matlab;
 mod netcdf;
@@ -28,7 +36,9 @@ impl Contents {
         Self {
             parts: Vec::new(),
             bytes: Vec::new(),
-            room: (memory / 8).min(1 << 30),
+            // Two versions can each need the file, decoded values and
+            // temporary buffers at the same time.
+            room: memory / 8,
             skipped: 0,
             examples: Vec::new(),
         }
@@ -39,8 +49,8 @@ impl Contents {
             self.examples.push(crate::visible(name));
         }
     }
-    // Store UTF-8 alongside the grids. A pair of offsets fits in a sample.
-    // Both offsets out of bounds denote a missing string.
+    // A sample points at length-prefixed UTF-8. A 64-bit offset also
+    // reaches strings stored after several GiB of numeric arrays.
     pub(super) fn strings<S: AsRef<str>>(
         &mut self,
         name: String,
@@ -56,13 +66,12 @@ impl Contents {
             if let Some(value) = value {
                 let data = value.as_ref().as_bytes();
                 let start = self.bytes.len();
-                if data.len() > self.room - start {
+                crate::table::varint(data.len() as u64, &mut self.bytes);
+                if data.len() > self.room.checked_sub(self.bytes.len()).ok_or(LARGE)? {
                     return Err(LARGE);
                 }
                 self.bytes.extend(data);
-                let stop = self.bytes.len();
-                self.bytes[at..at + 4].copy_from_slice(&(start as u32).to_le_bytes());
-                self.bytes[at + 4..at + 8].copy_from_slice(&(stop as u32).to_le_bytes());
+                self.bytes[at..at + 8].copy_from_slice(&(start as u64).to_le_bytes());
             } else {
                 self.bytes[at..at + 8].fill(255);
             }
@@ -121,21 +130,40 @@ pub(super) fn open<T: Text>(
     memory: usize,
 ) -> Step<Array<T>> {
     let mut out = Contents::new(memory);
-    if size > out.room as u64 {
-        return Err(Stop::Why(LARGE));
-    }
-    let mut file = Vec::with_capacity(size as usize);
-    rows::read(&mut text, 0..size, &mut file)?;
-    drop(text);
-    let format = contained(|| match format {
-        Format::Hdf5 => hdf5::read(file, &mut out),
-        Format::Netcdf if file.starts_with(b"\x89HDF\r\n\x1a\n") => hdf5::read(file, &mut out),
-        Format::Mat => matlab::read(file, &mut out),
-        Format::Npz | Format::Npy => super::numpy::arrays(format, &file, &mut out),
-        _ => netcdf::read(&file, &mut out),
-    })
-    .unwrap_or(Err(BAD))
-    .map_err(Stop::Why)?;
+    let result = if size > out.room as u64 {
+        Err(LARGE)
+    } else {
+        let mut file = Vec::with_capacity(size as usize);
+        rows::read(&mut text, 0..size, &mut file)?;
+        contained(|| match format {
+            Format::Hdf5 => hdf5::read(file, &mut out),
+            Format::Netcdf if file.starts_with(b"\x89HDF\r\n\x1a\n") => hdf5::read(file, &mut out),
+            Format::Mat => matlab::read(file, &mut out),
+            Format::Npz | Format::Npy => super::numpy::arrays(format, &file, &mut out),
+            _ => netcdf::read(&file, &mut out),
+        })
+        .unwrap_or(Err(BAD))
+    };
+    let (format, data) = match result {
+        Err(LARGE) if matches!(format, Format::Hdf5 | Format::Netcdf | Format::Mat) => {
+            out = Contents::new(memory);
+            let mut head = Vec::new();
+            rows::read(&mut text, 0..size.min(128), &mut head)?;
+            if format == Format::Mat
+                && !matches!(head.get(124..128), Some(b"\0\x02IM" | b"\x02\0MI"))
+            {
+                (format, matlab::pages::open(text, size, &mut out)?)
+            } else if format == Format::Netcdf && head.starts_with(b"CDF") {
+                return Err(Stop::Why(LARGE));
+            } else {
+                hdf5::pages::open(text, size, format == Format::Mat, &mut out)?
+            }
+        }
+        other => (
+            other.map_err(Stop::Why)?,
+            Data::Held(std::mem::take(&mut out.bytes)),
+        ),
+    };
     out.parts.sort_by(|a, b| a.name.cmp(&b.name));
     if out.parts.windows(2).any(|w| w[0].name == w[1].name) {
         return Err(Stop::Why("duplicate dataset names"));
@@ -159,12 +187,5 @@ pub(super) fn open<T: Text>(
             out.examples.join(", ")
         ))
     }
-    Array::collect(
-        Data::Held(out.bytes),
-        format,
-        out.parts,
-        notes,
-        out.skipped == 0,
-    )
-    .map_err(Stop::Why)
+    Array::collect(data, format, out.parts, notes, out.skipped == 0).map_err(Stop::Why)
 }

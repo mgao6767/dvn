@@ -83,3 +83,75 @@ fn a_sparse_matrix_can_be_paged_without_expanding_it() {
         assert!(got.contains(expected), "{got}");
     }
 }
+
+#[test]
+fn function_handles_show_their_saved_description() {
+    let s = Sandbox::new();
+    fs::write(s.0.join("task.mat"), include_bytes!("handle.mat")).unwrap();
+    let got = s.ok(&["show", "task.mat", "--json"]);
+    assert!(got.contains(r#"["task.function","1","measure"]"#), "{got}");
+}
+
+#[test]
+fn dense_arrays_larger_than_the_budget_can_be_paged_in_mixed_workspaces() {
+    let s = Sandbox::new();
+    for (path, compressed) in [
+        ("dense.mat", true),
+        ("plain.mat", false),
+        ("old.mat", false),
+    ] {
+        let mut file = include_bytes!("dense.mat").to_vec();
+        if path == "old.mat" {
+            file = [50u32, 3, 2000000, 0, 2]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect();
+            file.extend(b"A\0");
+            file.resize(file.len() + 6_000_000, 0);
+            *file.last_mut().unwrap() = 42;
+            file.extend([51u32, 1, 3, 0, 6].into_iter().flat_map(u32::to_le_bytes));
+            file.extend(b"title\0run");
+        } else if !compressed {
+            use std::io::Read;
+            let mut unpacked = file[..128].to_vec();
+            let mut data = &file[128..];
+            while !data.is_empty() {
+                let n = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
+                flate2::read::ZlibDecoder::new(&data[8..8 + n])
+                    .read_to_end(&mut unpacked)
+                    .unwrap();
+                data = &data[8 + n..];
+            }
+            file = unpacked;
+        }
+        fs::write(s.0.join(path), file).unwrap();
+        let got = s.ok(&[
+            "--memory",
+            "32",
+            "show",
+            path,
+            "--rows",
+            "6000000:6000001",
+            "--json",
+        ]);
+        for expected in [r#"["A","3,2000000","42"]"#, r#"["title","1","run"]"#] {
+            assert!(got.contains(expected), "{path} {got}");
+        }
+    }
+}
+
+#[test]
+fn duplicate_matlab_fields_keep_their_distinct_values() {
+    let s = Sandbox::new();
+    let mut bytes = include_bytes!("handle.mat").to_vec();
+    let at = bytes.windows(8).position(|v| v == b"function").unwrap();
+    bytes[at..at + 8].copy_from_slice(b"type\0\0\0\0");
+    fs::write(s.0.join("duplicate.mat"), bytes).unwrap();
+    let got = s.ok(&["show", "duplicate.mat", "--json"]);
+    for v in [
+        r#"["task.type","1","measure"]"#,
+        r#"["task._1_type","1","simple"]"#,
+    ] {
+        assert!(got.contains(v), "{got}");
+    }
+}

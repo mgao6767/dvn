@@ -6,6 +6,10 @@ use matio_rs::pure::{Data, MatFile, Value};
 
 mod check;
 mod level4;
+pub(super) mod pages;
+mod stored;
+pub(in crate::table::array) use pages::Pages;
+pub(super) use stored::chars;
 
 pub(in crate::table::array) fn starts(head: &[u8]) -> bool {
     matches!(
@@ -20,8 +24,13 @@ pub(super) fn read(file: Vec<u8>, out: &mut Contents) -> Answer<Format> {
     } else {
         let file = check::file(file, out.room)?;
         let mat = MatFile::from_bytes(&file).map_err(|_| BAD)?;
+        let mut pending = Vec::new();
         for (name, value) in mat.iter() {
-            variable(out, name.to_owned(), value, 0)?;
+            variable(out, name.to_owned(), value, 0, &mut pending)?;
+        }
+        if !pending.is_empty() {
+            drop(mat);
+            stored::read(&file, pending, out)?;
         }
     }
     for part in &mut out.parts {
@@ -30,7 +39,13 @@ pub(super) fn read(file: Vec<u8>, out: &mut Contents) -> Answer<Format> {
     Ok(Format::Mat)
 }
 
-fn variable(out: &mut Contents, name: String, v: &Value, depth: usize) -> Answer<()> {
+fn variable(
+    out: &mut Contents,
+    name: String,
+    v: &Value,
+    depth: usize,
+    pending: &mut Vec<String>,
+) -> Answer<()> {
     if depth > 32 || name.len() > 4096 || v.dims().len() > 64 {
         return Err(MANY);
     }
@@ -40,7 +55,8 @@ fn variable(out: &mut Contents, name: String, v: &Value, depth: usize) -> Answer
         .iter()
         .try_fold(1usize, |n, d| n.checked_mul(*d))
         .ok_or(SIZE)?;
-    let nested = |out: &mut Contents, path, child| variable(out, path, child, depth + 1);
+    let mut nested =
+        |out: &mut Contents, path, child| variable(out, path, child, depth + 1, pending);
     match v {
         Value::Numeric(a) => {
             if let Some(im) = a.imag() {
@@ -127,7 +143,12 @@ fn variable(out: &mut Contents, name: String, v: &Value, depth: usize) -> Answer
                 part(out, name, a.real())?;
             }
         }
-        Value::Unsupported { .. } => out.skip(&name),
+        Value::Unsupported { .. } => {
+            if pending.len() >= 4096 {
+                return Err(MANY);
+            }
+            pending.push(name);
+        }
     }
     Ok(())
 }
@@ -252,6 +273,32 @@ fn sparse(
 mod tests {
     use super::*;
     use matio_rs::pure::{DateTime, Numeric, StringArray, Table, Version};
+
+    #[test]
+    fn class_properties_are_data_even_when_the_class_is_unknown() {
+        for version in [Version::V7, Version::V73] {
+            let mut file = MatFile::new()
+                .version(version)
+                .compression(matio_rs::pure::Compression::None);
+            let values = DateTime::new(vec![1, 2], vec![5., 13.]).unwrap();
+            file.insert("sample", Value::DateTime(values)).unwrap();
+            let mut bytes = file.to_bytes().unwrap();
+            // Change the saved class name while keeping the MCOS property layout.
+            let at = bytes
+                .windows(13)
+                .position(|s| s == b"data\0datetime")
+                .unwrap()
+                + 5;
+            bytes[at..at + 8].copy_from_slice(b"testdata");
+            let mut out = Contents::new(16 << 20);
+            read(bytes, &mut out).unwrap();
+            assert_eq!(out.skipped, 0, "{version:?}");
+            let part = out.parts.iter().find(|p| p.name == "sample.data").unwrap();
+            assert_eq!(part.grid.shape, [1, 2]);
+            let at = part.offset as usize + 8;
+            assert_eq!(&out.bytes[at..at + 8], &13f64.to_ne_bytes());
+        }
+    }
 
     #[test]
     fn matlab_tables_expose_their_columns_and_row_names() {

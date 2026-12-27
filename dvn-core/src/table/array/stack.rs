@@ -43,7 +43,7 @@ impl<T> Array<T> {
             if !(1..=8).contains(&part.grid.bytes) {
                 return Err(SIZE);
             }
-            self.indirect |= part.grid.kind == Type::Text;
+            self.indirect |= matches!(part.grid.kind, Type::Text | Type::Object);
             let count = part.grid.size().ok_or(SIZE)? / part.grid.bytes as u64;
             part.rows = at..at.checked_add(count).ok_or(SIZE)?;
             at = part.rows.end;
@@ -153,6 +153,16 @@ impl<T> Array<T> {
         let part = self.part(cell);
         (part, &cell[4..4 + part.grid.bytes])
     }
+    pub(super) fn literal(&self, cell: &[u8]) -> Option<&str> {
+        let (_, raw) = self.sample(cell);
+        let (Data::Held(bytes) | Data::Appended(_, _, bytes)) = &self.data else {
+            return None;
+        };
+        let start = usize::try_from(u64::from_le_bytes(raw.try_into().unwrap())).ok()?;
+        let mut reader = crate::format::Reader(bytes.get(start..)?);
+        let len = usize::try_from(crate::table::number(&mut reader).ok()?).ok()?;
+        std::str::from_utf8(reader.take(len).ok()?).ok()
+    }
     pub(super) fn field(&self, column: usize, cell: &[u8]) -> Option<String> {
         match column {
             0 => Some(self.part(cell).name.clone()),
@@ -163,12 +173,12 @@ impl<T> Array<T> {
             ),
             _ => {
                 let (p, raw) = self.sample(cell);
-                if p.grid.kind == Type::Text
-                    && let Data::Held(bytes) | Data::Appended(_, _, bytes) = &self.data
-                {
-                    let start = u32::from_le_bytes(raw[..4].try_into().unwrap()) as usize;
-                    let end = u32::from_le_bytes(raw[4..].try_into().unwrap()) as usize;
-                    return Some(std::str::from_utf8(bytes.get(start..end)?).ok()?.into());
+                if p.grid.kind == Type::Text {
+                    return Some(self.literal(cell)?.into());
+                }
+                if p.grid.kind == Type::Object {
+                    let value = self.literal(cell)?;
+                    return Some(value.strip_prefix(['\0', '\x01']).unwrap_or(value).into());
                 }
                 p.grid.written(raw)
             }
@@ -195,8 +205,13 @@ impl<T: Text> Array<T> {
             let at = |n| part.offset + n * stride as u64;
             if let super::Packing::Bits(bits) = part.grid.packing {
                 self.data.bits(bits, part.offset, start..end, &mut bytes)?;
-            } else if let (Some(count), Data::Held(raw)) = (part.sparse, &self.data) {
-                let (keys, values) = raw[part.offset as usize..].split_at(count * 8);
+            } else if let Some(count) = part.sparse {
+                let (raw, base) = match &self.data {
+                    Data::Held(raw) => (raw, 0),
+                    Data::Appended(_, start, raw) => (raw, *start),
+                    _ => unreachable!("sparse arrays store their entries in memory"),
+                };
+                let (keys, values) = raw[(part.offset - base) as usize..].split_at(count * 8);
                 let keys = keys.as_chunks::<8>().0;
                 let first = keys.partition_point(|k| u64::from_le_bytes(*k) < start);
                 bytes.clear();

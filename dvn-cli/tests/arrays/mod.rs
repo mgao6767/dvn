@@ -9,6 +9,8 @@ mod matlab;
 pub(super) fn samples() -> Vec<(&'static str, Vec<u8>)> {
     let mut files = vec![
         ("orders.npy", archive::RECORDS.to_vec()),
+        ("values.npy", include_bytes!("values.npy").to_vec()),
+        ("handle.mat", include_bytes!("handle.mat").to_vec()),
         ("shop.npz", archive::ARCHIVE.to_vec()),
         ("t.nii.gz", images::packed(&volume())),
         ("v2.nii", components::volume2()),

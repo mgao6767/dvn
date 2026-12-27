@@ -168,13 +168,19 @@ impl Dtype {
         if values.len() > out.room / 32 {
             return Err(LARGE);
         }
+        let binary = kind == b'S' && values.clone().any(|s| str::from_utf8(s).is_err());
+        let mut room = out.room - out.bytes.len();
         let strings = values
             .map(|s| match kind {
                 b'S' => {
                     let n = s.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
-                    Ok(Some(
-                        std::str::from_utf8(&s[..n]).map_err(|_| TYPE)?.to_owned(),
-                    ))
+                    let value = match str::from_utf8(&s[..n]) {
+                        Ok(v) if binary => format!("\0{v}"),
+                        Ok(v) => v.to_owned(),
+                        Err(_) => format!("\x01{}", hex(&s[..n])),
+                    };
+                    room = room.checked_sub(value.len()).ok_or(LARGE)?;
+                    Ok(Some(value))
                 }
                 b'U' => {
                     let mut text = String::new();
@@ -193,19 +199,25 @@ impl Dtype {
                         .unwrap_or("");
                     Ok((n != i64::MIN).then(|| time(n, unit, kind == b'M')))
                 }
-                b'V' => {
-                    use std::fmt::Write;
-                    let mut text = String::from("0x");
-                    for byte in s {
-                        write!(text, "{byte:02x}").unwrap()
-                    }
-                    Ok(Some(text))
-                }
+                b'V' => Ok(Some(hex(s))),
                 _ => Err(TYPE),
             })
             .collect::<Answer<Vec<_>>>()?;
-        out.strings(name.into(), shape, strings)
+        out.strings(name.into(), shape, strings)?;
+        if binary {
+            out.parts.last_mut().unwrap().grid.kind = super::Type::Object;
+        }
+        Ok(())
     }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut text = String::from("0x");
+    for byte in bytes {
+        write!(text, "{byte:02x}").unwrap();
+    }
+    text
 }
 
 // Keep subsecond ticks integral. Negative times use the previous day.

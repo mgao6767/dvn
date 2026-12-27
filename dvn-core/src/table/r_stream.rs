@@ -39,22 +39,29 @@ pub(super) fn answer<T>(step: Step<T>) -> Result<super::diff::Answer<T>> {
     }
 }
 
-/// A decoder of gzip that can be copied.
-struct Unpack(Box<zlib::z_stream>);
+/// A decoder of gzip or zlib that can be copied.
+struct Unpack(Box<zlib::z_stream>, &'static str);
 // SAFETY: the state belongs to this value alone, and its allocator works on any thread. The
 // pointers to input and output are set for every call and not used after it.
 unsafe impl Send for Unpack {}
 // SAFETY: nothing but `copy` works on a shared value, and that only reads the state.
 unsafe impl Sync for Unpack {}
 impl Unpack {
-    fn new() -> Step<Self> {
+    fn new(window: i32) -> Step<Self> {
         let mut state = Box::new(zlib::z_stream::default());
         let size = size_of::<zlib::z_stream>() as i32;
         // SAFETY: the stream is valid, and the version and the size are those of this crate.
-        // 31 stands for the longest window and the header of gzip.
-        let told = unsafe { zlib::inflateInit2_(&mut *state, 31, zlib::zlibVersion(), size) };
+        // The longest window with a gzip (31) or zlib (15) header.
+        let told = unsafe { zlib::inflateInit2_(&mut *state, window, zlib::zlibVersion(), size) };
         match told {
-            zlib::Z_OK => Ok(Self(state)),
+            zlib::Z_OK => Ok(Self(
+                state,
+                if window == 31 {
+                    "its gzip data is damaged"
+                } else {
+                    "its zlib data is damaged"
+                },
+            )),
             _ => Err(Error::unsupported("no memory to unpack a file").into()),
         }
     }
@@ -64,7 +71,7 @@ impl Unpack {
         // writes. It gets a state of its own.
         let told = unsafe { zlib::inflateCopy(&mut *state, &*self.0) };
         match told {
-            zlib::Z_OK => Ok(Self(state)),
+            zlib::Z_OK => Ok(Self(state, self.1)),
             _ => Err(Error::unsupported("no memory to unpack a file").into()),
         }
     }
@@ -83,7 +90,7 @@ impl Unpack {
         match told {
             zlib::Z_OK | zlib::Z_BUF_ERROR => Ok((read, wrote, false)),
             zlib::Z_STREAM_END => Ok((read, wrote, true)),
-            _ => Err(Stop::Why("its gzip data is damaged")),
+            _ => Err(Stop::Why(self.1)),
         }
     }
 }
@@ -125,8 +132,8 @@ pub(super) struct Cursor {
     tapped: usize,
 }
 impl Cursor {
-    pub fn open(size: u64, text: &mut impl Text) -> Step<Self> {
-        let start = |from| Self {
+    fn start(size: u64, from: Way) -> Self {
+        Self {
             from,
             size,
             at: 0,
@@ -135,11 +142,26 @@ impl Cursor {
             used: 0,
             tap: None,
             tapped: 0,
+        }
+    }
+    /// One plain or zlib-compressed element within a container.
+    pub fn region(range: std::ops::Range<u64>, compressed: bool) -> Step<Self> {
+        let way = if compressed {
+            Way::Packed(Unpack::new(15)?)
+        } else {
+            Way::Plain
         };
+        Ok(Self {
+            at: range.start,
+            ..Self::start(range.end, way)
+        })
+    }
+    pub fn open(size: u64, text: &mut impl Text) -> Step<Self> {
+        let start = |from| Self::start(size, from);
         if size == 0 || !text.after(0, size)?.starts_with(b"\x1f\x8b") {
             return Ok(start(Way::Plain));
         }
-        let mut some = start(Way::Packed(Unpack::new()?));
+        let mut some = start(Way::Packed(Unpack::new(31)?));
         let mut all = Vec::new();
         while all.len() <= HELD {
             if !some.fill(text)? {
@@ -152,7 +174,7 @@ impl Cursor {
             all.extend_from_slice(&some.out);
             some.used = some.out.len()
         }
-        Ok(start(Way::Packed(Unpack::new()?)))
+        Ok(start(Way::Packed(Unpack::new(31)?)))
     }
     /// Whether a copy takes memory for a decoder.
     pub fn packed(&self) -> bool {

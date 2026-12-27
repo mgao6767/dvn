@@ -1,0 +1,17 @@
+---
+import Icon from './Icon.astro';
+---
+<button id="theme" type="button" aria-label="Switch between light and dark themes">
+	<Icon name="sun" size={20} />
+	<Icon name="moon" size={20} />
+</button>
+<style>
+	button {
+		display: grid; place-items: center; width: 2.75rem; height: 2.75rem;
+		color: var(--soft); background: transparent; border: 0; padding: 0; cursor: pointer;
+	}
+	button:hover { color: var(--accent); }
+	button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+	:global(html[data-theme='light']) button :global(svg:first-child),
+	:global(html:not([data-theme='light'])) button :global(svg:last-child) { display: none; }
+</style>

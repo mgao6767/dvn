@@ -12,12 +12,11 @@
 		}
 		apply();
 		system.addEventListener('change', apply);
-		document.addEventListener('change', event => {
-			if (!event.target.matches('[data-theme-choice]')) return;
-			root.dataset.preference = event.target.value;
-			try { localStorage.setItem('starlight-theme', event.target.value); } catch {}
+		document.addEventListener('click', event => {
+			if (!event.target.closest('#theme')) return;
+			root.dataset.preference = root.dataset.theme === 'light' ? 'dark' : 'light';
+			try { localStorage.setItem('starlight-theme', root.dataset.preference); } catch {}
 			apply();
-			for (const select of document.querySelectorAll('[data-theme-choice]')) select.value = event.target.value;
 		});
 	})();
 </script>

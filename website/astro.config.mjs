@@ -29,7 +29,7 @@ export default defineConfig({
 				Header: './src/components/DocsHeader.astro',
 				MarkdownContent: './src/components/DocsContent.astro',
 				ThemeProvider: './src/components/ThemeProvider.astro',
-				ThemeSelect: './src/components/ThemeSelect.astro',
+				MobileMenuFooter: '@astrojs/starlight/components/SocialIcons.astro',
 				Pagination: './src/components/Pagination.astro',
 			},
 			sidebar: [

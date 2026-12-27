@@ -1,19 +1,19 @@
 ---
 import Icon from './Icon.astro';
 import { colours } from '../../scripts/colours.mjs';
-import transcript from './flights.txt?raw';
+import transcript from './measurements.txt?raw';
 
-// Captured with dvn 0.7.0 on two deliveries of a simulated flight log.
+// Captured with dvn 0.7.1 on a generated CSV. The pull runs in a second clone.
 const notes = {
-	status: 'On main, flights.csv has changed since the last commit. The revised file is still unstaged.',
-	diff: 'Flight 352 was two minutes late. Its delay was one of 153 values previously marked 999 (unknown).',
-	add: 'Stage the revised file. If you make more edits, run dvn add again to include them.',
-	commit: 'The commit stores 0 more bytes because dvn add already stored the revised file.',
-	log: 'The newest commit comes first. Compare it with the previous commit to count the changes.',
-	show: 'Read the saved version without changing any files. Line 44 now shows a delay of 2 minutes.',
-	checkout: 'Recover the previous version as original.csv. It still has 999 on line 44, and flights.csv stays intact.',
-	push: 'Send the revision to the shared repository. Only 3,445 bytes are new.',
-	pull: 'A co-author pulls the commit. Both copies now have the same flights.csv.',
+	status: 'The working copy of data.csv has changes that haven’t been staged yet.',
+	diff: 'For ID 42, the value changed from 12.4 to 12.8.',
+	add: 'Stage the current version of data.csv for the next commit.',
+	commit: 'Save the staged version with a message describing the change.',
+	log: 'List saved versions, newest first.',
+	show: 'Read lines 41 to 43 of the latest commit without changing the working file.',
+	checkout: 'Restore the earlier version as previous.csv. The current data.csv stays in place.',
+	push: 'Send the new commit to the shared repository.',
+	pull: 'Bring a second copy of the dataset up to date.',
 };
 const examples = transcript.trimEnd().split(/\r?\n\r?\n/).map(session => {
 	const command = session.split(/\s+/, 3)[2] as keyof typeof notes;
@@ -44,14 +44,14 @@ function highlight(session: string) {
 	<div class="bar">
 		<div class="tabs">
 			<button class="earlier" type="button" aria-label="Show earlier commands" aria-controls="commands"><Icon name="chevron" /></button>
-			<div id="commands" role="tablist" aria-label="dvn commands on a flight log">
+			<div id="commands" role="tablist" aria-label="dvn commands on data.csv">
 				{examples.map((item, i) => (
 					<button type="button" role="tab" id={`tab-${i}`} aria-controls={`version-${i}`} aria-selected={item.command === initial ? 'true' : 'false'} tabindex={item.command === initial ? 0 : -1}>{item.command}</button>
 				))}
 			</div>
 			<button class="later" type="button" aria-label="Show later commands" aria-controls="commands"><Icon name="chevron" /></button>
 		</div>
-		<small>dvn 0.7.0 output · Simulated data</small>
+		<small>dvn 0.7.1 output · Sample data</small>
 	</div>
 	{examples.map((item, i) => (
 		<div role="tabpanel" id={`version-${i}`} aria-labelledby={`tab-${i}`} aria-hidden={item.command !== initial ? 'true' : 'false'}>

@@ -2,7 +2,7 @@
 import Search from '@astrojs/starlight/components/Search.astro';
 import SiteTitle from '@astrojs/starlight/components/SiteTitle.astro';
 import SocialIcons from '@astrojs/starlight/components/SocialIcons.astro';
-import ThemeSelect from './ThemeSelect.astro';
+import ThemeToggle from './ThemeToggle.astro';
 import { navigation, release } from '../project';
 
 const section = Astro.locals.starlightRoute.id?.split('/')[0];
@@ -14,7 +14,10 @@ const section = Astro.locals.starlightRoute.id?.split('/')[0];
 		{navigation.map(link => <a href={link.href} aria-current={link.sections.includes(section) ? 'location' : undefined}>{link.label}</a>)}
 	</nav>
 	<div class="search print:hidden"><Search /></div>
-	<div class="tools sl-hidden md:sl-flex print:hidden"><SocialIcons /><ThemeSelect /></div>
+	<div class="tools sl-flex print:hidden">
+		<div class="sl-hidden md:sl-flex"><SocialIcons /></div>
+		<ThemeToggle />
+	</div>
 </div>
 <style>
 	.mast, .tools, nav, a { align-items: center; }
@@ -27,6 +30,9 @@ const section = Astro.locals.starlightRoute.id?.split('/')[0];
 	[aria-current] { box-shadow: inset 0 -2px var(--accent); }
 	.search { margin-left: auto; }
 	.tools { gap: 1.2rem; }
+	@media (max-width: 49.99rem) {
+		.mast { gap: 0.35rem; }
+	}
 	@media (min-width: 50rem) {
 		.search { width: clamp(12rem, 20vw, 21rem); }
 	}

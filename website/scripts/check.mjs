@@ -53,6 +53,7 @@ for (const line of installers) {
 for (const file of files) {
 	if (file.endsWith('.html')) {
 		const html = readFileSync(join(dist, file), 'utf8');
+		if (html.match(/<button\b[^>]*\sid="theme"/g)?.length !== 1) broken.push(`${file}: expected one theme button`);
 		for (const m of html.matchAll(/\s(?:href|src)="([^"]+)"/g)) if (!/^(data|mailto|javascript):/.test(m[1])) check(file.replace(/index\.html$/, ''), m[1]);
 		for (const tag of ['property="og:image"', 'name="twitter:image"']) {
 			if (!html.includes(`<meta ${tag} content="${home}${preview.path}"`)) broken.push(`${file}: missing social image for ${tag}`);

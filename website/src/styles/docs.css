@@ -107,6 +107,7 @@ starlight-tabs .tab [role=tab][aria-selected=true] { color: var(--accent); }
 	site-search button[data-open-modal] { background: none; padding: 0.45rem; }
 	.sidebar-content .top-level :is(summary,a) { font-size: 0.96rem; padding-block: 0.65rem; }
 	.sidebar-content .top-level .large { font-size: inherit; }
+	.sidebar-content a[rel="me"] { width: fit-content; margin: 0; padding: 0.9rem; }
 	.content-panel { padding-block: 1.1rem; }
 	.sl-markdown-content table { font-size: 0.9rem; }
 	.sl-markdown-content table :is(th,td) { padding: 0.5rem; }

@@ -1,0 +1,54 @@
+$ dvn status
+on main
+up to date with origin/main
+not staged: 1 file
+  modified  data.csv
+  To commit them: dvn add PATH and then dvn commit, or dvn commit -a
+
+$ dvn diff
+modified  data.csv  rows: 1 added, 1 removed, 3 changed (118,911 -> 118,911 bytes)
+  changed in: value (3)
+  #  line  @@    id  group  value
+  1    43  ->    42  C      12.4->12.8
+  2   106  +++  105  C      45.2
+  3   179  ->   178  A      32.7->33.1
+  4   203  ---  203  B      91.9
+  5   366  ->   366  C      41.2->41.7
+
+$ dvn add data.csv
+staged 1 file; 91 bytes stored
+  modified  data.csv
+
+$ dvn commit -m "Update measurements"
+committed 00b388351cc3  0 added, 1 modified, 0 removed; 0 bytes stored  on main
+
+$ dvn log --oneline
+00b388351cc3 (HEAD, main) Update measurements
+a1e3f1cb2cc1 (origin/main) Initial measurements
+
+$ dvn show HEAD:data.csv --rows 41:43
+HEAD:data.csv  csv  10,001 lines, 3 columns, 118,911 bytes
+  columns: id, group, value
+  line  id  group  value
+    41  40  A       54.2
+    42  41  B       33.0
+    43  42  C       12.8
+  lines 41 to 43 of 10,001. Next: --rows 44:46
+
+$ dvn checkout HEAD~1 --output previous.csv -- data.csv
+wrote 118,911 bytes to previous.csv
+$ dvn show previous.csv --rows 43
+previous.csv  csv  10,001 lines, 3 columns, 118,911 bytes
+  columns: id, group, value
+  line  id  group  value
+    43  42  C       12.4
+  line 43 of 10,001. Next: --rows 44
+
+$ dvn push
+pushed main to origin, a1e3f1cb2cc1 -> 00b388351cc3: 1 commit, 1 chunk, 91 bytes
+
+$ dvn pull
+fetched origin: 1 commit, 1 chunk, 91 bytes
+  forward  origin/main  a1e3f1cb2cc1 -> 00b388351cc3
+moved main forward to 00b388351cc3: 1 file changed
+  modified  data.csv

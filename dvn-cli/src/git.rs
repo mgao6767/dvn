@@ -371,6 +371,38 @@ fn data(repo: &Repo) -> BTreeSet<String> {
     all.retain(|path| !of_git(path));
     all
 }
+/// With a lock, a new file that neither program tracks can be an output
+/// that a script meant to save. Leave out code in Git and both ignore lists.
+pub fn untracked(repo: &Repo) -> Result<Vec<String>> {
+    // Git's --exclude-per-directory would replace .gitignore.
+    let args = [
+        "ls-files",
+        "-z",
+        "--others",
+        "--exclude-standard",
+        "--exclude=.dvn/",
+    ];
+    let out = match asked(repo.root(), &args) {
+        Err(e) if e.name == "git-not-found" || e.name == "not-a-repository" => {
+            return Ok(Vec::new());
+        }
+        out => out?,
+    };
+    let tracked = data(repo);
+    let mut ignores = dvn_core::Ignores::new(repo.root());
+    let files = out
+        .split(|&b| b == 0)
+        .filter_map(|name| str::from_utf8(name).ok());
+    let files = files.filter(|&p| {
+        !p.is_empty()
+            && !p.ends_with('/')
+            && !of_git(p)
+            && !tracked.contains(p)
+            && repo.path(repo.root(), p).is_ok()
+            && !ignores.ignored(p, false)
+    });
+    Ok(files.map(String::from).collect())
+}
 /// Let Git ignore the data files. Lines are only added. Returns the files that are new
 /// there.
 pub fn ignore(repo: &Repo) -> Result<Vec<String>> {

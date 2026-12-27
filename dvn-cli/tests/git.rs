@@ -486,6 +486,52 @@ fn a_git_commit_without_a_lock_leaves_the_data_alone() {
 // Turning it on and off.
 
 #[test]
+fn commit_all_warns_about_an_output_neither_program_tracks() {
+    let w = World::new();
+    let p = w.folder("paper");
+    p.git(&["init", "-q", "-b", "main"]);
+    p.ok(&["git", "on"]);
+    p.write("run.do", "save data/sample.dta, replace");
+    p.write(".dvnignore", "private.dta\n");
+    p.write(".gitignore", "scratch.dta\n");
+    p.git(&["add", "run.do", ".dvnignore"]);
+    p.write("private.dta", "private");
+    p.write("scratch.dta", "temporary");
+    p.write("data/sample.dta", A1);
+    let first = p.ok(&["commit", "-am", "first"]);
+    assert!(
+        first.err.contains("warning[untracked-files]"),
+        "{}",
+        first.all
+    );
+    assert!(first.err.contains("data/sample.dta"), "{}", first.all);
+    for name in [
+        "run.do",
+        "private.dta",
+        "scratch.dta",
+        ".gitignore",
+        ".gitattributes",
+        "dvn.lock",
+    ] {
+        assert!(!first.err.contains(name), "{}", first.all);
+    }
+    p.ok(&["add", "data/sample.dta"]);
+    p.ok(&["commit", "-m", "first"]);
+    let again = p.ok(&["commit", "-am", "same"]);
+    assert!(again.err.is_empty(), "{}", again.all);
+    let lock = p.read("dvn.lock");
+    p.write("data/keys.dta", B1);
+    let later = p.ok(&["commit", "-am", "keys", "--json"]);
+    let warning: Value = serde_json::from_str(later.err.trim()).unwrap();
+    assert_eq!(warning["warning"], "untracked-files");
+    assert_eq!(warning["next"][0]["command"], "git status -s");
+    assert!(later.err.contains("data/keys.dta"));
+    assert!(!later.err.contains("sample.dta"));
+    assert_eq!(later.lines()[0]["new"], false);
+    assert_eq!(p.read("dvn.lock"), lock);
+}
+
+#[test]
 fn on_writes_the_lock_and_all_that_git_needs() {
     let w = World::new();
     let p = w.folder("paper");

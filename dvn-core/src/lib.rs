@@ -120,7 +120,7 @@ pub use found::{
 pub use http::backend as http_backend;
 pub use index::{AddOptions, IGNORE, Moved, Reset, Staged};
 #[doc(hidden)]
-pub use index::{EMPTY as EMPTY_REV, HEAD as HEAD_REV, INDEX as INDEX_REV};
+pub use index::{EMPTY as EMPTY_REV, HEAD as HEAD_REV, INDEX as INDEX_REV, Ignores};
 pub use limits::{Drive, Limits};
 pub use lock::{Lock, LockState, Locked, LockedFile, check_lock};
 #[doc(hidden)]

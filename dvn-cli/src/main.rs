@@ -1221,8 +1221,7 @@ fn follows_git(why: &str) -> Error {
 /// A commit can succeed and still leave the work of a script off the branch or out
 /// of the history altogether. Say so while the person can still put it right.
 fn commit_advice(repo: &Repo, done: &dvn_core::Committed, all: bool, json: bool) {
-    let Some(head) = &done.head else { return };
-    if head.branch.is_none() {
+    if done.head.as_ref().is_some_and(|head| head.branch.is_none()) {
         let e = Error::invalid(format!(
             "HEAD is detached at {}, on no branch",
             &done.id[..12]
@@ -1237,12 +1236,16 @@ fn commit_advice(repo: &Repo, done: &dvn_core::Committed, all: bool, json: bool)
     // Also catch a first commit of no files. A failure to list files after
     // publication cannot make the commit fail.
     if all && (!done.new || done.added + done.modified + done.removed == 0) {
-        match repo.untracked() {
+        let (files, status) = match done.head {
+            Some(_) => (repo.untracked(), "dvn status -s"),
+            None => (git::untracked(repo), "git status -s"),
+        };
+        match files {
             Ok(files) if !files.is_empty() => {
                 let names = answer::some(&files);
                 let e = Error::invalid(format!("-a takes only tracked files. Left out: {names}"))
                     .named("untracked-files")
-                    .next("see what is untracked", "dvn status -s")
+                    .next("see what is untracked", status)
                     .next("stage a new file", "dvn add -- PATH");
                 git::warn(&e, json)
             }

@@ -86,7 +86,7 @@ pub struct Moved {
 /// of it, and what is not.
 pub(crate) type Row = (String, FileState, Option<FileState>, Option<FileState>);
 /// The rules of the `.dvnignore` files, each read when a file below it is asked about.
-pub(crate) struct Ignores<'a> {
+pub struct Ignores<'a> {
     root: &'a Path,
     rules: BTreeMap<String, Option<Gitignore>>,
 }

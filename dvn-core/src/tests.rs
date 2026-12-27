@@ -778,7 +778,11 @@ fn summarises_100_gib_history_without_payload() {
             let text = String::from_utf8(out).unwrap();
             let bytes = changed * BLOCK as u64;
             let bytes = crate::rows::group(bytes);
-            assert!(text.contains(&format!("{bytes} replaced by {bytes}, {changed} chunks")));
+            let chunks = crate::rows::group(changed);
+            assert!(
+                text.contains(&format!("{bytes} replaced by {bytes}, {chunks} chunks")),
+                "{text}"
+            );
         }
         times.sort();
         println!("{changed} changed chunks: median {:?}", times[6]);

@@ -13,7 +13,7 @@
 //! The actions are drawn from a seed, so every run does the same. A failure names the seed
 //! and lists what was done. To try other seeds: `DVN_MIXED=1000-1100 cargo test --release
 //! -p dvn-cli --test git more_mixed -- --ignored`.
-use super::{A1, Answer, Folder, World};
+use super::{A1, Answer, Folder, World, error_of};
 use serde_json::Value;
 use std::{env, fs, thread, time::Duration};
 
@@ -109,7 +109,7 @@ impl<'a> Story<'a> {
             matches!(answer.code, Some(0..=3)) && !broken.iter().any(|word| all.contains(word)),
             || answer.all.clone(),
         );
-        let whole = args[0] == "commit" && !args.contains(&"--");
+        let whole = args[0] == "commit" && args.contains(&"-a");
         // Only dvn adds to its history: what is new in the log comes from this command.
         let log = match self.has_dvn() {
             true => lines(&self.p.run(&["--json", "log"])),
@@ -453,7 +453,23 @@ fn story(seed: u64, steps: usize) -> usize {
     }
     let text = story.table();
     story.p.write(FILES[0], &text);
-    let added = story.dvn(&["add", "data"]);
+    let mut added = story.dvn(&["add", "data"]);
+    if added.code == Some(3) && error_of(&added)["error"] == "pending-changes" {
+        // Git brought a lock back while the index of dvn still held work
+        // (seed 72613). Follow the advice before asking to add again.
+        story.sure(error_of(&added)["path"] == "dvn.lock", || added.all.clone());
+        let lock = story.p.dir.join("dvn.lock");
+        let aside = w.0.join("aside");
+        fs::rename(&lock, &aside).unwrap();
+        let status = story.dvn(&["status"]);
+        let staged = lines(&status).pop().unwrap()["staged"].as_u64();
+        story.sure(staged.is_some_and(|n| n > 0), || status.all.clone());
+        let saved = story.dvn(&["commit", "-m", "what was staged"]);
+        story.sure(saved.code == Some(0), || saved.all.clone());
+        story.sure(story.p.read(FILES[0]) == text, || saved.all.clone());
+        fs::rename(&aside, &lock).unwrap();
+        added = story.dvn(&["add", "data"]);
+    }
     story.sure(added.code == Some(0), || added.all.clone());
     // Each file is kept by dvn or by Git, or by both where Git was told to take it.
     let mut status = story.dvn(&["status"]);

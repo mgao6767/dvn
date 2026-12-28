@@ -19,6 +19,9 @@ use std::{
     sync::{Arc, Condvar, Mutex},
 };
 
+mod multi;
+use multi::Multi;
+
 /// Shorter chunks are stored on their own even if an older one resembles them.
 const MOVED_LEAST: usize = 16 << 10;
 /// What the bases of one dense chunk may still take, in bytes and in buffers.
@@ -169,10 +172,19 @@ impl Check {
         store.cost(self.1.len as usize)
     }
     pub fn run(self, store: &Store, recent: &Recent) -> Result<()> {
+        self.visit(store, recent, &mut |_| {})
+    }
+    /// Include the bases used to reconstruct this chunk in the live set.
+    pub fn verify(self, store: &Store, recent: &Recent) -> Result<Vec<(usize, u32)>> {
+        let mut seen = Vec::with_capacity(1);
+        self.visit(store, recent, &mut |e| seen.push((e.segment, e.position)))?;
+        Ok(seen)
+    }
+    fn visit(self, store: &Store, recent: &Recent, visit: &mut dyn FnMut(Entry)) -> Result<()> {
         let Self(id, entry) = self;
         crate::watch::read(entry.len as usize)?;
         store
-            .decode(id, entry, codec::MAX_DEPTH, &mut |_| {}, recent)
+            .decode(id, entry, codec::MAX_DEPTH, visit, recent)
             .map(drop)
     }
 }
@@ -194,6 +206,34 @@ pub struct Compaction {
     pub groups: Vec<Vec<usize>>,
     pub dead_bytes: u64,
 }
+struct Group {
+    packs: Vec<usize>,
+    objects: u64,
+    bytes: u64,
+}
+impl Group {
+    fn append(groups: &mut Vec<Self>, index: usize, objects: u64, bytes: u64) {
+        let mut next = Group {
+            packs: vec![index],
+            objects,
+            bytes,
+        };
+        while let Some(last) = groups.last() {
+            if last.objects >= 2 * next.objects
+                || last.bytes + next.bytes + 56 > TARGET
+                || last.objects + next.objects > TARGET_ENTRIES as u64
+            {
+                break;
+            }
+            let mut older = groups.pop().unwrap();
+            older.objects += next.objects;
+            older.bytes += next.bytes;
+            older.packs.extend(next.packs);
+            next = older;
+        }
+        groups.push(next);
+    }
+}
 fn marked(words: &[u64], index: u32) -> bool {
     words[(index / 64) as usize] & (1u64 << (index % 64)) != 0
 }
@@ -203,6 +243,7 @@ pub struct Store {
     replacements: BTreeMap<Id, PathBuf>,
     incoming: Option<Box<Incoming>>,
     segments: Vec<Arc<Segment>>,
+    multi: Option<Arc<Multi>>,
     cache: Mutex<IndexCache>,
     pack_files: Mutex<VecDeque<Handle>>,
     profile: Profile,
@@ -293,22 +334,35 @@ fn read(f: &mut File, b: &mut [u8]) -> Result<()> {
 }
 impl Store {
     pub fn load(dir: &Path, packs: &[Id], profile: crate::Profile, compact: bool) -> Result<Self> {
+        Self::open(dir, packs, profile, compact, Limits::default())
+    }
+    pub fn open(
+        dir: &Path,
+        packs: &[Id],
+        profile: Profile,
+        compact: bool,
+        limits: Limits,
+    ) -> Result<Self> {
         let mut s = Self {
             dir: dir.to_owned(),
             replacements: BTreeMap::new(),
             incoming: None,
             segments: Vec::new(),
+            multi: None,
             cache: Mutex::default(),
             pack_files: Mutex::default(),
             compact,
             dense: false,
             profile,
-            limits: Limits::default(),
-            benches: Arc::new(Benches::new(Limits::default())),
+            limits,
+            benches: Arc::new(Benches::new(limits)),
         };
+        let mut index = (packs.len() >= 4 && u32::try_from(packs.len()).is_ok())
+            .then(|| Multi::new(limits.index_pages(1) / 2));
         for &i in packs {
-            s.include(dir, i)?
+            s.add_segment(dir, i, &mut index)?;
         }
+        s.multi = index.map(|multi| Arc::new(multi.finish()));
         Ok(s)
     }
     /// Keep to these limits instead of the defaults.
@@ -391,10 +445,18 @@ impl Store {
         }
     }
     fn page(&self, segment: &Segment, page: u32, cache: &mut IndexCache) -> Result<Arc<[u8]>> {
-        let most = self.limits.index_pages(INDEX_PAGE * 48);
+        let pages = self.limits.index_pages(INDEX_PAGE * 48);
+        let most = if self.multi.is_some() {
+            pages / 2
+        } else {
+            pages
+        };
         segment.page(self.directory(&segment.pack), page, cache, most)
     }
     fn include(&mut self, dir: &Path, i: Id) -> Result<()> {
+        self.add_segment(dir, i, &mut None)
+    }
+    fn add_segment(&mut self, dir: &Path, i: Id, index: &mut Option<Multi>) -> Result<()> {
         let raw = read_small(&dir.join(format!("{}.idx", hex(&i))))?;
         let kind = if self.compact { b'K' } else { b'I' };
         let mut r = Reader(unframe(&raw, kind, Some(i))?);
@@ -407,7 +469,10 @@ impl Store {
         let mut last = None;
         let mut intervals = Vec::new();
         let mut buckets = Box::new([0u32; 257]);
-        for _ in 0..count {
+        if index.as_mut().is_some_and(|m| !m.reserve(count as usize)) {
+            *index = None;
+        }
+        for position in 0..count {
             let object = r.id()?;
             let offset = r.u64()?;
             let stored = r.u32()?;
@@ -420,6 +485,9 @@ impl Store {
                 || last.is_some_and(|x| x >= object)
             {
                 return Err(bad("invalid index entry"));
+            }
+            if let Some(multi) = index.as_mut() {
+                multi.push(object, position as u32, offset, stored, len);
             }
             last = Some(object);
             intervals.push((offset, stored));
@@ -459,6 +527,9 @@ impl Store {
                 .unwrap()
                 .retain(|((id, _), _)| *id != i);
         }
+        if let Some(multi) = index.as_mut() {
+            multi.packs += 1;
+        }
         self.segments.push(Arc::new(Segment {
             pack: i,
             buckets,
@@ -473,9 +544,14 @@ impl Store {
             Some(incoming) if incoming.missing.contains(id) => incoming.first,
             _ => 0,
         };
+        let indexed = self.multi.as_ref().map_or(0, |index| index.packs);
+        let start = indexed.max(first);
+        if start == self.segments.len() && indexed > 0 && first == 0 {
+            return Ok(self.multi.as_ref().and_then(|m| m.find(id, &self.segments)));
+        }
         let mut cache = self.cache.lock().unwrap();
         let bucket = usize::from(id[0]);
-        for (index, segment) in self.segments.iter().enumerate().skip(first).rev() {
+        for (index, segment) in self.segments.iter().enumerate().skip(start).rev() {
             let (mut low, mut high) = (segment.buckets[bucket], segment.buckets[bucket + 1]);
             while low < high {
                 let mid = low + (high - low) / 2;
@@ -509,13 +585,22 @@ impl Store {
                 }
             }
         }
-        Ok(None)
+        Ok(self
+            .multi
+            .as_ref()
+            .and_then(|m| m.find(id, &self.segments))
+            .filter(|e| e.segment >= first))
     }
     pub fn profile(&self) -> Profile {
         self.profile
     }
     pub fn contains(&self, i: &Id) -> Result<bool> {
         Ok(self.find(i)?.is_some())
+    }
+    pub(crate) fn is_marked(&self, id: &Id, marks: &Marks) -> Result<bool> {
+        Ok(self
+            .find(id)?
+            .is_some_and(|entry| marked(&marks[entry.segment], entry.position)))
     }
     pub fn verification_map(&self) -> Marks {
         self.segments
@@ -537,24 +622,18 @@ impl Store {
         words[(e.position / 64) as usize] |= 1u64 << (e.position % 64);
         Ok(first.then_some(Check(id, e)))
     }
-    /// Whether a chunk still needs checking. Its index entry is checked here, and it is
-    /// noted as a chunk of a file.
-    pub fn unverified(&self, id: Id, len: u32, marks: &Marks, direct: &mut Marks) -> Result<bool> {
-        let entry = self
-            .find(&id)?
-            .ok_or_else(|| bad(format!("missing chunk {}", hex(&id))))?;
-        if len != entry.len {
-            return Err(bad("manifest and index disagree on length"));
-        }
-        direct[entry.segment][(entry.position / 64) as usize] |= 1u64 << (entry.position % 64);
-        Ok(!marked(&marks[entry.segment], entry.position))
-    }
-    /// Check a chunk with its bases, and list the position of every record involved.
-    pub fn verify_chunk(&self, id: Id, len: u32, recent: &Recent) -> Result<Vec<(usize, u32)>> {
-        crate::watch::read(len as usize)?;
-        let mut seen = Vec::with_capacity(1);
-        self.whole(id, len, &mut |e| seen.push((e.segment, e.position)), recent)?;
-        Ok(seen)
+    /// Mark a direct use before queuing work, even if an earlier check
+    /// is still in flight. A chunk checked as a base needs no second read.
+    pub fn unverified(
+        &self,
+        id: Id,
+        len: u32,
+        marks: &Marks,
+        direct: &mut Marks,
+    ) -> Result<Option<Check>> {
+        Ok(self
+            .first_use(id, len, direct)?
+            .filter(|Check(_, e)| !marked(&marks[e.segment], e.position)))
     }
     pub fn read(&self, i: Id, len: u32) -> Result<Buffer> {
         Ok(codec::own(self.read_near(i, len, &Recent::default())?))
@@ -562,18 +641,12 @@ impl Store {
     /// The same for a reader of neighbours, which mostly build on the same chunks.
     pub fn read_near(&self, i: Id, len: u32, recent: &Recent) -> Result<Arc<Buffer>> {
         crate::watch::read(len as usize)?;
-        Ok(self.whole(i, len, &mut |_| {}, recent)?.0)
+        Ok(self.whole(i, len, recent)?.0)
     }
     /// A chunk that may build on others, wherever it is, and its depth.
-    fn whole(
-        &self,
-        i: Id,
-        len: u32,
-        visit: &mut dyn FnMut(Entry),
-        recent: &Recent,
-    ) -> Result<(Arc<Buffer>, u8)> {
+    fn whole(&self, i: Id, len: u32, recent: &Recent) -> Result<(Arc<Buffer>, u8)> {
         let e = self.entry(&i, Some(len), (self.segments.len(), 0))?;
-        self.decode(i, e, codec::MAX_DEPTH, visit, recent)
+        self.decode(i, e, codec::MAX_DEPTH, &mut |_| {}, recent)
     }
     /// An old chunk that stands alone, which other new chunks probably need as well.
     fn base(&self, key: Id, len: u32) -> Result<Arc<Buffer>> {
@@ -615,6 +688,7 @@ impl Store {
             replacements: self.replacements.clone(),
             incoming: self.incoming.clone(),
             segments: self.segments.clone(),
+            multi: self.multi.clone(),
             cache: Mutex::default(),
             pack_files: Mutex::default(),
             profile: self.profile,
@@ -1456,7 +1530,7 @@ impl Store {
     ) -> Result<Encoded> {
         let len = bytes.len() as u32;
         let load = |(base, dense): (Id, bool)| -> Result<_> {
-            let read = || self.whole(base, len, &mut |_| {}, &self.benches.bases);
+            let read = || self.whole(base, len, &self.benches.bases);
             let (old, depth) = if dense {
                 self.benches.with(self.limits.benches(), |_| read())?
             } else {
@@ -1611,8 +1685,8 @@ impl Store {
     // Preserve physical order so every delta still follows its base after consolidation.
     pub fn plan(&self, marks: &Marks) -> Result<Compaction> {
         let mut groups = Vec::new();
-        let mut group = Vec::new();
-        let (mut bytes, mut objects, mut dead_bytes) = (0u64, 0u64, 0u64);
+        let mut pending = Vec::new();
+        let mut dead_bytes = 0u64;
         for (index, s) in self.segments.iter().enumerate() {
             let live: u64 = marks[index].iter().map(|w| u64::from(w.count_ones())).sum();
             if live == 0 {
@@ -1633,26 +1707,17 @@ impl Store {
                     }
                 }
             }
+            // Preserve dependency order: a delta can only follow its bases.
+            // Within each run, fold adjacent packs until each older pack
+            // has at least twice as many objects as the next.
             if live == u64::from(s.count) && s.record_bytes >= SETTLED {
-                groups.extend((!group.is_empty()).then(|| std::mem::take(&mut group)));
+                groups.extend(pending.drain(..).map(|group: Group| group.packs));
                 groups.push(vec![index]);
-                (bytes, objects) = (0, 0);
-                continue;
+            } else {
+                Group::append(&mut pending, index, live, size);
             }
-            if !group.is_empty()
-                && (bytes + size + 56 > TARGET || objects + live > TARGET_ENTRIES as u64)
-            {
-                groups.push(std::mem::take(&mut group));
-                bytes = 0;
-                objects = 0;
-            }
-            group.push(index);
-            bytes += size;
-            objects += live;
         }
-        if !group.is_empty() {
-            groups.push(group)
-        }
+        groups.extend(pending.into_iter().map(|group| group.packs));
         Ok(Compaction { groups, dead_bytes })
     }
     /// Whether a record builds on a chunk that no file is made of. What it builds on is
@@ -1841,7 +1906,7 @@ impl Repairs {
                 return Ok(None);
             };
             store.entry(&base, Some(entry.len), (entry.segment, entry.offset))?;
-            let (old, depth) = store.whole(base, entry.len, &mut |_| {}, &Recent::default())?;
+            let (old, depth) = store.whole(base, entry.len, &Recent::default())?;
             Ok(codec::delta(bytes, &old, base, depth, bytes.len()))
         };
         let fits = |data: &Buffer| data.len() == entry.stored as usize;

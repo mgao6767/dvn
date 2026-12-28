@@ -419,17 +419,13 @@ fn a_web_server_gives_a_repository_out() {
     let (asked, all) = (server.packs(), packed(&hub.dir));
     assert!(asked > 0 && asked < all / 10, "{asked} of {all}");
     assert_eq!(carol.read("big.csv"), second);
-    // Both have commits of their own: the pull merges, and the commits that are here
-    // are not asked for again.
+    // Divergence requires a choice. The fetched commits are ready for a merge.
     carol.commit("notes.csv", "k\n1\n", "Carol adds notes");
     ann.commit("big.csv", &third, "third");
     ann.ok(&["push"]);
     server.asked();
-    let pulled = carol.end(&["pull"]);
-    assert_eq!(
-        (pulled["merge"].as_str(), pulled["commits"].as_u64()),
-        (Some("merged"), Some(1))
-    );
+    assert_eq!(carol.failed(&["pull"]).0, "not-fast-forward");
+    assert_eq!(carol.end(&["merge", "origin/main"])["merge"], "merged");
     let commits = server.asked();
     let commits = commits.iter().filter(|path| path.contains("/commits/"));
     assert_eq!(commits.count(), 1);
@@ -782,6 +778,24 @@ fn helped(s: &Sandbox) -> String {
     asked.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+#[test]
+fn exchange_locks_over_http() {
+    let s = Sandbox::new();
+    let (_, ann, bob) = shared(&s, false);
+    let server = Server::with_dvn(&s.0, &[("DVN_HTTP_RECEIVE", "1")]);
+    through(&server, &[&ann, &bob]);
+    super::exchange_lock(&ann, &bob);
+    // The published files alone also suffice for a reader.
+    let read_only = Server::start(&s.0);
+    let reader = desk(&s, "reader", BOB);
+    desk(&s, "", BOB).ok(&["init", "reader"]);
+    reader.write("dvn.lock", &ann.read("dvn.lock"));
+    reader.ok(&["remote", "add", "origin", &read_only.url("shared.dvn")]);
+    reader.ok(&["fetch"]);
+    reader.ok(&["checkout", "--lock"]);
+    assert_eq!(reader.read("a.csv"), "k\n1\n");
+}
+
 /// Two people share a repository through a web server that starts dvn for each request,
 /// as they share one in a folder: clone, fetch, pull, push, what is refused, and force.
 #[test]
@@ -867,10 +881,11 @@ fn a_web_server_starts_dvn_for_a_push() {
     assert_eq!(hub.ids(), bob.ids());
     assert_eq!(ann.json(&["fetch"]).0[0]["change"], "forced");
     hub.ok(&["fsck"]);
-    // Both have commits of their own: a pull merges, and then the push goes forward.
+    // Both have commits of their own. Merge them before pushing.
     carol.commit("notes.csv", "k\n1\n", "Carol adds notes");
     assert_eq!(carol.failed(&["push"]), ("not-fast-forward".into(), 3));
-    assert_eq!(carol.end(&["pull"])["merge"], "merged");
+    assert_eq!(carol.failed(&["pull"]).0, "not-fast-forward");
+    assert_eq!(carol.end(&["merge", "origin/main"])["merge"], "merged");
     assert_eq!(carol.end(&["push"])["change"], "forward");
     assert_eq!(hub.ids(), carol.ids());
     // A tag that is there with another commit stays, unless by force.
@@ -1275,11 +1290,17 @@ fn a_push_over_a_web_server_that_is_interrupted_harms_nothing() {
             ann.crash(&["push", "--tags"], point)
         } else {
             server.variables(&[open[0], ("DVN_TEST_STOP", point)]);
-            assert_eq!(
-                ann.failed(&["push", "--tags"]),
-                ("remote-failed".into(), 5),
-                "{point}"
-            );
+            if moved {
+                // The HTTP retry finishes the committed batch on open.
+                ann.ok(&["push", "--tags"]);
+                assert!(hub.ok(&["tag"]).contains("v2"));
+            } else {
+                assert_eq!(
+                    ann.failed(&["push", "--tags"]),
+                    ("remote-failed".into(), 5),
+                    "{point}"
+                );
+            }
             server.variables(&open)
         }
         assert_eq!(hub.ids() != before, moved, "{point}");

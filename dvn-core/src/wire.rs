@@ -17,7 +17,7 @@ use crate::{
     model::Commit,
     pack::Store,
     pages::{self, Profile},
-    remote::{Accepted, Copied, Info, PushAsk, Source, Ssh, WAIT, locate, unescaped},
+    remote::{Accepted, Copied, Have, Info, PushAsk, Source, Ssh, WAIT, locate, unescaped},
     repo::OpenOptions,
 };
 use std::{
@@ -467,8 +467,8 @@ impl Source for Far<'_> {
     fn manifests(&self) -> &Path {
         &self.manifests
     }
-    fn history(&mut self, tips: &[Id], stops: &[Id]) -> Result<()> {
-        self.pipe.send(HISTORY, &history(tips, stops))?;
+    fn history(&mut self, tips: &[Id], have: &mut Have<'_>) -> Result<()> {
+        self.pipe.send(HISTORY, &history(tips, &have.tips))?;
         self.records(b"CM")
     }
     fn trees(&mut self, all: &[Id]) -> Result<()> {
@@ -662,6 +662,96 @@ pub(crate) fn answer(
     pipe.send(END, &[])
 }
 
+/// The receiver asks for records by ID. A push of a Git branch can
+/// give only what is reachable from its data commit, including merges.
+pub(crate) struct Sending {
+    tip: Id,
+    trees: BTreeSet<Id>,
+    files: BTreeSet<Id>,
+    chunks: Option<crate::pack::Marks>,
+}
+impl Sending {
+    pub(crate) fn locked(repo: &Repo, ask: &PushAsk) -> Result<Option<Self>> {
+        if repo.locked()?.is_none() {
+            return Ok(None);
+        }
+        let tip = ask.tip.ok_or_else(confused)?;
+        if Some(tip) != repo.history_tip()? {
+            return Err(confused());
+        }
+        let mut trees = BTreeSet::new();
+        let mut files = BTreeSet::new();
+        for id in repo.before(&[tip])? {
+            if trees.insert(repo.commit_obj(id)?.tree) {
+                files.extend(repo.tree(Some(id))?.into_values());
+            }
+        }
+        Ok(Some(Self {
+            tip,
+            trees,
+            files,
+            chunks: None,
+        }))
+    }
+    pub(crate) fn check(&mut self, repo: &Repo, store: &Store, tag: u8, body: &[u8]) -> Result<()> {
+        match tag {
+            HISTORY => {
+                let mut r = Reader(body);
+                let count = r.u32()? as usize;
+                // The remaining IDs say where to stop. They send nothing.
+                if count != 1 || r.id()? != self.tip {
+                    return Err(confused());
+                }
+            }
+            TREES => {
+                if read_ids(body)?.iter().any(|id| !self.trees.contains(id)) {
+                    return Err(confused());
+                }
+            }
+            FILES => {
+                let (entries, rest) = body.as_chunks::<33>();
+                if !rest.is_empty()
+                    || entries
+                        .iter()
+                        .any(|entry| !self.files.contains(&entry[..32]))
+                {
+                    return Err(confused());
+                }
+            }
+            CHUNKS => {
+                // One bit per chunk. Only walk the manifests if the
+                // receiver needs bytes, and once for all its requests.
+                if self.chunks.is_none() {
+                    let mut marks = store.verification_map();
+                    let dir = repo.db.join("manifests");
+                    for &file in self.files.difference(&repo.forgotten) {
+                        pages::visit(
+                            &dir,
+                            repo.profile,
+                            file,
+                            None,
+                            |_| {},
+                            |id, len| {
+                                store.first_use(id, len, &mut marks)?;
+                                Ok(())
+                            },
+                        )?;
+                    }
+                    self.chunks = Some(marks);
+                }
+                let marks = self.chunks.as_ref().unwrap();
+                for id in read_ids(body)? {
+                    if !store.is_marked(&id, marks)? {
+                        return Err(confused());
+                    }
+                }
+            }
+            _ => return Err(confused()),
+        }
+        Ok(())
+    }
+}
+
 /// A connection to the dvn on another machine, from the side that began it.
 pub(crate) struct Session {
     child: Option<Child>,
@@ -801,6 +891,7 @@ impl Session {
         if let Some(web) = &self.web {
             return crate::http::push(web, &self.info, repo, ask);
         }
+        let mut sending = Sending::locked(repo, ask)?;
         self.pipe.send(PUSH, &ask.encode())?;
         let store = repo.store()?;
         loop {
@@ -809,6 +900,9 @@ impl Session {
                 DONE => return Accepted::decode(&body),
                 FAILED => return Err(failure(&body)),
                 tag => {
+                    if let Some(sending) = &mut sending {
+                        sending.check(repo, &store, tag, &body)?;
+                    }
                     if let Err(e) = answer(repo, &store, &mut self.pipe, tag, &body) {
                         self.pipe.fail(&e);
                         return Err(e);
@@ -959,6 +1053,62 @@ mod tests {
         out.extend((word.len() as u32).to_le_bytes());
         out.extend(word.as_bytes())
     }
+    #[test]
+    fn a_push_of_a_lock_refuses_requests_outside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        Repo::init(root).unwrap();
+        let mut repo = Repo::open(root, true).unwrap();
+        fs::write(root.join("a"), "draft").unwrap();
+        repo.track(&["a".into()], true).unwrap();
+        repo.commit("draft").unwrap();
+        let draft = repo.state.tip.unwrap();
+        let tree = repo.commit_obj(draft).unwrap().tree;
+        let file = repo.tree(Some(draft)).unwrap()["a"];
+        let chunk = repo.manifest(file).unwrap().chunks[0].0;
+        // The draft is from an unrelated branch.
+        repo.state.set_head(Some("main".into()), None);
+        repo.start_lock().unwrap();
+        repo.git_branch(Some("main".into()));
+        fs::write(root.join("a"), "revised").unwrap();
+        repo.commit("ready").unwrap();
+        Repo::init_bare(&root.join("data.dvn"), repo.profile, repo.compact).unwrap();
+        repo.remote_add("origin", "data.dvn", root).unwrap();
+        let sent = repo.push(None, None, Default::default()).unwrap();
+        let ask = PushAsk {
+            branch: sent.branch,
+            tip: Some(parse(&sent.new.unwrap()).unwrap()),
+            force: false,
+            tags: vec![],
+        };
+        for (tag, body) in [
+            (HISTORY, history(&[draft], &[])),
+            (TREES, ids(&[tree])),
+            (FILES, files(&[(file, true)])),
+            (CHUNKS, ids(&[chunk])),
+        ] {
+            let out = Sent::default();
+            let mut peer = Session {
+                child: None,
+                pipe: Pipe::new(std::io::Cursor::new(message(tag, &body)), out.clone()),
+                info: Info::default(),
+                web: None,
+            };
+            assert!(peer.push(&repo, &ask).is_err());
+            peer.pipe.flush().unwrap();
+            // Only the push itself, then either a refusal or the end.
+            let bytes = out.0.lock().unwrap();
+            assert!(
+                matches!(
+                    bytes.get(message(PUSH, &ask.encode()).len()),
+                    None | Some(&FAILED)
+                ),
+                "request {}",
+                tag as char
+            );
+        }
+    }
+
     /// Every message of version 1, byte for byte. docs/protocol.md describes these, and
     /// a program of any later version still reads and writes them.
     #[test]

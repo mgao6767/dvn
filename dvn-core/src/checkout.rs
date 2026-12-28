@@ -407,13 +407,15 @@ impl Repo {
         let known: BTreeSet<&String> = known.chain(self.state.tracked.keys()).collect();
         let mut selected = BTreeSet::new();
         for spec in specs {
-            let folder = format!("{spec}/");
-            let inside = known.iter().filter(|p| p.starts_with(&folder));
-            let before = selected.len();
-            selected.extend(inside.map(|p| p.to_string()));
-            if selected.len() == before {
+            let matcher = crate::paths::Pathspec::new(spec)?;
+            let mut matches = known.iter().filter(|p| matcher.matches(p)).peekable();
+            if matches.peek().is_none() {
+                if matcher.pattern() {
+                    return Err(self.no_file(rev, spec));
+                }
                 selected.insert(spec.clone());
             }
+            selected.extend(matches.map(|p| p.to_string()));
         }
         Ok(selected.into_iter().collect())
     }
@@ -441,9 +443,28 @@ impl Repo {
         tip: Option<Id>,
         force: bool,
     ) -> Result<Vec<(String, FileState)>> {
+        self.switch_head(head, tip, force, None)
+    }
+    pub(crate) fn switch_head(
+        &mut self,
+        head: Option<String>,
+        tip: Option<Id>,
+        force: bool,
+        follows: Option<(String, String)>,
+    ) -> Result<Vec<(String, FileState)>> {
         let from = tip.map_or_else(|| "no commit".to_string(), |tip| hex(&tip));
         let target = self.committed(from, self.tree(tip)?);
-        self.install(&target, &[], force, Goal::Switch(&head, tip))
+        let set = |state: &mut State| {
+            if let (Some(name), Some(up)) = (&head, &follows) {
+                state.settings.upstreams.insert(name.clone(), up.clone());
+            }
+        };
+        self.install(
+            &target,
+            &[],
+            force,
+            Goal::With(&Goal::Switch(&head, tip), &set),
+        )
     }
     /// Undo what a commit changed, in a new commit after `HEAD`. A file that the commit
     /// changed must still be as the commit left it.
@@ -461,15 +482,21 @@ impl Repo {
             .named("unsupported")
             .next("go back to a commit before it", "dvn reset --hard REV"));
         }
-        let parent = c.parent.ok_or_else(|| {
-            Error::invalid("the first commit has nothing before it to go back to")
-                .named("unknown-revision")
-                .next("list the commits", "dvn log")
-        })?;
-        let head = self.tree(self.state.tip)?;
-        let latest = Some(id) == self.state.tip;
+        if c.parent.is_none() && self.locked()?.is_some() {
+            return Err(
+                Error::invalid("the first commit has nothing before it to go back to")
+                    .named("unknown-revision")
+                    .next("list the commits", "dvn log"),
+            );
+        }
+        let from = c
+            .parent
+            .map_or_else(|| crate::index::EMPTY.to_string(), |id| hex(&id));
+        let current = self.history_tip()?;
+        let head = self.tree(current)?;
+        let latest = Some(id) == current;
         if let Some(lock) = self.locked()? {
-            if Some(id) != self.state.tip {
+            if !latest {
                 return Err(Error::invalid(
                     "with dvn.lock, only the latest commit can be reverted",
                 )
@@ -484,27 +511,15 @@ impl Repo {
             }
         }
         let manifests = self.db.join("manifests");
-        let old = self.tree(Some(parent))?;
-        let new = load_tree(&manifests, c.tree)?;
-        let mut tree = head.clone();
-        for p in old.keys().chain(new.keys()) {
-            let (before, after) = (old.get(p), new.get(p));
-            if before == after || head.get(p) == before {
-                continue;
-            }
-            if head.get(p) != after {
-                return Err(Error::conflict(format!(
+        let (tree, conflicts) = self.replay(&c, &head, true)?;
+        if let Some((p, _)) = conflicts.first_key_value() {
+            return Err(Error::conflict(format!(
                     "{p} was changed again after the commit {}, so what that commit did to it cannot be undone alone",
                     &hex(&id)[..12]
                 ))
                 .named("conflict")
                 .about(p.clone())
                 .next("see the commits that changed it", format!("dvn log -- {}", crate::word(p))));
-            }
-            match before {
-                Some(id) => tree.insert(p.clone(), *id),
-                None => tree.remove(p),
-            };
         }
         if tree == head {
             return Err(Error::invalid(format!(
@@ -515,7 +530,7 @@ impl Repo {
             .next("list the commits", "dvn log"));
         }
         let tree_id = save_tree(&manifests, &tree)?;
-        let target = self.committed(hex(&parent), tree);
+        let target = self.committed(from.clone(), tree);
         // The new commit would name a content that nothing holds.
         if let Some((p, id)) = target.tree.iter().find(|(_, id)| target.lacks(Some(**id))) {
             return Err(self.lacking(Some(*id), p, &target.from));
@@ -526,7 +541,7 @@ impl Repo {
             self.follow(&target.tree, self.state.tip, seen, target.tree.clone())?;
         }
         Ok(Restored {
-            from: hex(&parent),
+            from,
             commit: self.state.tip.map(|tip| hex(&tip)),
             undone: (!latest).then(|| hex(&id)),
             files,
@@ -783,6 +798,10 @@ impl Repo {
             return Ok(Vec::new());
         }
         if let Goal::Revert(tree, undone) = goal {
+            if locked {
+                self.store_merges()?;
+                self.on_git_branch(&mut state);
+            }
             let commit = self.new_commit(tree, &format!("Revert {}", hex(&undone)))?;
             state.set_tip(Some(commit))
         }

@@ -18,7 +18,7 @@ use crate::{
     model::{Commit, HEADS, State, load_tree},
     pack::Store,
     pages::Profile,
-    remote::{Info, Source},
+    remote::{Have, Info, Source},
 };
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -633,7 +633,6 @@ pub(crate) struct Web {
     commits: PathBuf,
     manifests: PathBuf,
     /// The commits that are here already.
-    have: BTreeSet<Id>,
     /// The records that were filed.
     filed: HashSet<Id>,
     /// The chunks of the packs whose indices were read, which are the newest `read`.
@@ -724,7 +723,6 @@ impl Web {
             commits: dir.join("commits"),
             manifests: dir.join("manifests"),
             dir,
-            have: BTreeSet::new(),
             filed: HashSet::new(),
             index: HashMap::new(),
             read: 0,
@@ -1020,19 +1018,18 @@ impl Source for Web {
     fn manifests(&self) -> &Path {
         &self.manifests
     }
-    fn have(&mut self, commits: &BTreeSet<Id>) {
-        self.have = commits.clone()
-    }
     /// The commits are asked for one after another, since each says which came before
     /// it, and those of several branches side by side.
-    fn history(&mut self, tips: &[Id], stops: &[Id]) -> Result<()> {
-        let mut seen: BTreeSet<Id> = stops.iter().copied().collect();
+    fn history(&mut self, tips: &[Id], have: &mut Have<'_>) -> Result<()> {
+        let mut seen = BTreeSet::new();
         let mut open: Vec<Id> = tips.to_vec();
         while !open.is_empty() {
-            let round: Vec<Id> = open
-                .drain(..)
-                .filter(|id| !self.have.contains(id) && seen.insert(*id))
-                .collect();
+            let mut round = Vec::new();
+            for id in open.drain(..) {
+                if seen.insert(id) && !have.contains(&id)? {
+                    round.push(id);
+                }
+            }
             // One that was filed before is read from where it is.
             for id in round.iter().filter(|id| self.filed.contains(*id)) {
                 open.extend(Commit::load(&self.commits, *id)?.parents())

@@ -36,7 +36,7 @@ Commands:
   reflog              List where HEAD was, the newest first
   remote              List the repositories that this one exchanges commits with, or name one
   fetch               Bring the commits of a remote, and note where its branches are
-  pull                Fetch from a remote and merge its branch into this one
+  pull                Fetch and fast-forward this branch, or rebase it with --rebase
   push                Send the commits of a branch to a remote, and move the branch there
   config              Show or set who makes the commits of this repository
   fsck                Check every stored byte
@@ -190,7 +190,10 @@ Limits:
 $ dvn status --help
 Show what is staged, what changed and what is not tracked
 
-Usage: dvn status [OPTIONS]
+Usage: dvn status [OPTIONS] [git:REV]
+
+Arguments:
+  [git:REV]  Check against the lock in a Git commit, such as git:HEAD
 
 Options:
       --json          One object of JSON to a line, for programs. The last one has the type "end"
@@ -200,7 +203,7 @@ Options:
       --exact         Read every tracked file instead of trusting its size and time
       --limit <N>     How many files to list [default: 100]
       --lock          Check the bytes of each file against dvn.lock. This needs no repository
-      --exit-code     Exit with 1 if a file is not as the lock says
+      --exit-code     Check the lock and exit with 1 if any file differs or is missing
   -h, --help          Print help
 
 Limits:
@@ -277,20 +280,28 @@ List the commits, the newest first
 Usage: dvn log [OPTIONS] [REV] [-- <PATH>...]
 
 Arguments:
-  [REV]      The commits that lead to this revision, or with A..B those that lead to B and not to A [default: HEAD]
+  [REV]      The commits leading to this revision. A..B lists those only on B, A...B those on either side but not both [default: HEAD]
   [PATH]...  Only commits that changed one of these files
 
 Options:
-      --json           One object of JSON to a line, for programs. The last one has the type "end"
-  -n, --max-count <N>  How many commits to list [default: 20, and all with --json]
-      --color <WHEN>   When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
-      --oneline        One line for each commit
-  -h, --help           Print help
+      --json                One object of JSON to a line, for programs. The last one has the type "end"
+  -n, --max-count <N>       How many commits to list [default: 20, and all with --json]
+      --color <WHEN>        When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
+      --oneline             One line for each commit
+      --graph               Draw branches and merges beside the commits
+      --key <COLUMN=VALUE>  Only changes to this row. Give one file after --
+      --columns <COLUMNS>   Only changes in these columns, given by name or number
+      --sheet <NAME>        The sheet of an Excel workbook to read
+  -h, --help                Print help
 
 Limits:
       --threads <N>    Worker threads, 1 to 256 [default: one per processor] [env: DVN_THREADS]
       --memory <SIZE>  Memory budget, e.g. 2GiB [default: half of RAM] [env: DVN_MEMORY]
       --drive <KIND>   What kind of drive holds the repository [default: auto] [env: DVN_DRIVE] [possible values: auto, ssd, hdd]
+
+Follow one row through the commits that changed it:
+  dvn log --key loan=2 --columns rate -- loans.csv
+  dvn log --key loan=2,year=2024 -- loans.dta
 
 $ dvn show --help
 Show the columns and some rows of a file, from the disk or from a commit
@@ -366,7 +377,7 @@ Usage: dvn diff [OPTIONS] [REV]... [-- <PATH>...]
 
 Arguments:
   [REV]...
-          Two commits to compare, also as A..B, one to compare the working files with, or two files in commits, each as REV:PATH [default: what is staged, and with dvn git on the lock]
+          Compare A and B with A..B, or their merge base and B with A...B. One revision compares with the working files. Two REV:PATH names compare files [default: what is staged, and with dvn git on the lock]
 
   [PATH]...
           Only these files
@@ -513,7 +524,7 @@ Arguments:
   [NAME]...  NAME [REV] for a new branch at REV [default: HEAD]. Without it, the branches are listed
 
 Options:
-  -d, --delete                      Delete the branch NAME, if HEAD leads to its commits
+  -d, --delete                      Delete NAME if merged into its upstream or, without one, HEAD
       --json                        One object of JSON to a line, for programs. The last one has the type "end"
       --color <WHEN>                When to colour text. A pipe and NO_COLOR turn auto off [default: auto] [possible values: auto, always, never]
   -D                                Delete the branch NAME, whatever leads to its commits
@@ -580,7 +591,7 @@ Usage: dvn checkout [OPTIONS] [REV] [-- <PATH>...]
 
 Arguments:
   [REV]
-          The branch or the commit to go to, or to take the files from [default: HEAD]
+          The branch or commit to go to, or the source of the files
 
   [PATH]...
           Only restore these files, and leave HEAD where it is
@@ -628,10 +639,9 @@ Limits:
 As in Git, `dvn checkout NAME` goes to a branch and `dvn checkout REV` to a commit on no
 branch: HEAD moves, and the files that differ between the two commits are put in place.
 
-With paths after --, checkout restores those files, or all files in a folder, and HEAD stays
-where it is. `dvn checkout REV -- .` in the top folder restores every file of the commit.
-Commit the restored files to make them the newest version. A tracked file that is missing
-needs --force to come back in place.
+With paths after --, HEAD stays where it is. In a standalone repository, `dvn checkout -- PATH`
+restores the working file from the index and leaves staged changes intact. With a revision,
+`dvn checkout REV -- PATH` restores and stages that version. Use . for the current folder.
 
 With dvn.lock the branches of Git lead, and `dvn checkout REV` restores every file.
 
@@ -772,6 +782,12 @@ data. Then every commit of Git says which data belongs to it:
   git diff main                     shows rows and columns
   dvn diff git:v1                   what changed in the data since the Git tag v1
   dvn status --lock                 whether the files are those of dvn.lock
+  dvn status --exit-code git:HEAD   check the committed inputs before a script runs
+
+With a separate data remote, set by dvn remote add origin PATH:
+  dvn push                          send this Git branch and its data history
+  dvn fetch                         get the data histories without changing files
+  dvn checkout --lock               put them in place
 
 $ dvn git on --help
 Write dvn.lock and let this clone of the Git repository use it

@@ -362,7 +362,7 @@ impl Layout {
         Full::Text(text.into_bytes())
     }
     /// The bytes of a text without what fills up its width.
-    fn unpadded<'a>(&self, cell: &'a [u8]) -> &'a [u8] {
+    pub(super) fn unpadded<'a>(&self, cell: &'a [u8]) -> &'a [u8] {
         match self.format {
             Format::Parquet
             | Format::Rds

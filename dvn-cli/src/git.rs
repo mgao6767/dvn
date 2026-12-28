@@ -12,9 +12,9 @@ use dvn_core::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
-    io::{self, IsTerminal, Write},
+    io::{self, BufRead, BufReader, IsTerminal, Read, Write},
     path::{Component, Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Child, ChildStdout, Command, Output, Stdio},
     time::Duration,
 };
 
@@ -183,21 +183,58 @@ pub fn split(text: &str) -> Option<(&str, &str)> {
 }
 /// Look up the revisions that are Git's, so that the repository knows them.
 pub fn name<'a>(repo: &mut Repo, revs: impl IntoIterator<Item = &'a str>) -> Result<()> {
+    name_revisions(repo, revs, false)
+}
+/// For log, show and a merge base we need the history behind each lock.
+/// A comparison of files alone must still work without the history.
+pub fn name_commits<'a>(repo: &mut Repo, revs: impl IntoIterator<Item = &'a str>) -> Result<()> {
+    name_revisions(repo, revs, true)
+}
+fn name_revisions<'a>(
+    repo: &mut Repo,
+    revs: impl IntoIterator<Item = &'a str>,
+    commits: bool,
+) -> Result<()> {
     for rev in revs {
         if let Some(of_git) = rev.strip_prefix("git:") {
-            let lock = lock_at(repo.root(), of_git)?;
+            let mut lock = lock_at(repo.root(), of_git)?;
+            if commits {
+                if let Some(id) = merged(repo, of_git, &lock)? {
+                    lock.commit = Some(id);
+                }
+                if lock.commit.is_some() {
+                    repo.git_name(rev, &lock)?;
+                }
+            }
             repo.name_version(rev, &lock)?
+        } else if repo.lock().is_some() {
+            let name = rev.split(['^', '~']).next().unwrap_or_default();
+            if matches!(name, "" | "HEAD" | "@")
+                || name.contains([':', '@'])
+                || name.len() >= 8 && name.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                continue;
+            }
+            let branch = format!("refs/heads/{name}");
+            if let Ok(mut lock) = lock_at(repo.root(), &branch) {
+                if let Some(id) = merged(repo, &branch, &lock)? {
+                    lock.commit = Some(id);
+                }
+                if lock.commit.is_some() {
+                    repo.git_name(name, &lock)?;
+                }
+            }
         }
     }
     Ok(())
 }
+fn unknown(why: String) -> Error {
+    Error::invalid(why)
+        .named("unknown-revision")
+        .next("list the commits of Git", "git log --oneline")
+}
 /// The lock in a commit of Git.
-fn lock_at(root: &Path, rev: &str) -> Result<Lock> {
-    let unknown = |why: String| {
-        Error::invalid(why)
-            .named("unknown-revision")
-            .next("list the commits of Git", "git log --oneline")
-    };
+pub fn lock_at(root: &Path, rev: &str) -> Result<Lock> {
     if rev.contains(':') {
         return Err(Error::invalid(format!(
             "git:{rev} names a file. Here a revision is expected, such as git:main"
@@ -220,8 +257,13 @@ fn lock_at(root: &Path, rev: &str) -> Result<Lock> {
             (_, false) => unknown(format!("Git knows no commit {rev}: {}", said(&out))),
         });
     }
-    // Such as ^main, which means everything but main.
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    lock_at_id(root, &id, rev)
+}
+
+/// Git's %H and %P already give full commit IDs. There is no name
+/// left to resolve, or another Git process to start for rev-parse.
+fn lock_at_id(root: &Path, id: &str, rev: &str) -> Result<Lock> {
+    if !matches!(id.len(), 40 | 64) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(unknown(format!("{rev} is not one commit of Git")));
     }
     let out = git(root, &["show", &format!("{id}:./{}", Lock::NAME)])?;
@@ -234,13 +276,82 @@ fn lock_at(root: &Path, rev: &str) -> Result<Lock> {
             text => failed(format!("git: {text}")),
         });
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    Lock::parse(&text).map_err(|mut e| {
+    parse_lock(&out.stdout, rev)
+}
+
+fn parse_lock(bytes: &[u8], rev: &str) -> Result<Lock> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| Error::invalid(format!("dvn.lock in {rev} is not UTF-8")).named("bad-lock"))?;
+    Lock::parse(text).map_err(|mut e| {
         e.message = format!("in the commit {rev} of Git: {}", e.message);
         // They would change the file on the disk, which is another one.
         e.next.clear();
         e
     })
+}
+
+/// A single cat-file for a walk. Ask one question, then consume its complete
+/// answer before asking another. Neither pipe can fill while we wait on the other.
+struct Batch {
+    child: Child,
+    output: BufReader<ChildStdout>,
+}
+
+impl Batch {
+    fn new(root: &Path) -> Result<Self> {
+        let mut child = command(root, &["cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(started)?;
+        let output = BufReader::new(child.stdout.take().unwrap());
+        Ok(Self { child, output })
+    }
+    fn blob(&mut self, rev: &str) -> Result<Option<(String, Vec<u8>)>> {
+        let wrong = || failed("unexpected answer from git cat-file --batch");
+        if rev.contains(['\n', '\r', '\0']) {
+            return Err(unknown("expected a single revision of Git".into()));
+        }
+        let input = self.child.stdin.as_mut().unwrap();
+        writeln!(input, "{rev}:./{}", Lock::NAME)?;
+        input.flush()?;
+        let mut line = String::new();
+        self.output.read_line(&mut line)?;
+        let line = line.trim_end();
+        if line.ends_with(" missing") {
+            return Ok(None);
+        }
+        let mut words = line.split_ascii_whitespace();
+        let id = words.next().ok_or_else(wrong)?;
+        let kind = words.next().ok_or_else(wrong)?;
+        let size = words
+            .next()
+            .and_then(|s| s.parse::<u64>().ok())
+            .ok_or_else(wrong)?;
+        let mut bytes = Vec::new();
+        let got = self.output.by_ref().take(size).read_to_end(&mut bytes)?;
+        let mut end = [0];
+        self.output.read_exact(&mut end)?;
+        if got as u64 != size || end[0] != b'\n' {
+            return Err(wrong());
+        }
+        Ok((kind == "blob").then(|| (id.into(), bytes)))
+    }
+    fn lock(&mut self, rev: &str) -> Result<Option<Lock>> {
+        self.blob(rev)?
+            .map(|(_, bytes)| parse_lock(&bytes, rev))
+            .transpose()
+    }
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        self.child.stdin.take();
+        // Drain a partial response if the caller returned early.
+        let _ = io::copy(&mut self.output, &mut io::sink());
+        let _ = self.child.wait();
+    }
 }
 
 // ---- Files of the user, in which a few lines are dvn's ----
@@ -509,6 +620,156 @@ pub fn notes_later(repo: &mut Repo) {
     let found = std::thread::spawn(move || notes(&folder, own));
     repo.set_notes_later(Box::new(move || found.join().unwrap_or_default()))
 }
+/// Follow the lock through Git, including a merge that Git made without
+/// running dvn. A change still in the index has its own data commit.
+pub fn history(repo: &mut Repo, branch: bool) -> Result<()> {
+    let Some(lock) = repo.lock().cloned() else {
+        return Ok(());
+    };
+    if branch {
+        let name = git(repo.root(), &["symbolic-ref", "-q", "HEAD"])
+            .ok()
+            .filter(|out| out.status.success())
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .and_then(|name| name.trim().strip_prefix("refs/heads/").map(String::from));
+        repo.git_branch(name);
+    }
+    match merged(repo, "HEAD", &lock) {
+        Ok(Some(id)) => repo.git_merged(&id)?,
+        Ok(None) => {}
+        Err(e) if e.name == "not-held" => repo.missing_parent(),
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+struct Merge {
+    parents: Vec<String>,
+    time: i64,
+    notes: BTreeMap<String, String>,
+    message: String,
+}
+
+/// Read the actual parents, in order. A resolution may have taken one
+/// side whole. In that case Git still has a merge, even though the lock
+/// has exactly the bytes it had on one side.
+fn merge_at(
+    repo: &Repo,
+    rev: &str,
+    lock: &Lock,
+    batch: &mut Option<Batch>,
+) -> Result<Option<Merge>> {
+    let Ok(out) = asked(
+        repo.root(),
+        &[
+            "log",
+            "--no-show-signature",
+            "--no-notes",
+            "--no-color",
+            "--no-decorate",
+            "--encoding=UTF-8",
+            "--full-history",
+            "-1",
+            "--format=%H%x00%P%x00%at%x00%an%x00%ae%x00%B",
+            rev,
+            "--",
+            Lock::NAME,
+        ],
+    ) else {
+        return Ok(None);
+    };
+    let text = String::from_utf8_lossy(&out);
+    let mut fields = text.splitn(6, '\0');
+    let code = fields.next().unwrap_or_default();
+    let parents: Vec<_> = fields
+        .next()
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(String::from)
+        .collect();
+    // Git may even have committed conflict markers. A valid working
+    // lock restored from one side must remain usable in that case.
+    if parents.len() < 2 {
+        return Ok(None);
+    }
+    if batch.is_none() {
+        *batch = Some(Batch::new(repo.root())?);
+    }
+    if batch.as_mut().unwrap().lock(code).ok().flatten().as_ref() != Some(lock) {
+        return Ok(None);
+    }
+    let time = fields
+        .next()
+        .and_then(|s| s.parse::<i64>().ok())
+        // Git gives Unix seconds. A dvn commit keeps nanoseconds.
+        .and_then(|seconds| seconds.checked_mul(1_000_000_000))
+        .ok_or_else(|| failed("the time of a Git merge is outside the supported range"))?;
+    let mut notes = BTreeMap::new();
+    notes.insert("code".into(), code.to_string());
+    for name in ["author", "email"] {
+        let value = fields.next().unwrap_or_default().trim();
+        if !value.is_empty() {
+            notes.insert(name.to_string(), value.to_string());
+        }
+    }
+    let message = fields.next().unwrap_or_default().trim_end().to_string();
+    Ok(Some(Merge {
+        parents,
+        time,
+        notes,
+        message,
+    }))
+}
+
+/// Resolve nested merges from the leaves up. Each Git parent needs
+/// looking up once, even if several branches lead to it.
+fn merged(repo: &mut Repo, rev: &str, lock: &Lock) -> Result<Option<String>> {
+    let mut batch = None;
+    let Some(merge) = merge_at(repo, rev, lock, &mut batch)? else {
+        return Ok(None);
+    };
+    let mut open = vec![(rev.to_string(), lock.clone(), merge)];
+    let mut seen = BTreeMap::<String, Option<Lock>>::new();
+    while let Some((_, _, merge)) = open.last() {
+        if let Some(parent) = merge.parents.iter().find(|id| !seen.contains_key(*id)) {
+            let Some(side) = batch.as_mut().unwrap().lock(parent)? else {
+                seen.insert(parent.clone(), None);
+                continue;
+            };
+            match merge_at(repo, parent, &side, &mut batch)? {
+                Some(next) => open.push((parent.clone(), side, next)),
+                None => {
+                    let has_data = !side.files.is_empty() || side.commit.is_some();
+                    seen.insert(parent.clone(), has_data.then_some(side));
+                }
+            }
+            continue;
+        }
+        let (rev, mut lock, merge) = open.pop().unwrap();
+        let sides: Vec<_> = merge
+            .parents
+            .iter()
+            .filter_map(|id| seen[id].as_ref())
+            .collect();
+        let id = repo.git_merge(&lock, &sides, merge.time, merge.message, merge.notes)?;
+        // Older Git merges have only file IDs. There is no shared
+        // parent to fetch until somebody records the first data tip.
+        if id.is_none() && sides.len() > 1 && sides.iter().any(|side| side.commit.is_some()) {
+            return Err(Error::invalid(format!(
+                "the data history of the Git merge at {rev} is not here"
+            ))
+            .named("not-held")
+            .next("bring the history", "dvn fetch"));
+        }
+        if open.is_empty() {
+            return Ok(id);
+        }
+        lock.commit = id;
+        seen.insert(rev, Some(lock));
+    }
+    Ok(None)
+}
+
 /// Say once that a repository from before the notes has them now.
 pub fn upgraded(repo: &Repo, json: bool) {
     if repo.upgraded() && !json {
@@ -622,11 +883,12 @@ pub fn stage(repo: &Repo, json: bool) -> Vec<String> {
 
 /// The locks at the tips of the branches and tags of Git, each with the name of the branch
 /// or tag. `dvn forget` says which of them name what it takes away.
-pub fn tips(root: &Path) -> Result<Vec<(String, Lock)>> {
-    let Some((_, prefix)) = excluded(root)? else {
+pub fn tips(repo: &Repo) -> Result<Vec<(String, Lock)>> {
+    let root = repo.root();
+    let Some(_) = excluded(root)? else {
         return Ok(Vec::new());
     };
-    let format = "--format=%(refname) %(refname:short)";
+    let format = "--format=%(objectname) %(refname) %(refname:short)";
     let refs = asked(
         root,
         &[
@@ -639,63 +901,47 @@ pub fn tips(root: &Path) -> Result<Vec<(String, Lock)>> {
     )?;
     let refs = String::from_utf8_lossy(&refs).into_owned();
     // `origin/HEAD` is another name for a branch that is listed anyway.
-    let refs = refs.lines().filter_map(|l| l.split_once(' '));
-    let refs: Vec<(&str, &str)> = refs.filter(|(full, _)| !full.ends_with("/HEAD")).collect();
+    let refs: Vec<_> = refs
+        .lines()
+        .filter_map(|line| {
+            let (id, names) = line.split_once(' ')?;
+            let (full, short) = names.split_once(' ')?;
+            (!full.ends_with("/HEAD")).then_some((id, short))
+        })
+        .collect();
     if refs.is_empty() {
         return Ok(Vec::new());
     }
-    let asked: String = refs
-        .iter()
-        .map(|(name, _)| format!("{name}:{prefix}{}\n", Lock::NAME))
-        .collect();
-    let mut child = command(root, &["cat-file", "--batch"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(started)?;
-    let input = child.stdin.take();
-    // Git answers each line before it reads the next, so one side writes while the other
-    // reads.
-    let out = std::thread::scope(|scope| {
-        scope.spawn(move || {
-            if let Some(mut input) = input {
-                let _ = input.write_all(asked.as_bytes());
-            }
-        });
-        child.wait_with_output()
-    })?;
-    if !out.status.success() {
-        return Err(refused(root, &out));
-    }
-    // For each line that was asked: the ID, the kind and the size of what it names, and
-    // then its bytes. Or one line that says it is missing.
-    let mut rest = &out.stdout[..];
-    let mut known: std::collections::BTreeMap<Vec<u8>, Option<Lock>> = Default::default();
+    let mut batch = Batch::new(root)?;
+    let mut known = BTreeMap::new();
     let mut found = Vec::new();
-    for (_, short) in refs {
-        let end = rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len());
-        let (head, after) = rest.split_at(end);
-        rest = after.get(1..).unwrap_or_default();
-        let words: Vec<&[u8]> = head.split(|b| *b == b' ').collect();
-        let [id, kind, size] = words[..] else {
+    let merges = repo.git_merge_ids().unwrap_or_default();
+    let mut changes = BTreeMap::new();
+    for (rev, short) in refs {
+        let Some((id, bytes)) = batch.blob(rev)? else {
             continue;
         };
-        let size = std::str::from_utf8(size).ok().and_then(|n| n.parse().ok());
-        let Some(size) = size.filter(|size: &usize| *size < rest.len()) else {
-            continue;
-        };
-        let text = &rest[..size];
-        rest = &rest[size + 1..];
-        if kind != b"blob" {
-            continue;
-        }
-        let lock = known.entry(id.to_vec()).or_insert_with(|| {
-            let text = std::str::from_utf8(text).ok()?;
-            Lock::parse(text).ok()
-        });
+        let lock = known
+            .entry(id)
+            .or_insert_with(|| parse_lock(&bytes, rev).ok());
         if let Some(lock) = lock {
-            found.push((short.to_string(), lock.clone()))
+            let mut lock = lock.clone();
+            // Only ask Git when a merge has these files. Several refs
+            // often point at the same commit, possibly after code edits.
+            if !merges.is_empty()
+                && let Ok(data) = lock.data_id()
+                && let Some(candidates) = merges.get(&data)
+            {
+                let code = changes.entry(rev).or_insert_with(|| {
+                    let args = ["rev-list", "-1", "--full-history", rev, "--", Lock::NAME];
+                    let bytes = asked(root, &args).unwrap_or_default();
+                    String::from_utf8_lossy(&bytes).trim().to_string()
+                });
+                if let Some(id) = candidates.get(code) {
+                    lock.commit = Some(id.clone());
+                }
+            }
+            found.push((short.to_string(), lock))
         }
     }
     Ok(found)
@@ -720,11 +966,8 @@ fn whole_locks(root: &Path) -> Result<Option<Vec<(&'static str, String)>>> {
         return Ok(None);
     }
     // In a commit, or with nothing before the colon, in what is added for the next one.
-    let whole = |rev: &str| {
-        let out = git(root, &["show", &format!("{rev}:./{name}")]);
-        let text = out.ok().filter(|out| out.status.success());
-        text.is_some_and(|out| Lock::parse(&String::from_utf8_lossy(&out.stdout)).is_ok())
-    };
+    let mut batch = Batch::new(root)?;
+    let mut whole = |rev: &str| batch.lock(rev).is_ok_and(|lock| lock.is_some());
     let sides = asked(root, &["ls-files", "--unmerged", "--", name])?;
     if !sides.is_empty() || whole("") {
         return Ok(None);

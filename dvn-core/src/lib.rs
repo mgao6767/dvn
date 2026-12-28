@@ -64,7 +64,9 @@ mod forget;
 mod format;
 mod found;
 mod gear;
+mod graph;
 mod guide;
+mod history;
 mod http;
 mod identity;
 mod index;
@@ -78,6 +80,7 @@ mod map;
 mod merge;
 mod model;
 mod names;
+mod observation;
 mod pack;
 mod pages;
 mod paint;
@@ -90,6 +93,7 @@ mod remote;
 mod repo;
 mod report;
 mod reuse;
+mod revision;
 mod rows;
 mod scan;
 mod seen;
@@ -128,6 +132,7 @@ pub use merge::{BASE as BASE_REV, OURS as OURS_REV, THEIRS as THEIRS_REV};
 pub use merge::{MergeEnd, MergeOptions, Merged, Unmerged};
 pub use model::{EDIT, FIXUP, PICK, SQUASH};
 pub use names::{Branch, Head, Start, Switched};
+pub use observation::Observation;
 pub use pages::Profile;
 #[doc(hidden)]
 pub use paint::{Paint, Tone};
@@ -141,6 +146,7 @@ pub use remote::{
 pub use repo::{CommitProgress, Device, Notes, OpenOptions, Repo, default_workers};
 #[doc(hidden)]
 pub use report::split_names;
+pub use revision::RevisionRange;
 #[doc(hidden)]
 pub use scan::{boundaries, gear_boundaries};
 pub use sequence::{Applied, Plan, SequenceEnd, Sequenced, Sequencing};

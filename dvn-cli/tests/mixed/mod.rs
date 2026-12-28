@@ -5,7 +5,7 @@
 //! - Every byte that dvn stores is whole, and every file of every commit that dvn ever made
 //!   comes back as it was. The one exception is content that `dvn forget` took out on
 //!   purpose, which is refused by that name.
-//! - Git changes nothing in the history of dvn, and takes nothing of `.dvn` into a commit.
+//! - Git can join data histories, but cannot rewrite their commits or take .dvn into Git.
 //! - dvn ends with an answer or a refusal that has a name, never with damage or a crash.
 //! - After a command of dvn that did its work, `git clean -x` and `git stash --all` leave
 //!   `.dvn` alone.
@@ -183,11 +183,44 @@ impl<'a> Story<'a> {
         let log = lines(&log);
         let ids = log.iter().filter(|line| line["type"] == "commit");
         let ids: Vec<&str> = ids.filter_map(|line| line["id"].as_str()).collect();
+        // Git can switch to an older or empty branch. Its lock identifies
+        // the tip, while the byte checks below still cover every branch.
+        let lock = self.p.exists("dvn.lock").then(|| self.p.read("dvn.lock"));
+        let tip = lock.as_deref().and_then(|s| {
+            s.lines()
+                .find_map(|line| line.strip_prefix("# dvn commit "))
+        });
+        // A Git merge can introduce a data merge before another dvn
+        // command has run. Both sides must already be known, and Git
+        // must actually have made the merge that the log credits.
+        for line in log.iter().rev().filter(|line| line["merged"].is_array()) {
+            let id = line["id"].as_str().unwrap().to_string();
+            if self.commits.contains(&id) {
+                continue;
+            }
+            let parents =
+                std::iter::once(&line["parent"]).chain(line["merged"].as_array().unwrap());
+            for parent in parents {
+                self.sure(self.commits.iter().any(|known| parent == known), || {
+                    format!("unknown parent in {line}")
+                });
+            }
+            let code = line["code"].as_str().unwrap();
+            let made = self.p.git(&["rev-list", "-1", "--parents", code]);
+            self.sure(made.out.split_whitespace().count() >= 3, || {
+                format!("no Git merge at {code}")
+            });
+            self.commits.push(id);
+        }
         self.sure(
-            ids.first().copied() == self.commits.last().map(|id| &id[..])
-                && ids
-                    .iter()
-                    .all(|id| self.commits.iter().any(|known| known == id)),
+            tip.is_none_or(|id| {
+                ids.first().copied() == Some(id)
+                    || log
+                        .first()
+                        .is_some_and(|line| line["merged"].is_array() && ids.contains(&id))
+            }) && ids
+                .iter()
+                .all(|id| self.commits.iter().any(|known| known == id)),
             || {
                 format!(
                     "the log {ids:?} is not that of the commits {:?}",

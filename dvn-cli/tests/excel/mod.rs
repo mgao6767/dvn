@@ -128,6 +128,31 @@ fn new() -> Vec<Sheet<'static>> {
     sheets.push(("Extra", false, vec![vec![Number(1.0)]]));
     sheets
 }
+#[test]
+fn the_log_reads_the_named_sheet_even_when_it_moves() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    let mut revised = new();
+    revised.swap(1, 2);
+    for (sheets, message) in [(old(), "received"), (revised, "revised")] {
+        fs::write(s.0.join("loans.xlsx"), book(&sheets, false)).unwrap();
+        s.ok(&["add", "loans.xlsx"]);
+        s.ok(&["commit", "-m", message]);
+    }
+    let out = s.ok(&[
+        "log",
+        "--sheet",
+        "Data",
+        "--key",
+        "firm=101",
+        "--columns",
+        "share",
+        "--",
+        "loans.xlsx",
+    ]);
+    assert!(out.contains("0.5 -> 0.75"), "{out}");
+}
+
 fn run(s: &Sandbox, args: &[&str]) -> (bool, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_dvn"))
         .args(args)

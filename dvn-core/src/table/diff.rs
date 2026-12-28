@@ -122,6 +122,13 @@ fn decimals(a: &[u8], b: &[u8], most: f64) -> Option<(f64, bool)> {
 /// person from the plan. What a cell shows need not be in its bytes: a source may put a hash
 /// there and look up the text by the row.
 pub(crate) trait Rows {
+    /// Only these columns will be asked for. Their numbers stay the same.
+    fn project(&mut self, _columns: &[usize]) {}
+    /// Find the unique row. A source can scan its own representation
+    /// instead of making a cell for every field of every row.
+    fn locate(&mut self, key: &mut super::lookup::Key<'_>) -> Result<()> {
+        key.scan(self)
+    }
     fn columns(&self) -> &[Column];
     /// Bytes of a row. Every column is within them.
     fn width(&self) -> usize;
@@ -165,6 +172,10 @@ pub(crate) trait Rows {
     fn exact(&mut self, row: u64, column: usize, cell: &[u8]) -> Result<String>;
     /// The value for a program: all of it, exactly.
     fn full(&mut self, row: u64, column: usize, cell: &[u8]) -> Result<Value>;
+    /// An exact comparison without formatting. None uses the full value.
+    fn matches(&self, _field: &super::lookup::Field<'_>, _cell: &[u8]) -> Option<bool> {
+        None
+    }
     /// The value as it is written out, without what only the format puts around it, for a
     /// key that is read as a number. Nothing if it is missing or was not read.
     fn written(&mut self, row: u64, column: usize, cell: &[u8]) -> Result<Option<Vec<u8>>> {
@@ -526,6 +537,10 @@ impl<T: Text> Rows for Version<'_, T> {
             .layout
             .full(&self.columns()[column], self.cell(column, cell)))
     }
+    fn matches(&self, field: &super::lookup::Field<'_>, cell: &[u8]) -> Option<bool> {
+        let n = field.column;
+        field.fixed(self.layout, &self.columns()[n], self.cell(n, cell))
+    }
     fn offset(&mut self, row: u64) -> Result<Option<u64>> {
         Ok(self.layout.block(row, 1).map(|block| block.offset))
     }
@@ -547,7 +562,7 @@ fn plain(from: &mut dyn Rows, row: u64, column: usize, cell: &[u8]) -> Result<St
         _ => from.show(row, column, cell),
     }
 }
-fn place(column: &Column) -> Range<usize> {
+pub(crate) fn place(column: &Column) -> Range<usize> {
     column.start as usize..column.start as usize + column.width as usize
 }
 fn name(column: &Column, most: usize) -> String {

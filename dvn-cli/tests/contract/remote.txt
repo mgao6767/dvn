@@ -86,12 +86,12 @@ clean: 1 file
 
 bob $ dvn push
 stderr: error[not-fast-forward]: origin has commits on main that are not here, and the push would drop them
-stderr:   bring them and merge: dvn pull origin main
-stderr:   destroy them there:   dvn push --force origin main
+stderr:   bring them first:         dvn fetch origin
+stderr:   merge the fetched branch: dvn merge origin/main
 exit: 3
 
 bob $ dvn push --json
-stderr: {"type":"error","error":"not-fast-forward","message":"origin has commits on main that are not here, and the push would drop them","next":[{"purpose":"bring them and merge","command":"dvn pull origin main"},{"purpose":"destroy them there","command":"dvn push --force origin main"}],"exit":3}
+stderr: {"type":"error","error":"not-fast-forward","message":"origin has commits on main that are not here, and the push would drop them","next":[{"purpose":"bring them first","command":"dvn fetch origin"},{"purpose":"merge the fetched branch","command":"dvn merge origin/main"}],"exit":3}
 exit: 3
 
 bob $ dvn fetch
@@ -106,7 +106,7 @@ bob $ dvn fetch --json
 
 bob $ dvn status
 on main
-1 commit here and 1 commit at origin/main are not in the other. To bring them together: dvn pull
+1 commit here and 1 commit at origin/main are not in the other. To review them: dvn log --oneline HEAD...origin/main
 clean: 1 file
 
 bob $ dvn status --json
@@ -119,7 +119,11 @@ stderr:   merge them: dvn merge origin/main
 exit: 3
 
 bob $ dvn pull
-up to date: nothing new at origin
+stderr: error[not-fast-forward]: the branch cannot move forward to origin/main: both have commits that the other lacks
+stderr:   merge them: dvn merge origin/main
+exit: 3
+
+bob $ dvn merge origin/main
 unmerged: 1 file that both sides changed. The merge of COMMIT-2 into main is open
   both modified  loans.csv
   Each is here as this branch has it. The other side: dvn diff --theirs
@@ -136,7 +140,7 @@ exit: 3
 
 bob $ dvn status
 on main
-1 commit here and 1 commit at origin/main are not in the other. To bring them together: dvn pull
+1 commit here and 1 commit at origin/main are not in the other. To review them: dvn log --oneline HEAD...origin/main
 merging: COMMIT-2
 unmerged: 1 file
   both modified  loans.csv
@@ -246,8 +250,8 @@ HEAD is now at COMMIT-3 on main
 
 bob $ dvn push
 stderr: error[not-fast-forward]: origin has commits on main that are not here, and the push would drop them
-stderr:   bring them and merge: dvn pull origin main
-stderr:   destroy them there:   dvn push --force origin main
+stderr:   bring them first:         dvn fetch origin
+stderr:   merge the fetched branch: dvn merge origin/main
 exit: 3
 
 bob $ dvn pull

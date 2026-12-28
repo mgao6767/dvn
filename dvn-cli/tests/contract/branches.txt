@@ -322,9 +322,9 @@ stderr: {"type":"error","error":"conflict","message":"a.csv was changed again af
 exit: 3
 
 $ dvn revert main
-stderr: error[unknown-revision]: the first commit has nothing before it to go back to
-stderr:   list the commits: dvn log
-exit: 2
+stderr: error[conflict]: a.csv was changed again after the commit COMMIT-1, so what that commit did to it cannot be undone alone
+stderr:   see the commits that changed it: dvn log -- a.csv
+exit: 3
 
 ## A commit that is left behind
 

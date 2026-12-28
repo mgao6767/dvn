@@ -11,6 +11,7 @@
 use crate::{
     Error, FileState, Head, MergeOptions, Merged, Repo, Result, bad,
     format::*,
+    history::{Cache, Trees},
     http::Reached,
     json::{self, Object},
     model::*,
@@ -20,6 +21,7 @@ use crate::{
     paint::{Paint, Tone},
     repo::OpenOptions,
     rows::group,
+    tags::{self, Update},
     web::Web,
     wire::{Far, Session},
 };
@@ -30,6 +32,8 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+
+mod locked;
 
 /// The remote that a clone comes from.
 pub const ORIGIN: &str = "origin";
@@ -231,6 +235,38 @@ impl Default for Info {
         }
     }
 }
+/// Begin with the tips we can advertise. A fast-forward normally meets
+/// one of them without a walk of the local history. A loose commit below
+/// a tip may also be the remains of a stopped transfer: check reachability
+/// before treating its files as held.
+pub(crate) struct Have<'a> {
+    repo: &'a Repo,
+    pub tips: Vec<Id>,
+    known: BTreeSet<Id>,
+    complete: bool,
+}
+impl<'a> Have<'a> {
+    fn new(repo: &'a Repo) -> Self {
+        let tips = repo.starts();
+        Self {
+            repo,
+            known: tips.iter().copied().collect(),
+            complete: tips.is_empty(),
+            tips,
+        }
+    }
+    pub fn contains(&mut self, id: &Id) -> Result<bool> {
+        if self.known.contains(id) {
+            return Ok(true);
+        }
+        if self.complete || !self.repo.db.join("commits").join(hex(id)).try_exists()? {
+            return Ok(false);
+        }
+        self.known.extend(self.repo.before(&self.tips)?);
+        self.complete = true;
+        Ok(self.known.contains(id))
+    }
+}
 /// A repository that commits are read from, wherever it is. What the receiving side
 /// asks for is then in two folders, as records under their IDs.
 pub(crate) trait Source {
@@ -238,11 +274,8 @@ pub(crate) trait Source {
     fn commits(&self) -> &Path;
     /// The folder of the trees, the files and their pages.
     fn manifests(&self) -> &Path;
-    /// Have the commits that lead to `tips` there, as far as none of `stops` is passed.
-    fn history(&mut self, tips: &[Id], stops: &[Id]) -> Result<()>;
-    /// The commits that are at the receiving side already, for a source that looks for
-    /// the commits itself and can leave these out. It is told before `history`.
-    fn have(&mut self, _commits: &BTreeSet<Id>) {}
+    /// Have the commits that lead to the requested tips, back to our own.
+    fn history(&mut self, tips: &[Id], have: &mut Have<'_>) -> Result<()>;
     fn trees(&mut self, ids: &[Id]) -> Result<()>;
     /// Have the record of each file there, and with true its pages as well.
     fn files(&mut self, ids: &[(Id, bool)]) -> Result<()>;
@@ -264,11 +297,8 @@ impl<S: Source + ?Sized> Source for &mut S {
     fn manifests(&self) -> &Path {
         (**self).manifests()
     }
-    fn history(&mut self, tips: &[Id], stops: &[Id]) -> Result<()> {
-        (**self).history(tips, stops)
-    }
-    fn have(&mut self, commits: &BTreeSet<Id>) {
-        (**self).have(commits)
+    fn history(&mut self, tips: &[Id], have: &mut Have<'_>) -> Result<()> {
+        (**self).history(tips, have)
     }
     fn trees(&mut self, ids: &[Id]) -> Result<()> {
         (**self).trees(ids)
@@ -313,7 +343,7 @@ impl Source for Local<'_> {
     fn manifests(&self) -> &Path {
         &self.manifests
     }
-    fn history(&mut self, _: &[Id], _: &[Id]) -> Result<()> {
+    fn history(&mut self, _: &[Id], _: &mut Have<'_>) -> Result<()> {
         Ok(())
     }
     fn trees(&mut self, _: &[Id]) -> Result<()> {
@@ -389,6 +419,15 @@ impl Other {
             Self::Web(web) => Box::new(&mut **web),
         })
     }
+    fn send(&mut self, repo: &Repo, ask: &PushAsk) -> Result<Accepted> {
+        match self {
+            Self::Near(other) => other.accept_push(&mut Local::new(repo)?, ask),
+            Self::Far(session) => session.push(repo, ask),
+            Self::Web(_) => {
+                Err(Error::unsupported("a web server takes no push").named("read-only"))
+            }
+        }
+    }
     /// Let go of it in good order.
     fn end(self) {
         if let Self::Far(session) = self {
@@ -455,6 +494,13 @@ pub struct RemoteBranch {
     pub new: Option<String>,
     pub how: NameChange,
 }
+/// A fetch can index the commits and trees it checked while transferring them.
+struct Received {
+    copied: Copied,
+    commits: Vec<(Id, Commit)>,
+    trees: Trees,
+}
+
 /// What was copied from one repository to another.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -524,6 +570,8 @@ impl Copied {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Fetched {
+    /// The data ID when fetching the files of dvn.lock.
+    pub data: Option<String>,
     pub remote: String,
     pub address: String,
     /// The branches of the remote that are new here, moved or gone.
@@ -584,6 +632,13 @@ impl Fetched {
             let _ = writeln!(out, "  {}      {tag}", paint.tone(Tone::Good, "tag"));
         }
         self.copied.notes(&mut out, "here", paint);
+        if self.data.is_some() {
+            let _ = writeln!(
+                out,
+                "  {}",
+                paint.soft("put the files in place: dvn checkout --lock")
+            );
+        }
         out
     }
     fn lines(&self, out: &mut String) {
@@ -607,6 +662,9 @@ impl Fetched {
             .text("address", &self.address)
             .number("branches", self.branches.len() as u64)
             .number("tags", self.tags.len() as u64);
+        if let Some(data) = &self.data {
+            end.text("data", data);
+        }
         self.copied.fields(&mut end);
         let _ = writeln!(out, "{}", end.line());
         out
@@ -639,6 +697,8 @@ impl PushOptions {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Pushed {
+    /// The data ID of the lock when following Git.
+    pub data: Option<String>,
     pub remote: String,
     pub address: String,
     pub branch: String,
@@ -712,6 +772,9 @@ impl Pushed {
             .text("change", self.how.name())
             .number("tags", self.tags.len() as u64)
             .flag("follows", self.follows);
+        if let Some(data) = &self.data {
+            end.text("data", data);
+        }
         self.copied.fields(&mut end);
         let _ = writeln!(out, "{}", end.line());
         out
@@ -829,17 +892,6 @@ pub struct Upstream {
 }
 
 impl Repo {
-    /// Publish a state that differs from this one, if it does.
-    pub(crate) fn set(&mut self, change: impl FnOnce(&mut State)) -> Result<bool> {
-        let mut state = self.state.clone();
-        change(&mut state);
-        if state.encode()? == self.state.encode()? {
-            return Ok(false);
-        }
-        let key = self.stage_state(&mut state)?;
-        self.switch(key, state)?;
-        Ok(true)
-    }
     /// The remotes with their addresses, by name.
     pub fn remotes(&self) -> Vec<(String, String)> {
         let all = self.state.settings.remotes.iter();
@@ -858,6 +910,9 @@ impl Repo {
     fn remote(&self, name: Option<&str>) -> Result<(String, String)> {
         let all = &self.state.settings.remotes;
         let follows = || {
+            if self.lock().is_some() {
+                return None;
+            }
             let branch = self.state.head.as_ref()?;
             Some(self.state.settings.upstreams.get(branch)?.0.as_str())
         };
@@ -887,7 +942,6 @@ impl Repo {
     /// Give a repository a name. A path is kept in full, as seen from `cwd`.
     pub fn remote_add(&mut self, name: &str, address: &str, cwd: &Path) -> Result<()> {
         self.mutation()?;
-        self.leads()?;
         names::remote(name)?;
         if self.state.settings.remotes.contains_key(name) {
             return Err(Error::conflict(format!("there is a remote {name} already"))
@@ -918,7 +972,6 @@ impl Repo {
     /// Change the address of a remote.
     pub fn remote_set_url(&mut self, name: &str, address: &str, cwd: &Path) -> Result<()> {
         self.mutation()?;
-        self.leads()?;
         if !self.state.settings.remotes.contains_key(name) {
             return Err(self.no_remote(name));
         }
@@ -932,7 +985,6 @@ impl Repo {
     /// follow it. The repository that it names stays as it is.
     pub fn remote_remove(&mut self, name: &str) -> Result<()> {
         self.mutation()?;
-        self.leads()?;
         if !self.state.settings.remotes.contains_key(name) {
             return Err(self.no_remote(name));
         }
@@ -950,7 +1002,6 @@ impl Repo {
     /// Give a remote another name, with all that is known of it.
     pub fn remote_rename(&mut self, old: &str, new: &str) -> Result<()> {
         self.mutation()?;
-        self.leads()?;
         names::remote(new)?;
         let settings = &self.state.settings;
         if !settings.remotes.contains_key(old) {
@@ -1102,38 +1153,22 @@ impl Repo {
             some(&self.state.settings.email),
         )
     }
+    pub(crate) fn upstream_of(&self, branch: &str) -> Option<(String, Id)> {
+        let (remote, theirs) = self.state.settings.upstreams.get(branch)?;
+        let name = format!("{remote}/{theirs}");
+        let id = self.state.refs.get(&format!("{REMOTES}{name}"))?;
+        Some((name, *id))
+    }
     /// The branch of a remote that the branch of `HEAD` follows, if it was seen yet.
     pub fn upstream(&self) -> Result<Option<Upstream>> {
-        let found = || {
-            let (remote, theirs) = self
-                .state
-                .settings
-                .upstreams
-                .get(self.state.head.as_ref()?)?;
-            let name = format!("{remote}/{theirs}");
-            let id = self.state.refs.get(&format!("{REMOTES}{name}"))?;
-            Some((name, *id))
-        };
-        let Some((name, theirs)) = found() else {
+        let Some((name, theirs)) = self.state.head.as_deref().and_then(|b| self.upstream_of(b))
+        else {
             return Ok(None);
         };
-        // Every commit that leads to either is looked at: the times of commits are what
-        // their makers said, so nothing shorter is certain.
-        let set = |tip: Option<Id>| -> Result<BTreeSet<Id>> {
-            Ok(match tip {
-                Some(tip) => self.before(&[tip])?.into_iter().collect(),
-                None => BTreeSet::new(),
-            })
-        };
-        let (ahead, behind) = match self.state.tip == Some(theirs) {
-            true => (0, 0),
-            false => {
-                let (ours, theirs) = (set(self.state.tip)?, set(Some(theirs))?);
-                (
-                    ours.difference(&theirs).count(),
-                    theirs.difference(&ours).count(),
-                )
-            }
+        let (ahead, behind) = match self.state.tip {
+            Some(ours) if ours == theirs => (0, 0),
+            Some(ours) => crate::history::History::ahead_behind(self, ours, theirs)?,
+            None => (0, self.before(&[theirs])?.len()),
         };
         Ok(Some(Upstream {
             name,
@@ -1235,11 +1270,10 @@ impl Repo {
     /// those are the commits that a branch here is about to name, and what a branch
     /// names is never forgotten. Content that the source has forgotten is forgotten here
     /// from now on, if it is not here.
-    fn receive(&mut self, source: &mut dyn Source, tips: &[Id], whole: &[Id]) -> Result<Copied> {
+    fn receive(&mut self, source: &mut dyn Source, tips: &[Id], whole: &[Id]) -> Result<Received> {
         self.mutation()?;
-        let have: BTreeSet<Id> = self.reached()?.into_iter().collect();
-        source.have(&have);
-        source.history(tips, &self.starts())?;
+        let mut have = Have::new(self);
+        source.history(tips, &mut have)?;
         let (theirs, their_commits) = (
             source.manifests().to_path_buf(),
             source.commits().to_path_buf(),
@@ -1249,7 +1283,7 @@ impl Repo {
         let mut open: Vec<Id> = tips.to_vec();
         let (mut merges, mut notes) = (false, false);
         while let Some(id) = open.pop() {
-            if have.contains(&id) {
+            if have.contains(&id)? {
                 edge.insert(id);
                 continue;
             }
@@ -1278,16 +1312,19 @@ impl Repo {
         source.trees(&trees)?;
         // The files of the oldest commits first: later ones build on their chunks.
         let mut files = Vec::new();
+        let mut loaded = Trees::default();
         for tree in &trees {
-            for file in load_tree(&theirs, *tree)?.into_values() {
+            let paths = load_tree(&theirs, *tree)?;
+            for &file in paths.values() {
                 if listed.insert(file) {
                     files.push(file)
                 }
             }
+            loaded.remember(self, *tree, paths);
         }
         let mut hold = BTreeSet::new();
         for id in whole {
-            hold.extend(match have.contains(id) {
+            hold.extend(match have.contains(id)? {
                 true => self.tree(Some(*id))?.into_values(),
                 false => load_tree(&theirs, Commit::load(&their_commits, *id)?.tree)?.into_values(),
             })
@@ -1378,8 +1415,13 @@ impl Repo {
             self.raise(Level::Notes)?
         }
         let commits = Records::new(&self.db.join("commits"));
-        for (id, _) in &new {
-            carry(&their_commits, &commits, *id, b"CM")?
+        for (id, commit) in &new {
+            // Publish the record we checked, without opening it at the
+            // source a second time.
+            let (kind, data) = commit.record()?;
+            if commits.put(kind, &data)? != *id {
+                return Err(bad("commit ID differs after transfer"));
+            }
         }
         commits.flush()?;
         stop("receive-records");
@@ -1390,7 +1432,11 @@ impl Repo {
             self.forgotten.extend(newly);
             crate::forget::save(&self.db, &self.forgotten)?
         }
-        Ok(copied)
+        Ok(Received {
+            copied,
+            commits: new,
+            trees: loaded,
+        })
     }
     /// Take from another repository what its branches lead to. With `mirror` its branches
     /// become the branches here, as in a bare clone, and otherwise they are noted under
@@ -1406,7 +1452,11 @@ impl Repo {
     ) -> Result<Fetched> {
         let heads = &info.heads;
         let tips: Vec<Id> = heads.iter().map(|(_, id)| *id).collect();
-        let copied = self.receive(source, &tips, &[])?;
+        let Received {
+            copied,
+            commits,
+            trees,
+        } = self.receive(source, &tips, &[])?;
         let prefix = match mirror {
             true => HEADS.to_string(),
             false => format!("{REMOTES}{remote}/"),
@@ -1424,7 +1474,7 @@ impl Repo {
             let how = match old {
                 None => NameChange::New,
                 Some(old) if old == *id => continue,
-                Some(old) => match self.before(&[*id])?.contains(&old) {
+                Some(old) => match crate::history::History::is_ancestor(self, old, *id)? {
                     true => NameChange::Forward,
                     false => NameChange::Forced,
                 },
@@ -1437,12 +1487,13 @@ impl Repo {
             })
         }
         if prune && !mirror {
+            let live: BTreeSet<_> = heads.iter().map(|(name, _)| name.as_str()).collect();
             let gone: Vec<String> = state
                 .refs
                 .keys()
                 .filter(|full| {
                     full.strip_prefix(&prefix[..])
-                        .is_some_and(|branch| !heads.iter().any(|(name, _)| name == branch))
+                        .is_some_and(|branch| !live.contains(branch))
                 })
                 .cloned()
                 .collect();
@@ -1459,25 +1510,54 @@ impl Repo {
         if mirror {
             state.tip = state.head.as_ref().and_then(|branch| state.branch(branch))
         }
-        if state.packs != self.state.packs || state.refs != self.state.refs {
-            let key = self.stage_state(&mut state)?;
-            self.switch(key, state)?
-        }
-        stop("fetch-tags");
-        // As in Git: the tags of the commits that came, or that are here already.
-        let reach: BTreeSet<Id> = self.before(&tips)?.into_iter().collect();
-        let mut tags = Vec::new();
-        for (name, id) in &info.tags {
-            let taken = self
+        let data = self.fetched_lock(&tips)?;
+        // Discard known names before walking the history. An ordinary no-op
+        // fetch with tags needs no ancestry walk.
+        let mut updates = Vec::new();
+        if !info.tags.is_empty() {
+            let mut taken: BTreeSet<_> = self
                 .tag_names()?
-                .iter()
-                .any(|old| old.eq_ignore_ascii_case(name));
-            if reach.contains(id) && !taken && self.free_of_branches(name).is_ok() {
-                self.write_tag(name, *id)?;
-                tags.push(name.clone())
+                .into_iter()
+                .map(|name| name.to_ascii_lowercase())
+                .collect();
+            taken.extend(
+                state
+                    .refs
+                    .keys()
+                    .filter_map(|name| name.strip_prefix(HEADS))
+                    .chain(state.head.as_deref())
+                    .map(str::to_ascii_lowercase),
+            );
+            for (key, (name, id)) in tags::by_name(&info.tags)? {
+                if !taken.contains(&key) {
+                    updates.push(Update {
+                        name: name.clone(),
+                        old: None,
+                        new: *id,
+                    });
+                }
+            }
+            if !updates.is_empty() {
+                let reach: BTreeSet<_> = self.before(&tips)?.into_iter().collect();
+                updates.retain(|tag| reach.contains(&tag.new));
             }
         }
+        let tags = if !updates.is_empty()
+            || state.packs != self.state.packs
+            || state.refs != self.state.refs
+        {
+            let key = self.stage_state(&mut state)?;
+            if self.lock().is_some() {
+                stop("fetch-lock");
+                self.lock_stands()?;
+            }
+            self.publish_refs(key, state, updates, "fetch-tags")?
+        } else {
+            Vec::new()
+        };
+        Cache::fetched(self, &commits, trees);
         Ok(Fetched {
+            data,
             remote: remote.to_string(),
             address: address.to_string(),
             branches,
@@ -1521,11 +1601,29 @@ impl Repo {
     /// Bring what the branches of a remote lead to, and note where they are. No working
     /// file and no branch of this repository changes.
     pub fn fetch(&mut self, remote: Option<&str>, prune: bool) -> Result<Fetched> {
+        self.fetch_from(remote, prune, None)
+    }
+    fn fetch_from(
+        &mut self,
+        remote: Option<&str>,
+        prune: bool,
+        want: Option<&str>,
+    ) -> Result<Fetched> {
         self.mutation()?;
-        self.leads()?;
+        self.locked()?;
         let (remote, address) = self.remote(remote)?;
         let mut other = self.reach(&address, false)?;
         let info = other.info();
+        // A tracking ref can outlive its branch. Only this advertisement
+        // tells a pull what it may merge, even if no commits are new.
+        if let Some(branch) = want
+            && !info.heads.iter().any(|(name, _)| name == branch)
+        {
+            other.end();
+            return Err(Error::invalid(format!("{remote} has no branch {branch}"))
+                .named("unknown-revision")
+                .next("list its branches", "dvn branch -a"));
+        }
         let fetched = {
             let mut source = other.source()?;
             self.take(&remote, &address, &info, &mut *source, prune, false)?
@@ -1606,32 +1704,40 @@ impl Repo {
             return Err(in_use());
         }
         // The tags that come along, and those that they replace.
-        let here = self.tag_list();
-        let mut tags: Vec<(&String, Id, Option<String>)> = Vec::new();
-        for (name, id) in &ask.tags {
-            match here.iter().find(|(old, _)| old.eq_ignore_ascii_case(name)) {
-                Some((_, old)) if old == id => continue,
-                Some((old, _)) if !ask.force => {
-                    return Err(Error::conflict(format!(
-                        "there is a tag {old} here already, at another commit"
-                    ))
-                    .named("tag-exists"));
-                }
-                Some((old, _)) => tags.push((name, *id, Some(old.clone()))),
-                None => {
-                    self.free_of_branches(name)?;
-                    tags.push((name, *id, None))
-                }
+        let mut updates = Vec::new();
+        if old.is_none() && !on_it {
+            self.free(branch)?;
+        }
+        if !ask.tags.is_empty() {
+            let here = self.tag_list();
+            let by_name = tags::by_name(&here)?;
+            for (key, (name, id)) in tags::by_name(&ask.tags)? {
+                let (name, old) = match by_name.get(&key) {
+                    Some((_, old)) if old == id => continue,
+                    Some((old, _)) if !ask.force => {
+                        return Err(Error::conflict(format!(
+                            "there is a tag {old} here already, at another commit"
+                        ))
+                        .named("tag-exists"));
+                    }
+                    Some((old, id)) => (old, Some(*id)),
+                    None => (name, None),
+                };
+                updates.push(Update {
+                    name: name.clone(),
+                    old,
+                    new: *id,
+                });
             }
         }
         let mut tips = vec![tip];
-        tips.extend(tags.iter().map(|(_, id, _)| *id));
+        tips.extend(updates.iter().map(|tag| tag.new));
         // What a branch names is whole, also where it was forgotten once.
-        let copied = self.receive(source, &tips, &[tip])?;
+        let copied = self.receive(source, &tips, &[tip])?.copied;
         if let Some(old) = old
             && !ask.force
             && old != tip
-            && !self.before(&[tip])?.contains(&old)
+            && !crate::history::History::is_ancestor(self, old, tip)?
         {
             return Err(Error::conflict(format!(
                 "the branch {branch} has commits here that the push would drop"
@@ -1645,19 +1751,15 @@ impl Repo {
             true => state.set_tip(Some(tip)),
             false => _ = state.refs.insert(full, tip),
         }
-        if state.packs != self.state.packs || state.refs != self.state.refs {
+        let written = if !updates.is_empty()
+            || state.packs != self.state.packs
+            || state.refs != self.state.refs
+        {
             let key = self.stage_stored(&mut state)?;
-            self.switch(key, state)?
-        }
-        stop("push-tags");
-        let mut written = Vec::new();
-        for (name, id, replaced) in tags {
-            if let Some(old) = replaced {
-                self.untag(&old)?;
-            }
-            self.write_tag(name, id)?;
-            written.push(name.clone())
-        }
+            self.publish_refs(key, state, updates, "push-tags")?
+        } else {
+            Vec::new()
+        };
         Ok(Accepted {
             copied: copied.counts(),
             tags: written,
@@ -1675,10 +1777,14 @@ impl Repo {
         options: PushOptions,
     ) -> Result<Pushed> {
         self.mutation()?;
-        self.leads()?;
-        let (remote, branch) = match branch {
-            Some(branch) => (self.remote(remote)?.0, branch.to_string()),
-            None => {
+        let locked = self
+            .locked()?
+            .map(|_| self.push_lock(branch, options))
+            .transpose()?;
+        let (remote, branch) = match (&locked, branch) {
+            (Some((name, _)), _) => (self.remote(remote)?.0, name.clone()),
+            (None, Some(branch)) => (self.remote(remote)?.0, branch.to_string()),
+            (None, None) => {
                 let (there, branch, theirs) = self.followed(remote, "push")?;
                 if theirs != branch {
                     return Err(Error::invalid(format!(
@@ -1693,6 +1799,7 @@ impl Repo {
         let (_, address) = self.remote(Some(&remote))?;
         names::branch(&branch)?;
         if !options.delete
+            && locked.is_none()
             && self.state.head.as_deref() == Some(&branch[..])
             && self.state.tip.is_none()
         {
@@ -1705,9 +1812,10 @@ impl Repo {
                 "dvn add PATH, then dvn commit -m MESSAGE",
             ));
         }
-        let local = match options.delete {
-            true => None,
-            false => Some(
+        let local = match (locked, options.delete) {
+            (Some((_, tip)), _) => Some(tip),
+            (None, true) => None,
+            (None, false) => Some(
                 self.state
                     .branch(&branch)
                     .ok_or_else(|| self.no_branch(&branch))?,
@@ -1721,11 +1829,16 @@ impl Repo {
             ))
             .named("follows-git"));
         }
+        if self.lock().is_some() && !info.bare {
+            return Err(Error::invalid("send data history to a bare repository")
+                .next("make one", "dvn init --bare PATH"));
+        }
         let old = info.heads.iter().find(|(name, _)| *name == branch);
         let old = old.map(|(_, id)| *id);
         let on_it = info.head.as_deref() == Some(&branch[..]);
         let tracking = format!("{REMOTES}{remote}/{branch}");
         let mut pushed = Pushed {
+            data: self.lock().map(crate::Lock::data_id).transpose()?,
             remote: remote.clone(),
             address: address.clone(),
             branch: branch.clone(),
@@ -1742,15 +1855,6 @@ impl Repo {
             force: options.force,
             tags: Vec::new(),
         };
-        let send = |this: &Repo, other: &mut Other, ask: &PushAsk| -> Result<Accepted> {
-            match other {
-                Other::Near(repo) => repo.accept_push(&mut Local::new(this)?, ask),
-                Other::Far(session) => session.push(this, ask),
-                Other::Web(_) => {
-                    Err(Error::unsupported("a web server takes no push").named("read-only"))
-                }
-            }
-        };
         let Some(local) = local else {
             if old.is_none() {
                 return Err(Error::invalid(format!("{remote} has no branch {branch}"))
@@ -1762,7 +1866,7 @@ impl Repo {
                 ))
                 .named("branch-in-use"));
             }
-            send(self, &mut other, &ask)?;
+            other.send(self, &ask)?;
             other.end();
             self.set(|state| {
                 state.refs.remove(&tracking);
@@ -1784,28 +1888,35 @@ impl Repo {
             None => NameChange::New,
             Some(old) if old == local => NameChange::Same,
             Some(old) => {
-                let forward = self.commit_obj(old).is_ok() && self.before(&[local])?.contains(&old);
+                let forward = self.commit_obj(old).is_ok()
+                    && crate::history::History::is_ancestor(self, old, local)?;
                 match (forward, options.force) {
                     (true, _) => NameChange::Forward,
                     (false, true) => NameChange::Forced,
                     (false, false) => {
-                        let (r, b) = (crate::word(&remote), crate::word(&branch));
+                        let r = crate::word(&remote);
+                        if self.lock().is_some() {
+                            return Err(Error::conflict(format!(
+                                "{remote} has commits on {branch} that the push would drop"
+                            ))
+                            .named("not-fast-forward")
+                            .next("bring the data history", format!("dvn fetch {r}"))
+                            .next("merge the branches in Git", "git pull --no-rebase"));
+                        }
                         return Err(Error::conflict(format!(
                             "{remote} has commits on {branch} that are not here, and the push would drop them"
                         ))
                         .named("not-fast-forward")
-                        .next("bring them and merge", format!("dvn pull {r} {b}"))
-                        .next("destroy them there", format!("dvn push --force {r} {b}")));
+                        .next("bring them first", format!("dvn fetch {r}"))
+                        .next("merge the fetched branch", format!("dvn merge {remote}/{branch}")));
                     }
                 }
             }
         };
         if options.tags {
+            let advertised = tags::by_name(&info.tags)?;
             for (name, id) in self.tag_list() {
-                let there = info
-                    .tags
-                    .iter()
-                    .find(|(old, _)| old.eq_ignore_ascii_case(&name));
+                let there = advertised.get(&name.to_ascii_lowercase());
                 match there {
                     Some((_, old)) if *old == id => continue,
                     Some((old, _)) if !options.force => {
@@ -1826,7 +1937,10 @@ impl Repo {
                 }
             }
         }
-        let done = send(self, &mut other, &ask)?;
+        if self.lock().is_some() {
+            self.lock_stands()?;
+        }
+        let done = other.send(self, &ask)?;
         other.end();
         pushed.copied = done.copied;
         pushed.tags = done.tags;
@@ -1846,6 +1960,33 @@ impl Repo {
         })?;
         Ok(pushed)
     }
+    /// Resolve the implicit remote before fetching other remotes for pull --all.
+    pub fn pull_target(
+        &self,
+        remote: Option<&str>,
+        branch: Option<&str>,
+    ) -> Result<(String, String)> {
+        self.worktree()?;
+        self.leads()?;
+        self.not_merging()?;
+        match branch {
+            Some(branch) => Ok((self.remote(remote)?.0, branch.to_string())),
+            None => {
+                let (there, _, theirs) = self.followed(remote, "pull")?;
+                Ok((there, theirs))
+            }
+        }
+    }
+    fn fetch_for_pull(
+        &mut self,
+        remote: Option<&str>,
+        branch: Option<&str>,
+    ) -> Result<(Fetched, String)> {
+        self.mutation()?;
+        let (remote, theirs) = self.pull_target(remote, branch)?;
+        let fetched = self.fetch_from(Some(&remote), false, Some(&theirs))?;
+        Ok((fetched, format!("{remote}/{theirs}")))
+    }
     /// Fetch from a remote and merge its branch into the branch of `HEAD`. Without names:
     /// the branch that this one follows. It merges: a pull that rebases is a fetch and then a rebase.
     pub fn pull(
@@ -1854,24 +1995,7 @@ impl Repo {
         branch: Option<&str>,
         ff_only: bool,
     ) -> Result<Pulled> {
-        self.mutation()?;
-        self.worktree()?;
-        self.leads()?;
-        self.not_merging()?;
-        let (remote, theirs) = match branch {
-            Some(branch) => (self.remote(remote)?.0, branch.to_string()),
-            None => {
-                let (there, _, theirs) = self.followed(remote, "pull")?;
-                (there, theirs)
-            }
-        };
-        let fetched = self.fetch(Some(&remote), false)?;
-        let from = format!("{remote}/{theirs}");
-        if !self.state.refs.contains_key(&format!("{REMOTES}{from}")) {
-            return Err(Error::invalid(format!("{remote} has no branch {theirs}"))
-                .named("unknown-revision")
-                .next("list its branches", "dvn branch -a"));
-        }
+        let (fetched, from) = self.fetch_for_pull(remote, branch)?;
         let merged = self.merge(&from, MergeOptions::new(ff_only, false), None)?;
         Ok(Pulled {
             fetched,
@@ -1886,24 +2010,7 @@ impl Repo {
         remote: Option<&str>,
         branch: Option<&str>,
     ) -> Result<(Fetched, String, crate::Sequenced)> {
-        self.mutation()?;
-        self.worktree()?;
-        self.leads()?;
-        self.not_merging()?;
-        let (remote, theirs) = match branch {
-            Some(branch) => (self.remote(remote)?.0, branch.to_string()),
-            None => {
-                let (there, _, theirs) = self.followed(remote, "pull")?;
-                (there, theirs)
-            }
-        };
-        let fetched = self.fetch(Some(&remote), false)?;
-        let from = format!("{remote}/{theirs}");
-        if !self.state.refs.contains_key(&format!("{REMOTES}{from}")) {
-            return Err(Error::invalid(format!("{remote} has no branch {theirs}"))
-                .named("unknown-revision")
-                .next("list its branches", "dvn branch -a"));
-        }
+        let (fetched, from) = self.fetch_for_pull(remote, branch)?;
         let done = self.rebase(Some(&from), None, None)?;
         Ok((fetched, from, done))
     }

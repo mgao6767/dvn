@@ -13,8 +13,7 @@ $ dvn init
 initialised ROOT
 
 $ dvn init --json
-stderr: {"type":"error","error":"destination-exists","message":"this folder is in a repository already","next":[],"exit":3}
-exit: 3
+{"type":"end","schema":2,"path":"ROOT"}
 
 $ dvn log
 no commits yet

@@ -1260,6 +1260,50 @@ impl<'a, 'f, T: Text> Rows<'a, 'f, T> {
             zstd: None,
         }
     }
+    /// Search one column a page at a time. A null never matches a
+    /// spelling, even the word "null". Nested values use the same text
+    /// as full(), and the other columns stay compressed.
+    pub fn locate(
+        &mut self,
+        column: usize,
+        name: &str,
+        field: super::lookup::Field<'_>,
+        key: &mut super::lookup::Key<'_>,
+    ) -> Result<()> {
+        let mut values = Values::new(self.columns[column].stored);
+        let kind = self.columns[column].kind;
+        let mut row = 0;
+        while row < self.footer.rows {
+            crate::watch::check()?;
+            let before = self.size(column);
+            let n = self
+                .next(column, row, STEP, &mut values)?
+                .map_err(|why| super::lookup::unread(name, row, why))?;
+            if let Some(batch) = self.batch(column) {
+                for at in row..row + n as u64 {
+                    if batch.cell(at).is_some_and(|s| s.as_bytes() == field.text) {
+                        key.found(at)?;
+                    }
+                }
+            } else {
+                let mut result = Ok(());
+                values.each(&self.levels, |i, raw| {
+                    let hit = match kind {
+                        Kind::Int | Kind::Unsigned => Some(raw.whole(kind)) == field.integer,
+                        Kind::Text | Kind::Bytes => raw.bytes() == field.text,
+                        _ => raw.show(kind, false).as_bytes() == field.text,
+                    };
+                    if hit && result.is_ok() {
+                        result = key.found(row + i as u64);
+                    }
+                });
+                result?;
+            }
+            self.settle(column, before);
+            row += n as u64;
+        }
+        Ok(())
+    }
     /// Read whole rows, one after another.
     pub fn read(&mut self, rows: Range<u64>, into: &mut Vec<u8>) -> Result<Answer<()>> {
         let width = self.width();

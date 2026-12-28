@@ -355,6 +355,38 @@ fn branches_are_made_renamed_and_deleted_with_care() {
 }
 
 #[test]
+fn renaming_a_branch_keeps_its_reflog() {
+    let s = two_branches();
+    let second = head(&s).1.unwrap();
+    s.ok(&["reset", "--hard", "HEAD^"]);
+    s.ok(&["switch", "main"]);
+    // Only the branch reflog remembers the reset commit.
+    fs::remove_file(s.0.join(".dvn/logs/HEAD")).unwrap();
+    s.ok(&["branch", "-m", "side", "paper"]);
+    let log = json(&s, &["reflog", "paper"]);
+    assert_eq!(
+        log[0]["what"],
+        "Branch: renamed refs/heads/side to refs/heads/paper"
+    );
+    assert_eq!(log[0]["from"], log[0]["commit"]);
+    assert_eq!(log[2]["commit"], second);
+    assert!(!s.0.join(".dvn/logs/heads/=side").exists());
+    assert!(!s.0.join(".dvn/logs/HEAD").exists());
+    s.ok(&["branch", "-m", "trunk"]);
+    let log = json(&s, &["reflog"]);
+    assert_eq!(
+        log[0]["what"],
+        "Branch: renamed refs/heads/main to refs/heads/trunk"
+    );
+    assert_eq!(
+        json(&s, &["reflog", "trunk"])[1]["what"],
+        "commit (initial): first"
+    );
+    s.ok(&["gc"]);
+    assert_eq!(json(&s, &["log", "-n", "1", "paper@{2}"])[0]["id"], second);
+}
+
+#[test]
 fn a_new_repository_can_start_on_another_branch() {
     let s = Sandbox::new();
     s.ok(&["init"]);
@@ -496,4 +528,94 @@ fn old_spellings_still_work() {
     s.ok(&["tag", "v1"]);
     s.ok(&["tag", "-d", "v1"]);
     assert_eq!(s.ok(&["tag", "-l"]), s.ok(&["tag"]));
+}
+
+#[test]
+fn path_checkout_reads_the_index_and_leaves_it_in_place() {
+    let s = two_branches();
+    s.write("a", b"staged");
+    s.ok(&["add", "a"]);
+    for args in [&["checkout", "-f", "--", "a"][..], &["checkout", "--", "a"]] {
+        s.write("a", b"later");
+        s.ok(args);
+        assert_eq!(s.read("a"), b"staged");
+        assert_eq!(
+            s.run(&["diff", "--staged", "--exit-code", "--", "a"])
+                .status
+                .code(),
+            Some(1)
+        );
+    }
+}
+
+#[test]
+fn all_with_a_path_stages_only_that_path() {
+    let s = two_branches();
+    s.remove("a");
+    s.write("b", b"later");
+    let before = s.read(".dvn/HEAD");
+    assert!(!s.run(&["add", "-A", "--", "absent"]).status.success());
+    assert_eq!(before, s.read(".dvn/HEAD"));
+    s.ok(&["add", "-A", "--", "a"]);
+    s.ok(&["diff", "--staged", "--exit-code", "--", "b"]);
+    s.ok(&["commit", "-m", "only a"]);
+    s.ok(&["restore", "b"]);
+    assert_eq!(s.read("b"), b"b on both");
+    assert!(!s.0.join("a").exists());
+}
+
+#[test]
+fn a_bad_rebase_target_leaves_the_original_branch_in_place() {
+    let s = two_branches();
+    let before = s.read(".dvn/HEAD");
+    let log = s.read(".dvn/logs/HEAD");
+    for args in [
+        &["rebase", "missing", "main"][..],
+        &["rebase", "--onto", "missing", "side", "main"],
+    ] {
+        assert_eq!(failed(&s, args).0, "unknown-revision");
+        assert_eq!(s.read(".dvn/HEAD"), before);
+        assert_eq!(s.read(".dvn/logs/HEAD"), log);
+        assert_eq!(s.read("a"), b"a on side");
+    }
+}
+
+#[test]
+fn parent_steps_reject_non_ascii_suffixes() {
+    let s = two_branches();
+    for rev in ["HEAD~1é", "HEAD^一", "HEAD~1..HEAD^0é"] {
+        assert_eq!(failed(&s, &["log", rev]).0, "unknown-revision");
+    }
+}
+
+#[test]
+fn pathspecs_follow_subtrees_and_the_index() {
+    let s = two_branches();
+    fs::create_dir(s.0.join("folder")).unwrap();
+    s.write("folder/a.csv", b"v\n2\n");
+    s.write("folder/b.txt", b"untracked");
+    s.ok(&["add", "--", "*.csv"]);
+    s.ok(&["commit", "-m", "csv"]);
+    s.ok(&["gc"]);
+    for name in [".", "folder", "*.csv", "folder/?.csv"] {
+        let log = s.ok(&["log", "--oneline", "--", name]);
+        assert!(log.contains("csv"));
+    }
+    s.write("folder/a.csv", b"v\n3\n");
+    s.ok(&["restore", "--", "folder/*.csv"]);
+    assert_eq!(s.read("folder/a.csv"), b"v\n2\n");
+    assert_eq!(s.read("folder/b.txt"), b"untracked");
+    s.ok(&["diff", "--exit-code", "HEAD", "--", "."]);
+    assert!(!s.run(&["log", "--", "*.dta"]).status.success());
+}
+
+#[test]
+fn shared_revision_names_follow_checkout_and_reset() {
+    let s = two_branches();
+    let old = head(&s).1.unwrap();
+    s.ok(&["switch", "main"]);
+    assert_eq!(json(&s, &["log", "@{-1}"])[0]["id"], old);
+    s.ok(&["checkout", "-"]);
+    s.ok(&["reset", "--hard", "HEAD~1"]);
+    assert_eq!(json(&s, &["log", "ORIG_HEAD"])[0]["id"], old);
 }

@@ -646,6 +646,34 @@ fn unread_stata_strings_never_give_a_table_id() {
     );
 }
 #[test]
+fn a_key_tracks_one_stata_string_across_saves() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    for (word, at, message) in [
+        ("original", 1, "first"),
+        ("original", 3, "saved again"),
+        ("edited", 1, "corrected"),
+    ] {
+        fs::write(s.0.join("notes.dta"), long_stata(word.as_bytes(), at)).unwrap();
+        s.ok(&["add", "notes.dta"]);
+        s.ok(&["commit", "-m", message]);
+    }
+    let text = s.ok(&[
+        "log",
+        "--key",
+        "id=3",
+        "--columns",
+        "note",
+        "--",
+        "notes.dta",
+    ]);
+    assert!(
+        text.contains("original -> edited") && !text.contains("saved again"),
+        "{text}"
+    );
+}
+
+#[test]
 fn changes_after_the_last_stata_row_count_in_history() {
     let s = Sandbox::new();
     let mut text = vec![b'x'; 300_000];
@@ -1338,6 +1366,38 @@ impl Trades {
         out
     }
 }
+#[test]
+fn a_key_crosses_parquet_pages_and_row_groups() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    let mut trades = Trades::new(25_000);
+    trades.venue[16_384] = "east";
+    trades.id[1] = i64::MAX;
+    trades.price[22_000] = Some(-1.25);
+    fs::write(s.0.join("trades.parquet"), trades.file(9000, true)).unwrap();
+    s.ok(&["add", "."]);
+    s.ok(&["commit", "-m", "first"]);
+    let lookup = |key: &str| {
+        let log = s.ok(&[
+            "log",
+            "--json",
+            "--key",
+            key,
+            "--columns",
+            "id,venue",
+            "--",
+            "trades.parquet",
+        ]);
+        let first: serde_json::Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+        first["observation"]["new"].clone()
+    };
+    assert_eq!(lookup("venue=east")["id"], "16385");
+    assert_eq!(lookup("price=-1.25")["id"], "22001");
+    assert_eq!(lookup("id=9223372036854775807")["id"], i64::MAX.to_string());
+    assert!(lookup("id=0001").is_null());
+    assert!(lookup("price=null").is_null());
+}
+
 #[test]
 fn rows_of_parquet_files_are_compared() {
     let first = Trades::new(100_000);

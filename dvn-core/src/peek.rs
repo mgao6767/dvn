@@ -15,6 +15,7 @@ use crate::{
         csv,
         diff::{Rows, Sheet, ident, not_readable},
         excel::{self, Opened},
+        lookup::Query,
         packed::{self, Laid},
         parquet, r_table,
         show::{self, Column, Left, Look, Mark, Table},
@@ -220,7 +221,7 @@ fn show_disk(
         opts,
         workers: limits.reading().both().0,
     }
-    .print(&open, limits.reading().both(), out);
+    .read(&open, limits.reading().both(), Reading::Show(out));
     // What was read then may be parts of two versions.
     if scan::Stamp::from_file(&File::open(&full).map_err(|e| named(e.into()))?)? != before {
         return Err(scan::changed(&name));
@@ -255,20 +256,39 @@ pub(crate) fn table_of_file(path: &Path, limits: Limits) -> Result<Option<String
 }
 impl Repo {
     /// The ID of the table in a content that a commit holds.
-    pub(crate) fn table_of(&self, id: crate::format::Id) -> Result<Option<String>> {
-        let manifest = self.manifest(id)?;
-        let store: Store = self.store()?;
-        let (recent, limits) = store.shared(self.shares().both());
-        let source = Source::new(&manifest, &store, None, Arc::new(recent));
+    pub(crate) fn table_of(&self, id: Id) -> Result<Option<String>> {
         let name = crate::format::hex(&id);
-        let opts = for_table();
-        let page = Page {
-            name: &name,
+        table_of(|out| {
+            self.stored_page(id, &self.store()?, &name, &for_table(), Reading::Show(out))
+        })
+    }
+    pub(crate) fn read_table(
+        &self,
+        id: Id,
+        store: &Store,
+        opts: &ShowOptions,
+        query: &mut Query<'_>,
+    ) -> Result<()> {
+        self.stored_page(id, store, query.path, opts, Reading::Table(query))
+    }
+    fn stored_page(
+        &self,
+        id: Id,
+        store: &Store,
+        name: &str,
+        opts: &ShowOptions,
+        read: Reading<'_, '_>,
+    ) -> Result<()> {
+        let manifest = self.manifest(id)?;
+        let (recent, limits) = store.shared(self.shares().both());
+        let source = Source::new(&manifest, store, None, Arc::new(recent));
+        Page {
+            name,
             size: manifest.size,
-            opts: &opts,
+            opts,
             workers: limits.0,
-        };
-        table_of(|out| page.print(&|_| Ok(source.side()?.pair()), limits, out))
+        }
+        .read(&|_| Ok(source.side()?.pair()), limits, read)
     }
     /// Show a file as it was in a commit.
     pub fn show(&self, rev: &str, path: &str, opts: &ShowOptions, out: impl Write) -> Result<()> {
@@ -292,18 +312,13 @@ impl Repo {
         out: &mut dyn Sink<ShowItem>,
     ) -> Result<()> {
         opts.check()?;
-        let manifest = self.manifest(self.file_in(rev, path)?)?;
-        let store: Store = self.store()?;
-        let (recent, limits) = store.shared(self.shares().both());
-        let source = Source::new(&manifest, &store, None, Arc::new(recent));
-        let name = format!("{rev}:{path}");
-        Page {
-            name: &name,
-            size: manifest.size,
+        self.stored_page(
+            self.file_in(rev, path)?,
+            &self.store()?,
+            &format!("{rev}:{path}"),
             opts,
-            workers: limits.0,
-        }
-        .print(&|_| Ok(source.side()?.pair()), limits, out)
+            Reading::Show(out),
+        )
     }
 }
 
@@ -332,13 +347,18 @@ struct Page<'a> {
     workers: usize,
 }
 type Opens<'a, T> = dyn Fn(bool) -> Result<T> + Sync + 'a;
+enum Reading<'a, 'q> {
+    Show(&'a mut dyn Sink<ShowItem>),
+    Table(&'a mut Query<'q>),
+}
 impl Page<'_> {
-    fn print<T: Text + Send>(
+    fn read<T: Text + Send>(
         &self,
         open: &Opens<'_, T>,
         limits: (usize, usize),
-        out: &mut dyn Sink<ShowItem>,
+        mut read: Reading<'_, '_>,
     ) -> Result<()> {
+        let table = matches!(read, Reading::Table(_)) || self.opts.table_id;
         let mut text = open(true)?;
         let head = match self.size {
             0 => Vec::new(),
@@ -358,7 +378,7 @@ impl Page<'_> {
             false => Opened::Not,
         };
         match book {
-            Opened::Book(book) => match self.workbook(&book, out)? {
+            Opened::Book(book) => match self.workbook(&book, &mut read)? {
                 Some(reason) => why = Some((workbook, reason)),
                 None => return Ok(()),
             },
@@ -366,9 +386,13 @@ impl Page<'_> {
             Opened::Not if self.opts.sheet.is_some() => return Err(crate::diff::no_workbook()),
             Opened::Not => {}
         }
+        let mut sheet = |rows: &mut dyn Rows, note| match &mut read {
+            Reading::Show(out) => self.sheet(rows, note, *out),
+            Reading::Table(query) => query.find(rows),
+        };
         match known(&head).filter(|_| why.is_none()) {
             Some(Known::Parquet) => {
-                let mut job = |rows: &mut dyn Rows| self.sheet(rows, None, out);
+                let mut job = |rows: &mut dyn Rows| sheet(rows, None);
                 match parquet::single(self.size, open, limits, &mut job)? {
                     Ok(()) => return Ok(()),
                     Err(reason) => why = Some(("parquet", reason)),
@@ -378,27 +402,27 @@ impl Page<'_> {
                 match crate::table::array::open(format, self.size, open(true)?, limits.1)? {
                     Ok(mut array) => {
                         let note = array.note();
-                        return self.sheet(&mut array, Some(note), out);
+                        return sheet(&mut array, Some(note));
                     }
                     Err(reason) => why = Some((format.name(), reason)),
                 }
             }
             Some(Known::Feather) => {
-                let mut job = |rows: &mut dyn Rows| self.sheet(rows, None, out);
+                let mut job = |rows: &mut dyn Rows| sheet(rows, None);
                 match crate::table::feather::single(self.size, open, limits.1, &mut job)? {
                     Ok(()) => return Ok(()),
                     Err(reason) => why = Some(("feather", reason)),
                 }
             }
             Some(Known::Spss) => {
-                let mut job = |rows: &mut dyn Rows| self.sheet(rows, None, out);
+                let mut job = |rows: &mut dyn Rows| sheet(rows, None);
                 match crate::table::spss::single(self.size, open, &mut job)? {
                     Ok(()) => return Ok(()),
                     Err(reason) => why = Some(("spss", reason)),
                 }
             }
             Some(Known::Rds) => {
-                let mut job = |rows: &mut dyn Rows| self.sheet(rows, None, out);
+                let mut job = |rows: &mut dyn Rows| sheet(rows, None);
                 match r_table::single(self.size, open, &mut job)? {
                     Ok(()) => return Ok(()),
                     Err(reason) => why = Some(("rds", reason)),
@@ -427,25 +451,27 @@ impl Page<'_> {
                         let (_, last) = self.opts.range(1);
                         let mut other = open(true)?;
                         match packed::single(&laid, &mut text, &mut other, last)? {
-                            Ok(mut rows) => return self.sheet(&mut *rows, None, out),
+                            Ok(mut rows) => return sheet(&mut *rows, None),
                             Err(reason) => why = Some((format, reason)),
                         }
                     }
                 }
             }
-            // The ID is of a table, so text is read as one and not as lines.
-            None if why.is_none() && self.opts.table_id => {
-                let mut job = |rows: &mut dyn Rows| self.sheet(rows, None, out);
-                let size = (self.size, None);
-                match csv::single(size, &|| open(false), &[], &mut job)? {
+            // A table ID and a row history both need the whole table.
+            None if why.is_none() && table => {
+                match self.delimited((self.size, None), &|| open(false), None, &mut read)? {
                     Ok(()) => return Ok(()),
                     Err(_) => why = Some(("text", "the text is no table of delimited values")),
                 }
             }
-            None if why.is_none() && !head[..head.len().min(64 << 10)].contains(&0) => {
-                return self.lines(&mut text, &mut open(false)?, out);
-            }
             None => {}
+        }
+        let Reading::Show(out) = read else {
+            let why = why.map_or("no table that dvn can read", |(_, why)| why);
+            return Err(Error::invalid(format!("{}: {why}", self.name)).named("not-a-table"));
+        };
+        if why.is_none() && !head[..head.len().min(64 << 10)].contains(&0) {
+            return self.lines(&mut text, &mut open(false)?, out);
         }
         if self.opts.table_id {
             let name = self.name;
@@ -627,12 +653,29 @@ impl Page<'_> {
         }
         Ok(Left::default())
     }
-    /// A table that is no text.
+    fn delimited<T: Text>(
+        &self,
+        size: (u64, Option<crate::table::layout::Format>),
+        open: &dyn Fn() -> Result<T>,
+        note: Option<String>,
+        read: &mut Reading<'_, '_>,
+    ) -> csv::Step<()> {
+        let wanted = &self.opts.columns;
+        match read {
+            Reading::Table(query) => csv::single(size, open, wanted, csv::Job::Lookup(query)),
+            Reading::Show(out) => csv::single(
+                size,
+                open,
+                wanted,
+                csv::Job::Rows(&mut |rows| self.sheet(rows, note.clone(), *out)),
+            ),
+        }
+    }
     /// Show a sheet of a workbook. Returns why if it cannot be shown.
     fn workbook(
         &self,
         book: &excel::Book,
-        out: &mut dyn Sink<ShowItem>,
+        read: &mut Reading<'_, '_>,
     ) -> Result<Option<&'static str>> {
         const MOST: usize = 10;
         let note = (book.sheets.len() > 1).then(|| {
@@ -652,10 +695,9 @@ impl Page<'_> {
             format!("sheets: {}; for another: --sheet NAME", names.join(", "))
         });
         let held = excel::Held(&book.text);
-        let mut job = |rows: &mut dyn Rows| self.sheet(rows, note.clone(), out);
         let size = (book.text.len() as u64, book.format);
         let size = (size.0, Some(size.1));
-        let shown = csv::single(size, &|| Ok(held), &self.opts.columns, &mut job)?;
+        let shown = self.delimited(size, &|| Ok(held), note, read)?;
         Ok(shown.err().map(|_| "the sheet cannot be read"))
     }
     fn sheet(
@@ -715,6 +757,7 @@ impl Page<'_> {
             }
             return self.opts.look().note(out, &format!("table ID: {id}"));
         }
+        rows.project(&chosen);
         self.start(&facts, &chosen, out)?;
         let mut left = Left::default();
         let mut shown = None;

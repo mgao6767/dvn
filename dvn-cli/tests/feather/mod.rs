@@ -22,6 +22,36 @@ fn rows(text: &str) -> Vec<String> {
 }
 
 #[test]
+fn a_projected_key_uses_the_original_column_numbers() {
+    let s = sandbox();
+    s.ok(&["init"]);
+    s.ok(&["add", "."]);
+    s.ok(&["commit", "-m", "first"]);
+    let lookup = |key: &str, fields: &str| {
+        let log = s.ok(&[
+            "log",
+            "--json",
+            "--key",
+            key,
+            "--columns",
+            fields,
+            "--",
+            "old-zstd.feather",
+        ]);
+        let first: serde_json::Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+        first["observation"]["new"].clone()
+    };
+    let row = lookup("big=-9007199254740993", "story,state,firm");
+    assert_eq!(row["state"], "TX");
+    assert_eq!(row["firm"], "102");
+    assert_eq!(row["story"], "x".repeat(300) + "END");
+    assert_eq!(lookup("name=null", "firm")["firm"], "104");
+    assert_eq!(lookup("huge=18446744073709551615", "state")["state"], "NY");
+    assert_eq!(lookup("state=NY,firm=103", "firm")["firm"], "103");
+    assert!(lookup("firm=0101", "name").is_null());
+}
+
+#[test]
 fn a_feather_file_shows_its_values() {
     let s = sandbox();
     let shown = s.ok(&["show", "old.feather", "--width", "400"]);

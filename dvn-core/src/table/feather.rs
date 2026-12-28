@@ -151,16 +151,37 @@ impl Item<'_> {
         let part = v.rem_euclid(per) * (1_000_000_000 / per);
         Self::Stamp(v.div_euclid(per), part as u32)
     }
+    // The bytes of a cell use one spelling for both zeros, and one
+    // for all NaNs. A direct search of an Arrow batch must agree.
+    fn canonical(self) -> Self {
+        match self {
+            Self::Real(0.0) => Self::Real(0.0),
+            Self::Real(v) if v.is_nan() => Self::Real(f64::NAN),
+            other => other,
+        }
+    }
+    fn matches(self, field: &super::lookup::Field<'_>, kind: Kind, single: bool) -> bool {
+        let item = self.canonical();
+        match item {
+            Self::Text(bytes) => return bytes == field.text,
+            Self::Long(v) => return Some(i128::from(v)) == field.integer,
+            Self::Big(v) => return Some(i128::from(v)) == field.integer,
+            Self::Real(v) if kind == Kind::Number && !single => {
+                if let Some(hit) = field.whole(v) {
+                    return hit;
+                }
+            }
+            _ => {}
+        }
+        written(kind, item, false, single).is_some_and(|s| s.as_bytes() == field.text)
+    }
     /// Write it into a cell of zeros. The width of the cell says what the column holds.
     fn put(self, cell: &mut [u8]) {
         let eight = |cell: &mut [u8], tag: u8, bytes: [u8; 8]| {
             cell[0] = tag;
             cell[1..9].copy_from_slice(&bytes)
         };
-        match (cell.len(), self) {
-            // There are two zeros and many numbers that are none.
-            (NUMBER, Self::Real(v)) if v.is_nan() => eight(cell, REAL, f64::NAN.to_le_bytes()),
-            (NUMBER, Self::Real(0.0)) => eight(cell, REAL, 0f64.to_le_bytes()),
+        match (cell.len(), self.canonical()) {
             (NUMBER, Self::Real(v)) => eight(cell, REAL, v.to_le_bytes()),
             (NUMBER, Self::Long(v)) => eight(cell, LONG_INT, v.to_le_bytes()),
             (NUMBER, Self::Big(v)) => eight(cell, BIG, v.to_le_bytes()),
@@ -517,7 +538,9 @@ struct Side<T> {
     size: u64,
     /// The most bytes that a batch may unpack to.
     room: usize,
-    decoder: FileDecoder,
+    decoder: Option<FileDecoder>,
+    /// Original column numbers in the batches we ask Arrow to decode.
+    projection: Vec<usize>,
     fields: Vec<Field>,
     columns: Vec<Column>,
     width: usize,
@@ -719,7 +742,8 @@ impl<T: Text> Side<T> {
             text,
             size,
             room,
-            decoder,
+            decoder: Some(decoder),
+            projection: (0..fields.len()).collect(),
             fields,
             columns,
             width,
@@ -747,13 +771,13 @@ impl<T: Text> Side<T> {
             return Err(Stop::Why(DAMAGED));
         }
         let packed = Buffer::from_vec(packed);
-        let decoder = &self.decoder;
+        let decoder = self.decoder.as_ref().ok_or(Stop::Why(DAMAGED))?;
         let batch = match contained(|| decoder.read_record_batch(&block, &packed)) {
             Some(Ok(Some(batch))) => batch,
             _ => return Err(Stop::Why(DAMAGED)),
         };
         let fits = batch.num_rows() as u64 == part.rows
-            && batch.num_columns() == self.fields.len()
+            && batch.num_columns() == self.projection.len()
             && batch.columns().iter().all(|c| c.len() == batch.num_rows());
         match fits {
             true => Ok(batch),
@@ -796,8 +820,12 @@ impl<T: Text> Side<T> {
         }
         let width = self.width;
         let mut row = rows.start;
+        let columns: Vec<_> = self
+            .projection
+            .iter()
+            .map(|&i| place(&self.columns[i]))
+            .collect();
         while row < rows.end && width != 0 {
-            let columns: Vec<(usize, usize)> = self.columns.iter().map(place).collect();
             let (batch, at) = self.find(row, false)?;
             let count = (batch.num_rows() - at).min((rows.end - row) as usize);
             let from = into.len();
@@ -822,6 +850,10 @@ impl<T: Text> Side<T> {
     }
     /// One value, read from the file.
     fn fetch(&mut self, row: u64, column: usize) -> Step<Own> {
+        let column = self
+            .projection
+            .binary_search(&column)
+            .map_err(|_| Stop::Why(DAMAGED))?;
         let (batch, at) = self.find(row, true)?;
         let mut found = None;
         each(batch.column(column).as_ref(), at..at + 1, &mut |item| {
@@ -870,6 +902,67 @@ fn place(column: &Column) -> (usize, usize) {
     (column.start as usize, column.width as usize)
 }
 impl<T: Text> Rows for Side<T> {
+    fn project(&mut self, columns: &[usize]) {
+        let mut wanted = columns.to_vec();
+        wanted.sort_unstable();
+        wanted.dedup();
+        if wanted.len() == self.fields.len() || wanted.is_empty() {
+            return;
+        }
+        self.projection = wanted;
+        self.decoder = self
+            .decoder
+            .take()
+            .map(|d| d.with_projection(self.projection.clone()));
+        self.held = None;
+        self.seen = None;
+        self.width = 0;
+        for (i, column) in self.columns.iter_mut().enumerate() {
+            column.start = self.width as u32;
+            column.width = if self.projection.binary_search(&i).is_ok() {
+                self.fields[i].kind.width() as u32
+            } else {
+                0
+            };
+            self.width += column.width as usize;
+        }
+    }
+    fn locate(&mut self, key: &mut super::lookup::Key<'_>) -> Result<()> {
+        let [field] = key.fields.as_slice() else {
+            return key.scan(self);
+        };
+        let field = *field;
+        let kind = self.fields[field.column].kind;
+        if kind == Kind::Other {
+            return key.scan(self);
+        }
+        let single = self.fields[field.column].says == "Float32";
+        let n = self
+            .projection
+            .binary_search(&field.column)
+            .map_err(|_| crate::bad(DAMAGED))?;
+        let mut row = 0;
+        while row < self.rows {
+            crate::watch::check()?;
+            let (batch, at) = answer(self.find(row, false))?.map_err(crate::bad)?;
+            let mut result = Ok(());
+            let valid = each(
+                batch.column(n).as_ref(),
+                at..batch.num_rows(),
+                &mut |item| {
+                    if result.is_ok() && item.matches(&field, kind, single) {
+                        result = key.found(row);
+                    }
+                    row += 1;
+                },
+            );
+            if !valid {
+                return Err(crate::bad(DAMAGED));
+            }
+            result?;
+        }
+        Ok(())
+    }
     fn columns(&self) -> &[Column] {
         &self.columns
     }
@@ -1068,5 +1161,26 @@ pub(crate) fn single<T: Text + Send>(
     match answer(Side::open(size, open(true)?, room))? {
         Ok(mut side) => job(&mut side).map(Ok),
         Err(why) => Ok(Err(why)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_number_in_a_batch_matches_the_same_keys_as_its_cell() {
+        for v in [-0.0, 0.0, -15.0, 0.1, 1e-9, 1e20, f64::INFINITY, f64::NAN] {
+            for single in [true, false] {
+                let mut cell = [0; NUMBER];
+                let item = Item::Real(v);
+                item.put(&mut cell);
+                let value = written(Kind::Number, Item::read(&cell), false, single).unwrap();
+                for text in ["0", "-0", "00", "-15", "NaN", "1e20", &value] {
+                    let field = super::super::lookup::Field::new(0, text.as_bytes());
+                    assert_eq!(item.matches(&field, Kind::Number, single), value == text);
+                }
+            }
+        }
     }
 }

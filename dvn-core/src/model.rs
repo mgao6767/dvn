@@ -278,6 +278,15 @@ impl State {
         self.staged = index.clone();
         self.staged.retain(|p, id| head.get(p) != Some(id));
     }
+    fn check_merge(&self, merge: &Merging) -> Result<()> {
+        // A redundant cherry-pick (including HEAD itself) waits for --skip.
+        let empty_pick = self.sequence.as_ref().is_some_and(|s| s.rebase.is_none())
+            && merge.conflicts.is_empty();
+        if self.tip.is_none() || (self.tip == Some(merge.theirs) && !empty_pick) {
+            return Err(bad("a merge needs two commits"));
+        }
+        Ok(())
+    }
     fn holds(&self) -> bool {
         match &self.head {
             Some(branch) => self.branch(branch) == self.tip,
@@ -361,9 +370,7 @@ impl State {
             v.extend(index)
         }
         if let Some(merge) = &self.merge {
-            if self.tip.is_none() || self.tip == Some(merge.theirs) {
-                return Err(bad("a merge needs two commits"));
-            }
+            self.check_merge(merge)?;
             let mut part = merge.theirs.to_vec();
             string(&mut part, &merge.message)?;
             part.extend((merge.conflicts.len() as u64).to_le_bytes());
@@ -532,9 +539,6 @@ impl State {
                         message: r.string()?,
                         conflicts: BTreeMap::new(),
                     };
-                    if state.tip.is_none() || state.tip == Some(merge.theirs) {
-                        return Err(bad("a merge needs two commits"));
-                    }
                     for _ in 0..r.u64()? {
                         let p = r.string()?;
                         if merge.conflicts.keys().next_back().is_some_and(|k| *k >= p) {
@@ -618,6 +622,9 @@ impl State {
             }
             r.end()?
         }
+        if let Some(merge) = &state.merge {
+            state.check_merge(merge)?;
+        }
         Ok(state)
     }
 }
@@ -651,6 +658,7 @@ pub fn load_tree(dir: &Path, i: Id) -> Result<Tree> {
     paths::names(t.keys()).map_err(|e| bad(e.to_string()))?;
     Ok(t)
 }
+#[derive(Clone)]
 pub struct Commit {
     /// The commit that `HEAD` was at. None for the first commit of a line.
     pub parent: Option<Id>,
@@ -670,6 +678,14 @@ impl Commit {
         self.parent.into_iter().chain(self.merged.clone())
     }
     pub fn save(&self, dir: &Path) -> Result<Id> {
+        let (kind, data) = self.record()?;
+        put(dir, kind, &data)
+    }
+    pub fn id(&self) -> Result<Id> {
+        let (kind, data) = self.record()?;
+        Ok(id(kind, &data))
+    }
+    pub(crate) fn record(&self) -> Result<(u8, Vec<u8>)> {
         let mut v = Vec::new();
         let kind = match (self.parent, self.merged.is_empty()) {
             (_, true) => {
@@ -700,18 +716,18 @@ impl Commit {
                 string(&mut v, text)?;
             }
         }
-        put(dir, kind, &v)
+        Ok((kind, v))
     }
     pub fn load(dir: &Path, id: Id) -> Result<Self> {
-        // A commit is one of two kinds of record, and its ID says which it can be.
-        let (raw, merge) = match get(dir, b'C', id) {
-            Ok(raw) => (raw, false),
-            Err(first) => match get(dir, b'M', id) {
-                Ok(raw) => (raw, true),
-                Err(_) => return Err(first),
-            },
-        };
-        Self::parse(&raw, merge)
+        // The kind is also covered by the ID. Read and validate the
+        // record once even when the commit is a merge.
+        let record = read_small(&dir.join(hex(&id)))?;
+        Self::from_record(&record, id)
+    }
+    pub fn from_record(record: &[u8], id: Id) -> Result<Self> {
+        let merge = record.get(5) == Some(&b'M');
+        let raw = unframe(record, if merge { b'M' } else { b'C' }, Some(id))?;
+        Self::parse(raw, merge)
     }
     /// A commit from what its record holds: a C record, or with `merge` an M record.
     pub fn parse(raw: &[u8], merge: bool) -> Result<Self> {

@@ -3,7 +3,7 @@
 //! They live in the state record, so one replacement of `HEAD` in the folder of the
 //! repository moves any number of them at once, or none.
 use crate::{Error, FileState, Repo, Result, bad, format::*, model::*, repo::utc};
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 
 /// One part of a name, between slashes.
 fn part(name: &str) -> bool {
@@ -65,6 +65,10 @@ pub(crate) fn full(name: &str) -> Result<()> {
         return branch(rest);
     }
     Err(bad(format!("{name:?} is no name for a commit")))
+}
+
+fn taken_ref(old: &str, name: &str) -> Error {
+    Error::conflict(format!("{old} and {name} cannot both be references")).named("name-taken")
 }
 
 /// A branch and the commit that it names.
@@ -177,11 +181,48 @@ impl Repo {
         }
     }
     /// Publish a state that differs from this one in its names.
-    fn rename_in(&mut self, change: impl FnOnce(&mut State)) -> Result<()> {
+    pub(crate) fn set(&mut self, change: impl FnOnce(&mut State)) -> Result<bool> {
+        self.update_refs(None, change)
+    }
+    fn update_refs(
+        &mut self,
+        rename: Option<(&str, &str)>,
+        change: impl FnOnce(&mut State),
+    ) -> Result<bool> {
         let mut state = self.state.clone();
         change(&mut state);
+        if state.encode()? == self.state.encode()? {
+            return Ok(false);
+        }
         let key = self.stage_state(&mut state)?;
-        self.switch(key, state)
+        self.switch_refs(key, state, rename)?;
+        Ok(true)
+    }
+    // Check the final set of names. A rename can free a prefix in the same
+    // transaction. Older repositories can still remove either half of a collision.
+    pub(crate) fn check_refs(&self, state: &State) -> Result<()> {
+        let old = &self.state.refs;
+        if state.refs.keys().all(|name| old.contains_key(name)) {
+            return Ok(());
+        }
+        let mut names = std::collections::HashMap::new();
+        for name in state.refs.keys() {
+            if let Some(other) = names.insert(name.to_ascii_lowercase(), name)
+                && (!old.contains_key(name) || !old.contains_key(other))
+            {
+                return Err(taken_ref(other, name));
+            }
+        }
+        for (lower, name) in &names {
+            for (end, _) in lower.match_indices('/') {
+                if let Some(prefix) = names.get(&lower[..end])
+                    && (!old.contains_key(*name) || !old.contains_key(*prefix))
+                {
+                    return Err(taken_ref(prefix, name));
+                }
+            }
+        }
+        Ok(())
     }
     /// The error for a tag whose name a branch has already.
     pub(crate) fn free_of_branches(&self, name: &str) -> Result<()> {
@@ -198,7 +239,7 @@ impl Repo {
         }
     }
     /// The error for a name that a branch or a tag has already.
-    fn free(&self, name: &str) -> Result<()> {
+    pub(crate) fn free(&self, name: &str) -> Result<()> {
         branch(name)?;
         let taken = |what: &str, old: &str| {
             Error::conflict(format!("there is a {what} {old} already"))
@@ -238,20 +279,44 @@ impl Repo {
             .named("unknown-revision")
             .next("list the branches", "dvn branch")
     }
-    /// A new branch at a revision, or where `HEAD` is. `HEAD` stays where it is.
+    fn tracking(&self, rev: &str) -> Option<(String, String)> {
+        let (remote, branch) = rev.split_once('/')?;
+        self.state.refs.get(&format!("{REMOTES}{rev}"))?;
+        Some((remote.into(), branch.into()))
+    }
+    fn unique_remote(&self, name: &str) -> Option<String> {
+        let mut all = self.state.settings.remotes.keys().filter(|remote| {
+            self.state
+                .refs
+                .contains_key(&format!("{REMOTES}{remote}/{name}"))
+        });
+        let remote = all.next()?;
+        all.next().is_none().then(|| format!("{remote}/{name}"))
+    }
+    /// Whether checkout can switch to this branch, including a unique remote match.
+    pub fn switchable(&self, name: &str) -> bool {
+        self.state.branch(name).is_some()
+            || self.state.head.as_deref() == Some(name)
+            || (self.unique_remote(name).is_some() && self.resolve(name).is_err())
+    }
+    /// A new branch at a revision. HEAD stays where it is.
     pub fn branch(&mut self, name: &str, rev: Option<&str>) -> Result<Branch> {
         self.mutation()?;
         self.leads()?;
         self.free(name)?;
         let id = self.resolve(rev.unwrap_or("HEAD"))?;
         self.whole_at(id)?;
-        self.rename_in(|state| {
+        let follows = rev.and_then(|rev| self.tracking(rev));
+        self.set(|state| {
             state.refs.insert(format!("{HEADS}{name}"), id);
+            if let Some(up) = follows {
+                state.settings.upstreams.insert(name.into(), up);
+            }
         })?;
         self.branch_of(name, Some(id))
     }
     /// Remove a branch, and say what it named. Its commits stay if another name leads to
-    /// them. Without `force`, `HEAD` must lead to them.
+    /// them. Without force, its upstream (or HEAD) must lead to them.
     pub fn branch_delete(&mut self, name: &str, force: bool) -> Result<Branch> {
         self.mutation()?;
         self.leads()?;
@@ -266,19 +331,24 @@ impl Repo {
             .state
             .branch(name)
             .ok_or_else(|| self.no_branch(name))?;
-        let merged = match self.state.tip {
-            Some(tip) => self.before(&[tip])?.contains(&id),
-            None => false,
-        };
-        if !force && !merged {
+        let (reference, tip) = self.upstream_of(name).map_or_else(
+            || ("HEAD".to_string(), self.state.tip),
+            |(name, id)| (name, Some(id)),
+        );
+        if !force
+            && !tip
+                .map(|tip| crate::history::History::is_ancestor(self, id, tip))
+                .transpose()?
+                .unwrap_or(false)
+        {
             return Err(Error::conflict(format!(
-                "the branch {name} has commits that HEAD does not lead to"
+                "the branch {name} has commits that {reference} does not lead to"
             ))
             .named("not-merged")
             .next("remove it all the same", format!("dvn branch -D {name}")));
         }
         let gone = self.branch_of(name, Some(id))?;
-        self.rename_in(|state| {
+        self.set(|state| {
             state.refs.remove(&format!("{HEADS}{name}"));
             state.settings.upstreams.remove(name);
         })?;
@@ -306,7 +376,7 @@ impl Repo {
         } else {
             branch(new)?
         }
-        self.rename_in(|state| {
+        self.update_refs(Some((&old, new)), |state| {
             state.refs.remove(&format!("{HEADS}{old}"));
             if let Some(id) = id {
                 state.refs.insert(format!("{HEADS}{new}"), id);
@@ -330,6 +400,20 @@ impl Repo {
         self.mutation()?;
         self.leads()?;
         self.not_merging()?;
+        // Only guess a remote for a missing branch, never for --detach or a tag.
+        let guessed;
+        let start = if let Start::Branch(name) = start
+            && self.state.branch(name).is_none()
+            && self.state.head.as_deref() != Some(name)
+            && let Some(remote) = self.unique_remote(name)
+            && self.resolve(name).is_err()
+        {
+            guessed = remote;
+            Start::New(name, Some(&guessed))
+        } else {
+            start
+        };
+        let mut follows = None;
         let (head, tip, created) = match start {
             Start::Branch(name) => match self.state.branch(name) {
                 Some(id) => (Some(name.to_string()), Some(id), false),
@@ -349,6 +433,7 @@ impl Repo {
             },
             Start::New(name, rev) => {
                 self.free(name)?;
+                follows = rev.and_then(|rev| self.tracking(rev));
                 let tip = match rev {
                     Some(rev) => Some(self.resolve(rev)?),
                     None => self.state.tip,
@@ -358,7 +443,7 @@ impl Repo {
             Start::Detached(rev) => (None, Some(self.resolve(rev)?), false),
         };
         let was = self.state.tip.filter(|_| self.state.head.is_none());
-        let files = self.move_head(head, tip, force)?;
+        let files = self.switch_head(head, tip, force, follows)?;
         let left = match was {
             Some(was) if !self.reached()?.contains(&was) => Some(hex(&was)),
             _ => None,
@@ -373,64 +458,55 @@ impl Repo {
     /// These commits and every one before them, each once: a commit, then its first
     /// parent and all before it, then what only its other parents lead to.
     pub(crate) fn before(&self, starts: &[Id]) -> Result<Vec<Id>> {
-        let (mut all, mut seen) = (Vec::new(), BTreeSet::new());
+        let mut all = Vec::new();
+        self.walk_history(
+            starts,
+            &mut HashSet::new(),
+            |id| self.commit_obj(id),
+            |id, _| all.push(id),
+        )?;
+        Ok(all)
+    }
+    pub(crate) fn walk_history(
+        &self,
+        starts: &[Id],
+        seen: &mut HashSet<Id>,
+        mut read: impl FnMut(Id) -> Result<Commit>,
+        mut visit: impl FnMut(Id, &Commit),
+    ) -> Result<()> {
         let mut open: Vec<Id> = starts.iter().rev().copied().collect();
         while let Some(id) = open.pop() {
             if !seen.insert(id) {
                 continue;
             }
-            all.push(id);
-            let mut parents: Vec<Id> = self.commit_obj(id)?.parents().collect();
-            parents.reverse();
-            open.extend(parents)
+            if seen.len().is_multiple_of(512) {
+                crate::watch::check()?;
+            }
+            let commit = read(id)?;
+            visit(id, &commit);
+            open.extend(commit.merged.iter().rev().copied());
+            open.extend(commit.parent);
         }
-        Ok(all)
+        Ok(())
     }
     /// These commits as a log has them: each before its parents, and of those that can
     /// come next the newest first. With equal times they stay in the order given.
     pub(crate) fn by_time(&self, ids: Vec<Id>) -> Result<Vec<Id>> {
-        use std::{cmp::Reverse, collections::BinaryHeap};
-        let place: std::collections::BTreeMap<Id, usize> =
-            ids.iter().enumerate().map(|(n, id)| (*id, n)).collect();
-        let mut commits = Vec::with_capacity(ids.len());
-        // The children of each that are not listed yet.
-        let mut waiting = vec![0usize; ids.len()];
-        for id in &ids {
-            let commit = self.commit_obj(*id)?;
-            let parents: Vec<usize> = commit
-                .parents()
-                .filter_map(|parent| place.get(&parent).copied())
-                .collect();
-            for parent in &parents {
-                waiting[*parent] += 1
-            }
-            commits.push((commit.time, parents))
-        }
-        let mut ready: BinaryHeap<(i64, Reverse<usize>)> = (0..ids.len())
-            .filter(|n| waiting[*n] == 0)
-            .map(|n| (commits[n].0, Reverse(n)))
-            .collect();
-        let mut ordered = Vec::with_capacity(ids.len());
-        while let Some((_, Reverse(n))) = ready.pop() {
-            ordered.push(ids[n]);
-            for parent in &commits[n].1 {
-                waiting[*parent] -= 1;
-                if waiting[*parent] == 0 {
-                    ready.push((commits[*parent].0, Reverse(*parent)))
-                }
-            }
-        }
-        Ok(ordered)
+        crate::history::History::by_time(self, ids)
     }
     /// The commits that names start from: `HEAD`, every branch, and every tag that can be
     /// read and whose commit is here.
     pub(crate) fn starts(&self) -> Vec<Id> {
+        let mut starts = self.branch_tips();
+        let tags = self.tag_commits().into_iter();
+        starts.extend(tags.filter(|id| self.commit_obj(*id).is_ok()));
+        starts
+    }
+    pub(crate) fn branch_tips(&self) -> Vec<Id> {
         let mut starts: Vec<Id> = self.state.tip.into_iter().collect();
         // The other side of a merge that is open may have lost its name since.
         starts.extend(self.state.merge.as_ref().map(|merge| merge.theirs));
         starts.extend(self.state.refs.values());
-        let tags = self.tag_commits().into_iter();
-        starts.extend(tags.filter(|id| self.commit_obj(*id).is_ok()));
         starts
     }
     /// Every commit that a name leads to, each once: those of `HEAD` first.

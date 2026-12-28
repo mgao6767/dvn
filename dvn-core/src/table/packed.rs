@@ -509,6 +509,9 @@ impl<T: Text> Rows for Reader<'_, T> {
     fn exact(&mut self, _: u64, column: usize, cell: &[u8]) -> Result<String> {
         Ok(self.packed.layout.exact(&self.columns()[column], cell))
     }
+    fn matches(&self, field: &super::lookup::Field<'_>, cell: &[u8]) -> Option<bool> {
+        field.fixed(&self.packed.layout, &self.columns()[field.column], cell)
+    }
     fn full(&mut self, _: u64, column: usize, cell: &[u8]) -> Result<Value> {
         Ok(self.packed.layout.full(&self.columns()[column], cell))
     }

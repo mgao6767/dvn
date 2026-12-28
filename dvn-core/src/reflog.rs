@@ -2,10 +2,10 @@
 use crate::{
     Error, Repo, Result, bad,
     format::*,
-    model::{HEADS, Settings},
+    model::{Commit, HEADS, Settings},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs,
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -103,10 +103,9 @@ impl Repo {
             *doing = Some(what())
         }
     }
-    /// Whether this repository keeps a reflog: one with working files that does not
-    /// follow Git, whose own reflog says the same.
+    /// Git's reflog has no record of data commits between Git commits.
     fn reflogs(&self) -> bool {
-        !self.bare() && self.lock().is_none()
+        !self.bare()
     }
     /// The file of the reflog of `HEAD`, or of a branch. None for a branch whose name
     /// makes too long a name of a file: it has no reflog.
@@ -169,13 +168,38 @@ impl Repo {
         let _ = write();
     }
     /// `HEAD` or branches are durably somewhere else than they were: write that down.
-    pub(crate) fn moved(&self, was: (Option<Id>, Option<String>), names: &BTreeMap<String, Id>) {
+    pub(crate) fn moved(
+        &self,
+        was: (Option<Id>, Option<String>),
+        names: &BTreeMap<String, Id>,
+        rename: Option<(&str, &str)>,
+    ) {
         let doing = self.doing.lock().ok().and_then(|mut doing| doing.take());
         if !self.reflogs() {
             return;
         }
         let (tip, head) = (self.state.tip, &self.state.head);
         let time = crate::repo::now().unwrap_or_default();
+        // A rename keeps the branch's earlier positions. Treating it as a
+        // deletion and a creation would also mistake it for a checkout.
+        if let Some((old, new)) = rename {
+            let what = format!("Branch: renamed {HEADS}{old} to {HEADS}{new}");
+            if was.1 != *head {
+                self.note_move(&self.db.join(FILE), was.0, tip, time, &what);
+            }
+            if let Some(id) = self.state.branch(new)
+                && let Some(to) = self.log_path(Some(new))
+            {
+                // A failed move must leave the old log for gc to honour.
+                if let Some(from) = self.log_path(Some(old))
+                    && !to.try_exists().unwrap_or(true)
+                {
+                    let _ = fs::rename(from, &to);
+                }
+                self.note_move(&to, Some(id), Some(id), time, &what);
+            }
+            return;
+        }
         if was.0 != tip || was.1 != *head {
             let name = |head: &Option<String>, tip: Option<Id>| match (head, tip) {
                 (Some(branch), _) => branch.clone(),
@@ -268,51 +292,99 @@ impl Repo {
     }
     /// Where the commits start that the state names: by a branch, a tag or `HEAD`, as
     /// stashed, or as part of a sequence that is under way.
-    fn named_starts(&self) -> Vec<Id> {
-        let mut starts = self.starts();
+    fn named_starts(&self, strict: bool) -> Result<Vec<Id>> {
+        let mut starts = if strict {
+            // A damaged tag can be the only name keeping a history alive.
+            let mut tips = self.branch_tips();
+            tips.extend(self.tags_by_commit()?.into_keys());
+            tips
+        } else {
+            self.starts()
+        };
         starts.extend(&self.state.stash);
         if let Some(sequence) = &self.state.sequence {
             starts.push(sequence.from);
             starts.extend(&sequence.todo);
             starts.extend(sequence.rebase.as_ref().map(|(_, onto)| *onto))
         }
-        starts
+        Ok(starts)
     }
-    /// How many commits only the reflogs keep.
-    pub(crate) fn only_logged(&self) -> Result<u64> {
-        let all = self.kept(true)?.len();
-        Ok(all.saturating_sub(self.before(&self.named_starts())?.len()) as u64)
-    }
-    /// Where the commits start that are kept: what the state names, and what a reflog
-    /// names and is still here.
-    pub(crate) fn kept_starts(&self, strict: bool) -> Result<Vec<Id>> {
-        let mut starts = self.named_starts();
-        let mut known: BTreeSet<Id> = starts.iter().copied().collect();
+    /// Older versions could collect a commit and leave its reflog entry.
+    /// Only an absent record can be ignored during verification. Read and
+    /// check every remaining record, including one with no other name.
+    fn logged_starts(&self, seen: &HashSet<Id>, strict: bool) -> Result<Vec<Id>> {
+        let mut starts = Vec::new();
+        let mut known = HashSet::new();
         let mut files = vec![self.db.join(FILE)];
         files.extend(self.branch_logs()?);
+        let dir = self.db.join("commits");
         for file in files {
             for entry in self.entries_in(&file, strict)? {
                 for id in [entry.old, entry.new].into_iter().flatten() {
-                    if known.insert(id) && self.commit_obj(id).is_ok() {
-                        starts.push(id)
+                    if seen.contains(&id) || !known.insert(id) {
+                        continue;
                     }
+                    if strict {
+                        match fs::symlink_metadata(dir.join(hex(&id))) {
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                            other => {
+                                other?;
+                            }
+                        }
+                    } else if self.commit_obj(id).is_err() {
+                        continue;
+                    }
+                    starts.push(id);
                 }
             }
         }
         Ok(starts)
     }
-    /// Every commit that is kept, each once: those that names lead to first.
+    /// Walk all named history first. A second walk from the reflogs
+    /// shares the marks and counts only what the reflogs alone keep.
+    pub(crate) fn walk_kept(
+        &self,
+        strict: bool,
+        mut read: impl FnMut(Id) -> Result<Commit>,
+        mut visit: impl FnMut(Id, &Commit),
+    ) -> Result<u64> {
+        let mut seen = HashSet::new();
+        self.walk_history(
+            &self.named_starts(strict)?,
+            &mut seen,
+            &mut read,
+            &mut visit,
+        )?;
+        let named = seen.len();
+        self.walk_history(&self.logged_starts(&seen, strict)?, &mut seen, read, visit)?;
+        Ok((seen.len() - named) as u64)
+    }
+    /// Roots for damage reporting, which continues past an unreadable commit.
+    pub(crate) fn kept_starts(&self) -> Result<Vec<Id>> {
+        let mut starts = self.named_starts(true)?;
+        starts.extend(self.logged_starts(&starts.iter().copied().collect(), true)?);
+        Ok(starts)
+    }
     pub(crate) fn kept(&self, strict: bool) -> Result<Vec<Id>> {
-        self.before(&self.kept_starts(strict)?)
+        let mut ids = Vec::new();
+        self.walk_kept(strict, |id| self.commit_obj(id), |id, _| ids.push(id))?;
+        Ok(ids)
     }
     /// What `HEAD` named before the last time it went elsewhere: a branch, or the ID of a
     /// commit. It is what `-` stands for.
     pub fn previous(&self) -> Result<Option<String>> {
+        self.previous_checkout(0)
+    }
+    pub(crate) fn previous_checkout(&self, n: usize) -> Result<Option<String>> {
         let entries = self.reflog_entries(false)?;
-        Ok(entries.iter().rev().find_map(|entry| {
-            let rest = entry.what.strip_prefix("checkout: moving from ")?;
-            Some(rest.split_once(" to ")?.0.to_string())
-        }))
+        Ok(entries
+            .iter()
+            .rev()
+            .filter_map(|entry| {
+                let rest = entry.what.strip_prefix("checkout: moving from ")?;
+                Some(rest.split_once(" to ")?.0.to_string())
+            })
+            .nth(n))
     }
     /// The file of the reflog that a name means: `HEAD`, or a branch of this repository.
     fn log_named(&self, name: &str) -> Result<PathBuf> {
@@ -411,7 +483,15 @@ impl Repo {
             }
             let entries = self.entries_in(&path, true)?;
             let line: BTreeSet<Id> = match (which, tip) {
-                (Expire::Usual, Some(tip)) => self.before(&[tip])?.into_iter().collect(),
+                // Reachability only matters between the two age limits.
+                (Expire::Usual, Some(tip))
+                    if entries.iter().any(|entry| {
+                        let age = now.saturating_sub(entry.time);
+                        age > DAY * DAYS_ASIDE && age <= DAY * DAYS && entry.new.is_some()
+                    }) =>
+                {
+                    self.before(&[tip])?.into_iter().collect()
+                }
                 _ => BTreeSet::new(),
             };
             let stays = |entry: &Entry| {

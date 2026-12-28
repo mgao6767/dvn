@@ -701,6 +701,9 @@ impl<T: Text> Rows for Side<T> {
     fn exact(&mut self, _: u64, column: usize, cell: &[u8]) -> Result<String> {
         Ok(self.layout.exact(&self.layout.columns[column], cell))
     }
+    fn matches(&self, field: &super::lookup::Field<'_>, cell: &[u8]) -> Option<bool> {
+        field.fixed(&self.layout, &self.columns()[field.column], cell)
+    }
     fn full(&mut self, _: u64, column: usize, cell: &[u8]) -> Result<Value> {
         Ok(self.layout.full(&self.layout.columns[column], cell))
     }

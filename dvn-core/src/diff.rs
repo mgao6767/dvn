@@ -1993,8 +1993,11 @@ impl Repo {
             names.extend(self.state.tracked.keys().cloned())
         }
         if !selected.is_empty() {
+            let mut matched = BTreeSet::new();
             for p in selected {
-                if !names.contains(p) {
+                let spec = crate::paths::Pathspec::new(p)?;
+                let mut found = names.iter().filter(|path| spec.matches(path)).peekable();
+                if found.peek().is_none() {
                     return Err(Error::invalid(format!(
                         "{p} is in neither of the versions that are compared"
                     ))
@@ -2002,8 +2005,9 @@ impl Repo {
                     .about(p.clone())
                     .next("list the files", "dvn status --json"));
                 }
+                matched.extend(found.cloned());
             }
-            names = selected.iter().cloned().collect()
+            names = matched;
         }
         let mut outcome = Outcome {
             compared: names.len() as u64,

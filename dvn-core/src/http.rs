@@ -14,7 +14,7 @@ use crate::{
     buffer::Buffer,
     format::*,
     pack::Store,
-    remote::{Accepted, Copied, Info, PushAsk, Source, WAIT, locate},
+    remote::{Accepted, Copied, Have, Info, PushAsk, Source, WAIT, locate},
     repo::OpenOptions,
     web::{Advert, Client, Sent},
     wire::{
@@ -218,6 +218,7 @@ fn load(client: &Client, store: &Store, wanted: &[Id]) -> Result<(u64, u64)> {
 /// Push over HTTP: send the push, add what the server says it lacks, and send it again,
 /// until the server has moved the branch or refused.
 pub(crate) fn push(client: &Client, info: &Info, repo: &Repo, ask: &PushAsk) -> Result<Accepted> {
+    let mut sending = wire::Sending::locked(repo, ask)?;
     let seen = info.heads.iter().find(|(name, _)| *name == ask.branch);
     let seen = seen.map(|(_, id)| *id);
     let dir = Scratch(wire::scratch()?);
@@ -245,6 +246,9 @@ pub(crate) fn push(client: &Client, info: &Info, repo: &Repo, ask: &PushAsk) -> 
                 }
                 FAILED => return Err(failure(&body)),
                 HISTORY | TREES | FILES | CHUNKS if kind.is_none_or(|kind| kind == tag) => {
+                    if let Some(sending) = &mut sending {
+                        sending.check(repo, &store, tag, &body)?;
+                    }
                     asked.push((tag, body))
                 }
                 _ => return Err(confused()),
@@ -365,8 +369,8 @@ impl Source for Fed {
     fn manifests(&self) -> &Path {
         &self.manifests
     }
-    fn history(&mut self, tips: &[Id], stops: &[Id]) -> Result<()> {
-        self.ask(HISTORY, wire::history(tips, stops));
+    fn history(&mut self, tips: &[Id], have: &mut Have<'_>) -> Result<()> {
+        self.ask(HISTORY, wire::history(tips, &have.tips));
         self.told()
     }
     fn trees(&mut self, all: &[Id]) -> Result<()> {

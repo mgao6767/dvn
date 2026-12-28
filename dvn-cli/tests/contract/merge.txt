@@ -115,6 +115,22 @@ commit COMMIT-4  TIME  0 added, 1 modified, 0 removed
     main
 2 of 5 commits listed. All of them: -n 5
 
+$ dvn log --graph -n 1
+*   commit COMMIT-5  TIME  0 added, 1 modified, 0 removed  on: HEAD, main
+|\    author: Ada Lovelace <ada@example.org>  data: 275de44634d8
+| |   merge of: COMMIT-4 and COMMIT-3
+| |     Merge branch 'side'
+1 of 5 commits listed. All of them: -n 5
+
+$ dvn log --graph --oneline
+*   COMMIT-5 (HEAD, main) Merge branch 'side'
+|\
+| * COMMIT-3 (side) side
+* | COMMIT-4 main
+|/
+* COMMIT-2 (topic) topic
+* COMMIT-1 base
+
 $ dvn log -n 1 --json
 {"type":"commit","id":"COMMIT-5","parent":"COMMIT-4","merged":["COMMIT-3"],"time":"TIME","added":0,"modified":1,"removed":0,"message":"Merge branch 'side'","head":true,"branches":["main"],"data":"275de44634d808fc0020e527b51ac0ab1888182fb692e44b0327d3ff26559563","author":"Ada Lovelace","email":"ada@example.org"}
 {"type":"end","schema":2,"commits":5,"shown":1,"complete":false}

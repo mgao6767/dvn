@@ -194,11 +194,9 @@ impl Repo {
     pub(crate) fn index(&self) -> Result<Tree> {
         Ok(self.state.index(&self.tree(self.state.tip)?))
     }
-    /// The tracked files below a folder, or the one file. An empty name is every file.
-    fn below<'t>(names: impl Iterator<Item = &'t String>, spec: &str) -> Vec<String> {
-        let folder = format!("{spec}/");
-        let inside = |p: &&String| spec.is_empty() || *p == spec || p.starts_with(&folder);
-        names.filter(inside).cloned().collect()
+    fn below<'t>(names: impl Iterator<Item = &'t String>, spec: &str) -> Result<Vec<String>> {
+        let spec = paths::Pathspec::new(spec)?;
+        Ok(names.filter(|p| spec.matches(p)).cloned().collect())
     }
     /// Store what files hold, and note it in the index. A name stands for a file, or for
     /// every file in a folder, and a tracked file that is gone is staged as removed.
@@ -247,43 +245,52 @@ impl Repo {
             merge.is_some_and(|merge| merge.conflicts.contains_key(p))
         };
         let top = [".".to_string()];
-        let (inputs, cwd) = match options.all || options.update && inputs.is_empty() {
+        let (inputs, cwd) = match (options.all || options.update) && inputs.is_empty() {
             true => (&top[..], self.root.as_path()),
             false => (inputs, cwd),
         };
+        let mut candidates = None;
         for input in inputs {
-            let full = cwd.join(input);
-            let meta = fs::symlink_metadata(&full).ok();
-            let folder = meta.as_ref().is_some_and(|m| m.is_dir() && !paths::link(m));
-            // What is tracked there may be gone from the disk.
-            let spec = match folder {
-                true => {
-                    let inside = self.path(cwd, &format!("{input}/x"))?;
-                    inside[..inside.len() - 1].trim_end_matches('/').to_string()
-                }
-                false => self.path(cwd, input)?,
-            };
-            if !folder && !options.all && open(&spec) {
-                settled.insert(spec.clone());
-            }
-            let tracked = Self::below(self.state.tracked.keys(), &spec);
-            // A staged removal belongs in the stash even when nothing is left
-            // here to add. With -u a new file in its place is taken as well.
-            if stash
-                && tracked.is_empty()
-                && (options.update || meta.is_none())
-                && (spec.is_empty() || !Self::below(head.keys(), &spec).is_empty())
-            {
-                continue;
-            }
-            for p in &tracked {
+            let spec = self.pathspec(cwd, input)?;
+            let matcher = paths::Pathspec::new(&spec)?;
+            let mut tracked = false;
+            for p in self.state.tracked.keys().filter(|p| matcher.matches(p)) {
+                tracked = true;
                 match paths::inspect(&self.root, p)? {
                     Some(_) => present.insert(p.clone()),
                     None => gone.insert(p.clone()),
                 };
             }
+            if matcher.pattern() {
+                let mut matched = tracked;
+                if !options.update {
+                    if candidates.is_none() {
+                        let (all, more) = self.find_with(cwd, &top, !options.force)?;
+                        skipped += more;
+                        candidates = Some(all);
+                    }
+                    for p in candidates.iter().flatten().filter(|p| matcher.matches(p)) {
+                        present.insert(p.clone());
+                        matched = true;
+                    }
+                }
+                if !matched {
+                    return Err(scan::missing(&spec));
+                }
+                continue;
+            }
+            let meta = fs::symlink_metadata(cwd.join(input)).ok();
+            let folder = meta.as_ref().is_some_and(|m| m.is_dir() && !paths::link(m));
+            if !folder && open(&spec) {
+                settled.insert(spec.clone());
+            }
+            // A staged removal belongs in the stash even when nothing is left
+            // here to add. With -u a new file in its place is taken as well.
+            if stash && !tracked && (options.update || meta.is_none()) && matcher.in_tree(&head) {
+                continue;
+            }
             if options.update {
-                if tracked.is_empty() && !settled.contains(&spec) {
+                if !tracked && !settled.contains(&spec) {
                     return Err(Error::invalid(format!("{input} is not tracked"))
                         .named("unknown-path")
                         .about(spec)
@@ -307,7 +314,7 @@ impl Repo {
                         ));
                 }
                 present.insert(spec);
-            } else if tracked.is_empty() && !settled.contains(&spec) {
+            } else if !tracked && !settled.contains(&spec) {
                 return Err(scan::missing(&spec));
             }
         }
@@ -474,7 +481,7 @@ impl Repo {
                 .keys()
                 .chain(source.keys())
                 .chain(self.state.tracked.keys());
-            let names: BTreeSet<String> = Self::below(names, spec).into_iter().collect();
+            let names: BTreeSet<String> = Self::below(names, spec)?.into_iter().collect();
             if names.is_empty() {
                 return Err(Error::invalid(format!(
                     "neither the index nor the commit has a file {spec}"
@@ -524,7 +531,7 @@ impl Repo {
         state.set_index(&was, &head, &index);
         // A file that was tracked without content, and is none of the commit, goes as well.
         for spec in specs {
-            for p in Self::below(self.state.tracked.keys(), spec) {
+            for p in Self::below(self.state.tracked.keys(), spec)? {
                 let gone = !index.contains_key(&p) && state.tracked.remove(&p).is_some();
                 if gone && !was.contains_key(&p) {
                     changed.push((p, FileState::Removed))
@@ -608,8 +615,8 @@ impl Repo {
         // An unmerged file that is not here is settled as removed.
         let mut settled = Vec::new();
         for spec in specs {
-            let found = Self::below(self.state.tracked.keys(), spec);
-            let folder = found.iter().any(|p| p != spec);
+            let found = Self::below(self.state.tracked.keys(), spec)?;
+            let folder = !spec.contains(['*', '?']) && found.iter().any(|p| p != spec);
             let merge = self.state.merge.as_ref();
             if found.is_empty() && merge.is_some_and(|merge| merge.conflicts.contains_key(spec)) {
                 settled.push(spec.clone());
@@ -705,6 +712,9 @@ impl Repo {
             }
             let key = self.stage_state(&mut state)?;
             self.switch(key, state)?;
+        }
+        if let Some(was) = was_tip {
+            self.original_head(was);
         }
         let left = match was_tip {
             Some(was) if !self.reached()?.contains(&was) => Some(hex(&was)),

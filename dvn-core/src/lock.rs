@@ -1,5 +1,5 @@
 //! `dvn.lock`, the small text file that ties the data to a commit of Git. It names the
-//! content of every file, so that the same data gives the same text on every computer.
+//! content of every file. A comment can also say which commit holds those files.
 //!
 //! Where it is there, it says what the working files should be: they are compared with it
 //! and not with the last commit. It comes from outside, so it may name content that is not
@@ -7,7 +7,7 @@
 use crate::{
     Error, Limits, Profile, Repo, Result, Tone,
     format::*,
-    model::{Hint, Tree, tree_id},
+    model::{Commit, Hint, Tree, save_tree, tree_id},
     paths, scan,
     seen::Seen,
 };
@@ -20,6 +20,242 @@ use std::{
 };
 use toml::de::{DeTable, DeValue};
 
+/// Git owns the names. Its merge commits can combine two locks without
+/// running dvn at all. Recreate those commits from Git on a read, and
+/// store them only when a new commit or a push needs them.
+#[derive(Default)]
+pub(crate) struct History {
+    pub branch: Option<String>,
+    pub names: BTreeMap<String, Option<Id>>,
+    pub merged: Option<Id>,
+    pub merges: BTreeMap<Id, (Commit, Tree)>,
+    pub missing: bool,
+    /// A commit made with Git starts a new line for an older lock.
+    pub writing: bool,
+}
+
+impl Repo {
+    /// Name the branch of Git for the next commit or push.
+    pub fn git_branch(&mut self, branch: Option<String>) {
+        self.git.branch = branch;
+        self.git.writing = true;
+    }
+
+    /// A Git branch or an explicit Git revision can name a fetched
+    /// commit even if this clone has never made a data commit.
+    pub fn git_name(&mut self, name: &str, lock: &Lock) -> Result<()> {
+        let tip = self.pinned(lock)?;
+        self.git.names.insert(name.to_string(), tip);
+        Ok(())
+    }
+
+    /// A merge may have the exact lock of a parent. For those data IDs,
+    /// the Git commit says which data commit a branch or tag names.
+    pub fn git_merge_ids(&self) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
+        let mut merges = BTreeMap::<String, BTreeMap<String, String>>::new();
+        let mut remember = |id, commit: &Commit| {
+            if !commit.merged.is_empty()
+                && let Some(code) = commit.notes.get("code")
+            {
+                merges
+                    .entry(hex(&commit.tree))
+                    .or_default()
+                    .insert(code.clone(), hex(&id));
+            }
+        };
+        if *self.level.lock().unwrap() >= crate::pages::Level::Merges {
+            // Reading the labels of a log can use the same local index.
+            // A writer (in particular forget) checks the originals.
+            let mut cache = (!self.writable).then(crate::history::Cache::default);
+            self.walk_history(
+                &self.starts(),
+                &mut Default::default(),
+                |id| match &mut cache {
+                    Some(cache) => cache.read(self, id),
+                    None => self.commit_obj(id),
+                },
+                &mut remember,
+            )?;
+            if let Some(cache) = cache {
+                cache.save(self);
+            }
+        }
+        for (&id, (commit, _)) in &self.git.merges {
+            remember(id, commit);
+        }
+        Ok(merges)
+    }
+
+    /// A merge of Git has data on a side that is not here yet.
+    pub fn missing_parent(&mut self) {
+        self.git.missing = true;
+    }
+
+    /// The commit of a merge is the same on every computer. The order of
+    /// the parents, date, message and author are those of Git.
+    pub fn git_merge(
+        &mut self,
+        lock: &Lock,
+        parents: &[&Lock],
+        time: i64,
+        message: String,
+        notes: BTreeMap<String, String>,
+    ) -> Result<Option<String>> {
+        let mut ids = Vec::new();
+        for parent in parents {
+            let Some(id) = self.pinned(parent)? else {
+                return Ok(None);
+            };
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if ids.len() > 64 {
+            return Err(Error::unsupported("a merge can have at most 64 parents"));
+        }
+        let Some((&first, merged)) = ids.split_first() else {
+            return Ok(None);
+        };
+        let files = lock.tree()?;
+        let tree = tree_id(&files)?;
+        if merged.is_empty() && self.commit_obj(first)?.tree == tree {
+            return Ok(Some(hex(&first)));
+        }
+        let commit = Commit {
+            parent: Some(first),
+            merged: merged.to_vec(),
+            tree,
+            time,
+            message,
+            notes,
+        };
+        let id = commit.id()?;
+        self.git.merges.insert(id, (commit, files));
+        Ok(Some(hex(&id)))
+    }
+
+    /// Let HEAD stand at the merge of Git while its lock is in place.
+    pub fn git_merged(&mut self, id: &str) -> Result<()> {
+        let id = parse(id)?;
+        if self.commit_obj(id)?.tree != tree_id(&self.needed()?.tree()?)? {
+            return Err(wrong("does not name the data of the merge"));
+        }
+        self.git.merged = Some(id);
+        Ok(())
+    }
+
+    pub(crate) fn store_merges(&self) -> Result<()> {
+        if !self.git.merges.is_empty() {
+            // A hand-resolved lock can name files from neither parent.
+            // Never publish a commit based on a stray manifest alone.
+            let files = self
+                .git
+                .merges
+                .values()
+                .flat_map(|(_, tree)| tree.values().copied());
+            let held = self.held(files.collect())?;
+            for (_, tree) in self.git.merges.values() {
+                for (path, id) in tree {
+                    if !held.contains(id) && !self.forgotten.contains(id) {
+                        return Err(self.lacking(Some(*id), path, Lock::NAME));
+                    }
+                }
+            }
+            self.raise(crate::pages::Level::Merges)?;
+            for (commit, tree) in self.git.merges.values() {
+                save_tree(&self.db.join("manifests"), tree)?;
+                commit.save(&self.db.join("commits"))?;
+            }
+            stop("git-merge");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn pinned(&self, lock: &Lock) -> Result<Option<Id>> {
+        let Some(id) = &lock.commit else {
+            return Ok(None);
+        };
+        let id = parse(id)?;
+        let Ok(commit) = self.commit_obj(id) else {
+            return Ok(None);
+        };
+        if !self.git.merges.contains_key(&id)
+            && !self.starts().contains(&id)
+            && !self.kept(false)?.contains(&id)
+        {
+            return Ok(None);
+        }
+        if commit.tree != tree_id(&lock.tree()?)? {
+            return Ok(None);
+        }
+        Ok(Some(id))
+    }
+
+    fn locked_tip(&self, lock: &Lock) -> Result<Option<Id>> {
+        // A merge can retain the lock of an ancestor. Once the merge
+        // is known, there is no need to walk back to that ancestor.
+        match self.git.merged {
+            Some(id) => Ok(Some(id)),
+            None => self.pinned(lock),
+        }
+    }
+
+    /// A lock can be from a different branch, a detached checkout, or a
+    /// fresh Git clone where only the remote-tracking names are present.
+    pub(crate) fn history_tip(&self) -> Result<Option<Id>> {
+        let Some(lock) = self.lock() else {
+            return Ok(self.state.tip);
+        };
+        if !self.git.missing
+            && let Some(id) = self.locked_tip(lock)?
+        {
+            return Ok(Some(id));
+        }
+        if (self.git.missing || lock.commit.is_some()) && !self.state.settings.remotes.is_empty() {
+            return Err(Error::invalid("the history of dvn.lock is not here")
+                .named("not-held")
+                .next("bring the history", "dvn fetch"));
+        }
+        // A local copy taken over without its history, or a pre-0.8 lock.
+        // A partial copy can still be inspected by its own local ID.
+        let tree = lock.tree()?;
+        if let Some(id) = self.newest_with(tree_id(&tree)?)? {
+            return Ok(Some(id));
+        }
+        if lock.commit.is_none() && self.git.merges.is_empty() {
+            return Ok(self.state.tip);
+        }
+        if let Some(id) = self.state.tip {
+            let here = self.tree(Some(id))?;
+            if !here.is_empty() && here.iter().all(|(p, f)| tree.get(p) == Some(f)) {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Never infer a parent for publication from equal bytes. In particular
+    /// the single line kept before 0.8 may contain other branches' work.
+    pub(crate) fn commit_parent(&self) -> Result<Option<Id>> {
+        let Some(lock) = self.lock() else {
+            return Ok(self.state.tip);
+        };
+        if self.git.writing {
+            return self.locked_tip(lock);
+        }
+        self.history_tip()
+    }
+    pub(crate) fn on_git_branch(&self, state: &mut crate::model::State) {
+        if self.git.writing {
+            state.head = self
+                .git
+                .branch
+                .clone()
+                .filter(|name| crate::names::branch(name).is_ok());
+        }
+    }
+}
+
 /// The content of one file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -31,13 +267,15 @@ pub struct Locked {
     /// A file with other bytes and this ID holds the same columns and values.
     pub table: Option<String>,
 }
-/// The files of a lock by their paths. As text it has one form for the same files.
+/// The files of a lock by their paths.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lock {
     pub files: BTreeMap<String, Locked>,
     /// Whether the lock keeps the IDs of tables. It says so itself, so that everybody who
     /// has the lock keeps them, and a dvn that does not know them refuses the lock.
     pub tables: bool,
+    /// The commit that made this lock. Older locks name only the files.
+    pub commit: Option<String>,
 }
 impl Lock {
     /// The ID of these files alone, as `dvn log` shows it for a commit: it follows from
@@ -48,6 +286,7 @@ impl Lock {
 }
 /// The only name of a file that would be taken for something else.
 const VERSION: &str = "version";
+const COMMIT: &str = "# dvn commit ";
 /// The same in a lock that keeps the IDs of tables: there it says by which definition.
 const TABLES: &str = "tables";
 const SCHEME: &str = crate::table::diff::ident::SCHEME;
@@ -145,7 +384,16 @@ impl Lock {
                 _ => {}
             }
         }
-        let lock = Self { files, tables };
+        let mut ids = text.lines().filter_map(|line| line.strip_prefix(COMMIT));
+        let commit = ids.next().map(str::to_string);
+        if ids.next().is_some() || commit.as_ref().is_some_and(|id| parse(id).is_err()) {
+            return Err(wrong("has no single valid commit ID"));
+        }
+        let lock = Self {
+            files,
+            tables,
+            commit,
+        };
         lock.check()
             .map_err(|e| wrong(format!("names a path that cannot be used: {e}")))?;
         Ok(lock)
@@ -209,6 +457,9 @@ impl Display for Lock {
         match self.tables {
             true => writeln!(f, "{VERSION} = 2\n{TABLES} = \"{SCHEME}\"")?,
             false => writeln!(f, "{VERSION} = 1")?,
+        }
+        if let Some(id) = &self.commit {
+            writeln!(f, "{COMMIT}{id}")?
         }
         for (path, Locked { id, bytes, table }) in &self.files {
             // Paths have no characters that would have to be escaped.
@@ -466,7 +717,7 @@ impl Repo {
             )),
         }
     }
-    fn needed(&self) -> Result<&Lock> {
+    pub(crate) fn needed(&self) -> Result<&Lock> {
         self.locked()?.ok_or_else(|| {
             Error::invalid("there is no dvn.lock in this folder")
                 .named("no-lock")
@@ -494,7 +745,7 @@ impl Repo {
         }
         self.nothing_staged()?;
         let tree = self.tree(self.state.tip)?;
-        let written = self.write_lock(&tree)?;
+        let written = self.write_lock(&tree, self.state.tip)?;
         let mut seen = Seen::load(&self.db);
         seen.followed = Some(tree);
         seen.save(&self.db);
@@ -502,20 +753,41 @@ impl Repo {
     }
     /// Make the lock name these files. An equal one stays as it is written. Content that is
     /// not held here has the size that the lock gives already.
-    pub(crate) fn write_lock(&mut self, tree: &Tree) -> Result<bool> {
+    pub(crate) fn write_lock(&mut self, tree: &Tree, tip: Option<Id>) -> Result<bool> {
         let tables = self.current.lock.as_ref().is_some_and(|lock| lock.tables);
-        self.write_lock_with(tree, tables)
+        // Taking over a copy of the files must leave their original history in place.
+        let old = self.current.lock.as_ref();
+        let same = old.is_some_and(|l| l.tree().as_ref().ok() == Some(tree));
+        let supplied = old.and_then(|l| l.commit.clone());
+        let commit =
+            if same && (!self.git.writing || supplied.is_some() || self.git.merged.is_some()) {
+                supplied
+            } else if let Some(id) = tip
+                && self.commit_obj(id)?.tree == tree_id(tree)?
+            {
+                Some(hex(&id))
+            } else {
+                // A commit of selected paths can leave files held elsewhere.
+                None
+            };
+        self.write_lock_with(tree, tables, commit)
     }
     /// Let the lock keep the IDs of tables from now on, or no longer. True if that changed
     /// the lock. The files that it names stay.
     pub fn lock_tables(&mut self, tables: bool) -> Result<bool> {
         self.mutation()?;
         let tree = self.needed()?.tree()?;
-        self.write_lock_with(&tree, tables)
+        self.write_lock_with(&tree, tables, self.needed()?.commit.clone())
     }
-    fn write_lock_with(&mut self, tree: &Tree, tables: bool) -> Result<bool> {
+    fn write_lock_with(
+        &mut self,
+        tree: &Tree,
+        tables: bool,
+        commit: Option<String>,
+    ) -> Result<bool> {
         let mut lock = Lock {
             tables,
+            commit,
             ..Lock::default()
         };
         // The table of a content is worked out once: the lock itself remembers it.
@@ -595,7 +867,7 @@ impl Repo {
         mut seen: Seen,
         follows: Tree,
     ) -> Result<bool> {
-        let written = self.write_lock(tree);
+        let written = self.write_lock(tree, made.or(self.state.tip));
         if written.is_ok() {
             seen.followed = Some(follows)
         }
@@ -697,13 +969,15 @@ impl Repo {
         }
         Ok(None)
     }
-    /// The ID of the commit that the working files started from: the last one, or with a
-    /// lock the newest one that has its files. After `git switch` these can be two.
+    /// The data commit of the current checkout, including a merge made by Git.
     pub fn current(&self) -> Result<String> {
         let Some(lock) = self.locked()? else {
             return Ok(hex(&self.resolve("HEAD")?));
         };
-        let found = self.newest_with(tree_id(&lock.tree()?)?)?;
+        let tree = tree_id(&lock.tree()?)?;
+        let found = self
+            .history_tip()?
+            .filter(|id| self.commit_obj(*id).is_ok_and(|c| c.tree == tree));
         found.map(|id| hex(&id)).ok_or_else(|| {
             Error::invalid("no commit has exactly the files that dvn.lock names")
                 .named("unknown-revision")
@@ -770,7 +1044,12 @@ impl Repo {
         // None is a file that is not there, and Some(None) one that has to be read.
         let first = crate::parallel::map(self.limits.threads.min(4), &paths, |p| {
             let stamp = scan::stamp(&self.root, p)?;
-            Ok(stamp.map(|stamp| known.id(p, stamp.hint()).filter(|_| !exact)))
+            Ok(stamp.map(|stamp| {
+                known
+                    .id(p, stamp.hint())
+                    .filter(|_| !exact)
+                    .map(|id| (id, stamp.len))
+            }))
         });
         let first = first.into_iter().collect::<Result<Vec<_>>>()?;
         let unread: Vec<_> = paths
@@ -781,15 +1060,26 @@ impl Repo {
             .collect();
         let mut read = self.working_ids(&unread).into_iter();
         let mut found = Vec::with_capacity(paths.len());
-        for one in first {
-            found.push(match one {
-                Some(None) => read.next().transpose()?.flatten().map(|(id, _)| id),
+        let lock = self.needed()?;
+        for (&path, one) in paths.iter().zip(first) {
+            let now = match one {
+                Some(None) => read
+                    .next()
+                    .transpose()?
+                    .flatten()
+                    .map(|(id, stamp)| (id, stamp.len)),
                 known => known.flatten(),
-            })
+            };
+            if let Some((id, len)) = now
+                && wanted.get(path) == Some(&id)
+                && lock.files[path].bytes != len
+            {
+                return Err(wrong(format!("gives the wrong size for {path}")));
+            }
+            found.push(now.map(|(id, _)| id));
         }
         let all = wanted.values().chain(found.iter().flatten());
         let held = self.held(all.copied().collect())?;
-        let lock = self.needed()?;
         let files = paths.into_iter().zip(found).map(|(path, now)| {
             let named = wanted.get(path).copied();
             let state = match now {

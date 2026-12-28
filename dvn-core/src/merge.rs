@@ -115,14 +115,12 @@ impl MergeOptions {
         Self { ff_only, no_ff }
     }
 }
+pub(crate) type Conflicts = BTreeMap<String, [Option<Id>; 3]>;
+
 /// Merge by file: what each path gets, and the paths that both sides changed with their
 /// content in the base, in ours and in theirs. A path is unchanged on a side only if
 /// every base has what that side has. The result has a conflicted file as ours has it.
-pub(crate) fn three_way(
-    bases: &[Tree],
-    ours: &Tree,
-    theirs: &Tree,
-) -> (Tree, BTreeMap<String, [Option<Id>; 3]>) {
+pub(crate) fn three_way(bases: &[Tree], ours: &Tree, theirs: &Tree) -> (Tree, Conflicts) {
     let mut result = ours.clone();
     let mut conflicts = BTreeMap::new();
     let paths: BTreeSet<&String> = ours.keys().chain(theirs.keys()).collect();
@@ -149,8 +147,69 @@ pub(crate) fn three_way(
             conflicts.insert(p.clone(), [before, o, t]);
         }
     }
+    if let [base] = bases {
+        let left = renames(base, ours);
+        let right = renames(base, theirs);
+        for (old, new) in left.iter().chain(&right) {
+            let before = base[*old];
+            let other = if left.get(old) == Some(new) {
+                theirs
+            } else {
+                ours
+            };
+            if other.contains_key(*new) {
+                // Both moved it there, or a separate addition occupies the
+                // destination. The ordinary comparison already covers both.
+                continue;
+            }
+            if let Some(&edited) = other.get(*old) {
+                conflicts.remove(*old);
+                result.remove(*old);
+                result.insert((*new).clone(), edited);
+            } else {
+                // Rename/delete or two different destinations. Leave each
+                // destination as ours has it and retain its three stages.
+                let stages = [
+                    Some(before),
+                    ours.get(*new).copied(),
+                    theirs.get(*new).copied(),
+                ];
+                conflicts.insert((*new).clone(), stages);
+                if !ours.contains_key(*new) {
+                    result.remove(*new);
+                }
+            }
+        }
+    }
     (result, conflicts)
 }
+
+// Only a one-to-one match of deleted and added file IDs is a rename.
+// Never infer identity from a similar table or pick an arbitrary duplicate.
+fn renames<'a>(base: &'a Tree, side: &'a Tree) -> BTreeMap<&'a String, &'a String> {
+    let unique = |a: &'a Tree, b: &Tree| {
+        let mut names = BTreeMap::new();
+        for (name, id) in a {
+            if !b.contains_key(name) {
+                names
+                    .entry(id)
+                    .and_modify(|v| *v = None)
+                    .or_insert(Some(name));
+            }
+        }
+        names
+    };
+    let removed = unique(base, side);
+    if removed.is_empty() {
+        return BTreeMap::new();
+    }
+    let added = unique(side, base);
+    removed
+        .into_iter()
+        .filter_map(|(id, old)| Some((old?, (*added.get(id)?)?)))
+        .collect()
+}
+
 fn none() -> Error {
     Error::invalid("there is no merge under way")
         .named("no-merge")
@@ -185,11 +244,46 @@ impl Repo {
         if self.state.sequence.is_some() {
             return Ok(vec![self.tree(self.commit_obj(theirs)?.parent)?]);
         }
-        let mut trees = Vec::new();
-        for base in self.bases(ours, theirs)? {
-            trees.push(self.tree(Some(base))?)
+        self.base_trees(&self.bases(ours, theirs)?, 0)
+    }
+    // A virtual merge has the union of its parents' ancestors. Reduce their
+    // pairwise bases before recursively merging the next base. Never publish
+    // a synthetic commit or invent bytes for a conflicted virtual tree.
+    fn base_trees(&self, bases: &[Id], depth: usize) -> Result<Vec<Tree>> {
+        let trees = bases
+            .iter()
+            .map(|&id| self.tree(Some(id)))
+            .collect::<Result<Vec<_>>>()?;
+        if trees.len() < 2 || depth >= 32 {
+            return Ok(trees);
         }
-        Ok(trees)
+        let mut combined = trees[0].clone();
+        for (n, &next) in bases.iter().enumerate().skip(1) {
+            let mut common = BTreeSet::new();
+            for &parent in &bases[..n] {
+                common.extend(self.bases(parent, next)?);
+            }
+            let mut best = Vec::new();
+            'candidate: for &id in &common {
+                for &other in &common {
+                    if id != other && crate::history::History::is_ancestor(self, id, other)? {
+                        continue 'candidate;
+                    }
+                }
+                best.push(id);
+            }
+            let ancestors = if best.is_empty() {
+                vec![Tree::new()]
+            } else {
+                self.base_trees(&best, depth + 1)?
+            };
+            let (tree, conflicts) = three_way(&ancestors, &combined, &trees[n]);
+            if !conflicts.is_empty() || crate::paths::names(tree.keys()).is_err() {
+                return Ok(trees);
+            }
+            combined = tree;
+        }
+        Ok(vec![combined])
     }
     /// Refuse while a file of the merge is unmerged.
     pub(crate) fn settled(&self) -> Result<()> {
@@ -275,24 +369,23 @@ impl Repo {
         }
         Ok(found.into_iter().collect())
     }
+    /// Where a comparison of the two branches starts, and whether there
+    /// was a choice of bases, as there can be after a criss-cross merge.
+    pub fn merge_base(&self, left: &str, right: &str) -> Result<(String, bool)> {
+        let bases = self.bases(self.resolve(left)?, self.resolve(right)?)?;
+        match bases.as_slice() {
+            [] => Err(
+                Error::conflict(format!("{left} and {right} have no commit in common"))
+                    .named("unrelated-histories"),
+            ),
+            [base] => Ok((hex(base), false)),
+            _ => Ok((hex(&self.by_time(bases)?[0]), true)),
+        }
+    }
     /// The best common ancestors of two commits: those that both come from, and that no
     /// other such commit comes from.
     pub(crate) fn bases(&self, ours: Id, theirs: Id) -> Result<Vec<Id>> {
-        let behind: BTreeSet<Id> = self.before(&[ours])?.into_iter().collect();
-        let common: Vec<Id> = self
-            .before(&[theirs])?
-            .into_iter()
-            .filter(|id| behind.contains(id))
-            .collect();
-        let mut parents = Vec::new();
-        for id in &common {
-            parents.extend(self.commit_obj(*id)?.parents())
-        }
-        let below: BTreeSet<Id> = self.before(&parents)?.into_iter().collect();
-        Ok(common
-            .into_iter()
-            .filter(|id| !below.contains(id))
-            .collect())
+        crate::history::History::bases(self, ours, theirs)
     }
     /// The message of a merge, as Git writes it.
     fn merge_message(&self, name: &str) -> Result<String> {
@@ -345,7 +438,11 @@ impl Repo {
         let theirs = self.resolve(name)?;
         let forward = |repo: &mut Self| -> Result<Merged> {
             repo.doing(|| format!("merge {name}: Fast-forward"));
+            let was = repo.state.tip;
             let files = repo.move_head(repo.state.head.clone(), Some(theirs), false)?;
+            if let Some(id) = was {
+                repo.original_head(id);
+            }
             Ok(repo.merged(MergeEnd::Forward, theirs, files))
         };
         let Some(ours) = self.state.tip else {
@@ -356,11 +453,11 @@ impl Repo {
             }
             return forward(self);
         };
-        if self.before(&[ours])?.contains(&theirs) {
+        let bases = self.bases(ours, theirs)?;
+        if bases.contains(&theirs) {
             return Ok(self.merged(MergeEnd::UpToDate, theirs, Vec::new()));
         }
-        let ahead = self.before(&[theirs])?.contains(&ours);
-        if ahead && !options.no_ff {
+        if bases.contains(&ours) && !options.no_ff {
             return forward(self);
         }
         if options.ff_only {
@@ -370,7 +467,6 @@ impl Repo {
             .named("not-fast-forward")
             .next("merge them", format!("dvn merge {}", crate::word(name))));
         }
-        let bases = self.bases(ours, theirs)?;
         if bases.is_empty() {
             return Err(Error::conflict(format!(
                 "{name} and this branch have no commit in common"
@@ -386,10 +482,7 @@ impl Repo {
             .next("commit them first", "dvn commit -m \"...\"")
             .next("or take them out of the index", "dvn restore --staged ."));
         }
-        let mut trees = Vec::new();
-        for base in &bases {
-            trees.push(self.tree(Some(*base))?)
-        }
+        let trees = self.base_trees(&bases, 0)?;
         let (result, conflicts) = three_way(&trees, &head, &self.tree(Some(theirs))?);
         let message = match message {
             Some(message) => message.to_string(),
@@ -434,6 +527,7 @@ impl Repo {
                 Vec::new()
             }
         };
+        self.original_head(ours);
         let end = match open {
             true => MergeEnd::Conflicts,
             false => MergeEnd::Merged,

@@ -549,6 +549,8 @@ fn merging(mut r: Record) {
     r.run("merge --ff-only side");
     r.run("merge side");
     r.run("log -n 2");
+    r.run("log --graph -n 1");
+    r.run("log --graph --oneline");
     r.run("log -n 1 --json");
     r.run("log --oneline HEAD^2");
     r.run("log --oneline HEAD^3");
@@ -679,6 +681,7 @@ fn remotes(mut r: Record) {
     r.run_in("bob", "status --json");
     r.run_in("bob", "pull --ff-only");
     r.run_in("bob", "pull");
+    r.run_in("bob", "merge origin/main");
     r.run_in("bob", "pull");
     r.run_in("bob", "status");
     r.write("bob/loans.csv", b"id,amount\n1,100\n2,275\n");
@@ -1053,7 +1056,7 @@ fn advice_can_be_followed() {
         (lose, "", &["commit", "-m", "x"], "nothing-staged", 2),
         (lose, "sub", &["commit", "-m", "x"], "nothing-staged", 2),
         (lose, "", &["revert", "HEAD"], "pending-changes", 2),
-        (nothing, "", &["revert", "HEAD~1"], "unknown-revision", 1),
+        (nothing, "", &["revert", "HEAD~1"], "conflict", 1),
         (
             untrack,
             "",

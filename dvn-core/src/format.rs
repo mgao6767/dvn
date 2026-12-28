@@ -68,6 +68,9 @@ pub fn unframe(raw: &[u8], kind: u8, expected: Option<Id>) -> Result<&[u8]> {
 /// Open an ordinary file without following a link in its last component. Checking the
 /// open handle costs one lookup and leaves no gap between the check and the read.
 pub fn open_record(path: &Path) -> Result<File> {
+    Ok(record(path)?.0)
+}
+fn record(path: &Path) -> Result<(File, fs::Metadata)> {
     let mut opts = File::options();
     opts.read(true);
     #[cfg(windows)]
@@ -104,7 +107,7 @@ pub fn open_record(path: &Path) -> Result<File> {
     if !m.is_file() || crate::paths::link(&m) {
         return Err(ordinary());
     }
-    Ok(file)
+    Ok((file, m))
 }
 /// Read from an absolute offset until the buffer is full or the file ends. Works
 /// independently of the file cursor.
@@ -133,15 +136,18 @@ pub fn read_at(f: &File, buf: &mut [u8], offset: u64) -> Result<()> {
     Ok(())
 }
 pub fn read_small(path: &Path) -> Result<Vec<u8>> {
-    let mut f = open_record(path)?;
-    let len = f.metadata()?.len();
-    if len > (LIMIT + 48) as u64 {
+    Ok(read_record(path, LIMIT + 48)?.0)
+}
+pub fn read_record(path: &Path, limit: usize) -> Result<(Vec<u8>, fs::Metadata)> {
+    let (mut f, metadata) = record(path)?;
+    let len = metadata.len();
+    if len > limit.min(LIMIT + 48) as u64 {
         return Err(bad("oversize record"));
     }
     // Records are immutable, so the length is final and one read collects them.
     let mut v = vec![0; len as usize];
     f.read_exact(&mut v)?;
-    Ok(v)
+    Ok((v, metadata))
 }
 pub struct Reader<'a>(pub &'a [u8]);
 impl<'a> Reader<'a> {

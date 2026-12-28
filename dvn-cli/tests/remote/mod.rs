@@ -130,6 +130,76 @@ fn shared(s: &Sandbox, far: bool) -> (Desk, Desk, Desk) {
         desk(s, "bob", BOB),
     )
 }
+#[test]
+fn fetch_and_gc_extend_the_commit_graph_in_layers() {
+    let s = Sandbox::new();
+    let (_, ann, bob) = shared(&s, false);
+    let chain = |desk: &Desk| {
+        desk.read(".dvn/commit-graphs/commit-graph-chain")
+            .lines()
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    ann.commit("fixed.csv", "id,x\n1,3\n", "start");
+    for n in 1..5 {
+        ann.commit("rates.csv", &format!("id,x\n1,{n}\n"), "edit");
+    }
+    ann.ok(&["gc", "--dry-run"]);
+    assert!(!ann.dir.join(".dvn/commit-graphs").exists());
+    ann.ok(&["gc"]);
+    let base = chain(&ann);
+    assert_eq!(base.len(), 1);
+    ann.ok(&["push"]);
+    bob.ok(&["fetch"]);
+    let first = chain(&bob);
+    assert_eq!(first.len(), 1);
+    bob.ok(&["fetch"]);
+    assert_eq!(chain(&bob), first);
+    for n in 5..8 {
+        ann.commit("rates.csv", &format!("id,x\n1,{n}\n"), "edit");
+        ann.ok(&["gc"]);
+        ann.ok(&["push"]);
+        bob.ok(&["fetch"]);
+        let a = chain(&ann);
+        let b = chain(&bob);
+        // 5 + 1, then 5 + 2, then a single layer of 8.
+        if n < 7 {
+            assert_eq!((a.len(), b.len()), (2, 2));
+            assert_eq!(a[0], base[0]);
+            assert_eq!(b[0], first[0]);
+        } else {
+            assert_eq!((a.len(), b.len()), (1, 1));
+        }
+        assert_eq!(
+            bob.end(&["log", "origin/main", "--", "rates.csv"])["commits"],
+            n
+        );
+        assert_eq!(
+            bob.end(&["log", "origin/main", "--", "fixed.csv"])["commits"],
+            1
+        );
+    }
+    let before = chain(&bob);
+    bob.ok(&["gc"]);
+    assert_eq!(chain(&bob), before);
+    bob.ok(&["fsck"]);
+}
+
+#[test]
+fn independent_roots_can_be_listed_but_have_no_merge_base() {
+    let s = Sandbox::new();
+    let (_, ann, bob) = shared(&s, false);
+    ann.commit("data.csv", "one\n", "first");
+    bob.commit("data.csv", "two\n", "other");
+    ann.ok(&["push"]);
+    bob.ok(&["fetch"]);
+    assert_eq!(bob.end(&["log", "...origin/main"])["commits"], 2);
+    assert_eq!(
+        bob.failed(&["diff", "...origin/main"]).0,
+        "unrelated-histories"
+    );
+    assert_eq!(bob.end(&["diff", "..origin/main"])["different"], true);
+}
 /// Flip a byte of the first record in a repository with just one pack.
 fn damage(db: &Path) -> (PathBuf, Vec<u8>) {
     let path = fs::read_dir(db.join("packs"))
@@ -410,8 +480,10 @@ fn two_people_share_a_repository_by(far: bool) {
         (status["upstream"].as_str(), status["ahead"].as_u64()),
         (Some("origin/main"), Some(1))
     );
-    // Bob pulls and gets a conflict that names the file.
-    let (lines, code) = bob.json(&["pull"]);
+    // Pull fetches both tips but leaves the decision to Bob.
+    assert_eq!(bob.failed(&["pull"]).0, "not-fast-forward");
+    assert_eq!(bob.read("loans.csv"), "id,amount\n1,100\n2,250\n");
+    let (lines, code) = bob.json(&["merge", "origin/main"]);
     assert_eq!(code, 1);
     let unmerged: Vec<&Value> = lines
         .iter()
@@ -1012,9 +1084,78 @@ fn remotes_and_settings_are_kept_with_the_names() {
     assert!(!bob.ok(&["config", "--list"]).contains("user."));
 }
 
+// Git need only give the second clone the lock. Use a real Git repository
+// for the writer and just its lock in the receiving dvn repository.
+fn exchange_lock(ann: &Desk, bob: &Desk) {
+    ann.commit("a.csv", "k\n0\n", "initial values");
+    ann.commit("a.csv", "k\n1\n", "for the paper");
+    assert!(
+        Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(&ann.dir)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    ann.ok(&["git", "on"]);
+    let pushed = ann.end(&["push"]);
+    assert_eq!(pushed["commits"], 2);
+    bob.write("dvn.lock", &ann.read("dvn.lock"));
+    let fetched = bob.end(&["fetch"]);
+    assert_eq!(fetched["data"], pushed["data"]);
+    assert_eq!(fetched["chunks"], 2);
+    assert_eq!(bob.end(&["fetch"])["bytes"], 0);
+    bob.ok(&["checkout", "--lock"]);
+    assert_eq!(bob.read("a.csv"), "k\n1\n");
+    assert_eq!(bob.end(&["verify"])["commits"], 2);
+    assert!(bob.ok(&["log"]).contains("initial values"));
+    bob.ok(&["status", "--exit-code"]);
+}
+
+#[test]
+fn exchange_locks_over_ssh() {
+    let s = Sandbox::new();
+    let (_, ann, bob) = shared(&s, true);
+    exchange_lock(&ann, &bob);
+}
+
+#[test]
+fn a_damaged_lock_transfer_publishes_nothing() {
+    let s = Sandbox::new();
+    let (hub, ann, bob) = shared(&s, false);
+    ann.commit("a.csv", "k\n1\n", "first");
+    assert!(
+        Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(&ann.dir)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    ann.ok(&["git", "on"]);
+    ann.crash(&["push"], "push-lock");
+    assert_eq!(hub.end(&["verify"])["commits"], 0);
+    ann.ok(&["push"]);
+    let lock = ann.read("dvn.lock");
+    bob.write("dvn.lock", &lock);
+    let (pack, bytes) = damage(&hub.dir);
+    assert!(!bob.run(&["fetch"]).status.success());
+    assert_eq!(bob.end(&["verify"])["commits"], 0);
+    fs::write(pack, bytes).unwrap();
+    bob.write("dvn.lock", &lock.replace("bytes = 4", "bytes = 5"));
+    assert_eq!(bob.failed(&["fetch"]).0, "bad-lock");
+    assert_eq!(bob.end(&["verify"])["commits"], 0);
+    bob.write("dvn.lock", &lock);
+    bob.ok(&["fetch"]);
+    bob.ok(&["checkout", "--lock"]);
+    assert_eq!(bob.read("a.csv"), "k\n1\n");
+}
+
 /// Where Git says which data is in place, its branches lead, and dvn moves none.
 #[test]
-fn with_git_on_the_remotes_are_those_of_git() {
+fn with_git_on_the_branches_are_those_of_git() {
     let s = Sandbox::new();
     let (_, ann, _) = shared(&s, false);
     ann.commit("a.csv", "k\n1\n", "first");
@@ -1024,17 +1165,21 @@ fn with_git_on_the_remotes_are_those_of_git() {
     let code = desk(&s, "code", BOB);
     code.commit("b.csv", "k\n2\n", "data");
     let out = Command::new("git")
-        .arg("init")
+        .args(["init", "-b", "main"])
         .current_dir(&code.dir)
         .output()
         .unwrap();
     assert!(out.status.success());
     code.ok(&["git", "on"]);
+    code.ok(&["remote", "add", "origin", "../shared.dvn"]);
+    code.ok(&["fetch", "--prune"]);
+    assert!(code.ok(&["log", "origin/main"]).contains("first"));
+    assert_eq!(code.read("b.csv"), "k\n2\n");
     for args in [
-        &["remote", "add", "origin", "../shared.dvn"][..],
-        &["fetch"],
+        &["push", "--all"][..],
+        &["push", "--tags"],
         &["pull", "origin", "main"],
-        &["push", "origin", "main"],
+        &["push", "origin", "another-branch"],
     ] {
         assert_eq!(code.failed(args), ("follows-git".into(), 2), "{args:?}");
     }
@@ -1293,4 +1438,97 @@ fn another_machine_is_named_and_reached() {
     assert_eq!(out.stdout[..7], *b"DVNP1\ni");
     hub.ok(&["fsck"]);
     ann.ok(&["fsck"]);
+}
+
+#[test]
+fn a_pull_needs_the_branch_in_this_fetch() {
+    for far in [false, true] {
+        let s = Sandbox::new();
+        let (_, ann, bob) = shared(&s, far);
+        ann.commit("a", "shared", "first");
+        ann.ok(&["push"]);
+        bob.ok(&["pull"]);
+        ann.ok(&["switch", "-c", "topic"]);
+        ann.commit("private", "topic", "other");
+        ann.ok(&["push", "origin", "topic"]);
+        bob.ok(&["fetch"]);
+        ann.ok(&["push", "--delete", "origin", "topic"]);
+        for args in [
+            &["pull", "origin", "topic"][..],
+            &["pull", "--rebase", "origin", "topic"],
+        ] {
+            assert_eq!(bob.failed(args).0, "unknown-revision");
+            assert!(!bob.dir.join("private").exists());
+            bob.ok(&["log", "origin/topic"]);
+        }
+        bob.ok(&["pull"]);
+    }
+}
+
+#[test]
+fn branch_deletion_checks_its_own_upstream() {
+    let s = Sandbox::new();
+    let (_, ann, _) = shared(&s, false);
+    ann.commit("a", "base", "first");
+    ann.ok(&["push"]);
+    ann.commit("a", "local", "second");
+    ann.ok(&["branch", "work"]);
+    ann.ok(&["branch", "-u", "origin/main", "work"]);
+    assert_eq!(ann.failed(&["branch", "-d", "work"]).0, "not-merged");
+    ann.ok(&["push"]);
+    ann.ok(&["reset", "--hard", "HEAD~1"]);
+    ann.ok(&["branch", "-d", "work"]);
+}
+
+#[test]
+fn tracking_is_set_with_the_branch_and_only_guessed_once() {
+    let s = Sandbox::new();
+    let (_, ann, bob) = shared(&s, false);
+    ann.commit("a.csv", "k\n1\n", "first");
+    ann.ok(&["push"]);
+    ann.ok(&["branch", "topic"]);
+    ann.ok(&["push", "origin", "topic"]);
+    bob.ok(&["pull"]);
+    bob.ok(&["branch", "local", "origin/topic"]);
+    bob.ok(&["switch", "local"]);
+    assert_eq!(bob.end(&["status"])["upstream"], "origin/topic");
+    bob.ok(&["pull"]);
+    bob.ok(&["checkout", "-b", "other", "origin/topic"]);
+    assert_eq!(bob.end(&["status"])["upstream"], "origin/topic");
+    bob.ok(&["switch", "topic"]);
+    assert_eq!(bob.end(&["status"])["upstream"], "origin/topic");
+    bob.failed(&["branch", "topic/sub"]);
+    bob.ok(&["switch", "main"]);
+    bob.ok(&["branch", "-m", "topic", "topic/sub"]);
+    bob.failed(&["branch", "topic"]);
+    bob.ok(&["branch", "-d", "topic/sub"]);
+    bob.ok(&["remote", "add", "second", "../shared.dvn"]);
+    bob.ok(&["fetch", "second"]);
+    bob.failed(&["switch", "topic"]);
+    bob.ok(&["switch", "--detach", "origin/topic"]);
+    bob.ok(&["fsck"]);
+}
+
+#[test]
+fn a_stopped_update_finishes_the_tags_of_the_published_state() {
+    let s = Sandbox::new();
+    let (hub, ann, bob) = shared(&s, false);
+    ann.commit("a.csv", "k\n1\n", "first");
+    ann.ok(&["tag", "first"]);
+    ann.ok(&["push", "--tags"]);
+    ann.commit("a.csv", "k\n2\n", "next");
+    ann.ok(&["tag", "-d", "first"]);
+    ann.ok(&["tag", "first"]);
+    ann.ok(&["tag", "second"]);
+    let args = ["push", "--force", "--tags"];
+    ann.crash(&args, "before-head");
+    assert!(!hub.ok(&["tag"]).contains("second"));
+    ann.crash(&args, "tag-listed");
+    assert!(hub.ok(&["tag"]).contains("second"));
+    assert_eq!(hub.read("tags/first"), hub.read("tags/second"));
+    bob.crash(&["fetch"], "tag-listed");
+    assert!(bob.ok(&["tag"]).contains("second"));
+    assert_eq!(bob.read(".dvn/tags/first"), hub.read("tags/second"));
+    bob.ok(&["fsck"]);
+    hub.ok(&["fsck"]);
 }

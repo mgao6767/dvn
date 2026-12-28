@@ -4,12 +4,98 @@ use crate::{
     Error, Head, Repo, Result, Unmerged, bad,
     checkout::Goal,
     format::*,
-    merge::three_way,
-    model::{EDIT, FIXUP, Merging, PICK, SQUASH, Sequence, State, load_tree, save_tree},
+    history::History,
+    merge::{Conflicts, three_way},
+    model::{
+        Commit, EDIT, FIXUP, Merging, PICK, SQUASH, Sequence, State, Tree, load_tree, save_tree,
+    },
     names::Start,
     reflog::subject,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
+
+type Patch = Vec<(String, Option<Id>, Option<Id>)>;
+
+impl Repo {
+    /// Apply one commit in either direction. A root has the empty tree as its parent.
+    pub(crate) fn replay(
+        &self,
+        commit: &Commit,
+        head: &Tree,
+        reverse: bool,
+    ) -> Result<(Tree, Conflicts)> {
+        let before = self.tree(commit.parent)?;
+        let after = load_tree(&self.db.join("manifests"), commit.tree)?;
+        let (base, side) = if reverse {
+            (after, before)
+        } else {
+            (before, after)
+        };
+        Ok(three_way(&[base], head, &side))
+    }
+
+    // Compare complete changes, including both file IDs. Even insignificant
+    // differences in a printed table can be significant in the original bytes.
+    fn patch(&self, commit: &Commit) -> Result<Patch> {
+        let before = self.tree(commit.parent)?;
+        let after = load_tree(&self.db.join("manifests"), commit.tree)?;
+        let paths: BTreeSet<_> = before.keys().chain(after.keys()).collect();
+        Ok(paths
+            .into_iter()
+            .filter_map(|p| {
+                let (a, b) = (before.get(p), after.get(p));
+                (a != b).then(|| (p.clone(), a.copied(), b.copied()))
+            })
+            .collect())
+    }
+
+    fn rebase_order(&self, upstream: Id, tip: Id) -> Result<(Vec<Id>, bool)> {
+        let (left, right) = History::sides(self, upstream, tip)?;
+        let (mut todo, mut straight) = (Vec::new(), true);
+        if right.is_empty() {
+            return Ok((todo, straight));
+        }
+        // As in rev-list --cherry-pick, index the smaller side.
+        let (small, large) = if left.len() < right.len() {
+            (&left, &right)
+        } else {
+            (&right, &left)
+        };
+        let mut patches = HashSet::new();
+        for &id in small {
+            let commit = self.commit_obj(id)?;
+            if commit.merged.is_empty() {
+                patches.insert(self.patch(&commit)?);
+            }
+        }
+        let mut common = HashSet::new();
+        if !patches.is_empty() {
+            for &id in large {
+                let commit = self.commit_obj(id)?;
+                if commit.merged.is_empty() {
+                    let patch = self.patch(&commit)?;
+                    if patches.remove(&patch) {
+                        common.insert(patch);
+                        if patches.is_empty() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        for &id in right.iter().rev() {
+            let commit = self.commit_obj(id)?;
+            if !commit.merged.is_empty()
+                || (!common.is_empty() && common.contains(&self.patch(&commit)?))
+            {
+                straight = false;
+            } else {
+                todo.push(id);
+            }
+        }
+        Ok((todo, straight))
+    }
+}
 
 /// How a cherry-pick or a rebase stands after a command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,9 +240,7 @@ impl Repo {
                 .ok_or_else(|| bad("a sequence without a commit"))?;
             let commit = self.commit_obj(from)?;
             let head = self.tree(Some(tip))?;
-            let base = self.tree(commit.parent)?;
-            let theirs = load_tree(&self.db.join("manifests"), commit.tree)?;
-            let (result, conflicts) = three_way(std::slice::from_ref(&base), &head, &theirs);
+            let (result, conflicts) = self.replay(&commit, &head, false)?;
             let about = subject(&commit.message);
             let how = sequence.how.first().copied().unwrap_or(PICK);
             // Only a commit that this rebase made is made one with the next.
@@ -176,7 +260,8 @@ impl Repo {
                 ..sequence.clone()
             }
             .tidy();
-            if conflicts.is_empty() && result == head {
+            let empty = conflicts.is_empty() && result == head;
+            if empty && rebase {
                 // What the commit does is here already. Nothing is written: a state that
                 // still names the commit passes over it again.
                 commits.push(Applied {
@@ -195,7 +280,7 @@ impl Repo {
                 .collect();
             selected.extend(conflicts.keys().filter(|p| head.contains_key(*p)).cloned());
             let selected: Vec<String> = selected.into_iter().collect();
-            let open = !conflicts.is_empty();
+            let open = empty || !conflicts.is_empty();
             let merging = Merging {
                 theirs: from,
                 message: commit.message.clone(),
@@ -292,13 +377,13 @@ impl Repo {
             }
         };
         for rev in revs {
-            match rev.split_once("..") {
-                Some((from, to)) if !from.is_empty() && !to.is_empty() => {
-                    let behind: BTreeSet<Id> =
-                        self.before(&[self.resolve(from)?])?.into_iter().collect();
-                    let ahead = self.before(&[self.resolve(to)?])?;
-                    let ahead = ahead.into_iter().filter(|id| !behind.contains(id));
-                    let mut range = self.by_time(ahead.collect())?;
+            match crate::RevisionRange::parse(rev) {
+                Some(crate::RevisionRange {
+                    from,
+                    to,
+                    symmetric: false,
+                }) => {
+                    let mut range = History::range(self, self.resolve(from)?, self.resolve(to)?)?;
                     range.reverse();
                     if range.is_empty() {
                         return Err(Error::invalid(format!("{rev} names no commit"))
@@ -310,7 +395,7 @@ impl Repo {
                 }
                 Some(_) => {
                     return Err(Error::invalid(format!(
-                        "{rev} is no range: expected a revision on both sides of .."
+                        "{rev} is no range for a cherry-pick: expected A..B"
                     ))
                     .named("unknown-revision"));
                 }
@@ -379,14 +464,18 @@ impl Repo {
         self.mutation()?;
         self.leads()?;
         self.not_merging()?;
-        if let Some(branch) = branch {
-            self.switch_to(Start::Branch(branch), false)?;
-        }
-        let tip = self
-            .state
-            .tip
-            .ok_or_else(|| Error::invalid("there are no commits yet").named("unknown-revision"))?;
-        let name = match (upstream, &self.state.head) {
+        // Resolve all input revisions against the original checkout. An
+        // invalid revision or plan must leave even the reflog untouched.
+        let tip = match branch {
+            Some(name) => self
+                .state
+                .branch(name)
+                .ok_or_else(|| self.no_branch(name))?,
+            None => self.state.tip.ok_or_else(|| {
+                Error::invalid("there are no commits yet").named("unknown-revision")
+            })?,
+        };
+        let name = match (upstream, branch.or(self.state.head.as_deref())) {
             (Some(upstream), _) => upstream.to_string(),
             (None, Some(branch)) => match self.state.settings.upstreams.get(branch) {
                 Some((remote, theirs)) => format!("{remote}/{theirs}"),
@@ -425,18 +514,7 @@ impl Repo {
             .next("commit them first", "dvn commit -a -m \"...\"")
             .next("or put them aside", "dvn stash"));
         }
-        let behind: BTreeSet<Id> = self.before(&[upstream])?.into_iter().collect();
-        let mine = self.before(&[tip])?;
-        let mine: Vec<Id> = mine.into_iter().filter(|id| !behind.contains(id)).collect();
-        let mut order = self.by_time(mine)?;
-        order.reverse();
-        let (mut todo, mut straight) = (Vec::new(), true);
-        for id in order {
-            match self.commit_obj(id)?.merged.is_empty() {
-                true => todo.push(id),
-                false => straight = false,
-            }
-        }
+        let (mut todo, straight) = self.rebase_order(upstream, tip)?;
         let mut how = Vec::new();
         let told = plan.is_some() && !todo.is_empty();
         if let Some(plan) = plan.filter(|_| told) {
@@ -482,6 +560,9 @@ impl Repo {
             todo = steps.iter().map(|(_, id)| *id).collect();
             how = steps.iter().map(|(step, _)| *step).collect();
         }
+        if let Some(branch) = branch {
+            self.switch_to(Start::Branch(branch), false)?;
+        }
         let Some(first) = todo.first() else {
             // The branch has nothing of its own.
             if tip == onto {
@@ -489,6 +570,7 @@ impl Repo {
             }
             self.doing(|| format!("rebase (finish): moving to {}", hex(&onto)));
             self.move_head(self.state.head.clone(), Some(onto), false)?;
+            self.original_head(tip);
             return Ok(self.sequenced(true, SequenceEnd::Forward, Vec::new()));
         };
         if !told && straight && self.commit_obj(*first)?.parent == Some(onto) {
@@ -510,6 +592,7 @@ impl Repo {
         let target = self.committed(hex(&onto), self.tree(Some(onto))?);
         let goal = Goal::Switch(&None, Some(onto));
         self.install(&target, &[], false, Goal::With(&goal, &set))?;
+        self.original_head(tip);
         self.ended(sequence, Vec::new())
     }
     /// Go on with a cherry-pick or a rebase: the commit that stopped is made from what is
@@ -524,6 +607,9 @@ impl Repo {
             let about = subject(&merge.message);
             let head = self.tree(self.state.tip)?;
             let commit = if self.state.index(&head) == head {
+                if !rebase {
+                    return Ok(self.sequenced(false, SequenceEnd::Stopped, commits));
+                }
                 // What was settled is what is here already: no commit is left of it.
                 let mut state = self.state.clone();
                 state.merge = None;

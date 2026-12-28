@@ -30,6 +30,7 @@ netcdf-reader = { version = "0.13.1", default-features = false }
 shlex = "2"
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-decode", "checked-decode"] }
 memchr = "2.8"
+murmur3 = { version = "0.6.1", default-features = false }
 num-bigint = "0.5"
 # Without its codecs, which do not bound what a page unpacks to.
 parquet = { version = "60.2", default-features = false }
@@ -45,6 +46,7 @@ unicode-width = "0.2"
 zip = { version = "9.10", default-features = false, features = ["deflate"] }
 zstd-safe = { version = "8.4", default-features = false, features = ["std"] }
 ignore = "0.4"
+globset = "0.4"
 # Reads a repository that a web server gives out. With ring and not aws-lc, which needs
 # more than a C compiler to build, and with the certificates that the system trusts.
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }

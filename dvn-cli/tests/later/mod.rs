@@ -175,6 +175,49 @@ fn an_amended_commit_takes_the_place_of_the_last_one() {
 }
 
 #[test]
+fn gc_stops_at_a_damaged_record_kept_only_by_a_reflog_or_tag() {
+    for tagged in [false, true] {
+        let s = Sandbox::new();
+        s.ok(&["init"]);
+        commit(&s, &[("a.csv", "1\n")], "one");
+        let other = commit(&s, &[("a.csv", "2\n")], "two");
+        if tagged {
+            s.ok(&["tag", "keep"]);
+        }
+        s.ok(&["reset", "--hard", "HEAD^"]);
+        if tagged {
+            s.ok(&["reflog", "expire", "--expire=now", "--all"]);
+        }
+        let path = s.0.join(".dvn/commits").join(&other);
+        let record = std::fs::read(&path).unwrap();
+        std::fs::write(&path, b"damaged").unwrap();
+        for args in [
+            &["fsck"][..],
+            &["gc", "--dry-run"],
+            &["gc"],
+            &["forget", "a.csv"],
+            &["forget", "--force", "a.csv"],
+        ] {
+            assert_eq!(failed(&s, args).0, "damaged-data");
+            assert!(path.exists());
+        }
+        let (_, damage) = lines(&s, &["fsck"]);
+        assert_eq!(end(&damage)["unreadable_from"], other);
+        std::fs::write(&path, record).unwrap();
+        assert_eq!(end(&json(&s, &["fsck"]))["commits"], 2);
+        if tagged {
+            std::fs::write(s.0.join(".dvn/tags/keep"), b"bad tag").unwrap();
+            assert_eq!(failed(&s, &["gc"]).0, "damaged-data");
+            assert!(path.exists());
+        } else {
+            // Older versions could prune a commit without expiring the entry.
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(end(&json(&s, &["fsck"]))["commits"], 1);
+        }
+    }
+}
+
+#[test]
 fn the_reflog_says_where_head_was_and_keeps_those_commits() {
     let s = Sandbox::new();
     s.ok(&["init"]);
@@ -292,10 +335,12 @@ fn a_cherry_pick_applies_commits_as_new_ones() {
     let log = json(&s, &["log", "-n", "1"]);
     assert!(!log[0]["merged"].is_array());
     assert_eq!(log[0]["author"], "Ann");
-    // What is here already is passed over.
-    let again = json(&s, &["cherry-pick", "topic~2"]);
-    assert_eq!(again[0]["commit"], Value::Null);
-    assert_eq!(end(&again)["cherry_pick"], "done");
+    // A redundant pick needs an explicit decision, including after reopening.
+    let (code, again) = lines(&s, &["cherry-pick", "topic~2"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(end(&again)["cherry_pick"], "stopped");
+    assert_eq!(lines(&s, &["cherry-pick", "--continue"]).0, Some(1));
+    s.ok(&["cherry-pick", "--skip"]);
     assert_eq!(messages(&s), ["t1", "ours", "base"]);
     // A range, and several.
     s.ok(&["reset", "--hard", "HEAD~1"]);
@@ -456,7 +501,8 @@ fn a_cherry_pick_stops_where_both_sides_changed_a_file() {
     s.ok(&["reset", "--hard", "HEAD~1"]);
     assert_eq!(lines(&s, &["cherry-pick", &t1]).0, Some(1));
     s.ok(&["add", "a.csv"]);
-    let done = json(&s, &["cherry-pick", "--continue"]);
+    assert_eq!(lines(&s, &["cherry-pick", "--continue"]).0, Some(1));
+    let done = json(&s, &["cherry-pick", "--skip"]);
     assert_eq!(done[0]["commit"], Value::Null);
     assert_eq!((files(&s), messages(&s)), before);
     s.ok(&["fsck"]);
@@ -1290,6 +1336,50 @@ fn with_git_on_these_are_left_to_git() {
     }
     assert_eq!(s.read("a.csv"), b"3\n");
     s.ok(&["commit", "-m", "three"]);
-    assert_eq!(json(&s, &["reflog"]).len(), before);
+    // Git's own reflog cannot recover this data commit.
+    assert_eq!(json(&s, &["reflog"]).len(), before + 1);
+    assert_eq!(
+        s.ok(&["checkout", "HEAD@{1}", "--output", "-", "--", "a.csv"]),
+        "2\n"
+    );
+    s.ok(&["fsck"]);
+}
+
+#[test]
+fn replay_uses_the_change_and_not_only_the_result() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    let base = commit(&s, &[("data.csv", "x\n1\n")], "base");
+    s.ok(&["branch", "topic"]);
+    commit(&s, &[("data.csv", "x\n2\n")], "same change");
+    commit(&s, &[("data.csv", "x\n3\n")], "later");
+    s.ok(&["switch", "topic"]);
+    commit(&s, &[("data.csv", "x\n2\n")], "my copy");
+    commit(&s, &[("notes.csv", "x\n2\n")], "mine");
+    s.ok(&["rebase", "main"]);
+    assert_eq!(messages(&s), ["mine", "later", "same change", "base"]);
+    assert_eq!(s.read("data.csv"), b"x\n3\n");
+    s.ok(&["reset", "--hard", &base]);
+    commit(&s, &[("data.csv", "x\n2 \n")], "extra space");
+    assert_eq!(lines(&s, &["rebase", "main"]).0, Some(1));
+    s.ok(&["rebase", "--abort"]);
+    assert_eq!(s.read("data.csv"), b"x\n2 \n");
+    s.ok(&["reset", "--hard", &base]);
+    s.ok(&["revert", "HEAD"]);
+    assert!(!s.0.join("data.csv").exists());
+    s.ok(&["revert", "HEAD"]);
+    assert_eq!(s.read("data.csv"), b"x\n1\n");
+    s.ok(&["fsck"]);
+}
+
+#[test]
+fn an_empty_middle_pick_keeps_the_remaining_commits() {
+    let (s, [one, two, _]) = lines_of_two(None);
+    assert_eq!(lines(&s, &["cherry-pick", &one, &one, &two]).0, Some(1));
+    s.ok(&["cherry-pick", "--skip"]);
+    assert_eq!(messages(&s), ["t2", "t1", "ours", "base"]);
+    assert_eq!(lines(&s, &["cherry-pick", "HEAD"]).0, Some(1));
+    s.ok(&["cherry-pick", "--abort"]);
+    assert_eq!(messages(&s), ["t2", "t1", "ours", "base"]);
     s.ok(&["fsck"]);
 }

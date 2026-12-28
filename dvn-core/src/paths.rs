@@ -95,6 +95,12 @@ pub fn names<'a>(paths: impl IntoIterator<Item = &'a String>) -> Result<()> {
     Ok(())
 }
 pub fn relative(root: &Path, cwd: &Path, input: &str) -> Result<String> {
+    let name = relative_name(root, cwd, input)?;
+    key(&name)?;
+    Ok(name)
+}
+
+fn relative_name(root: &Path, cwd: &Path, input: &str) -> Result<String> {
     let p = Path::new(input);
     if p.is_absolute()
         || p.components()
@@ -119,9 +125,89 @@ pub fn relative(root: &Path, cwd: &Path, input: &str) -> Result<String> {
             )
         }
     }
-    let name = parts.join("/");
-    key(&name)?;
-    Ok(name)
+    Ok(parts.join("/"))
+}
+
+impl crate::Repo {
+    /// A pathspec from the command line. Only an explicit reference to
+    /// the top directory may stand for all paths.
+    pub fn pathspec(&self, cwd: &Path, input: &str) -> Result<String> {
+        let name = relative_name(&self.root, cwd, input)?;
+        if input.is_empty() {
+            return Err(Error::invalid("an empty path names no file").named("unsupported-path"));
+        }
+        if !name.is_empty() {
+            key(&name.replace(['*', '?'], "x"))?;
+        }
+        Ok(name)
+    }
+}
+
+/// As in Git's ordinary pathspecs, a literal names a file or subtree,
+/// and a wildcard can match a slash. Keep other valid filename bytes literal.
+pub(crate) struct Pathspec<'a> {
+    pub name: &'a str,
+    folder: String,
+    glob: Option<globset::GlobMatcher>,
+}
+impl<'a> Pathspec<'a> {
+    pub fn new(name: &'a str) -> Result<Self> {
+        let glob = if name.contains(['*', '?']) {
+            let pattern = globset::escape(name)
+                .replace("[*]", "*")
+                .replace("[?]", "?");
+            Some(
+                globset::Glob::new(&pattern)
+                    .map_err(|_| Error::invalid(format!("invalid pathspec {name}")))?
+                    .compile_matcher(),
+            )
+        } else {
+            None
+        };
+        Ok(Self {
+            name,
+            folder: format!("{name}/"),
+            glob,
+        })
+    }
+    pub fn pattern(&self) -> bool {
+        self.glob.is_some()
+    }
+    pub fn matches(&self, path: &str) -> bool {
+        match &self.glob {
+            Some(glob) => glob.is_match(path),
+            None => self.name.is_empty() || self.name == path || path.starts_with(&self.folder),
+        }
+    }
+    pub fn in_tree(&self, tree: &crate::model::Tree) -> bool {
+        if self.pattern() {
+            return tree.keys().any(|p| self.matches(p));
+        }
+        self.name.is_empty()
+            || tree.contains_key(self.name)
+            || tree
+                .range(self.folder.clone()..)
+                .next()
+                .is_some_and(|(p, _)| p.starts_with(&self.folder))
+    }
+    pub fn same(&self, a: &crate::model::Tree, b: &crate::model::Tree) -> bool {
+        if self.name.is_empty() {
+            return a == b;
+        }
+        if self.pattern() {
+            return a
+                .iter()
+                .filter(|(p, _)| self.matches(p))
+                .eq(b.iter().filter(|(p, _)| self.matches(p)));
+        }
+        if a.contains_key(self.name) || b.contains_key(self.name) {
+            return a.get(self.name) == b.get(self.name);
+        }
+        let below = |(path, _): &(&String, &crate::format::Id)| path.starts_with(&self.folder);
+        a.range(self.folder.clone()..)
+            .take_while(below)
+            .eq(b.range(self.folder.clone()..).take_while(below))
+    }
 }
 pub fn link(m: &fs::Metadata) -> bool {
     #[cfg(windows)]

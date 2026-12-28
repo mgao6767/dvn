@@ -3,6 +3,7 @@
 //! A message that starts with "assumed:" checks something that the design leaves open. If it
 //! fails, the test may be wrong and not the program.
 mod mixed;
+mod reproduce;
 
 use serde_json::Value;
 use std::{
@@ -397,6 +398,14 @@ fn colleague(w: &World) -> Folder {
     c.ok(&["commit", "-m", "what is here", "--", both[0], both[1]]);
     c.write("data/b.csv", B1);
     c.ok(&["commit", "-m", "what the paper has"]);
+    // The local copy has the same files but a different history.
+    c.git(&[
+        "restore",
+        "--source=HEAD",
+        "--staged",
+        "--worktree",
+        "dvn.lock",
+    ]);
     c.ok(&["git", "on"]);
     c.settled();
     c
@@ -559,8 +568,10 @@ fn on_writes_the_lock_and_all_that_git_needs() {
         assert!(said.contains(word), "assumed: what becomes visible: {said}")
     }
     let (la, lb) = (A1.len(), B1.len());
+    let log = p.json(&["log"]);
+    let commit = log[0]["id"].as_str().unwrap();
     let lock = format!(
-        "version = 1\n\n[\"data/a.csv\"]\nid = \"{a}\"\nbytes = {la}\n\n[\"data/b.csv\"]\nid = \"{b}\"\nbytes = {lb}\n"
+        "version = 1\n# dvn commit {commit}\n\n[\"data/a.csv\"]\nid = \"{a}\"\nbytes = {la}\n\n[\"data/b.csv\"]\nid = \"{b}\"\nbytes = {lb}\n"
     );
     assert_eq!(p.read("dvn.lock"), lock);
     let ignore = p.read(".gitignore");
@@ -1046,7 +1057,7 @@ fn a_repository_with_blocks_of_one_size_has_no_lock() {
 // The lock.
 
 #[test]
-fn the_same_data_gives_the_same_lock() {
+fn the_same_data_has_one_data_id_and_can_have_two_histories() {
     let w = World::new();
     let p = project(&w);
     let q = w.folder("other");
@@ -1065,7 +1076,9 @@ fn the_same_data_gives_the_same_lock() {
     assert!(q.ignored("data/a.csv"), "add keeps .gitignore up to date");
     assert_eq!(q.read("dvn.lock"), one, "only commit writes the lock");
     q.ok(&["commit", "-m", "two"]);
-    assert_eq!(q.read("dvn.lock"), p.read("dvn.lock"));
+    assert_eq!(q.lock(), p.lock());
+    assert_ne!(q.read("dvn.lock"), p.read("dvn.lock"));
+    assert_eq!(q.json(&["log"])[0]["data"], p.json(&["log"])[0]["data"]);
     // What is not tracked any more leaves the lock, and stays ignored.
     q.ok(&["rm", "--cached", "--", "data/a.csv"]);
     q.ok(&["commit", "-m", "three"]);
@@ -1079,7 +1092,8 @@ fn a_commit_starts_from_the_lock_and_not_from_the_latest_one() {
     let p = two_branches(&w);
     // The latest commit is that of the other branch.
     assert_eq!(p.json(&["diff"]).pop().unwrap()["different"], false);
-    assert_eq!(p.json(&["diff", "HEAD"]).pop().unwrap()["different"], true);
+    assert_eq!(p.json(&["diff", "HEAD"]).pop().unwrap()["different"], false);
+    assert_eq!(p.json(&["diff", "side"]).pop().unwrap()["different"], true);
     let (lock, commits) = (p.read("dvn.lock"), p.commits());
     let line = &p.json(&["commit", "-m", "nothing new"])[0];
     assert_eq!(line["new"], false, "{line}");
@@ -1103,9 +1117,10 @@ fn a_commit_starts_from_the_lock_and_not_from_the_latest_one() {
     let of = |rev: &str, path| p.ok(&["checkout", rev, "--output", "-", "--", path]).out;
     assert_eq!(of("HEAD", "data/a.csv"), A1);
     assert_eq!(of("HEAD", "data/b.csv"), B3);
-    assert_eq!(of("HEAD~1", "data/a.csv"), A2);
+    assert_eq!(of("HEAD~1", "data/a.csv"), A1);
+    assert_eq!(of("side", "data/a.csv"), A2);
     assert_eq!(p.states()["data/f.csv"], "changed");
-    // The history is one line.
+    // Only this branch is in the log.
     let log = p.json(&["log"]);
     let line: Vec<_> = log.iter().filter(|line| line["type"] == "commit").collect();
     assert_eq!(line.len() as u64, commits + 1);
@@ -1178,7 +1193,9 @@ fn a_commit_stands_if_only_the_lock_cannot_be_written() {
     };
     let answer = p.run(&["commit", "-m", "second"]).failed();
     assert!(answer.err.contains("dvn.lock"), "{}", answer.all);
-    assert_eq!(p.commits(), commits + 1, "{}", answer.all);
+    // HEAD follows the old lock. The commit is safe on the local branch.
+    assert_eq!(p.commits(), commits);
+    assert_eq!(p.json(&["log", "HEAD@{0}"])[0]["message"], "second");
     drop(kept);
     assert_eq!(p.read("dvn.lock"), lock);
     assert_eq!(p.states()["data/a.csv"], "other");
@@ -1388,16 +1405,16 @@ fn merging_brings_both_changes() {
     p.git(&["merge", "-q", "--no-edit", "side"]);
     assert_eq!(p.data(), files(&[("a.csv", A2), ("b.csv", B2)]));
     p.settled();
-    // Each file is in a commit, but none has both. One can be made, and then a tag. The lock
-    // is right already.
+    // Git made the merge. Repeating a commit makes no extra version.
     let commits = p.commits();
-    assert_eq!(p.run(&["tag", "merged"]).code, Some(2));
-    for _ in 0..2 {
-        p.ok(&["commit", "-m", "merged"]);
-        assert_eq!(p.git(&["status", "--porcelain"]).out, "");
-        assert_eq!(p.commits(), commits + 1);
-    }
+    assert_eq!(commits, 4);
     p.ok(&["tag", "merged"]);
+    for _ in 0..2 {
+        assert_eq!(p.json(&["commit", "-m", "merged"])[0]["new"], false);
+        assert_eq!(p.git(&["status", "--porcelain"]).out, "");
+        assert_eq!(p.commits(), commits);
+    }
+    assert_eq!(p.json(&["log", "merged^2"])[0]["message"], "a on side");
     // This one only moves the branch forward.
     p.git(&["switch", "-q", "side"]);
     assert_eq!(p.data(), files(&[("a.csv", A2), ("b.csv", B1)]));
@@ -1623,23 +1640,25 @@ fn forgetting_names_what_the_branches_of_git_still_use() {
     let named: Vec<&Value> = lines.iter().filter(|l| l["type"] == "named").collect();
     assert_eq!(named.len(), 1, "{lines:?}");
     assert_eq!(named[0]["path"], "data/a.csv");
-    assert_eq!(named[0]["by"], serde_json::json!(["side", "v1"]));
+    assert_eq!(named[0]["by"], serde_json::json!(["v1"]));
     let said = p.ok(&["forget", "--", "data/a.csv"]).out;
-    let line = "Git still names a version of data/a.csv that goes: side, v1";
+    let line = "Git still names a version of data/a.csv that goes: v1";
     assert!(said.contains(line), "{said}");
     let said = p.ok(&["forget", "--force", "--", "data/a.csv"]).out;
-    let line = "Git still names a version of data/a.csv that is gone: side, v1";
+    let line = "Git still names a version of data/a.csv that is gone: v1";
     assert!(said.contains(line), "{said}");
-    // What main has now stays, and the branch says what happened to its version.
+    // Local branch tips keep their files. A tag alone does not.
     p.settled();
-    let went = p.git(&["switch", "-q", "side"]);
-    assert!(went.err.contains("forgotten"), "{}", went.all);
-    assert_eq!(p.read("data/a.csv"), A3);
+    p.git(&["switch", "-q", "side"]);
+    assert_eq!(p.read("data/a.csv"), A2);
+    assert!(p.held("data/a.csv"));
+    p.git(&["switch", "--detach", "v1"]);
     assert!(!p.held("data/a.csv"));
-    // A version that no branch names is forgotten without such a line.
     p.git(&["switch", "-q", "main"]);
     p.write("data/b.csv", B2);
     p.save("fourth");
+    p.write("data/b.csv", B3);
+    p.save("fifth");
     p.git(&["tag", "-d", "v1"]);
     p.git(&["branch", "-q", "-D", "side"]);
     let lines = p.json(&["forget", "--", "data/b.csv"]);
@@ -1652,11 +1671,15 @@ fn the_log_names_the_branches_and_tags_of_git() {
     let w = World::new();
     let p = two_branches(&w);
     p.git(&["tag", "v1"]);
-    let log = p.json(&["log"]);
+    assert_eq!(
+        p.json(&["log"])[0]["git"],
+        serde_json::json!(["main", "v1"])
+    );
+    let log = p.json(&["log", "side"]);
     assert_eq!(log[0]["git"], serde_json::json!(["side"]));
     assert_eq!(log[1]["git"], serde_json::json!(["main", "v1"]));
     assert!(log[2].get("git").is_none(), "{}", log[2]);
-    let text = p.ok(&["log"]).out;
+    let text = p.ok(&["log", "side"]).out;
     let line = text.lines().find(|line| line.contains("git: ")).unwrap();
     assert!(line.ends_with("git: side"), "{text}");
     assert!(text.contains("git: main, v1\n"), "{text}");
@@ -1690,7 +1713,8 @@ fn the_data_of_a_git_revision_is_written_into_a_folder() {
     assert_eq!(p.json(&one).pop().unwrap()["files"], 1);
     assert!(p.exists("one/data/c.csv") && !p.exists("one/data/a.csv"));
     p.ok(&["checkout", "HEAD", "--into", "latest"]);
-    assert!(p.exists("latest/data/c.csv"));
+    assert!(!p.exists("latest/data/c.csv"));
+    assert!(p.exists("latest/data/d.csv"));
     let none = ["checkout", "git:main", "--into", "two", "--", "data/c.csv"];
     p.refused(&none, "unknown-path");
     assert!(!p.exists("two"));
@@ -2122,7 +2146,8 @@ fn a_revision_of_git_stands_wherever_one_of_dvn_does() {
     }
     assert_eq!(changes(&["git:main", "git:side~1"]), []);
     // With a revision of dvn, and with the files on the disk.
-    assert_eq!(changes(&["git:main", "HEAD"]), all);
+    assert_eq!(changes(&["git:main", "HEAD"]), []);
+    assert_eq!(changes(&["HEAD", "side"]), all);
     assert_eq!(changes(&["git:main"]), []);
     assert_eq!(changes(&["git:side"]).len(), 4);
     assert_eq!(
@@ -2132,7 +2157,7 @@ fn a_revision_of_git_stands_wherever_one_of_dvn_does() {
     let one = changes(&["git:main:data/a.csv", "git:side:data/a.csv"]);
     assert_eq!(one.len(), 1);
     assert_eq!(
-        changes(&["git:main:data/a.csv", "HEAD:data/a.csv"]).len(),
+        changes(&["git:side:data/a.csv", "HEAD:data/a.csv"]).len(),
         1
     );
     let shown = p.ok(&["show", "git:side:data/a.csv"]).out;
@@ -2916,16 +2941,16 @@ fn on_another_branch_the_latest_commit_is_not_meant() {
     let log = p.json(&["log"]);
     let done = p.json(&["commit", "-m", "nothing new"]);
     assert_eq!(done[0]["new"], false);
-    assert_eq!(done[0]["id"], log[1]["id"], "the commit of this branch");
+    assert_eq!(done[0]["id"], log[0]["id"], "the commit of this branch");
     p.ok(&["tag", "submitted"]);
-    assert_eq!(tags(&p)[0]["commit"], log[1]["id"]);
-    let before = (p.data(), p.lock());
-    let refused = p.run(&["revert", "HEAD"]);
-    assert_eq!(refused.code, Some(3), "{}", refused.err);
-    assert_eq!((p.data(), p.lock()), before);
-    p.git(&["switch", "-q", "side"]);
-    p.ok(&["tag", "side"]);
     assert_eq!(tags(&p)[0]["commit"], log[0]["id"]);
+    p.ok(&["revert", "HEAD"]);
+    assert_eq!(p.json(&["log"])[0]["parent"], log[0]["id"]);
+    p.record("undo more");
+    p.git(&["switch", "-q", "side"]);
+    let side = p.json(&["log"]);
+    p.ok(&["tag", "side"]);
+    assert_eq!(tags(&p)[0]["commit"], side[0]["id"]);
     p.ok(&["revert", "HEAD"]);
 }
 #[test]

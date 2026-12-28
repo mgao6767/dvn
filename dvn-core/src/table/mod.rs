@@ -13,6 +13,7 @@ pub(crate) mod excel;
 pub(crate) mod feather;
 pub(crate) mod fixed;
 pub(crate) mod layout;
+pub(crate) mod lookup;
 pub(crate) mod packed;
 pub(crate) mod parquet;
 mod parquet_rows;

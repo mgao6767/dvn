@@ -199,6 +199,15 @@ impl<'a, 'f, T: Text + Send> Side<'a, 'f, T> {
     }
 }
 impl<T: Text + Send> diff::Rows for Side<'_, '_, T> {
+    fn locate(&mut self, key: &mut super::lookup::Key<'_>) -> Result<()> {
+        if let [field] = key.fields.as_slice()
+            && let Some(place) = self.places[field.column]
+        {
+            let name = &self.columns[field.column].name;
+            return self.rows.locate(place, name, *field, key);
+        }
+        key.scan(self)
+    }
     fn columns(&self) -> &[Column] {
         &self.columns
     }

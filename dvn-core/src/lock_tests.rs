@@ -92,6 +92,11 @@ fn state(repo: &Repo, path: &str) -> Option<FileState> {
     assert_eq!(status, repo.status(true).unwrap());
     status.of(path)
 }
+fn at_tip(repo: &Repo, files: &[(&str, &str)]) -> String {
+    let mut lock = Lock::parse(&lock_of(files)).unwrap();
+    lock.commit = repo.state.tip.as_ref().map(hex);
+    lock.to_string()
+}
 fn head(repo: &Repo) -> Tree {
     repo.tree(repo.state.tip).unwrap()
 }
@@ -254,7 +259,7 @@ fn a_bad_lock_stops_only_what_needs_it() {
     assert_eq!(name(repo.start_lock().err()), "bad-lock");
     assert_eq!(name(repo.checkout_lock(&[], true).err()), "bad-lock");
     assert_eq!(name(repo.checkout("HEAD", &[], true).err()), "bad-lock");
-    assert_eq!(name(repo.revert("HEAD").err()), "unknown-revision");
+    assert_eq!(name(repo.revert("HEAD").err()), "bad-lock");
     let opts = DiffOptions::default();
     let diff = |revs: &[&str]| repo.diff(&paths_of(revs), &[], &opts, Vec::new());
     assert_eq!(name(diff(&[]).err()), "bad-lock");
@@ -306,7 +311,7 @@ fn starting_a_lock_preserves_the_staged_version() {
     assert!(!s.has(Lock::NAME));
     repo.commit_staged("second").unwrap();
     assert!(repo.start_lock().unwrap());
-    assert_eq!(s.lock(), lock_of(&[("a.csv", "2\n")]));
+    assert_eq!(s.lock(), at_tip(&repo, &[("a.csv", "2\n")]));
     assert_eq!(s.read("a.csv"), "3\n");
 }
 #[test]
@@ -315,7 +320,7 @@ fn the_lock_follows_commits_and_is_no_data() {
     let mut repo = s.open();
     assert!(repo.start_lock().unwrap());
     assert!(!repo.start_lock().unwrap());
-    let one = lock_of(&[("a.csv", "1\n"), ("d/b.csv", "1\n")]);
+    let one = at_tip(&repo, &[("a.csv", "1\n"), ("d/b.csv", "1\n")]);
     assert_eq!(s.lock(), one);
     assert_eq!(repo.lock().unwrap().to_string(), one);
     assert!(!repo.commit("none").unwrap().lock_written);
@@ -331,7 +336,7 @@ fn the_lock_follows_commits_and_is_no_data() {
     assert_eq!((done.added, done.modified, done.removed), (1, 1, 0));
     assert!(done.lock_written);
     let two = [("a.csv", "2\n"), ("c.csv", "3\n"), ("d/b.csv", "1\n")];
-    assert_eq!(s.lock(), lock_of(&two));
+    assert_eq!(s.lock(), at_tip(&repo, &two));
     // Leaving one out, and only naming one.
     repo.track(&["c.csv".into()], false).unwrap();
     assert_eq!(state(&repo, "c.csv"), Some(FileState::Removed));
@@ -340,13 +345,16 @@ fn the_lock_follows_commits_and_is_no_data() {
     repo.commit_files("b", &["d/b.csv".into()], nothing)
         .unwrap();
     let three = [("a.csv", "2\n"), ("c.csv", "3\n"), ("d/b.csv", "4\n")];
-    assert_eq!(s.lock(), lock_of(&three));
+    assert_eq!(s.lock(), at_tip(&repo, &three));
     repo.commit("all").unwrap();
-    assert_eq!(s.lock(), lock_of(&[("a.csv", "4\n"), ("d/b.csv", "4\n")]));
+    assert_eq!(
+        s.lock(),
+        at_tip(&repo, &[("a.csv", "4\n"), ("d/b.csv", "4\n")])
+    );
     // Undoing the last commit makes one, which the lock follows as well.
     fs::remove_file(s.0.join("c.csv")).unwrap();
     repo.revert("HEAD").unwrap();
-    assert_eq!(s.lock(), lock_of(&three));
+    assert_eq!(s.lock(), at_tip(&repo, &three));
     assert_eq!(state(&repo, "a.csv"), Some(FileState::Unchanged));
     hints_are_true(&repo)
 }
@@ -419,14 +427,15 @@ fn a_switch_brings_the_files_of_the_lock() {
     let state_id = repo.state_id;
     assert!(repo.checkout_lock(&[], false).unwrap().files.is_empty());
     assert_eq!(repo.state_id, state_id);
-    // An older branch goes on, and its commit follows the last one.
-    let tip = repo.state.tip;
+    // An older branch goes on from its own tip.
+    let tip = repo.history_tip().unwrap();
+    assert_ne!(tip, repo.state.tip);
     assert!(!repo.commit("none").unwrap().new);
     s.write("b.csv", "3\n");
     let done = repo.commit_files("b", &["b.csv".into()], nothing).unwrap();
     assert_eq!((done.added, done.modified, done.removed), (0, 1, 0));
     let three = [("a.csv", "1\n"), ("b.csv", "3\n"), ("old.csv", "o\n")];
-    assert_eq!(s.lock(), lock_of(&three));
+    assert_eq!(s.lock(), at_tip(&repo, &three));
     assert_eq!(head(&repo), repo.base_tree().unwrap());
     assert_eq!(
         repo.commit_obj(repo.state.tip.unwrap()).unwrap().parent,
@@ -448,7 +457,7 @@ fn hints_mean_the_last_commit_whatever_the_lock_says() {
     let mut repo = s.open();
     repo.commit_files("b", &["b.csv".into()], nothing).unwrap();
     // b.csv was as in the lock, so there was nothing to commit.
-    assert_eq!(repo.log(None, &[]).unwrap().all, 2);
+    assert_eq!(repo.log(None, &[]).unwrap().all, 1);
     hints_are_true(&repo);
     s.write("b.csv", "3\n");
     repo.commit_files("b", &["b.csv".into()], nothing).unwrap();
@@ -517,6 +526,8 @@ fn nothing_that_no_commit_holds_is_replaced() {
     );
     repo.checkout_lock(&["a.csv".into()], true).unwrap();
     repo.checkout("HEAD", &[], false).unwrap();
+    assert_eq!(s.read("a.csv"), "1\n");
+    repo.checkout("main", &[], false).unwrap();
     assert_eq!(s.read("a.csv"), "2\n");
 }
 #[test]
@@ -669,7 +680,10 @@ fn a_file_that_came_with_the_lock_is_not_dropped_by_accident() {
     let mut repo = s.open();
     assert!(repo.commit("z").is_err());
     repo.commit_files("z", &["z".into()], nothing).unwrap();
-    assert_eq!(s.lock(), both);
+    assert_eq!(
+        s.lock(),
+        at_tip(&repo, &[("a.csv", "1\n"), ("c.csv", "c\n")])
+    );
     // A new clone of the Git repository has a lock and no commit yet.
     let s = Sandbox::new();
     Repo::init(&s.0).unwrap();
@@ -732,7 +746,8 @@ fn a_commit_stands_if_the_lock_cannot_be_written() {
     let mut repo = s.open();
     let e = repo.commit("b").unwrap_err();
     assert!(e.message.contains("is made, but dvn.lock"), "{}", e.message);
-    assert_eq!(repo.log(None, &[]).unwrap().all, 3);
+    assert_eq!(repo.log(None, &[]).unwrap().all, 2);
+    assert_eq!(repo.before(&[repo.state.tip.unwrap()]).unwrap().len(), 3);
     assert_eq!(s.lock(), two);
     protect(false);
     let left = s

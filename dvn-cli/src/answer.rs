@@ -51,6 +51,7 @@ fn whole(mut out: String, end: &Object) -> String {
 
 /// How the files on the disk compare with the lock.
 pub struct LockStatus {
+    pub remote: bool,
     pub files: Vec<LockedFile>,
     /// What the repository tracks, if there is one.
     pub tracked: Option<Vec<String>>,
@@ -144,6 +145,9 @@ impl LockStatus {
         let pick = |fit: &dyn Fn(&LockedFile) -> bool| -> Vec<&LockedFile> {
             self.files.iter().filter(|f| fit(f)).collect()
         };
+        if self.remote && self.files.iter().any(|f| named(f) && !f.held) {
+            next.push(("get the data of the lock", "dvn fetch".into()));
+        }
         let changed = pick(&|f| f.state == LockState::Changed);
         let back = pick(&|f| {
             let wrong = !matches!(f.state, LockState::Same | LockState::Changed);

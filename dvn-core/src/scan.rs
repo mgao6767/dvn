@@ -9,7 +9,7 @@ use std::{
 };
 #[derive(Debug, PartialEq)]
 pub struct Stamp {
-    len: u64,
+    pub(crate) len: u64,
     modified: SystemTime,
     born: Option<SystemTime>,
     identity: (u64, u64),

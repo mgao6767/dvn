@@ -41,7 +41,7 @@ different: 2 of 2 files
   missing  data/survey.csv
 ```
 
-Ask the author for the right file. In a project with Git, dvn does not send the data: the author shares the files in another way.
+If the author shared a [data remote](/guide/coauthors/#share-the-history-of-a-git-branch), connect it once and run `dvn fetch` followed by `dvn checkout --lock`. Otherwise ask for the right file.
 
 A file that differs only in how it was saved can say so, if the author let the lock keep table IDs with `dvn git on --table-ids`:
 
@@ -52,6 +52,14 @@ different: 1 of 2 files
 ```
 
 The file is not the author's file byte for byte, but it holds the same columns with the same values. This happens when a program saved the file again or sorted it. See [check that two files hold the same table](/recipes/check-two-files-hold-the-same-table/).
+
+## Check a specific Git commit
+
+```sh
+dvn status --exit-code git:HEAD
+```
+
+This reads the lock from the current Git commit, even if someone edited the working lock. Replace `git:HEAD` with a tag such as `git:v1-submitted` to check a submission. Exit 0 means every named input matched. Exit 1 means a difference or a missing file. A higher code means the check could not be completed.
 
 ## If you go on working in the project
 

@@ -94,7 +94,7 @@ modified  data/loans.csv  rows: 0 added, 0 removed, 1 changed (329 -> 328 bytes)
 ```
 
 :::caution
-Everybody who can see the Git project can see the names, the sizes and the IDs of your data files, but not what is in them. dvn copies no data to GitHub or to your co-authors. They get the data files from where you usually share them.
+Anyone who can read the Git project can see file names, sizes and IDs in the lock. Git carries the lock. You can share files separately or [give co-authors access to the data history](/guide/coauthors/#share-the-history-of-a-git-branch). A `dvn push` includes earlier versions and commit messages.
 :::
 
 ## If something goes wrong

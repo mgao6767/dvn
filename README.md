@@ -176,6 +176,7 @@ dvn switch main                   # the files of main are back
 dvn branch                        # list the branches
 dvn log main..winsorised          # what the branch has and main does not
 dvn merge winsorised              # bring its commits into main
+dvn log --graph --oneline         # see how the commits fit together
 ```
 
 A merge takes each file from the side that changed it. If both sides changed the same file, dvn writes nothing into it: the file stays as it is here, `dvn status` lists it as unmerged, and `dvn diff --theirs` shows the rows that the other side has differently. Make the file what it should be, or take a side whole with `dvn restore --theirs PATH`, then `dvn add PATH` and `dvn merge --continue`. `dvn merge --abort` goes back.
@@ -269,10 +270,10 @@ $ cd loans
 $ dvn add loans.csv
 $ dvn commit -m "First version"
 $ dvn push                                    # send your commits
-$ dvn pull                                    # bring and merge those of the others
+$ dvn pull                                    # fast-forward to the shared branch
 ```
 
-`dvn push` moves the branch there only forward. If a coauthor pushed first, yours is refused, and `dvn pull` merges their commits into your branch. A file that both of you changed is [unmerged](docs/guide.md#commands) and stays as you have it until you say what it should be. `dvn status` says whether your branch is ahead of the shared one or behind it.
+`dvn push` moves the branch there only forward. If a coauthor pushed first, run `dvn fetch` and review `dvn log --graph --oneline HEAD...origin/main`. When both of you have new commits, `dvn pull` stops after fetching. Choose `dvn merge origin/main` to keep both lines of history or `dvn pull --rebase` to replay your local commits. A file that both of you changed is [unmerged](docs/guide.md#commands) and stays as you have it until you say what it should be. `dvn status` says whether your branch is ahead of the shared one or behind it.
 
 Every chunk is checked against its ID when it arrives, and a push or a fetch that is interrupted leaves both repositories as they were. Put the shared repository on a real disk or a network drive, not in a folder that Dropbox, OneDrive or a similar service copies.
 
@@ -335,7 +336,7 @@ dvn checkout git:v1-submitted --into package   # all data of that tag in a folde
 dvn status --lock                              # is this the data that the code was committed with?
 ```
 
-The last command also works in a clone without an dvn repository, so a colleague or a replicator can check their own copy of the data. With `dvn git on`, dvn does not copy data between computers: you share the files as you do now.
+The last command works even without a dvn repository. A colleague can check their own copy of the data, or [get the exact files from a separate data remote](docs/git.md#sharing-the-data-of-a-git-commit). With that remote configured, `dvn push` shares the current Git branch's data history, including earlier versions and commit messages. In another clone, `dvn fetch` brings the history and `dvn checkout --lock` restores the files for the checked-out code. Your co-author can now run `dvn log --key loan=1004 --columns rate -- loans.csv` to see when a rate changed.
 
 **A file that was only saved again.** Stata writes the time into every file, and a sort changes every byte, so a file can differ from the lock and still hold the same data. `dvn git on --table-ids` lets the lock keep the [table ID](#comparing-data) of each file, for everybody who has the lock:
 
@@ -382,6 +383,12 @@ commit 4be0a9d27c11  2026-03-02T10:15:00Z  0 added, 1 modified, 0 removed  on: H
 Cite the data ID: it proves the exact files. The table ID answers another question, whether a file that is no longer the same file still holds the same table. It is experimental and off in the lock unless you ask for it.
 
 ## Scripts and AI agents
+
+Before running an analysis, check the inputs against the lock committed with the code. The second command runs only if every file matches byte for byte.
+
+```sh
+dvn status --exit-code git:HEAD && python analysis.py
+```
 
 After a script writes the file, run the same two commands every time.
 
@@ -459,7 +466,7 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 |---|---|
 | `dvn init [DIR]` | Start a repository in this folder, or in DIR. `--bare` makes one without working files, for others to push to |
 | `dvn clone [-b BRANCH] PATH [DIR]` | Make a repository from another one, with its commits and files, on its branch or on the one you name. `HOST:PATH` or `ssh://HOST/PATH` is one on another machine, and `https://HOST/PATH` one behind a web server |
-| `dvn fetch`, `dvn pull`, `dvn push` | Bring the commits of a remote, bring and merge them, or send yours. `push -u REMOTE BRANCH` the first time, `push --all` for every branch, and `pull --rebase` to put your commits after theirs without a merge |
+| `dvn fetch`, `dvn pull`, `dvn push` | Fetch commits, fetch and fast-forward, or send yours. `push -u REMOTE BRANCH` the first time, `push --all` for every branch, and `pull --rebase` to put your commits after theirs without a merge |
 | `dvn remote [-v]` | List the other repositories that this one knows. `add NAME PATH`, `remove`, `rename`, `set-url`, `get-url` |
 | `dvn config user.name NAME` | Say who makes the commits here, also `user.email`. `--list` shows every setting |
 | `dvn add PATH...` | Stage what files hold, or all files in a folder, for the next commit. `-A` every file, `-u` only tracked ones |
@@ -493,7 +500,8 @@ A generated table of loan payments, 2 million rows and 79 MB as CSV, on a Core i
 | `dvn reflog [BRANCH]` | List where `HEAD` was, or a branch. `HEAD@{N}` and `main@{N}` name the commit of an entry |
 | `dvn tag NAME [REV]` | Name a commit. `-d` deletes the name |
 | `dvn git on`, `dvn git off` | Connect with the Git repository around the data, or stop that |
-| `dvn status --lock` | Compare the files with `dvn.lock` |
+| `dvn status --lock` | Compare the files with `dvn.lock`. Use `dvn status --exit-code git:HEAD` to check against the committed lock in a script |
+| `dvn log --key loan=2 --columns rate -- loans.csv` | Show when the rate of this loan changed |
 | `dvn checkout --lock` | Bring the data that `dvn.lock` names |
 | `dvn fsck` | Check every stored byte |
 | `dvn recover` | Finish or undo an interrupted checkout. The next command does this by itself |

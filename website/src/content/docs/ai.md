@@ -24,11 +24,15 @@ Copy this into the file that your agent reads at the start:
 The data files of this project are versioned with dvn (`dvn --help`).
 
 - Before changing data, run `dvn status`. If it lists changes, ask before you go on.
+- If the project commits `dvn.lock` in Git, run `dvn status --exit-code git:HEAD`
+  before reproducing a result. Stop if the inputs differ or the check fails.
 - After changing data, run `dvn diff --limit 0` and compare the counts with what you
   meant to do. Look at details with `--changes 1:20`, `--only removed`,
   `--changed-in COLUMN` or `--columns A,B`.
 - If nearly all rows differ, the order may have changed: add `--key ID,YEAR` with the
   columns that identify a row. `--rename OLD NEW` and `--tolerance 0.001` exist too.
+- To trace one value through saved versions, use `dvn log --key loan=1004
+  --columns rate -- loans.csv` with the actual key, column and file.
 - Report the counts of added, removed and changed rows to the user.
 - When the user agrees, add a new file with `dvn add FILE` and save what is
   staged with `dvn commit -m "what you did"`. A script can run both commands

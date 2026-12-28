@@ -20,11 +20,11 @@ staged 1 file; 91 bytes stored
   modified  data.csv
 
 $ dvn commit -m "Update measurements"
-committed 00b388351cc3  0 added, 1 modified, 0 removed; 0 bytes stored  on main
+committed eb3e2ae569e2  0 added, 1 modified, 0 removed; 0 bytes stored  on main
 
-$ dvn log --oneline
-00b388351cc3 (HEAD, main) Update measurements
-a1e3f1cb2cc1 (origin/main) Initial measurements
+$ dvn log --graph --oneline
+* eb3e2ae569e2 (HEAD, main) Update measurements
+* afe1bb53a123 (origin/main) Initial measurements
 
 $ dvn show HEAD:data.csv --rows 41:43
 HEAD:data.csv  csv  10,001 lines, 3 columns, 118,911 bytes
@@ -45,10 +45,10 @@ previous.csv  csv  10,001 lines, 3 columns, 118,911 bytes
   line 43 of 10,001. Next: --rows 44
 
 $ dvn push
-pushed main to origin, a1e3f1cb2cc1 -> 00b388351cc3: 1 commit, 1 chunk, 91 bytes
+pushed main to origin, afe1bb53a123 -> eb3e2ae569e2: 1 commit, 1 chunk, 91 bytes
 
 $ dvn pull
 fetched origin: 1 commit, 1 chunk, 91 bytes
-  forward  origin/main  a1e3f1cb2cc1 -> 00b388351cc3
-moved main forward to 00b388351cc3: 1 file changed
+  forward  origin/main  afe1bb53a123 -> eb3e2ae569e2
+moved main forward to eb3e2ae569e2: 1 file changed
   modified  data.csv

@@ -185,7 +185,7 @@ A range is `[first, end]`, counted from 0, without the byte at `end`.
 | `init` | | `path`, and `bare` if it is |
 | `clone` | A `branch` for every branch of the source, as for `fetch`, and a `tag` for each tag | `path`, `bare`, `remote`, `address`, `branch` and `head` (each `null` if there is none), `files`, and what was copied: `commits`, `chunks`, `bytes`, `forgotten`, `kept_out` |
 | `fetch` | A `branch` with `name` (`REMOTE/BRANCH`), `old`, `new` and `change` for every branch of the remote that is new here, moved or gone: `new`, `forward`, `forced` or `deleted`. A `tag` with `name` for each tag that came. With `--all`, the lines and an `end` for each remote | `remote`, `address`, `branches`, `tags`, and what was copied: `commits`, `chunks`, `bytes` as they are stored, `forgotten` (files whose content the remote has forgotten, and this repository now too) and `kept_out` (files whose content this repository has forgotten, and that did not come back) |
-| `pull` | The lines of `fetch`, then those of `merge` | Those of `merge`, then `remote`, `upstream` (`REMOTE/BRANCH`) and what was copied |
+| `pull` | On a fast-forward or an up-to-date branch, the lines of `fetch` and `merge`. Divergence gives `not-fast-forward` after fetching | Those of `merge`, then `remote`, `upstream` (`REMOTE/BRANCH`) and what was copied |
 | `pull --rebase` | The lines of `fetch`, then those of `rebase` | Those of `rebase` |
 | `push --all` | A `pushed` line for each branch, with `branch` and `change` | `remote` and `branches` |
 | `push` | A `tag` with `name` for each tag that was sent | `remote`, `address`, `branch`, `old` and `new` (the commit of the branch there before and now, or `null`), `change` (`new`, `forward`, `forced`, `same` or `deleted`), `tags`, `follows` (whether the branch follows the one there since this push), and what was copied, as for `fetch`, counted in the other repository |
@@ -214,9 +214,16 @@ A range is `[first, end]`, counted from 0, without the byte at `end`.
 
 The `end` of `status` also has `upstream` (`REMOTE/BRANCH`), `ahead` and `behind` if the branch follows a branch of a remote and that branch was seen by a fetch or a push: the commits that only this branch has, and those that only the other had then. In a bare repository, a command that needs working files ends with `bare-repository`.
 
+`log --graph` and `--oneline` affect terminal output only. With `--json`, the order, limits and records are unchanged. Use `parent` followed by the IDs in `merged` for the parents of a commit. A parent can be outside the requested range or missing from a filtered log.
+
+`log --key loan=2 --columns rate -- loans.csv` adds `observation` to each matching `commit`. It contains `path`, `key` (here `{"loan":"2"}`), `old` and `new`. Each side is an object keyed by column name or the requested number, with the values as in `show` but without CSV quoting. A missing value is `null` within that object. An absent row makes the whole side `null`. A merge that takes the selected values from one parent leaves that change with the original commit. The file counts still describe the whole commit. The `end` counts matching commits before and after the limit.
+
 With a lock, some answers have more:
 
-- `commit` has `lock_written` if the lock changed, and `log` has `tags` in a commit that has some. In a Git repository, `log` has `git` in the newest commit with exactly the files that the lock of a branch or a tag of Git names, and it lists those branches and tags.
+- `status --exit-code` implies `--lock`. With `git:REV`, `status` reads the committed lock and uses the same answer as a reader without a repository. It checks only those paths and reports `held` as false without consulting local history.
+- With `dvn.lock`, `push` gives the data ID as `data` in `end`. A `fetch` includes `data` when the lock names a commit in the fetched history. The [branch names and commit IDs](protocol.md#the-files-of-a-git-commit) have their usual meanings.
+
+- `commit` has `lock_written` if the lock changed, and `log` has `tags` in a commit that has some. In a Git repository, `log` lists the branches and tags in `git` on the data commit identified by each lock. A merge uses its Git commit to distinguish it from a parent with the same files. Older locks without commit IDs are matched by their files. An explicit `log git:REV` requires a known data commit.
 - `add` and `commit` begin with an `ignored` line with `path` for each file that is new in `.gitignore`.
 - `commit` and `revert` have a `staged` line with `path` for each file that they added to the index of Git: `dvn.lock`, and `.gitignore` if only lines of dvn were new in it. It comes before `end`.
 - `add` begins with a `skipped` line with `path` and `reason` for each file in a folder that belongs to Git, and with a `tracked_by_git` line for each file you named that Git tracks as well.
@@ -257,9 +264,9 @@ A warning has the type `warning` and no `exit`, and the command does its work. `
 | Exit code | Meaning | Names |
 |---|---|---|
 | 0 | Done | |
-| 1 | Something differs, with `diff --exit-code`. Or `merge`, `pull`, `cherry-pick` or `rebase` stopped at files that both sides changed: its answer is on stdout as after a success, and the merge is open. Or `config KEY` asked for a setting that is not set. Or `symbolic-ref -q HEAD` found no branch | |
+| 1 | Something differs with `diff --exit-code` or `status --exit-code`. Or `merge`, `pull --rebase`, `cherry-pick` or `rebase` stopped at files that both sides changed. An empty cherry-pick also stops with code 1 and no unmerged paths. The answer is on stdout as after a success, and the merge is open. Or `config KEY` asked for a setting that is not set. Or `symbolic-ref -q HEAD` found no branch | |
 | 2 | Wrong usage | `usage`, `not-a-repository`, `unknown-revision`, `no-cherry-pick`, `no-rebase`, `unknown-path`, `unknown-column`, `unknown-sheet`, `no-workbook`, `no-table-id`, `unsupported-path`, `not-a-file`, `bad-lock`, `no-lock`, `not-held`, `forgotten`, `bad-name`, `follows-git`, `nothing-to-undo`, `ignored`, `no-merge`, `bare-repository`, `other-format`, `no-upstream`, `unknown-remote`, `unknown-key` |
-| 3 | A conflict with what is on the disk | `conflict`, `pending-changes`, `destination-exists`, `file-not-found`, `file-changed-during-read`, `recovery-blocked`, `repository-busy`, `detached-head`, `nothing-staged`, `cherry-pick-in-progress`, `rebase-in-progress`, `tag-exists`, `behind-lock`, `branch-exists`, `branch-in-use`, `not-merged`, `unmerged`, `merge-in-progress`, `not-fast-forward`, `remote-changed`, `unrelated-histories`, `remote-exists` |
+| 3 | A conflict with what is on the disk | `conflict`, `pending-changes`, `destination-exists`, `file-not-found`, `file-changed-during-read`, `recovery-blocked`, `repository-busy`, `detached-head`, `nothing-staged`, `cherry-pick-in-progress`, `rebase-in-progress`, `tag-exists`, `behind-lock`, `branch-exists`, `name-taken`, `branch-in-use`, `not-merged`, `unmerged`, `merge-in-progress`, `not-fast-forward`, `remote-changed`, `unrelated-histories`, `remote-exists` |
 | 4 | Stored data is damaged | `damaged-data` |
 | 5 | Input, output, or not supported | `input-output`, `permission-denied`, `no-space`, `cancelled`, `unsupported`, `newer-repository`, `git-not-found`, `git-failed`, `ssh-not-found`, `remote-failed`, `read-only`, `login-required`, `login-refused` |
 
@@ -274,7 +281,7 @@ Act on the name. It says more than the code, and for `file-not-found`, `not-a-fi
 It is not on crates.io. Take it from this repository with a tag, and read its documentation with `cargo doc --open -p dvn-core`:
 
 ```toml
-dvn-core = { git = "https://github.com/mgao6767/dvn", tag = "v0.7.1" }
+dvn-core = { git = "https://github.com/mgao6767/dvn", tag = "v0.8.0" }
 ```
 
 Before 1.0, a minor version may change the library, and the change log says so.

@@ -23,12 +23,116 @@ dvn checkout git:v1-submitted --into package   # the data of that tag, in a fold
 dvn status --lock                # is this the data that the code was committed with?
 ```
 
-With `dvn git on`, dvn copies no data between computers. A colleague gets the code and the lock from Git, and the data from where you usually put it.
+Git carries the code and the lock. A colleague can supply the files separately or get them from a data remote.
+
+## Sharing the data of a Git commit
+
+If you may share the data, make a bare dvn repository once on a drive that both of you can reach. Give it a name in your clone. This `origin` belongs to dvn. Git keeps its own.
+
+```sh
+dvn init --bare /shared/paper.dvn
+dvn remote add origin /shared/paper.dvn
+```
+
+**Check who may read the history.** A push includes earlier versions of the files, even ones that have since been removed, and the authors, dates and messages of the data commits. For a reviewer who may have just one version, use `dvn checkout git:v1-submitted --into package` and share the exported files separately.
+
+After committing the data and code as above, stay on your Git branch and check what will go.
+
+```sh
+dvn status --exit-code git:HEAD
+dvn log --oneline
+dvn push
+git push
+```
+
+On `main`, `dvn push` updates `main` on the data remote. It sends the commit identified by the working lock and every commit leading to it that the remote lacks. It includes both sides of a merge. Work on an unmerged branch stays on your machine unless you push that branch too. Uncommitted edits to a data file stay there as well. If you copied a lock from another branch, review it and commit it in Git first. A push accepts the branch's own data commit or the lock already committed to that Git branch.
+
+The two pushes are separate. Send the data first so that a colleague who gets the Git commit can already fetch its inputs. If the data push fails, deal with that before sharing the Git commit. Neither Git hooks nor `dvn commit` contact a data remote.
+
+In a new Git clone, your co-author can get the history and check one observation.
+
+```sh
+dvn git on
+dvn remote add origin /shared/paper.dvn
+dvn fetch
+dvn checkout --lock
+dvn status --exit-code git:HEAD
+dvn log --key loan=1004 --columns rate -- data/loans.csv
+```
+
+The first two commands are needed once per clone. `dvn fetch` brings the data branches into names such as `origin/main` without changing the working files. A later `git switch --detach v1-submitted` can use the earlier versions already here. `dvn checkout --lock` takes exactly the files named by the lock. It stops if a file is unavailable or it would overwrite unsaved work.
+
+### Review a branch and merge it
+
+Suppose the author ran `git switch -c corrections`, corrected the rates and committed both the data and the lock. To share the branch, the author runs `dvn push` and `git push -u origin corrections`. On `main`, the co-author can inspect the correction before merging it.
+
+```sh
+git fetch
+dvn fetch
+dvn log HEAD..origin/corrections --key loan=1004 --columns rate -- data/loans.csv
+dvn diff HEAD...origin/corrections -- data/loans.csv
+```
+
+The log shows who changed this rate on the incoming branch. The diff shows the changes to the file since the branches split. If you also corrected a loan on `main`, your own edit stays out of this comparison. Use `dvn log --oneline HEAD...origin/corrections` to see the commits unique to either side.
+
+When the correction is ready, merge it in Git.
+
+```sh
+git merge origin/corrections
+dvn checkout --lock
+dvn status --exit-code git:HEAD
+```
+
+Resolve any [conflicts](#conflicts) in Git before continuing. A fast-forward moves the branch to the incoming tip. When both sides have data commits of their own, the merge keeps both histories.
+
+```sh
+dvn log --graph --oneline
+```
+
+Here is the graph in a fresh clone after both pushes. One author added a fund on `main` while the other corrected a rate on `corrections`.
+
+```text
+*   ac7d77f29dc9 (git:main, git:origin/main) Merge corrections
+|\
+| * 785d4c8f2f53 (git:origin/corrections) Correct the rate on loan 1004
+* | 623abd96d8b6 Add fund B
+|/
+* 2f1000798e25 (git:submitted) Original loans and funds
+```
+
+Follow the left line down from the merge to `HEAD^1`, the addition of fund B. The right line leads to `HEAD^2`, the rate correction. The two lines meet at the submission. Once `main` has moved on, `ac7d77f29dc9^2` still names the rate correction in this example.
+
+Run `dvn log --graph` for the authors, dates and file counts. The counts compare the merge with its first parent. To see just the changes to one rate, use `dvn log --graph --key loan=1004 --columns rate -- data/loans.csv`. The change from `49.8` to `4.98` appears once, under the original correction. A merge appears as a separate correction only if it produced a value different from every parent.
+
+To send the result, run `dvn push` and then `git push`. A push that would discard commits stops with `not-fast-forward`. Fetch the data, bring the other Git commits into your branch and review the result before trying again. Use Git to switch branches and merge them. A detached checkout has no current branch to push.
+
+A data remote can also use SSH or a dvn HTTP backend. The address stays in the local dvn configuration. Removing a file from Git or forgetting it locally leaves any copy on the remote intact.
+
+### Projects started before 0.8
+
+Older locks still work for checking and restoring files. They identify the data without saying which commit produced it. Earlier versions could put work from several Git branches into one local history.
+
+1. Back up the old repository. To keep the local history beyond reflog expiry, tag the previous tip before making a new commit. Use `dvn tag before-upgrade main` if the old dvn branch was `main`.
+2. On the Git branch you want to share, put the complete files in place and run `dvn status --exit-code git:HEAD`.
+3. Run `dvn commit -m "Record the data for this branch"` and commit the updated lock in Git.
+
+The shared history starts there. This keeps private work from other branches out of the first push. File and data IDs stay the same.
+
+## Checking inputs before a run
+
+```sh
+dvn status --exit-code git:HEAD && Rscript analysis.R
+```
+
+This works in a plain Git clone with the data in place. It reads the lock from the Git commit even if the copy on disk has been edited or deleted. You can use `git:v1-submitted` instead. Only files named by that lock are checked. Keep every input you want checked in the lock.
+
+With just the files and a lock, use `dvn status --exit-code`. It means `dvn status --lock --exit-code`. Both forms check the bytes without needing `--exact`. Exit 0 means all files matched, 1 means a difference or a missing file, and a higher code means the check failed. Stop on any nonzero exit. Use `--json` to record the data ID and the result for each file.
 
 ## The lock
 
 ```toml
 version = 1
+# dvn commit 6f341...
 
 ["data/funds.dta"]
 id = "b07c…"
@@ -40,8 +144,8 @@ bytes = 81340211
 ```
 
 - **The ID follows from the bytes of the file alone.** Two people with the same file have the same ID, without exchanging anything.
-- **The same data gives the same lock.** It has no time, message or commit of dvn in it, so Git shows a change only if the data changed.
-- **Once the file is there, it counts.** `status`, `diff` without a revision, `commit` and `commit -- PATH` compare with the lock and no longer with the latest dvn commit, because after `git switch` that can be the one of another branch. `HEAD`, `log` and `revert` keep their meaning. The history of dvn stays a single line in which every commit of every branch is kept.
+- **Equal data has one data ID.** A comment beginning `# dvn commit` records which data commit the files came from. That lets the same files belong to different histories. The comment does not enter the data ID.
+- **Git chooses the branch.** `status`, `diff` and `commit` compare with the lock. `HEAD` and `log` follow the history of that checkout. To see a remote branch before switching, use `dvn log origin/BRANCH`.
 - **Without the file, nothing is different.** To stop using it, run `dvn git off` and delete `dvn.lock`.
 
 `dvn commit` rewrites the lock and adds it to the index of Git, as `git add dvn.lock` does. So the next `git commit` has it, also if you add nothing yourself, and `git status` lists it under the changes to be committed. `dvn revert` does the same.
@@ -51,11 +155,9 @@ bytes = 81340211
 - If you want the lock out of the next commit, run `git restore --staged dvn.lock`. Git then says before each commit that the lock is not in it.
 - Where Git ignores `dvn.lock`, nothing is added. If Git refuses, the data is committed all the same, and a warning named `not-staged` gives the command.
 
-**A commit does not take back what Git changed.** After `git pull` or `git reset`, the lock may name a version of a file that is not on your disk. `dvn commit` then stops with `behind-lock` or `not-held` and names the file, because it would put the old version back into the lock. You can:
+**After a Git update, check the inputs before committing again.** If a file is behind the lock, `dvn commit` stops with `behind-lock` or `not-held`. With a data remote, run `dvn fetch` first to bring in the missing parent commits. Then run `dvn checkout --lock`. It checks for unsaved changes before replacing files.
 
-- bring the file in line with `dvn checkout --lock`,
-- commit only your own files with `dvn commit -m "..." -- PATH`. The lock then goes on naming the new version of the other file, also if it is not held here,
-- name the file as well if you do mean to replace it.
+If you exchange files by hand, you can commit your own changes by path with `dvn commit -m "..." -- PATH`. The lock keeps the other paths as it received them. A partial copy alone cannot supply a complete branch history to a remote.
 
 A repository with `--profile fixed` cannot have a lock.
 
@@ -162,18 +264,24 @@ A repository from dvn 0.3.0 or before says nobody until the first commit that do
 
 It also works in a clone that has no dvn repository. The states are then `same`, `different` and `missing`: enough to find out whether the data you were given is the data of the paper. With `--exit-code` the command ends with 1 if anything is not `same`.
 
-**Content that is not held here.** After `git pull` the lock can name data that a colleague committed on another computer. `status --lock` says that it is not held, and commands that need it end with `not-held`. Copy the file to its place and commit it with dvn. Until then you can commit your own files by naming them.
+**Content that is not held here.** After `git pull` the lock can name data that a colleague committed on another computer. `status --lock` says that it is not held, and commands that need it end with `not-held`. With a [data remote](#sharing-the-data-of-a-git-commit), run `dvn fetch` and `dvn checkout --lock`. Otherwise copy the file to its place and commit it with dvn. Until then you can commit your own files by naming them.
 
 ## Git revisions
 
-`git:REV` stands for the data that the lock named in that Git commit, wherever dvn takes a revision:
+`git:REV` stands for the data named by the lock at that Git revision. For example, `git:v1-submitted` uses the Git tag of that name.
 
 ```sh
+dvn log git:v1-submitted..git:main             # data commits since the submission
+dvn show git:v1-submitted                      # the data commit and what it changed
 dvn diff git:main                              # the working files with those of main
 dvn diff git:v1-submitted git:v2-submitted     # two submissions
 dvn show git:main:data/loans.csv
 dvn checkout git:v1-submitted --output old.csv -- data/loans.csv
 ```
+
+`dvn log --oneline` prints Git names with `git:` so you can use them directly. For instance, `dvn log git:origin/corrections` follows the lock on the Git remote-tracking branch. `dvn log origin/corrections` follows the data branch fetched by dvn. The two can differ between pushes. A correction merged into `main` can be in its history even if the data branch was never pushed separately.
+
+Git resolves the entire name after `git:`. For example, `git:HEAD~1` steps back one Git commit. If the latest Git commit changed only code, `git:HEAD~1` and `git:HEAD` use the same data. Use `HEAD~1` without the prefix to step back one data commit. Reading a history requires the data commits. Fetch them with `dvn fetch`. An [older lock](#projects-started-before-08) can supply files without identifying a data commit.
 
 `git show` and `git log -p` show the two IDs of a file, as for any text. With `--ext-diff` they show rows, as `git diff` does: `git log -p --ext-diff -- dvn.lock`.
 
@@ -202,7 +310,7 @@ Each file is written at its path below the folder, so `package/data/loans.csv` h
 
 ## Forgetting data that Git still names
 
-`dvn forget` takes old versions of a file out of the history for good. A branch or a tag of Git may still name one of them in its lock. That keeps nothing, because the command is for data that must not stay. But it says so before anything is gone:
+`dvn forget` takes old versions of a file out of the history for good. Local data branch tips keep their files. Git tags and other Git references can still name a version that would be forgotten. The preview names them before anything is gone.
 
 ```text
 would forget: 2 versions of data/survey.csv, 3,412,880 bytes
@@ -221,11 +329,11 @@ dvn checkout --lock
 git add dvn.lock
 ```
 
-Until then every command of dvn stops with `bad-lock` and prints these commands. If the lock was added to Git with the marks of the conflict in it, as `git add -A` does, the two commands would only bring the marks back. dvn then names the commits whose lock is whole, with a command for each: `git checkout 1a2b3c4d5e6f -- dvn.lock`.
+Until then commands that need the lock stop with `bad-lock` and print these commands. If the lock was added to Git with the marks of the conflict in it, as `git add -A` does, the two commands would only bring the marks back. dvn then names the commits whose lock is whole, with a command for each: `git checkout 1a2b3c4d5e6f -- dvn.lock`.
 
 This takes the whole lock of one side. To take single files from the other one, run `dvn checkout git:BRANCH -- PATH` and `dvn commit -m "..." -- PATH` afterwards.
 
-After a merge no commit of dvn has all the files together. `dvn commit` makes one, which a tag can name.
+Once all conflicts are resolved, finish the merge with `git merge --continue`. Check `dvn status --exit-code git:HEAD` and `dvn log --oneline`. The data merge keeps both histories even when you took one side's entire lock. You do not need an extra `dvn commit` to record a clean Git merge.
 
 ## Tags of dvn
 
@@ -239,8 +347,6 @@ dvn diff submitted               # a tag works wherever a revision does
 dvn tag --delete first-draft
 ```
 
-With a lock, a tag without a revision names the commit that has the files of the lock. After `git switch` that is not always the latest one. For the same reason `dvn revert HEAD` is refused if the latest commit belongs to another branch.
-
-With a lock, only the latest commit can be reverted, and dvn has no branches of its own: the branches of Git say which data is in place, through the lock that each of their commits has. `dvn switch`, `dvn branch NAME` and `dvn checkout NAME` answer with the error `follows-git`. `dvn checkout REV` puts the files of a commit in place, as it always did. How branches of dvn could follow those of Git is not decided.
+With a lock, `dvn tag NAME` names the current data commit. `dvn revert HEAD` can undo the tip of that branch. Switch and merge in Git. `dvn switch`, `dvn branch NAME` and `dvn checkout NAME` for a branch answer with `follows-git`. `dvn checkout REV` puts the files of a commit in place.
 
 A tag is never moved. Delete it first if it should name another commit.

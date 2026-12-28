@@ -3,13 +3,13 @@ import Icon from './Icon.astro';
 import { colours } from '../../scripts/colours.mjs';
 import transcript from './measurements.txt?raw';
 
-// Captured with dvn 0.7.1 on a generated CSV. The pull runs in a second clone.
+// Captured with dvn 0.8.0 on a generated CSV. The pull runs in a second clone.
 const notes = {
 	status: 'The working copy of data.csv has changes that haven’t been staged yet.',
 	diff: 'For ID 42, the value changed from 12.4 to 12.8.',
 	add: 'Stage the current version of data.csv for the next commit.',
 	commit: 'Save the staged version with a message describing the change.',
-	log: 'List saved versions, newest first.',
+	log: 'Read the history from the latest commit back to the first.',
 	show: 'Read lines 41 to 43 of the latest commit without changing the working file.',
 	checkout: 'Restore the earlier version as previous.csv. The current data.csv stays in place.',
 	push: 'Send the new commit to the shared repository.',
@@ -51,7 +51,7 @@ function highlight(session: string) {
 			</div>
 			<button class="later" type="button" aria-label="Show later commands" aria-controls="commands"><Icon name="chevron" /></button>
 		</div>
-		<small>dvn 0.7.1 output · Sample data</small>
+		<small>dvn 0.8.0 output · Sample data</small>
 	</div>
 	{examples.map((item, i) => (
 		<div role="tabpanel" id={`version-${i}`} aria-labelledby={`tab-${i}`} aria-hidden={item.command !== initial ? 'true' : 'false'}>
@@ -60,7 +60,7 @@ function highlight(session: string) {
 					n % 2 ? <span class="count">{text}</span> : text
 				)}</span>
 			)}</code></pre>
-			<p>{item.note}{(item.command === 'push' || item.command === 'pull') && <> <a href="/tutorials/share-changes/">Try it locally</a></>}</p>
+			<p>{item.note}{item.command === 'log' && <> <a href="/tutorials/merge-corrections/#read-the-merge">Read a merge</a></>}{(item.command === 'push' || item.command === 'pull') && <> <a href="/tutorials/share-changes/">Try it locally</a></>}</p>
 		</div>
 	))}
 </div>

@@ -33,6 +33,16 @@ With dvn 0.7.0 or later, run `dvn show FILE` to see the dimensions and a sample 
 - [HDF5, NetCDF, NumPy archives and multi-extension FITS](/developers/reference/#several-arrays-in-a-file) can contain several datasets. dvn reports which one changed and where.
 - [MATLAB workspaces](/developers/reference/#matlab-workspaces) use variable names and indices. dvn reads saved values without running MATLAB code.
 
+## Check inputs before a script runs
+
+In a Git project with `dvn.lock`, check the inputs against the code you have checked out. In a shell, `&&` starts the analysis only if every input named by the lock matches byte for byte.
+
+```sh
+dvn status --exit-code git:HEAD && python analysis.py
+```
+
+Use `Rscript analysis.R` in place of the Python command for R. From a CI job or an AI agent, run `dvn status --json --exit-code git:HEAD` and stop on any nonzero exit. This reads the committed lock even if a script rewrote the one on disk. With a replication package that has only the files and `dvn.lock`, use `dvn status --exit-code`.
+
 ## Save a version at the end of a script
 
 For a complete example, [run a script in Stata, SAS, R or Python](/tutorials/run-a-script/) and check whether a change in the code dropped any observations.

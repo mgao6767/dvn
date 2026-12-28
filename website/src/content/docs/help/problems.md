@@ -49,7 +49,9 @@ A cherry-pick or a rebase stopped at a file that both sides changed, and the com
 
 ### `not-fast-forward`
 
-From `dvn push`: a coauthor sent versions that you do not have yet, and your push would drop them. Run `dvn pull`, which brings them and merges them into yours, and push again. From `dvn pull --ff-only` or `dvn merge --ff-only`: both sides have new versions, so run it without `--ff-only`.
+Your push would discard a co-author's commits. In a standalone dvn project, run `dvn fetch` and review `dvn log --graph --oneline HEAD...origin/main`. With `dvn git on`, run `dvn fetch` and [merge the branches in Git](/guide/coauthors/#work-on-a-correction-together).
+
+When both sides have new commits, `dvn pull` stops after fetching. To keep both lines of history, run `dvn merge origin/main`. To replay your local commits, run `dvn pull --rebase`. Check the result before pushing again.
 
 ### `no-upstream`
 
@@ -116,7 +118,7 @@ Another program wrote to the file while dvn read it. Wait until your script has 
 
 ### `behind-lock` or `not-held`
 
-These come up in a project with Git, when a co-author changed the data and your computer doesn't have the new files. [dvn and Git](/developers/git/#getting-the-data-of-a-branch) says what to do.
+Git brought a new lock, but your computer may lack its data or a parent commit. With a data remote, run `dvn fetch` and then `dvn checkout --lock`. If a file is still missing, ask the author to push the corresponding data branch. See [getting the data of a branch](/developers/git/#getting-the-data-of-a-branch).
 
 ### `forgotten`
 

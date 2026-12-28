@@ -71,7 +71,7 @@ git ls-files -- loans.csv
 git show submitted:dvn.lock
 ```
 
-The first should be silent. The second shows the lock recorded at submission. Find `loans.csv` there. A co-author who clones your Git project can check a file they already have against that lock, even if they have no dvn history.
+The first should be silent. The second shows the lock recorded at submission. Find `loans.csv` there. The `# dvn commit` line identifies the data commit that goes with this report. A co-author who clones your Git project can check a file they already have against that lock, even if they have no dvn history.
 
 To recover a missing file they also need [access to the data](/recipes/track-data-alongside-a-git-repository/). This is worth checking before sending a replication package.
 

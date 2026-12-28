@@ -77,7 +77,7 @@ dvn branch -m winsorised robustness     # another name
 dvn branch -d robustness                # remove the name
 ```
 
-`-d` removes a branch only if the branch you are on already leads to all its versions. If it has versions of its own, dvn says so, and `dvn branch -D` removes it all the same. Versions that no branch and no tag leads to stay while `dvn reflog` still lists them, 30 days or more, and `dvn gc` deletes them after that.
+`-d` checks that the branch's upstream contains all its versions. If the upstream is missing, dvn checks the current commit instead. If it has versions of its own, dvn says so, and `dvn branch -D` removes it all the same. Versions that no branch and no tag leads to stay while `dvn reflog` still lists them, 30 days or more, and `dvn gc` deletes them after that.
 
 ## Look at an old version without a branch
 
@@ -90,3 +90,9 @@ This puts the files of that version in place and leaves you on no branch. This i
 To keep the work, run `dvn switch -c study` before you go back with `dvn switch main`. Already switched away? Find the last commit you want in `dvn reflog` and run `dvn branch study ID` with its ID. This gives the work a name and leaves your files alone.
 
 For just one file, `dvn checkout HEAD~3 -- data/loans.dta` leaves you on your branch. A script can also [check the branch before it commits](/recipes/save-a-version-from-a-script/#advanced-branch-check).
+
+## Follow a branch from a co-author
+
+After `dvn fetch`, use `dvn switch topic` when only one remote has a branch called `topic`. This creates the local branch and sets its upstream. If several remotes have it, choose one with `dvn switch -c topic origin/topic`.
+
+`dvn log --oneline 'HEAD..@{u}'` lists the commits on the upstream that you have yet to take. `dvn checkout -` returns to the previous branch.

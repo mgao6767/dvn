@@ -9,7 +9,7 @@ dvn remembers each version you save. You keep working with one file under one na
 
 With a saved version you can answer three questions.
 
-- **What changed?** dvn shows the rows and columns that differ between two versions.
+- **What changed?** dvn shows the rows and columns that differ between two versions. You can also [trace a single loan](/tutorials/pull-a-revision/#trace-one-loan) through every delivery.
 - **Can I have the old one?** You get any version back exactly as it was.
 - **Is this the right one?** dvn can tell whether a file is the same as the one you used then.
 

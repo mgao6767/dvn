@@ -65,11 +65,11 @@ modified  loans.csv  rows: 1 added, 1 removed, 1 changed; 8 rows, 6 columns; col
 Close the CSV if you opened it in a spreadsheet. In your practice folder, take the provider's `main` into your current branch.
 
 ```sh
-dvn pull --ff-only origin main
+dvn pull origin main
 dvn log --oneline
 ```
 
-`--ff-only` asks dvn to stop if it would have to combine two lines of work. Here your file simply moves forward. You can see `up to date: nothing new at origin` and then `moved first forward`. The clone already downloaded both commits. This step puts the newer file on disk.
+Since 0.8, `dvn pull` stops by default if it would have to combine two lines of work. Here your file simply moves forward. You can see `up to date: nothing new at origin` and then `moved first forward`. The clone already downloaded both commits. This step puts the newer file on disk.
 
 Why name `origin main`? Your branch `first` follows the provider's `first`, which stays at the original delivery so the next reader can start there too. A plain `dvn pull` on a regular clone of `main` follows `main`.
 
@@ -98,6 +98,24 @@ dvn diff received friday --key loan --only changed
 ```
 
 Loan 1004's rate went from 49.8 to 4.98. Its amount stayed at $320,000. You can explain the two totals now. You still need to ask the provider whether loan 1006 should have been removed.
+
+## Trace one loan
+
+Suppose you know the loan number but have forgotten which delivery changed it. Search the history by loan number and ask for just the column you care about.
+
+```sh
+dvn log --key loan=1004 --columns rate -- loans.csv
+dvn log --key loan=1006 --columns amount -- loans.csv
+```
+
+Read each answer from the newest commit down. In the commit tagged `friday`, look for these two lines, one in each answer.
+
+```text
+loans.csv  loan=1004  rate: 49.8 -> 4.98
+loans.csv  loan=1006  amount: 410000 -> (absent)  removed
+```
+
+The loan number identifies the row even if the provider sorts the file differently. It must be unique in each version you check.
 
 ## Try another year
 

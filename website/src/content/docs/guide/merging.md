@@ -11,6 +11,8 @@ You tried something on a branch, or a coauthor worked on one, and now both lines
 In a project that uses `dvn git on`, Git merges the branches: `git merge` merges the code and `dvn.lock`, and the data follows. dvn then has no merge of its own.
 :::
 
+If one person moved a file and the other edited it, the edit follows the move when dvn can identify a single old and new name with identical bytes. A rename on one side and a deletion on the other need a decision.
+
 ## Merge a branch
 
 First check `dvn status` and commit or put aside unfinished work. Run `dvn diff main winsorised` to see how the branches differ.

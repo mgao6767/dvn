@@ -13,6 +13,18 @@ dvn log -- data/loans.csv
 
 Choose the commit you want from that list. Use its ID in the commands below in place of `HEAD~1`, or use a [tag](/guide/papers/). `HEAD~1` goes back one commit in the whole project. If that commit changed another file, the loans may be the same in both versions.
 
+## Find when a value changed
+
+If the rate on loan 2 looks wrong, follow that loan through the saved versions.
+
+```sh
+dvn log --key loan=2 --columns rate -- data/loans.csv
+```
+
+Each entry gives the commit, its message and the change in the rate. Sorting the rows or changing another loan leaves this list alone. Leave out `--columns rate` to see changes to the whole row.
+
+If each loan appears once a year, use `--key loan=2,year=2024`. dvn stops if two rows match. The [reference](/developers/reference/#the-history-of-one-observation) covers ranges and workbooks.
+
 ## Take it out beside the present file
 
 This is the safe way, and usually what you want. Nothing you have is touched:

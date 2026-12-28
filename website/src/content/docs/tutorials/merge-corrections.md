@@ -47,7 +47,14 @@ dvn push
 Look for `error[not-fast-forward]`. Bob's version lacks Ann's latest commit. A forced push would drop her work from the shared branch. Bring it into Bob's copy instead.
 
 ```sh
-dvn pull
+dvn fetch
+dvn log --graph --oneline HEAD...origin/main
+```
+
+Look for two commits, one for each correction. A plain `dvn pull` would stop here because neither branch contains the other. Keep both lines of history with a merge.
+
+```sh
+dvn merge origin/main
 ```
 
 This time look for `both modified  loans.csv`. The merge is open. Bob's file still contains his own edit. You decide how to combine the two versions.
@@ -66,7 +73,7 @@ The first comparison starts with the last version both authors shared. It shows 
 | 1001 | 245000 | 240000 | 245000 |
 | 1008 | 225000 | 235000 | 235000 |
 
-If you need to start over, `dvn merge --abort` takes you back to Bob's commit. Run `dvn pull` again to reopen the merge.
+If you need to start over, `dvn merge --abort` takes you back to Bob's commit. Run `dvn merge origin/main` again to reopen the merge.
 
 ## Check both corrections before finishing
 
@@ -91,6 +98,43 @@ dvn add loans.csv
 dvn merge --continue
 dvn push
 ```
+
+## Read the merge
+
+Stay in Bob's folder. Which commit did Ann and Bob both start from?
+
+```sh
+dvn log --graph --oneline -n 4
+```
+
+Your commit IDs will differ. The four stars mark four commits.
+
+```text title="dvn answers"
+*   200535b83499 (HEAD, main, origin/main) Merge remote-tracking branch 'origin/main'
+|\
+| * c3f59a319db6 Correct the amount on loan 1001
+* | 976242ba0665 Correct the amount on loan 1008
+|/
+* c420f0dfd5c1 Correct the rate on loan 1004
+```
+
+Start at the bottom. Both copies had the corrected rate on 1004. Follow the left line up to Bob's change to 1008 and the right line to Ann's change to 1001. The top star is the merge. Its first parent (`HEAD^1`) is Bob's commit. Its second (`HEAD^2`) is Ann's.
+
+Now check the history of just one amount.
+
+```sh
+dvn log --graph --key loan=1001 --columns amount -- loans.csv
+```
+
+You should see `240000 -> 245000` in Ann's correction. The merge kept that amount, so the change appears just once.
+
+Now widen the question to the whole file.
+
+```sh
+dvn log --graph --oneline -- loans.csv
+```
+
+The merge appears because the file combines both corrections. If Bob had accepted Ann's entire file, this log would follow Ann's side. To inspect Bob's earlier edit in that case, run `dvn log HEAD^1 -- loans.csv` from the merge.
 
 ## Check that Ann has the same result
 

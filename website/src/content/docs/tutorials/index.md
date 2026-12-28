@@ -13,10 +13,10 @@ Two deliveries contain eight loans each. One puts 2022 lending above a million d
 | Start with | What you’ll learn |
 |---|---|
 | [A spreadsheet](#i-keep-copies-in-a-folder) | Compare files and save your first correction. |
-| [A published dataset](#i-want-a-dataset-to-try) | Pull a revision and reproduce both results. |
+| [A published dataset](#i-want-a-dataset-to-try) | Trace a loan through two deliveries and reproduce both results. |
 | [A script](#i-run-scripts) | Check the output of Stata, SAS, R or Python after each run. |
-| [A Git project](#i-already-use-git) | Match a data version to a commit or tag. |
-| [A co-author](#i-share-data-with-co-authors) | Review edits and resolve a conflict. |
+| [A Git project](#i-already-use-git) | Check the inputs against a Git commit and recover the data behind a tag. |
+| [A co-author](#i-share-data-with-co-authors) | Review edits, resolve a conflict and read the merge graph. |
 
 ## I want a dataset to try
 

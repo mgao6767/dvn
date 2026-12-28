@@ -67,6 +67,22 @@ If you use `save` with a new filename, run `dvn add` for that file first. The [d
 
 Dates are written out, as in `2024-03-05`. A Stata file also holds things outside its rows, such as labels and the time when it was written. dvn says when these differ and does not compare them.
 
+## Find the commit that changed one observation
+
+You can follow the blood pressure of patient 206 through the saved versions without knowing which two to compare.
+
+```sh
+dvn log --key patient=206 --columns sbp -- data/patients.dta
+```
+
+Under `Correct a blood pressure, add BMI`, look for the change in `sbp`.
+
+```text
+data/patients.dta  patient=206  sbp: 1380 -> 138
+```
+
+If each patient has several visits, include the visit in the key, for example `--key patient=206,visit=2024-03-07`. A key that matches two observations in a version stops the search.
+
 ## If something goes wrong
 
 **dvn says `file-changed-during-read`.** Stata was still writing the file. Wait until the do-file has finished and run the command again.

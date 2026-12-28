@@ -10,6 +10,20 @@ of each message byte for byte, in `dvn-core/tests/fixtures/protocol-v1.hex`, and
 Nothing here stores anything new. What travels are the records that both repositories
 hold in the same bytes under the same IDs, as FORMAT.md describes them.
 
+## The files of a Git commit
+
+A client following `dvn.lock` uses the same branches and records. Git supplies
+the branch name and the lock identifies the data commit. A push to a bare
+repository sends the commits reachable from that tip, following every parent.
+The fast-forward check is the same as for any other branch. Over SSH and
+HTTP the sender limits requests to this history and its trees, files and
+chunks. The lock itself travels with Git.
+
+A fetch brings the remote branches into the remote-tracking names. When a
+commit named by the lock is among them, the client checks its tree and file
+sizes against the lock before publishing the names and packs together.
+Fetching moves no local branch and replaces no working file.
+
 ## The connection
 
 The side that runs `dvn fetch`, `dvn pull`, `dvn push` or `dvn clone` is the client. It
@@ -140,9 +154,11 @@ with the same `h`, `t`, `f` and `k`, until the server sends `w` or `e`.
 The server decides. It refuses, with `e`, a branch that its working files are on, a
 push that would drop commits without force, a tag that it has at another commit
 without force, and a repository that follows Git. It moves the branch only after all
-that the commit needs is stored and read back. A connection that breaks before `w`
-leaves the repository there as it was, or with the branch moved and everything in
-place: the same command again completes it.
+that the commit needs is stored and read back. When a request also changes tags,
+the receiver records the changes before moving the branch. If the connection
+breaks before `w`, reopening the repository discards the plan for the old state
+or completes the tags for the new one. The client can retry the same push.
+Each branch sent by `push --all` is a separate request.
 
 ## Over HTTPS: the files themselves
 

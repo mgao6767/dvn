@@ -283,6 +283,16 @@ by ID after explicit reflog expiry and collection. The submitted
 graph retained the same IDs and parents. All three passed `fsck`.
 The check cannot recover saves already missing from the author's clone.
 
+Two more Windows runs started with the 0.8.0 publisher. A fresh
+recipient fetched the four published commits, restored the lock and
+committed a change without being asked to tag unavailable saves.
+In the author's clone, merging a code-only branch on top of the old
+merge retained the lock. The next data commit stopped until the author
+tagged the last correction. All three exports matched after expiry
+and collection. In both runs the submitted graph was unchanged and
+`fsck` passed. On Linux all 101 additional mixed Git and dvn cases
+passed with `DVN_MIXED=1000-1100` in a release build.
+
 ### Compare each change once when planning a rebase
 
 **2026-12-30.** [Commit selection](../../dvn-core/src/sequence/rebase/order.rs)

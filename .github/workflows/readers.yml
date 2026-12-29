@@ -11,9 +11,12 @@ on:
       - 'dvn-core/src/rows/**'
       - 'dvn-core/src/diff.rs'
       - 'dvn-core/src/diff/**'
+      - 'dvn-core/src/observation.rs'
+      - 'dvn-core/src/history/log.rs'
       - 'scripts/crosscheck.py'
       - 'scripts/reader_checks/**'
       - 'scripts/check-diff.py'
+      - 'scripts/check-key-history.py'
       - '.github/workflows/readers.yml'
       - 'fuzz/**'
   pull_request:
@@ -43,6 +46,7 @@ jobs:
       - run: python scripts/crosscheck.py target/release/dvn --require-all --self-test --keep files
       # Compare changes as files and as commits, then check the bytes of both versions.
       - run: python scripts/check-diff.py target/release/dvn 4
+      - run: python scripts/check-key-history.py target/release/dvn
       # The files of a run that failed, to see what a library wrote here.
       - if: failure()
         uses: actions/upload-artifact@v7

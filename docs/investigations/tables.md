@@ -316,6 +316,22 @@ The ordinary CLI restored 208 versions and eight damaged files.
 
 ## Row history and key lookup
 
+### Check keyed changes back to a Git tag
+
+**2026-12-30.** The [history check](../../scripts/check-key-history.py)
+writes CSV and Parquet in the same Git project. It distinguishes
+`001004` from `1004`, reorders the rows, clears the rate, removes the
+row, restores it with a correction and withdraws the correction. A
+Git tag names that point. A later revision duplicates the key.
+
+On Windows all 14 exports matched the input bytes. Python's CSV
+reader and PyArrow supplied the expected values for ten comparisons
+of consecutive versions and two histories ending at the tag. An
+empty CSV field, a Parquet null and an absent row stayed distinct.
+Reordering produced no change to the selected observation. At the
+duplicate both logs exited 2 with `duplicate-key` and both diffs
+explained the ambiguous key without reporting a row count.
+
 ### Check the cost of reading a second Parquet piece
 
 **2026-12-29.** In [ten generated histories](../../benchmarks/history.md#when-a-parquet-key-spans-pieces),

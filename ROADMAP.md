@@ -6,40 +6,27 @@ inputs, find the correction that changed a value and verify both versions.
 An interruption must leave independent work safe.
 
 The [30 December review](docs/investigations/review-2026-12-30.md) covers
-the 46 commits from `v0.8.0` to `fab2092`. Run the
-APFS check whenever a Mac is available. A reproduced risk to working
+the 46 commits from `v0.8.0` to `fab2092`. A reproduced risk to working
 files or history takes priority over measurements.
 
-**2026-12-30.** [Checkout recovery across versions](docs/investigations/repository.md#recover-additions-across-versions)
-now preserves ambiguous additions from older journals. The Windows
-matrix and Linux external staging check passed. Repeat the recovery
-tests on APFS when a Mac is available.
+## Upgrade checks
 
-## 1. Recover the history behind a Git tag
+**2026-12-30.** The Windows and Linux checks now cover these cases.
 
-**2026-12-30.** The [retention tests](docs/investigations/repository.md#protect-corrections-omitted-by-a-published-git-merge)
-now cover the four 0.8.0 cases. A new commit that would leave the
-corrections protected only by reflogs stops with a command to tag them.
-An ordinary merge and an already tagged resolution proceeded. Check
-a nested merge and a clone that never received the corrections next.
-Keep the [author's recovery steps](docs/git.md#corrections-saved-during-a-git-merge)
-available for previously shared history.
+- [Interrupted checkout](docs/investigations/repository.md#recover-additions-across-versions)
+  preserves ambiguous additions from older journals. The Windows
+  matrix and Linux external staging check passed.
+- [Published Git merges](docs/investigations/repository.md#protect-corrections-omitted-by-a-published-git-merge)
+  keep their IDs. A new commit stops if it would leave corrections
+  protected only by reflogs. The nested merge and recipient checks
+  passed. Keep the [recovery instructions](docs/git.md#corrections-saved-during-a-git-merge)
+  for previously shared history.
+- [Keyed history](docs/investigations/tables.md#check-keyed-changes-back-to-a-git-tag)
+  matched independent readings of CSV and Parquet exports on Windows.
+  Next, check a correction made on two branches and resolved in Git.
+  Verify that the history attributes the selected value to its author.
 
-## 2. Verify one observation from source to restored file
-
-Combine the [paired reader checks](scripts/check-diff.py) with the
-[CSV history cases](dvn-cli/tests/reproduce/mod.rs). Extend the Git
-example with a key such as `loan=001004`, a reordered
-table, a missing value and a correction that is later withdrawn.
-Use CSV and Parquet first. Compare `log --key`, `diff --key` and their
-[JSON output](docs/interface.md#json) with values read independently
-from every export. Include a duplicate key and check the diagnostic.
-Keep file IDs independent of interpretation. Add formats only for a
-specific gap. [Plain fixed-width text](docs/investigations/tables.md#identify-columns-in-fixed-width-text)
-still needs a schema, and [nested Parquet](docs/investigations/tables.md#parquet-columns-and-nested-values)
-already has coverage.
-
-## 3. Measure the cost of saving a small change
+## Measure the cost of saving a small change
 
 Start with the [table benchmark](benchmarks/README.md#tables). Hold a
 one-row edit fixed and vary the untouched bytes and file count separately.

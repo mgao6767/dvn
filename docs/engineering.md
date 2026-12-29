@@ -403,6 +403,9 @@ file. Distinguish an absent row, a missing value and an empty string.
 Keep a seed and a short command for any failure found by a random run.
 For a reader, compare with an independent implementation using the
 [cross-checks](../scripts/crosscheck.py).
+For a change to key lookup or row history, run
+`python scripts/check-key-history.py target/release/dvn`. It needs
+Git and PyArrow and works in a temporary Git project.
 
 Treat the [command interface](interface.md), [Git integration](git.md)
 and [wire protocol](protocol.md) as contracts. Check the parts a script

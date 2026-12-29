@@ -89,21 +89,6 @@ impl Laid {
 /// more than this is read before it.
 const STRIDE: u64 = 256 << 10;
 
-/// Read a stretch. False if the file ends before it does.
-fn fill<T: Text>(text: &mut T, bytes: Range<u64>, into: &mut Vec<u8>) -> Result<bool> {
-    into.clear();
-    let mut at = bytes.start;
-    while at < bytes.end {
-        let part = text.after(at, bytes.end)?;
-        if part.is_empty() {
-            return Ok(false);
-        }
-        into.extend_from_slice(part);
-        at += part.len() as u64
-    }
-    Ok(true)
-}
-
 impl Packed {
     fn place(&self, page: u64) -> u64 {
         self.start + page * self.size
@@ -167,8 +152,9 @@ impl Packed {
         let at = self.place(page);
         let lead = self.numbers.lead() as u64;
         let mut len = self.size;
+        d.clear();
         if !whole && page != self.first {
-            if !fill(text, at..at + lead, d)? {
+            if !text.append_range(at..at + lead, d)? {
                 return Ok(None);
             }
             let Ok((_, _, count)) = sas::page(self.numbers, &d[lead as usize - 8..]) else {
@@ -176,7 +162,7 @@ impl Packed {
             };
             len = len.min(lead + (count * self.numbers.step()) as u64)
         }
-        match fill(text, at..at + len, d)? {
+        match text.append_range(at + d.len() as u64..at + len, d)? {
             true => Ok(self.find(page, d, rows)),
             false => Ok(None),
         }

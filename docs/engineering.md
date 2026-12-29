@@ -80,6 +80,13 @@ on disk and a committed one. Read signatures at logical file offsets.
 The first storage chunk can end inside a header. For HDF5, check the
 possible superblock offsets in the first MiB without copying the gaps.
 
+Use [Text::append_range](../dvn-core/src/rows.rs) to read across
+pieces into a bounded buffer. A short read leaves the available bytes
+in place. [Parquet](../dvn-core/src/table/parquet/footer.rs) needs
+the whole range. [Stata](../dvn-core/src/table/stata/long.rs) can
+use a complete long string dictionary even if the labels that follow
+it are missing. Both propagate I/O errors.
+
 The [reader contracts](../dvn-core/src/table/reader.rs) separate the
 schema, cell decoding, coverage and row access. Column matching needs
 only the schema. Decode comparable bytes once and borrow them when

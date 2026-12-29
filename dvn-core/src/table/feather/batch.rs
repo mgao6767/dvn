@@ -19,18 +19,12 @@ use arrow_ipc::{Block, MessageHeader, reader::FileDecoder};
 use std::{collections::BTreeSet, ops::Range, sync::Arc};
 
 /// These bytes of a file. They must be there.
-pub(super) fn bytes<T: Text>(text: &mut T, mut at: u64, len: u64, size: u64) -> Step<Vec<u8>> {
+pub(super) fn bytes<T: Text>(text: &mut T, at: u64, len: u64, size: u64) -> Step<Vec<u8>> {
     let end = at.checked_add(len).filter(|&end| end <= size);
     let end = end.ok_or(Stop::Why(CUT))?;
     let mut bytes = Vec::with_capacity(len as usize);
-    while at < end {
-        let part = text.after(at, end)?;
-        if part.is_empty() {
-            return Err(Stop::Why(CUT));
-        }
-        let part = &part[..part.len().min((end - at) as usize)];
-        bytes.extend_from_slice(part);
-        at += part.len() as u64
+    if !text.append_range(at..end, &mut bytes)? {
+        return Err(Stop::Why(CUT));
     }
     Ok(bytes)
 }

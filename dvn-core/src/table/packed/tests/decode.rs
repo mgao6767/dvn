@@ -158,3 +158,31 @@ fn finds_all_rows_of_all_kinds_of_files() {
         }
     }
 }
+
+#[test]
+fn counting_rows_reads_the_page_header_once() {
+    for sample in all_kinds() {
+        let rows: Vec<_> = (0..500).map(|n| sample.row(n)).collect();
+        let file = file(&sample, &rows, MIXED);
+        let packed = packed(&file);
+        let mut text = crate::table::test_data::Mem(file, 0);
+        let (mut bytes, mut places) = (Vec::new(), Vec::new());
+        for whole in [true, false] {
+            let mut count = 0;
+            text.1 = 0;
+            let mut kept = 0;
+            for page in 0..packed.pages {
+                packed
+                    .load(&mut text, page, whole, &mut bytes, &mut places)
+                    .unwrap()
+                    .unwrap();
+                let start = packed.place(page) as usize;
+                assert_eq!(bytes, text.0[start..start + bytes.len()]);
+                kept += bytes.len();
+                count += places.len();
+            }
+            assert_eq!(count, rows.len());
+            assert_eq!(text.1, kept);
+        }
+    }
+}

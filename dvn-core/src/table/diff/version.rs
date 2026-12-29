@@ -74,12 +74,8 @@ impl<'a, T: Text> Version<'a, T> {
             return Ok(());
         }
         let mut bytes = Vec::with_capacity(2);
-        while bytes.len() < 2 {
-            let part = self.text.after(kind + bytes.len() as u64, kind + 2)?;
-            if part.is_empty() {
-                return Ok(());
-            }
-            bytes.extend_from_slice(part)
+        if !self.text.append_range(kind..kind + 2, &mut bytes)? {
+            return Ok(());
         }
         self.marked = uint(t.big_endian, &bytes, 0, 2).is_some_and(|kind| kind & 0x80 != 0);
         Ok(())
@@ -206,14 +202,8 @@ impl<T: Text> Rows for Version<'_, T> {
                 return Ok(false);
             };
             self.marks(row)?;
-            let mut at = block.offset;
-            while at < end {
-                let part = self.text.after(at, end)?;
-                if part.is_empty() {
-                    return Ok(false);
-                }
-                into.extend_from_slice(part);
-                at += part.len() as u64;
+            if !self.text.append_range(block.offset..end, into)? {
+                return Ok(false);
             }
             row += n;
         }

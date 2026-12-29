@@ -422,14 +422,8 @@ pub(super) fn values(r: &mut Fields<'_>, column: &Path<'_>, end: u64) -> Option<
 }
 pub(in crate::table) fn read<T: Text>(text: &mut T, range: Range<u64>) -> Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity((range.end - range.start) as usize);
-    let mut at = range.start;
-    while at < range.end {
-        let part = text.after(at, range.end)?;
-        if part.is_empty() {
-            return Err(bad("a file ends before its length"));
-        }
-        bytes.extend_from_slice(part);
-        at += part.len() as u64;
+    if !text.append_range(range, &mut bytes)? {
+        return Err(bad("a file ends before its length"));
     }
     Ok(bytes)
 }

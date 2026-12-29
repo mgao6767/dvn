@@ -68,6 +68,40 @@ impl Text for Mem {
     }
 }
 
+#[test]
+fn a_range_keeps_its_prefix_and_reports_short_reads() {
+    struct Pieces {
+        fail: bool,
+    }
+    impl Text for Pieces {
+        fn after(&mut self, at: u64, end: u64) -> Result<&[u8]> {
+            match (at, end) {
+                (10, 14) => Ok(b"ab"),
+                (12, 14) if self.fail => Err(crate::bad("read failed")),
+                (12, 14) => Ok(&[]),
+                _ => unreachable!(),
+            }
+        }
+        fn before(&mut self, _: u64, _: u64) -> Result<&[u8]> {
+            unreachable!()
+        }
+        fn piece(&self, _: u64) -> (Id, u64, u64) {
+            unreachable!()
+        }
+    }
+
+    let mut text = Pieces { fail: false };
+    let mut into = b"first".to_vec();
+    assert!(text.append_range(10..10, &mut into).unwrap());
+    assert!(!text.append_range(10..14, &mut into).unwrap());
+    assert_eq!(into, b"firstab");
+    assert!(read(&mut text, 10..14, &mut into).is_err());
+    assert_eq!(into, b"ab");
+    text.fail = true;
+    assert!(text.append_range(10..14, &mut into).is_err());
+    assert_eq!(into, b"abab");
+}
+
 /// Pieces of a fixed length, which an insertion shifts.
 fn blocks(_: &[u8], at: usize) -> bool {
     at.is_multiple_of(37)

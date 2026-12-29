@@ -73,6 +73,21 @@ pub(crate) const FRAME: Frame = Frame {
 pub(crate) trait Text {
     /// Bytes from `at` to the end of its piece, or to `end`.
     fn after(&mut self, at: u64, end: u64) -> Result<&[u8]>;
+    /// Append the range a piece at a time. A short read leaves the
+    /// available prefix in the buffer and returns false.
+    fn append_range(&mut self, range: Range<u64>, into: &mut Vec<u8>) -> Result<bool> {
+        let mut at = range.start;
+        while at < range.end {
+            let part = self.after(at, range.end)?;
+            if part.is_empty() {
+                return Ok(false);
+            }
+            let n = (range.end - at).min(part.len() as u64) as usize;
+            into.extend_from_slice(&part[..n]);
+            at += n as u64;
+        }
+        Ok(true)
+    }
     /// Bytes before `at`, back to the start of their piece, or to `begin`.
     fn before(&mut self, at: u64, begin: u64) -> Result<&[u8]>;
     /// The piece that holds `at`: its name, how far into it `at` is, and what is left of it.

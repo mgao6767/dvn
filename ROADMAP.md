@@ -10,17 +10,7 @@ history takes precedence over performance work. See the
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Share the loop that reads across pieces
-
-**2026-12-30.** Start with [Stata](dvn-core/src/table/stata.rs).
-Separate the long string dictionary from the header layout.
-[Fixed rows](dvn-core/src/table/diff/version.rs), [SAS pages](dvn-core/src/table/packed.rs),
-[Feather](dvn-core/src/table/feather/batch.rs) and [Parquet](dvn-core/src/table/parquet/footer.rs)
-also assemble bytes across pieces. Can [Text](dvn-core/src/rows.rs)
-own that loop while each reader decides what a short read means?
-Check partial ranges, I/O errors, memory use and table IDs.
-
-## 3. Separate reader tests from format fixtures
+## 2. Separate reader tests from format fixtures
 
 **2026-12-30.** The [R tests](dvn-core/src/table/r_table.rs) depend
 on the Parquet test module for a file in memory. Review this alongside
@@ -28,7 +18,45 @@ on the Parquet test module for a file in memory. Review this alongside
 [test data](dvn-core/src/table/test_data.rs). Keep the same coverage
 and check both readers against independently generated files.
 
+## 3. Check progress on a short piece
+
+**2026-12-30.** Some [row scans](dvn-core/src/rows/records.rs) and
+[alignment windows](dvn-core/src/rows/align.rs) assume that a piece
+always yields bytes before the advertised end. Check the sources,
+then use a bounded short reader to test forward and backward scans.
+An incomplete row must never look equal or stall a comparison.
+
+## 4. Check the boundaries of a remote request
+
+**2026-12-30.** Trace record lengths and missing chunks from the
+[wire](dvn-core/src/wire.rs) and [HTTP](dvn-core/src/web.rs) readers
+to the receiving store. Which checks are part of the protocol and
+which belong to a transport? Keep the existing messages, memory
+limits and retries. Recheck both transports with interrupted replies.
+
 ## Completed investigations
+
+### Share the loop that reads across pieces
+
+**2026-12-30.** [Text](dvn-core/src/rows.rs) appends a range and
+reports short input separately from I/O errors. Each reader decides
+what can be used. [Stata](dvn-core/src/table/stata/long.rs) checks
+the long string dictionary separately from the header. [Counting
+compressed SAS rows](dvn-core/src/table/packed/tests/decode.rs)
+now reuses the page header. Over 16 files and 8,000 rows the reader
+requested 323,528 bytes instead of 332,344. Reading whole pages
+still requested 577,536 bytes.
+
+Both builds agreed on 618 commands, including 131 table IDs,
+one refusal and 198 truncated files. A further 24 Stata cases
+checked both sides of the 2 MiB and 65,536 record limits across
+releases 117 to 119. The [independent readers](scripts/crosscheck.py)
+agreed on all 3,168,469 cells across 271 files. [Comparison
+rounds](scripts/check-diff.py) 7300 to 7307 checked 224 pairs and
+restored 448 versions and 32 damaged files exactly. The [damage
+tests](dvn-cli/tests/damaged/mod.rs) passed seeds 1000 through 2999.
+All 299 previous Windows core tests remain, including five ignored
+cases. Two new tests cover short reads and the SAS byte count.
 
 ### Retry a failed pack transfer on the same store
 

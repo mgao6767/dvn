@@ -6,37 +6,48 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 
 ## Unreleased
 
-- **Use less temporary space for HTTP pushes.** The server uses part of its record memory budget to buffer incoming metadata. Larger requests still spill to a temporary file.
-- **Shorten the writer lock during transfers.** Fetch and push write temporary records directly. The receiver still verifies and syncs the copies it keeps before moving a branch.
+### Recovery and working files
+
+- **Keep independent files during checkout recovery.** New checkouts record when preparation is in progress. Recovery can then keep a matching file created before installation and remember a rollback across retries. If 0.8.0 stopped during checkout, [copy new files aside before reopening](docs/guide.md#publication-and-recovery).
+- **Leave new files alone after a rename.** Export, pack repair and staging could delete a file that another writer created under a temporary name after dvn had finished using it. Cleanup now stops when each file reaches its destination.
+- **Protect existing files during updates.** Git setup, metadata, tags and `dvn.lock` updates leave a pre-existing file alone if its name collides with a temporary file.
+- **Keep rebase plans private.** Interactive rebase creates a fresh temporary file for each plan. An invalid editor command no longer leaves commit subjects behind.
+- **Compare unresolved files.** `dvn diff -- data` and `dvn diff -- "data/*.csv"` now report conflicts under that folder even if the working file still matches our side. The JSON summary counts an edited, unresolved file once. The same patterns work with `diff --ours`, `--theirs` and `--base`, and with `restore --ours` or `--theirs`.
+- **Stash a selection.** `dvn stash push -- "*.csv"` now accepts the same patterns as `add`. Use `-u` to include matching untracked files. Other files keep their staged and working versions.
+- **Force-adding a folder.** In standalone repositories, `dvn add -f -- data` now includes ignored files under `data`, just as Git does. Use an explicit filename to include only that file. A plain `dvn add data` still respects `.dvnignore`.
+
+### Git history and transfers
+
+- **Data saved during a Git merge.** `dvn log` and `dvn push` keep the corrections saved while a merge was open, even if the last correction restored the original bytes. In 0.8.0 a co-author could receive the right file but miss earlier corrections. Already shared merges keep their IDs. If you used 0.8.0 to share a merge, [protect missing corrections](https://github.com/mgao6767/dvn/blob/main/docs/git.md#corrections-saved-during-a-git-merge) in the original clone before the next data commit.
+- **Fetch only what changed.** When the remote branches are up to date, `dvn fetch` skips the history request. It still checks `dvn.lock`, picks up new tags on those branches and honours `--prune`.
+- **Skip unnecessary push requests.** If the branch and requested tags are already up to date, `dvn push` stops after reading the remote's references. `-u` still sets the upstream. A tag that conflicts with a remote branch is refused before any data is sent.
 - **Report a stale HTTP force push before storing records.** If another push moved the branch, the server reports `remote-changed` even when writing the incoming records would fail.
 - **Keep unrelated files when transfers finish.** Fetch, push and remote repair now remove only recognised records or packs from their temporary directories. They leave links and nested directories alone.
 - **Recover interrupted transfers with `dvn gc`.** Fetch and push now stage incoming records in the receiving repository. If the process exits early, garbage collection can remove the records. An unknown file or link keeps the entire directory in place.
-- **Leave new files alone after a rename.** Export, pack repair and staging could delete a file that another writer created under a temporary name after dvn had finished using it. Cleanup now stops when each file reaches its destination.
-- **Protect existing files during updates.** Git setup, metadata, tags and `dvn.lock` updates leave a pre-existing file alone if its name collides with a temporary file.
 - **Run transfers concurrently.** Transfers in the same process no longer compete for a directory name based on the clock. An interrupted HTTP push or whole-pack download releases its temporary file when the process exits.
-- **Keep rebase plans private.** Interactive rebase creates a fresh temporary file for each plan. An invalid editor command no longer leaves commit subjects behind.
-- **Keep independent files during checkout recovery.** An interrupted checkout could remove a file created before installation when its bytes matched the intended version. Recovery now checks how far checkout got and remembers a withdrawal across retries.
+- **Shorten the writer lock during transfers.** Fetch and push write temporary records directly. The receiver still verifies and syncs the copies it keeps before moving a branch.
+- **Use less temporary space for HTTP pushes.** The server uses part of its record memory budget to buffer incoming metadata. Larger requests still spill to a temporary file.
+- **Large repositories.** `dvn reflog expire --all` reuses parent records across branches while checking each branch's history separately. Commits and transfers now limit queued metadata by size as well as count, using the existing memory budget.
+
+### Tables and comparisons
+
 - **Follow fixed-width IPAC observations.** `show`, `diff` and `log --key` read aligned IPAC headers, column-specific missing values and literal bars in captions. Existing [table IDs](FORMAT.md#table-ids) stay valid. `show --table-id` notes when the ID describes the original delimited interpretation.
-- **Read delimited rows across chunks.** A UTF-8 byte order mark split across chunks could make a quoted newline end the record early. `dvn log --key` now scans delimited rows without building a separate index of their positions.
-- **Reuse an open repository after a failed operation.** A cancelled amendment no longer replaces the parent of the next commit. Merges keep both parents, and a rejected revert cannot label the next reflog entry. The Rust library restores temporary limits even if a callback panics.
-- **Follow one file with `dvn log --key`.** A directory or wildcard could give a misleading empty history. Supply the exact path, even for a deleted file. Ordinary `log` still accepts folders and patterns.
-- **Read the same table from disk and history.** `show` and `diff` recognise HDF5 superblocks in the first MiB even when a storage chunk ends before the signature.
+- **Nested Parquet values.** `dvn show` and `dvn diff` read lists of lists, lists of records and records containing lists. A missing list, an empty list, a missing record and a record whose fields are all missing remain distinct.
 - **Compare large tables by key.** `dvn diff --key` hashes each row once. When the notes or paired positions exceed their memory allowance, dvn sorts them using temporary disk space. A counts-only comparison with `--limit 0` saves space by counting additions and removals as keys meet. Duplicate checks still cover the whole file.
-- **Skip unnecessary push requests.** If the branch and requested tags are already up to date, `dvn push` stops after reading the remote's references. `-u` still sets the upstream. A tag that conflicts with a remote branch is refused before any data is sent.
-- **Compare unresolved files.** `dvn diff -- data` and `dvn diff -- "data/*.csv"` now report conflicts under that folder even if the working file still matches our side. The JSON summary counts an edited, unresolved file once. The same patterns work with `diff --ours`, `--theirs` and `--base`, and with `restore --ours` or `--theirs`.
-- **Stash a selection.** `dvn stash push -- "*.csv"` now accepts the same patterns as `add`. Use `-u` to include matching untracked files. Other files keep their staged and working versions.
+- **Follow one file with `dvn log --key`.** A directory or wildcard could give a misleading empty history. Supply the exact path, even for a deleted file. Ordinary `log` still accepts folders and patterns.
+- **Follow a key through large tables.** `dvn log --key` reuses matches and misses in unchanged blocks of fixed-layout rows during one search, even when columns move and later return to their old positions. It still counts every occurrence, including duplicates in repeated blocks. Text keys keep their leading zeros.
+- **Parquet keys.** `dvn log --key gvkey=001004,fyear=2020 -- panel.parquet` now follows a row by two or more columns. It previously reported a read error even for a valid file. During a search, dvn can skip decoding unchanged key columns in a row group. For a key of firm, year and venue, a change in venue alone need not repeat the search where the firm and year already ruled out a match. It still checks for duplicates and reads the selected values from each version.
+- **Feather keys.** `dvn log --key` searches the key columns directly, without constructing every row. It keeps the last batch for display when the match is there.
+- **Read delimited rows across chunks.** A UTF-8 byte order mark split across chunks could make a quoted newline end the record early. `dvn log --key` now scans delimited rows without building a separate index of their positions.
+- **Delimited text.** A measurement such as `6"` could hide the next column from `show` and `diff --changed-in` or make `log --key` reject the file. All three now recognise a literal quote when that restores the expected number of fields. Existing table IDs are unchanged.
+- **Read the same table from disk and history.** `show` and `diff` recognise HDF5 superblocks in the first MiB even when a storage chunk ends before the signature.
 - **Read changed files once for a summary.** `dvn diff --stat` reuses the chunks found while hashing working files. In the Rust library, stopping a diff callback at the first file leaves later files unread.
-- **Force-adding a folder.** In standalone repositories, `dvn add -f -- data` now includes ignored files under `data`, just as Git does. Use an explicit filename to include only that file. A plain `dvn add data` still respects `.dvnignore`.
+
+### Rust library
+
+- **Reuse an open repository after a failed operation.** A cancelled amendment no longer replaces the parent of the next commit. Merges keep both parents, and a rejected revert cannot label the next reflog entry. The Rust library restores temporary limits even if a callback panics.
 - **Root path in the Rust library.** Passing the result of `Repo::pathspec` for the repository root to `Repo::log` now finds the same changes with and without a commit graph. The CLI already handled `dvn log -- .` separately.
 - **Interrupted staging in the Rust library.** If an application catches a panic from the progress callback passed to `Repo::add`, the open repository keeps its previous index. A newly added path could previously remain tracked in memory even though the index on disk was unchanged.
-- **Data saved during a Git merge.** `dvn log` and `dvn push` keep the corrections saved while a merge was open, even if the last correction restored the original bytes. In 0.8.0 a co-author could receive the right file but miss earlier corrections. Already shared merges keep their IDs. See [finding an earlier correction](https://github.com/mgao6767/dvn/blob/main/docs/git.md#corrections-saved-during-a-git-merge).
-- **Fetch only what changed.** When the remote branches are up to date, `dvn fetch` skips the history request. It still checks `dvn.lock`, picks up new tags on those branches and honours `--prune`.
-- **Large repositories.** `dvn reflog expire --all` reuses parent records across branches while checking each branch's history separately. Commits and transfers now limit queued metadata by size as well as count, using the existing memory budget.
-- **Follow a key through large tables.** `dvn log --key` reuses matches and misses in unchanged blocks of fixed-layout rows during one search, even when columns move and later return to their old positions. It still counts every occurrence, including duplicates in repeated blocks. Text keys keep their leading zeros.
-- **Nested Parquet values.** `dvn show` and `dvn diff` read lists of lists, lists of records and records containing lists. A missing list, an empty list, a missing record and a record whose fields are all missing remain distinct.
-- **Parquet keys.** `dvn log --key gvkey=001004,fyear=2020 -- panel.parquet` now follows a row by two or more columns. It previously reported a read error even for a valid file. During a search, dvn can skip decoding unchanged key columns in a row group. For a key of firm, year and venue, a change in venue alone need not repeat the search where the firm and year already ruled out a match. It still checks for duplicates and reads the selected values from each version.
-- **Delimited text.** A measurement such as `6"` could hide the next column from `show` and `diff --changed-in` or make `log --key` reject the file. All three now recognise a literal quote when that restores the expected number of fields. Existing table IDs are unchanged.
-- **Feather keys.** `dvn log --key` searches the key columns directly, without constructing every row. It keeps the last batch for display when the match is there.
 
 ## 0.8.0 (2026-12-28)
 

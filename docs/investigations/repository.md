@@ -106,6 +106,46 @@ The nine focused key lookup tests also passed on Linux.
 
 ## Staging and publication
 
+### Leave a temporary name alone after publication
+
+**2026-12-30.** In four [competing writer tests](../../dvn-cli/tests/workflow/concurrent.rs),
+another process created a file at the old temporary name after a
+successful rename. [Export](../../dvn-core/src/checkout/export.rs) and
+[repair](../../dvn-core/src/pack/repair.rs) deleted it on success. A failed
+[pack index](../../dvn-core/src/pack/write.rs) or a failed sibling in a
+[record batch](../../dvn-core/src/format.rs) also deleted it. Cleanup now
+ends at each successful rename. The failed writes leave HEAD and
+staging unchanged and can be retried.
+
+Across both chunk profiles and both storage modes on Windows, all
+20 competing writes survived and 64 exports after retry matched
+byte for byte. The control claimed the destination before export.
+Both dvn and `git checkout-index --prefix=copy/` refused to overwrite
+it, kept the working edit and exported the same 1,358 bytes on retry.
+On Linux the export test passed with both exclusive rename and the
+hard-link fallback.
+
+These checks cover immediate cleanup. [Garbage collection](../../dvn-core/src/maintenance.rs)
+still treats generated names inside private repository directories
+as disposable.
+
+### Preserve existing files when installation fails
+
+**2026-12-30.** The old Git writer removed a pre-existing
+`.dvn-new-<pid>` after failing to create it. [Git file updates](../../dvn-cli/src/git/files.rs)
+now claim a fresh name. Tests cover the collision, a failed rename,
+retry, a new executable hook and an existing hook with mode 0700.
+[Metadata](../../dvn-core/src/format.rs), [tags](../../dvn-core/src/tags.rs) and
+[the lock](../../dvn-core/src/lock.rs) share one installation step. It
+cleans up only after successful creation and leaves directory sync
+to the caller. All 101 [mixed Git cases](../../dvn-cli/tests/mixed/mod.rs)
+passed on Linux with `DVN_MIXED=1000-1100`.
+
+In a Linux repository, `dvn git on` and its retry preserved the
+colliding file, Git's HEAD and distinct staged and working versions
+of a tracked file. With umask 027, the new `.gitattributes` had
+mode 0640.
+
 ### Protect live objects when the filename changes case
 
 **2026-12-30.** In three Windows repositories, changing an ID in
@@ -283,6 +323,73 @@ output streams matched the previous build.
 
 ## Fetch and push
 
+### Check the branch before storing records for a force push
+
+**2026-12-30.** On Windows a stale [HTTP force push](../../dvn-core/src/http/backend.rs)
+wrote a 131,120-byte record before rejecting the update. Injecting
+`first-record-sync` returned `no-space` instead of `remote-changed`.
+The server now checks the branch immediately after taking the lock.
+The same request returned `remote-changed` with the fault enabled,
+left no incoming records and preserved the new tip. The [overlap test](../../dvn-cli/tests/remote/web/credentials.rs)
+exercises the failure after a second push and `gc`. The fault is now
+called `incoming-record`.
+
+### Keep unknown files when a transfer finishes
+
+**2026-12-30.** Pausing a fetch at `receive-chunks` or a remote
+[repair](../../dvn-core/src/remote/repair.rs) at `repair-received` and
+adding `notes` in the transfer directory lost that file on completion.
+[Cleanup](../../dvn-core/src/maintenance.rs) now checks one entry at a time
+and removes the directory only if empty. The test puts an unknown
+file and a nested directory beside the received files. On Linux it
+also puts a symbolic link under a record name. Repeating both stops
+on Windows left only `notes` in each directory, including after `gc`.
+The fetched file and repaired pack matched the originals byte for
+byte and both repositories passed `fsck`.
+
+### Recover incoming records after a fetch process exits
+
+**2026-12-30.** On Windows, a [stream fetch](../../dvn-core/src/wire/receive.rs)
+with an isolated temporary folder left four records there when stopped
+at either `receive-chunks` or `receive-records`. Stops at `before-head`
+and `after-head` left none. All four retries restored the expected
+bytes and passed `fsck`. Retrying left the earlier folders in place.
+
+[Fetch and push](../../dvn-cli/tests/remote/web/transfer.rs) stage incoming
+records under the receiving repository's writer lock. [Garbage collection](../../dvn-core/src/maintenance.rs)
+recognises the files left after an interruption. A dry run leaves
+them in place. An unknown file pins the directory. After interrupting
+and retrying the sweep, `pull` restored the expected history and CRLF bytes.
+
+An [HTTP push](../../dvn-core/src/http/backend.rs) stopped at
+`record-renamed` left 131,120 bytes outside the repository. The
+server began buffering the request before taking the lock, spilling to
+an anonymous file above 64 KiB. The [threshold changed later](#use-the-record-budget-for-the-http-request). The same stop left one file for
+`gc`, which removed all 131,120 bytes. In the [overlap test](../../dvn-cli/tests/remote/web/credentials.rs)
+a second push and `gc` completed while the first request waited.
+The stale force push then failed with `remote-changed`.
+
+Git also staged a push under the receiver's objects directory. A
+rejecting pre-receive hook left no reference or quarantine directory.
+Retry, fetch, `gc` and pull reproduced the index, tip and working bytes.
+Older system temporary folders have no reliable owner and stay untouched.
+
+### Give each transfer its own temporary storage
+
+**2026-12-30.** On Windows, 16 workers saw 56 failures in 4,608
+directory creations in the original trial. An isolated test with
+`tempfile` had none. Starting the workers together for each of 288
+rounds gave 214 failures with the old [receiver](../../dvn-core/src/wire/receive.rs)
+and none with the new one. The [regression test](../../dvn-core/src/wire/tests.rs)
+keeps 64 transfers open together. Each root had mode 0700 on Linux
+with umask 000.
+
+An interrupted [HTTP push](../../dvn-core/src/http.rs) left its request
+directory behind. The client now uses one temporary file and rewinds
+it on every attempt. [Whole packs](../../dvn-core/src/web.rs) also stay
+open by handle. The [interruption tests](../../dvn-cli/tests/remote/web/transfer.rs)
+check cleanup before retry and compare the restored bytes afterwards.
+
 ### Measure the cost of staging an HTTP push
 
 **2026-12-30.** Moving incoming records under the writer lock made
@@ -331,6 +438,8 @@ and never reused. Write each framed record directly with exclusive
 creation. On error the transfer stops. A retry starts in a different
 directory. The [receiver](../../dvn-core/src/remote/receive.rs) still
 checks the IDs and syncs its own copies before publishing references.
+The [interruption tests](../../dvn-cli/tests/remote/web/transfer.rs)
+cover an empty incoming record and the rename of a durable copy.
 
 In a first paired run, overlapping builds and tests coincided with
 wide variation for 512 files. Total lock times ranged from 751 to
@@ -356,7 +465,7 @@ the request spills above 1 MiB. The [boundary test](../../dvn-core/src/wire/test
 checks the bytes after rewind at the limit and one byte beyond it.
 
 Repeat the space measurement above with four threads and a 32 MiB
-limit on the client and server. The previous version is `75878da`.
+limit on the client and server. Compare `75878da` with `fab2092`.
 Both runs per version gave the same sizes. Temporary bytes include
 the live request file when the buffer spills.
 

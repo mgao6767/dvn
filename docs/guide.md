@@ -334,9 +334,11 @@ Nothing needs to be set. dvn looks at the header of a file, or at its lines, and
 
 Commit publishes an immutable state through a final atomic HEAD replacement. Readers take a shared OS lock and writers take an exclusive lock. A checkout or revert reconstructs and validates changed files before moving any working file. Its journal records the expected old and new contents, backup locations and intended state. Checkout preflights free space on each affected filesystem. On a separate Unix mount it stages replacements and backups beside the destination, so each rename stays on its filesystem. Recovery also works when the old and new tracked sets differ.
 
-The next repository open recovers an interrupted checkout under the writer lock. `dvn recover` runs this explicitly. Files edited after the interruption keep their new contents.
+The next repository open recovers an interrupted checkout under the writer lock. `dvn recover` runs this explicitly. If you edited a file after the interruption, recovery checks its contents before rolling back an installation.
 
-One case needs your help: the checkout moved a file aside, stopped before publishing, and another program then wrote a different file in its place. Recovery changes nothing and names the file. Move that file to a new name and run `dvn recover` to put the original back. Until then `log`, `diff`, `fsck` and `checkout ... --output` still work with a warning, and commands that change the repository exit with code 3.
+**If 0.8.0 stopped during checkout**, copy any files you created afterwards outside the working folder before running even `dvn status`. If a new file exactly matches a version checkout meant to add, recovery can mistake it for an installed file and remove it. Upgrading before reopening cannot supply the missing information. Avoid switching to an older binary during recovery. See the [recovery tests across versions](investigations/review-2026-12-30.md#interrupted-checkout).
+
+You may need to intervene if checkout moved a file aside, stopped before publishing and another program then wrote a different file in its place. Recovery changes nothing and names the file. Move that file to a new name and run `dvn recover` to put the original back. Until then `log`, `diff`, `fsck` and `checkout ... --output` still work with a warning, and commands that change the repository exit with code 3.
 
 Keep external writers closed during operations. The scanner checks file identity, length and timestamps before and after reading and once more before commit publication. Several independent files still require a quiescent dataset for a coherent snapshot. The portable path checks assume other processes cooperate during the final rename window.
 

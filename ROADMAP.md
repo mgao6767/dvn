@@ -1,178 +1,98 @@
 # Engineering roadmap
 
-These are proposed investigations in priority order. Start with one
-question and check what has already landed. A reproduced risk to data or
-history takes precedence over performance work. See the
-[engineering guide](docs/engineering.md) for how to judge a change.
+**Next milestone — reproduce a result across an upgrade.** A co-author
+with a Git tag and the data history should be able to restore the exact
+inputs, find the correction that changed a value and verify both versions.
+An interruption must leave independent work safe.
 
-## 1. Check overlapping restores on macOS
+The [30 December review](docs/investigations/review-2026-12-30.md) covers
+the 46 commits from `v0.8.0` to `fab2092`. Start with item 1. Run the
+APFS check whenever a Mac is available. A reproduced risk to working
+files or history takes priority over measurements.
 
-**2026-12-30.** The [overlap test](dvn-cli/tests/workflow/recovery.rs)
-passed again on Windows and Linux. [Previous runs](docs/investigations/repository.md#read-or-write-while-a-restore-is-in-progress)
-cover NTFS, ext4 and tmpfs. Run `cargo test --locked --workspace --test workflow recovery::`
-with `TMPDIR` on APFS. Confirm that both competing opens report
-`repository-busy` and that independent edits survive recovery on
-both sides of publication.
+## 1. Protect files when an older checkout was interrupted
 
-## 2. Check the cost of one temporary file per incoming record
+**Reproduced on Windows.** After a 0.8.0 checkout stopped at `plan`,
+even `status --short` in the new build removed an independently created
+file matching the intended addition. HEAD and the saved bytes survived.
+The [16 recovery cases](docs/investigations/review-2026-12-30.md#interrupted-checkout)
+show why missing staging files alone cannot establish ownership.
 
-**2026-12-30.** In the [5,600-file push](docs/investigations/repository.md#use-the-record-budget-for-the-http-request),
-2,425,214 bytes of temporary metadata occupied 47,235,072 bytes on
-ext4. On [NTFS](docs/investigations/repository.md#count-distinct-incoming-records-on-ntfs),
-512 paths produced 1,026 temporary records with distinct contents
-and just four with identical contents.
+- Add the old writer's state to the [recovery tests](dvn-cli/tests/workflow/recovery.rs).
+  Pair it with a real installation stopped before publication. Cover
+  repeated recovery and the implicit recovery on open.
+- Where the [journal](FORMAT.md#state-and-transaction-files) cannot
+  distinguish them, preserve the file and provide a way to finish
+  recovery. Check old J and W records, staged work and external staging.
+  Retain automatic rollback where there is proof of installation.
+- Repeat the version matrix. Account for older readers that cannot
+  understand new evidence. Update the [precaution](docs/guide.md#publication-and-recovery)
+  to describe any remaining limits.
 
-Measure time spent opening and removing these records in release
-builds on both filesystems. Keep the path count fixed and vary the
-number of distinct files. Check whether sharing storage for small
-records would justify changing how the [receiver](dvn-core/src/remote/receive.rs)
-checks each ID. Keep the on-disk repository format unchanged.
+## 2. Recover the history behind a Git tag
 
-## Recent results
+All [eight ordinary clone cases](docs/investigations/review-2026-12-30.md#ordinary-repositories)
+passed. In the [Git merge test](docs/investigations/review-2026-12-30.md#corrections-behind-a-git-tag),
+the 0.8.0 publisher sent four of seven commits. Upgrading the recipient
+could only reveal corrections the publisher had sent. The author's
+[local recovery steps](docs/git.md#corrections-saved-during-a-git-merge)
+preserved all three corrections through garbage collection.
 
-### Avoid a second temporary copy of HTTP push records
+After a later data commit, explicit reflog expiry and collection, the
+author could export **none of the three** without the local dvn tag.
+Keep the four retention cases as a regression test using a 0.8.0
+fixture. Check whether an upgraded author can detect at-risk saves
+before replacing the lock. Use an ordinary merge and one already
+protected by a tag as controls. Preserve the published merge ID,
+staged and unstaged edits and exact locked inputs.
 
-**2026-12-30.** The server now [buffers each request](dvn-core/src/wire.rs)
-using space freed by the direct writes. At the 32 MiB memory limit,
-temporary file lengths for 512 files fell from 222,110 to 124,104
-bytes. The one-file request stayed in memory and the 5,600-file request
-still spilled to disk. All tip IDs and restored bytes matched.
+## 3. Verify one observation from source to restored file
 
-### Reduce time spent staging incoming records
+Combine the [paired reader checks](scripts/check-diff.py) with the
+[CSV history cases](dvn-cli/tests/reproduce/mod.rs). Extend the Git
+example with a key such as `loan=001004`, a reordered
+table, a missing value and a correction that is later withdrawn.
+Use CSV and Parquet first. Compare `log --key`, `diff --key` and their
+[JSON output](docs/interface.md#json) with values read independently
+from every export. Include a duplicate key and check the diagnostic.
+Keep file IDs independent of interpretation. Add formats only for a
+specific gap. [Plain fixed-width text](docs/investigations/tables.md#identify-columns-in-fixed-width-text)
+still needs a schema, and [nested Parquet](docs/investigations/tables.md#parquet-columns-and-nested-values)
+already has coverage.
 
-**2026-12-30.** [Direct writes](docs/investigations/repository.md#write-a-private-copy-once)
-in the private transfer directory reduced median total writer lock
-time on ext4 from 639 to 261 ms for 512 files and from 113 to 67 ms
-for one. Only the durable copies need syncing. The tip, restored bytes
-and outcome of a competing push stayed the same. The [interruption tests](dvn-cli/tests/remote/web/transfer.rs)
-cover an empty incoming record and the rename of a durable copy.
+## 4. Measure the cost of saving a small change
 
-### Check the branch before storing records for a force push
+Start with the [table benchmark](benchmarks/README.md#tables). Hold a
+one-row edit fixed and vary the untouched bytes and file count separately.
+Compare `v0.8.0` with the current release build on the same drive.
+Record bytes read, storage growth and elapsed time for staging and commit.
+Include an unchanged run and an edit preserving size and timestamp.
+Compare IDs and exports with a full scan before considering any shortcut.
 
-**2026-12-30.** On Windows a stale [HTTP force push](dvn-core/src/http/backend.rs)
-wrote a 131,120-byte record before rejecting the update. Injecting
-`first-record-sync` returned `no-space` instead of `remote-changed`.
-The server now checks the branch immediately after taking the lock.
-The same request returned `remote-changed` with the fault enabled,
-left no incoming records and preserved the new tip. The [overlap test](dvn-cli/tests/remote/web/credentials.rs)
-exercises the failure after a second push and `gc`.
+For transfers, [5,600 files on ext4](docs/investigations/repository.md#use-the-record-budget-for-the-http-request)
+occupied 47,235,072 bytes for 2,425,214 bytes of temporary metadata.
+[NTFS measurements](docs/investigations/repository.md#count-distinct-incoming-records-on-ntfs)
+show why distinct contents matter. Hold paths fixed, vary distinct files
+and time creation and removal on both filesystems. Change staging only
+if that cost materially affects total push time. Preserve ID checks,
+bounded memory, crash cleanup and the repository format.
 
-### Keep unknown files when a transfer finishes
+## Platform and release checks
 
-**2026-12-30.** Pausing a fetch at `receive-chunks` or a remote
-[repair](dvn-core/src/remote/repair.rs) at `repair-received` and
-adding `notes` in the transfer directory lost that file on completion.
-[Cleanup](dvn-core/src/maintenance.rs) now checks one entry at a time
-and removes the directory only if empty. The test puts an unknown
-file and a nested directory beside the received files. On Linux it
-also puts a symbolic link under a record name. Repeating both stops
-on Windows left only `notes` in each directory, including after `gc`.
-The fetched file and repaired pack matched the originals byte for
-byte and both repositories passed `fsck`.
+- On APFS, confirm the volume backing `TMPDIR` and run
+  `cargo test --locked -p dvn-cli --test workflow recovery::`.
+  Both competing opens must report `repository-busy` and independent
+  edits must survive on either side of publication. Record the revision
+  and filesystem alongside [the other runs](docs/investigations/repository.md#read-or-write-while-a-restore-is-in-progress).
+- Before a release, repeat the upgrade cases with the packaged CLI where
+  fault injection is unnecessary. Check the [interface](docs/interface.md),
+  [change notes](CHANGELOG.md) and [release procedure](CONTRIBUTING.md#releases)
+  against the tested revision. Report any untested platforms explicitly.
 
-### Recover incoming records after a fetch process exits
+## Keeping this roadmap current
 
-**2026-12-30.** On Windows, a [stream fetch](dvn-core/src/wire/receive.rs)
-with an isolated temporary folder left four records there when stopped
-at either `receive-chunks` or `receive-records`. Stops at `before-head`
-and `after-head` left none. All four retries restored the expected
-bytes and passed `fsck`. Retrying left the earlier folders in place.
-
-[Fetch and push](dvn-cli/tests/remote/web/transfer.rs) stage incoming
-records under the receiving repository's writer lock. [Garbage collection](dvn-core/src/maintenance.rs)
-recognises the files left after an interruption. A dry run leaves
-them in place. An unknown file pins the directory. After interrupting
-and retrying the sweep, `pull` restored the expected history and CRLF bytes.
-
-An [HTTP push](dvn-core/src/http/backend.rs) stopped at
-`record-renamed` left 131,120 bytes outside the repository. The
-server now buffers the request before taking the lock, spilling to
-an anonymous file above 64 KiB. The same stop left one file for
-`gc`, which removed all 131,120 bytes. In the [overlap test](dvn-cli/tests/remote/web/credentials.rs)
-a second push and `gc` completed while the first request waited.
-The stale force push then failed with `remote-changed`.
-
-Git also staged a push under the receiver's objects directory. A
-rejecting pre-receive hook left no reference or quarantine directory.
-Retry, fetch, `gc` and pull reproduced the index, tip and working bytes.
-Older system temporary folders have no reliable owner and stay untouched.
-
-### Leave a temporary name alone after publication
-
-**2026-12-30.** In four [competing writer tests](dvn-cli/tests/workflow/concurrent.rs),
-another process created a file at the old temporary name after a
-successful rename. [Export](dvn-core/src/checkout/export.rs) and
-[repair](dvn-core/src/pack/repair.rs) deleted it on success. A failed
-[pack index](dvn-core/src/pack/write.rs) or a failed sibling in a
-[record batch](dvn-core/src/format.rs) also deleted it. Cleanup now
-ends at each successful rename. The failed writes leave HEAD and
-staging unchanged and can be retried.
-
-Across both chunk profiles and both storage modes on Windows, all
-20 competing writes survived and 64 exports after retry matched
-byte for byte. The control claimed the destination before export.
-Both dvn and `git checkout-index --prefix=copy/` refused to overwrite
-it, kept the working edit and exported the same 1,358 bytes on retry.
-On Linux the export test passed with both exclusive rename and the
-hard-link fallback.
-
-These checks cover immediate cleanup. [Garbage collection](dvn-core/src/maintenance.rs)
-still treats generated names inside private repository directories
-as disposable.
-
-### Preserve existing files when installation fails
-
-**2026-12-30.** The old Git writer removed a pre-existing
-`.dvn-new-<pid>` after failing to create it. [Git file updates](dvn-cli/src/git/files.rs)
-now claim a fresh name. Tests cover the collision, a failed rename,
-retry, a new executable hook and an existing hook with mode 0700.
-[Metadata](dvn-core/src/format.rs), [tags](dvn-core/src/tags.rs) and
-[the lock](dvn-core/src/lock.rs) share one installation step. It
-cleans up only after successful creation and leaves directory sync
-to the caller. All 101 [mixed Git cases](dvn-cli/tests/mixed/mod.rs)
-passed on Linux with `DVN_MIXED=1000-1100`.
-
-In a Linux repository, `dvn git on` and its retry preserved the
-colliding file, Git's HEAD and distinct staged and working versions
-of a tracked file. With umask 027, the new `.gitattributes` had
-mode 0640.
-
-### Give each transfer its own temporary storage
-
-**2026-12-30.** On Windows, 16 workers saw 56 failures in 4,608
-directory creations in the original trial. An isolated test with
-`tempfile` had none. Starting the workers together for each of 288
-rounds gave 214 failures with the old [receiver](dvn-core/src/wire/receive.rs)
-and none with the new one. The [regression test](dvn-core/src/wire/tests.rs)
-keeps 64 transfers open together. Each root had mode 0700 on Linux
-with umask 000.
-
-An interrupted [HTTP push](dvn-core/src/http.rs) left its request
-directory behind. The client now uses one temporary file and rewinds
-it on every attempt. [Whole packs](dvn-core/src/web.rs) also stay
-open by handle. The [interruption tests](dvn-cli/tests/remote/web/transfer.rs)
-check cleanup before retry and compare the restored bytes afterwards.
-
-## Earlier investigations
-
-**2026-12-30.** All 60 entries from the previous roadmap matched
-after adjusting relative paths. All 241 links at the time of the
-move resolved, including links to headings.
-
-- [Checkout and recovery](docs/investigations/repository.md#checkout-and-recovery)
-- [Staging and publication](docs/investigations/repository.md#staging-and-publication)
-- [Merge and rebase](docs/investigations/repository.md#merge-and-rebase)
-- [Fetch and push](docs/investigations/repository.md#fetch-and-push)
-- [Command dispatch and module structure](docs/investigations/repository.md#command-dispatch-and-module-structure)
-- [File readers](docs/investigations/tables.md#file-readers)
-- [Diff and row comparison](docs/investigations/tables.md#diff-and-row-comparison)
-- [Row history and key lookup](docs/investigations/tables.md#row-history-and-key-lookup)
-- [Parquet columns and nested values](docs/investigations/tables.md#parquet-columns-and-nested-values)
-
-## Continuing the work
-
-When an item advances, add a short note under it with the date, what was
-tested, a link to the evidence and the next unresolved question. Move
-finished work out of the queue once its tests and results have a permanent
-home. Group older results by operation above, keeping the controls,
-failed attempts and limits. Keep release notes in [CHANGELOG.md](CHANGELOG.md).
+Follow the [engineering guide](docs/engineering.md). Leave a dated result
+and the next question here. Move completed experiments, controls and
+failed attempts to [repository operations](docs/investigations/repository.md)
+or [table readers and comparisons](docs/investigations/tables.md).
+Refactor where two code paths make the same decision differently.

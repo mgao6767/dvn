@@ -112,13 +112,15 @@ A data remote can also use SSH or a dvn HTTP backend. The address stays in the l
 
 A Git merge can join a code change to a data change. If you save two corrections with `dvn commit` before finishing the merge in Git, your co-author can follow both in `dvn log`. When only one side has data changes, the data history stays on one line. A clone that has the final bytes can still lack the commits. Run `dvn fetch` to bring them in.
 
-In 0.8.0 a push could send the final files without the intermediate corrections. An upgrade keeps the ID of an already shared merge. To look for a missing correction, work in the clone where you saved it.
+In 0.8.0 a push could send the final files without the intermediate corrections. An upgrade keeps the ID of an already shared merge.
+
+**Protect missing corrections before the next data commit.** Work in the clone where you saved them. Once a later commit replaces the lock, reflog expiry and garbage collection can remove the only remaining copies. Keep a backup and give the saved history a local tag before continuing.
 
 1. Run `git show MERGE:dvn.lock` with the Git commit ID of the merge in place of `MERGE`.
 2. Copy the ID after `# dvn commit`, if present. Use it in place of `ID` in `dvn log --oneline ID`.
 3. If that history contains the correction, keep it locally with `dvn tag saved-corrections ID`. Use the ID of the correction itself with `dvn checkout CORRECTION --output earlier.csv -- loans.csv` to write a separate copy.
 
-A clone cannot recover a version from a remote that never received it. Check the original clone or a backup before running cleanup.
+The tag protects the corrections in the author's clone. Git-linked projects refuse `dvn push --tags`. Pushing the same merge after upgrading leaves its published history intact. If the original push omitted a correction, ask the author for the exported file. Check the original clone or a backup before running cleanup. See the [results across versions](investigations/review-2026-12-30.md#corrections-behind-a-git-tag).
 
 ### Projects started before 0.8
 

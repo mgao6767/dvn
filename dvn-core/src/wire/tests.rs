@@ -61,9 +61,9 @@ fn a_push_of_a_lock_refuses_requests_outside_it() {
     };
     for (tag, body) in [
         (HISTORY, history(&[draft], &[])),
-        (TREES, ids(&[tree])),
+        (TREES, tree.to_vec()),
         (FILES, files(&[(file, true)])),
-        (CHUNKS, ids(&[chunk])),
+        (CHUNKS, chunk.to_vec()),
     ] {
         let out = Sent::default();
         let mut peer = Session {
@@ -85,6 +85,33 @@ fn a_push_of_a_lock_refuses_requests_outside_it() {
             tag as char
         );
     }
+}
+
+#[test]
+fn chunk_requests_are_bounded_before_lookup() {
+    let dir = tempfile::tempdir().unwrap();
+    Repo::init(dir.path()).unwrap();
+    let repo = Repo::open(dir.path(), false).unwrap();
+    let store = repo.store().unwrap();
+    let mut pipe = Pipe::new(std::io::empty(), std::io::sink());
+    let body = vec![0; (MANY + 1) * size_of::<Id>()];
+    // A request at the limit reaches the empty store. One ID more
+    // is a protocol error, even when all the IDs are the same.
+    let full = &body[..MANY * size_of::<Id>()];
+    let missing = answer(&repo, &store, &mut pipe, CHUNKS, full).unwrap_err();
+    assert_eq!(missing.name, "damaged-data");
+    let long = answer(&repo, &store, &mut pipe, CHUNKS, &body).unwrap_err();
+    assert_eq!(long.name, "remote-failed");
+    // Other lists, such as the bases of those chunks, have no such limit.
+    assert_eq!(read_ids(&body).unwrap().len(), MANY + 1);
+}
+
+#[test]
+fn the_decoder_borrows_the_ids_in_the_message() {
+    let body = [[3; 32], [4; 32], [3; 32]];
+    let decoded = read_ids(body.as_flattened()).unwrap();
+    assert_eq!(decoded, body);
+    assert_eq!(decoded.as_ptr(), body.as_ptr());
 }
 
 /// Every message of version 1, byte for byte. docs/protocol.md describes these, and

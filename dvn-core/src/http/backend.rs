@@ -7,7 +7,7 @@ use crate::{
     repo::OpenOptions,
     wire::{
         self, BASES, CHUNK, CHUNKS, DEPTHS, DEPTHS_NAMED, DONE, END, FILES, FORGOTTEN, HISTORY,
-        MANY, PUSH_SEEN, Pipe, RECORD, TREES, confused, ids, read_ids,
+        MANY, PUSH_SEEN, Pipe, RECORD, TREES, chunk_ids, confused, read_ids,
     },
 };
 use std::{
@@ -110,7 +110,7 @@ impl Source for Fed {
     }
     fn trees(&mut self, all: &[Id]) -> Result<()> {
         for part in all.chunks(MANY) {
-            self.ask(TREES, ids(part))
+            self.ask(TREES, part.as_flattened().to_vec())
         }
         self.told()
     }
@@ -133,7 +133,7 @@ impl Source for Fed {
         _: &Path,
     ) -> Result<(Vec<Id>, u64, u64)> {
         for part in wanted.chunks(MANY) {
-            self.asks.push((CHUNKS, ids(part)))
+            self.asks.push((CHUNKS, part.as_flattened().to_vec()))
         }
         self.told().map(|()| (Vec::new(), 0, 0))
     }
@@ -171,15 +171,12 @@ pub(super) fn upload(repo: &Repo, pipe: &mut Pipe) -> Result<()> {
     while let Some((tag, body)) = pipe.maybe_next()? {
         match tag {
             CHUNKS => {
-                let wanted = read_ids(&body)?;
-                if wanted.len() > MANY {
-                    return Err(confused());
-                }
+                let wanted = chunk_ids(&body)?;
                 match pipe.maybe_next()? {
                     // The first of two requests: what the records build on.
                     None => {
-                        let bases = store.bases_outside(&wanted)?;
-                        return pipe.send(BASES, &ids(&bases));
+                        let bases = store.bases_outside(wanted)?;
+                        return pipe.send(BASES, bases.as_flattened());
                     }
                     Some((DEPTHS_NAMED, said)) => {
                         let (entries, rest) = said.as_chunks::<33>();
@@ -191,7 +188,7 @@ pub(super) fn upload(repo: &Repo, pipe: &mut Pipe) -> Result<()> {
                             (id, entry[32])
                         });
                         let known: HashMap<Id, u8> = known.collect();
-                        wire::give(&store, &wanted, &known, |chunk| pipe.send(CHUNK, chunk))?;
+                        wire::give(&store, wanted, &known, |chunk| pipe.send(CHUNK, chunk))?;
                         pipe.send(END, &[])?
                     }
                     Some(_) => return Err(confused()),
@@ -214,7 +211,7 @@ pub(super) fn receive(
     match tag {
         BASES => {
             let repo = open(place, false, limits)?;
-            let depths = repo.store()?.depths(&read_ids(&body)?)?;
+            let depths = repo.store()?.depths(read_ids(&body)?)?;
             let depths: Vec<u8> = depths.iter().map(|d| d.unwrap_or(255)).collect();
             pipe.send(DEPTHS, &depths)
         }

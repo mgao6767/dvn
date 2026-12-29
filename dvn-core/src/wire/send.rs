@@ -1,6 +1,6 @@
 use super::{
     BASES, BYE, CHUNK, CHUNKS, DEPTHS, DONE, END, FAILED, FILES, FORGOTTEN, HISTORY, INFO, OPEN,
-    PUSH, Pipe, RECORD, TREES, confused, failure, ids, lost, read_ids,
+    PUSH, Pipe, RECORD, TREES, chunk_ids, confused, failure, lost, read_ids,
 };
 use crate::{
     Error, Repo, Result, bad,
@@ -83,7 +83,7 @@ pub(crate) fn answer(
             }
         }
         TREES => {
-            for id in read_ids(body)? {
+            for &id in read_ids(body)? {
                 pipe.send(RECORD, &record("manifests", id, b"T")?)?
             }
         }
@@ -118,14 +118,14 @@ pub(crate) fn answer(
             }
         }
         CHUNKS => {
-            let wanted = read_ids(body)?;
-            let bases = store.bases_outside(&wanted)?;
-            pipe.send(BASES, &ids(&bases))?;
+            let wanted = chunk_ids(body)?;
+            let bases = store.bases_outside(wanted)?;
+            pipe.send(BASES, bases.as_flattened())?;
             let known = match pipe.next()? {
                 (DEPTHS, body) => known(bases, &body)?,
                 _ => return Err(confused()),
             };
-            give(store, &wanted, &known, |chunk| pipe.send(CHUNK, chunk))?
+            give(store, wanted, &known, |chunk| pipe.send(CHUNK, chunk))?
         }
         _ => return Err(confused()),
     }
@@ -197,6 +197,7 @@ impl Sending {
                 }
             }
             CHUNKS => {
+                let wanted = chunk_ids(body)?;
                 // One bit per chunk. Only walk the manifests if the
                 // receiver needs bytes, and once for all its requests.
                 if self.chunks.is_none() {
@@ -218,8 +219,8 @@ impl Sending {
                     self.chunks = Some(marks);
                 }
                 let marks = self.chunks.as_ref().unwrap();
-                for id in read_ids(body)? {
-                    if !store.is_marked(&id, marks)? {
+                for id in wanted {
+                    if !store.is_marked(id, marks)? {
                         return Err(confused());
                     }
                 }

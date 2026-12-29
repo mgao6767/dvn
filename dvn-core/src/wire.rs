@@ -37,7 +37,7 @@ pub(crate) const MAGIC: &[u8; 6] = b"DVNP1\n";
 /// The longest message. A record of metadata has at most 64 MiB.
 const MOST: usize = (64 << 20) + 4096;
 
-/// IDs in one request.
+/// The protocol limit for a chunk request. We batch other requests at this size too.
 pub(crate) const MANY: usize = 1 << 16;
 const OPEN: u8 = b'o';
 pub(crate) const INFO: u8 = b'i';
@@ -186,15 +186,22 @@ fn text(body: &mut Vec<u8>, text: &str) {
     body.extend((text.len() as u32).to_le_bytes());
     body.extend(text.as_bytes())
 }
-pub(crate) fn ids(all: &[Id]) -> Vec<u8> {
-    all.concat()
-}
-pub(crate) fn read_ids(body: &[u8]) -> Result<Vec<Id>> {
+pub(crate) fn read_ids(body: &[u8]) -> Result<&[Id]> {
     let (all, rest) = body.as_chunks::<32>();
     if !rest.is_empty() {
         return Err(confused());
     }
-    Ok(all.to_vec())
+    Ok(all)
+}
+
+/// Only a request for chunks has a fixed limit on the number of IDs.
+/// The answer may name more bases than the request named chunks.
+pub(crate) fn chunk_ids(body: &[u8]) -> Result<&[Id]> {
+    let ids = read_ids(body)?;
+    if ids.len() > MANY {
+        return Err(confused());
+    }
+    Ok(ids)
 }
 
 /// The question for the commits that lead to `tips`, not past `stops`.
@@ -202,8 +209,8 @@ pub(crate) fn history(tips: &[Id], stops: &[Id]) -> Vec<u8> {
     // More stops than a message holds only cost commits that come twice.
     let stops = &stops[..stops.len().min(MOST / 64)];
     let mut body = (tips.len() as u32).to_le_bytes().to_vec();
-    body.extend(ids(tips));
-    body.extend(ids(stops));
+    body.extend_from_slice(tips.as_flattened());
+    body.extend_from_slice(stops.as_flattened());
     body
 }
 
@@ -474,6 +481,36 @@ impl<'a> Far<'a> {
         commits.flush()?;
         manifests.flush()
     }
+    /// Tell the sender which bases are already here. Release the list
+    /// and its depths before taking the chunks into the store.
+    fn ask_chunks(&mut self, store: &Store, part: &[Id]) -> Result<()> {
+        self.pipe.send(CHUNKS, part.as_flattened())?;
+        let (tag, body) = self.pipe.next()?;
+        let bases = match tag {
+            BASES => read_ids(&body)?,
+            FAILED => return Err(failure(&body)),
+            _ => return Err(confused()),
+        };
+        let depths = store.depths(bases)?;
+        if self.pipe.turns {
+            // The answer ended with the bases. The question goes again, and with it
+            // the chunks that are here, by their IDs.
+            let mut named = Vec::new();
+            for (base, depth) in bases.iter().zip(&depths) {
+                if let Some(depth) = depth {
+                    named.extend(base);
+                    named.push(*depth)
+                }
+            }
+            self.pipe.send(CHUNKS, part.as_flattened())?;
+            self.pipe.send(DEPTHS_NAMED, &named)?
+        } else {
+            // 255 says that a chunk is not here.
+            let depths: Vec<u8> = depths.iter().map(|d| d.unwrap_or(255)).collect();
+            self.pipe.send(DEPTHS, &depths)?
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Far<'_> {
@@ -495,7 +532,7 @@ impl Source for Far<'_> {
     }
     fn trees(&mut self, all: &[Id]) -> Result<()> {
         for part in all.chunks(MANY) {
-            self.pipe.send(TREES, &ids(part))?;
+            self.pipe.send(TREES, part.as_flattened())?;
             self.records(b"T")?
         }
         Ok(())
@@ -519,30 +556,7 @@ impl Source for Far<'_> {
     ) -> Result<(Vec<Id>, u64, u64)> {
         let (mut packs, mut chunks, mut bytes) = (Vec::new(), 0, 0);
         for part in wanted.chunks(MANY) {
-            self.pipe.send(CHUNKS, &ids(part))?;
-            let bases = match self.pipe.next()? {
-                (BASES, body) => read_ids(&body)?,
-                (FAILED, body) => return Err(failure(&body)),
-                _ => return Err(confused()),
-            };
-            let depths = store.depths(&bases)?;
-            if self.pipe.turns {
-                // The answer ended with the bases. The question goes again, and with it
-                // the chunks that are here, by their IDs.
-                let mut named = Vec::new();
-                for (base, depth) in bases.iter().zip(&depths) {
-                    if let Some(depth) = depth {
-                        named.extend(base);
-                        named.push(*depth)
-                    }
-                }
-                self.pipe.send(CHUNKS, &ids(part))?;
-                self.pipe.send(DEPTHS_NAMED, &named)?
-            } else {
-                // 255 says that a chunk is not here.
-                let depths: Vec<u8> = depths.iter().map(|d| d.unwrap_or(255)).collect();
-                self.pipe.send(DEPTHS, &depths)?
-            }
+            self.ask_chunks(store, part)?;
             let pipe = &mut *self.pipe;
             let wanted: BTreeSet<&Id> = part.iter().collect();
             let got = store.accept(dir, tmp, |take| {

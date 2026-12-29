@@ -10,16 +10,13 @@ history takes precedence over performance work. See the
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Check the boundaries of a remote request
+## 2. Check which replies can mark a file forgotten
 
 **2026-12-30.** The [protocol](docs/protocol.md#asking-for-records)
-allows 65,536 chunk IDs per request. At 65,537, the [HTTP handler](dvn-core/src/http/backend.rs)
-rejected a local request but the [stream handler](dvn-core/src/wire/send.rs)
-still looked for those chunks in an empty store and reported damage.
-Both reached storage at 65,536. [Decoding](dvn-core/src/wire.rs)
-copies 2 MiB for a full batch. Check the limit before lookup, share
-the check with push and borrow the IDs. Keep the distinct rules for
-bases, history and forgotten files. Check both transports and retries.
+allows forgotten IDs in a file answer. The [stream reader](dvn-core/src/wire.rs)
+takes them in a history or tree answer too. The [HTTP push reader](dvn-core/src/http/backend.rs)
+does its own check. Reproduce the difference. Keep one rule for
+records on both transports. Check partial replies, cleanup and retry.
 
 ## 3. Give shared reader decisions a format-independent home
 
@@ -29,6 +26,23 @@ Separate the common operations from format rules. Check pre-epoch
 dates, subsecond precision, unsupported features and I/O failures.
 
 ## Completed investigations
+
+### Check chunk requests before looking in the store
+
+**2026-12-30.** At 65,537 IDs the stream handler used to look for
+missing chunks and report damage. Both [handlers](dvn-core/src/wire.rs)
+now reject that request before lookup. Both reached the empty store
+at 65,535 and 65,536. The limit applies only to chunk requests.
+
+Reading 65,536 IDs now borrows the 2 MiB message. Decoding and
+summing one byte per ID fell from 354 to 11 microseconds over
+seven paired Windows runs. Walking the bytes directly took 11 in both.
+For 32 full batches [HTTP push](dvn-core/src/http.rs) produced the
+same retry ID in 13 ms instead of 71, with peak working set down
+from 135 to 68 MiB over five pairs. These measure the two functions
+in isolation. All 16 local push, clone, pull and restore cases passed
+with the two builds trading roles across stream and HTTP, both
+chunk profiles and both storage modes.
 
 ### Stop row scans when a piece returns no bytes
 

@@ -20,7 +20,7 @@ use crate::{
     web::{Advert, Client, Sent},
     wire::{
         self, BASES, CHUNK, CHUNKS, DEPTHS, DONE, END, FAILED, FILES, HISTORY, INFO, MAGIC,
-        PUSH_SEEN, Pipe, Session, TREES, confused, failure, ids, read_ids,
+        PUSH_SEEN, Pipe, Session, TREES, chunk_ids, confused, failure,
     },
 };
 use backend::{below, open, receive, upload};
@@ -204,7 +204,7 @@ fn load(client: &Client, store: &Store, wanted: &[Id]) -> Result<(u64, u64)> {
         true => HashMap::new(),
         false => {
             let mut body = MAGIC.to_vec();
-            message(&mut body, BASES, &ids(&bases));
+            message(&mut body, BASES, bases.as_flattened());
             wire::known(bases, &answered(client, &body, DEPTHS)?)?
         }
     };
@@ -229,6 +229,20 @@ fn load(client: &Client, store: &Store, wanted: &[Id]) -> Result<(u64, u64)> {
         send(&mut body)?
     }
     Ok((chunks, bytes))
+}
+
+/// Check the whole request before sending any chunks. A repeated
+/// request has the same IDs in order, even if the batches differ.
+fn requested(asked: &[(u8, Vec<u8>)]) -> Result<(Id, Vec<&[Id]>)> {
+    let len = asked.iter().map(|(_, body)| body.len() as u64).sum();
+    let mut key = blake3::Hasher::new();
+    key.update(&domain(CHUNKS, len));
+    let mut parts = Vec::with_capacity(asked.len());
+    for (_, body) in asked {
+        parts.push(chunk_ids(body)?);
+        key.update(body);
+    }
+    Ok((*key.finalize().as_bytes(), parts))
 }
 
 /// Push over HTTP: send the push, add what the server says it lacks, and send it again,
@@ -274,13 +288,12 @@ pub(crate) fn push(client: &Client, info: &Info, repo: &Repo, ask: &PushAsk) -> 
             None => return Err(confused()),
             Some((CHUNKS, _)) => {
                 // A server that asks again for what it was just sent would ask for ever.
-                let all: Vec<u8> = asked.iter().flat_map(|(_, body)| body.clone()).collect();
-                let key = id(CHUNKS, &all);
+                let (key, parts) = requested(&asked)?;
                 if sent.replace(key) == Some(key) {
                     return Err(confused());
                 }
-                for (_, body) in &asked {
-                    let new = load(client, &store, &read_ids(body)?)?;
+                for part in parts {
+                    let new = load(client, &store, part)?;
                     chunks += new.0;
                     bytes += new.1
                 }
@@ -434,6 +447,27 @@ pub fn backend(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repeated_chunk_request_can_change_its_batch_sizes() {
+        let ids = [[1; 32], [2; 32], [1; 32], [3; 32]];
+        let same = id(CHUNKS, ids.as_flattened());
+        for cut in 0..=ids.len() {
+            let asked = [
+                (CHUNKS, ids[..cut].as_flattened().to_vec()),
+                (CHUNKS, ids[cut..].as_flattened().to_vec()),
+            ];
+            let (key, parts) = requested(&asked).unwrap();
+            assert_eq!(key, same);
+            assert_eq!(parts, [&ids[..cut], &ids[cut..]]);
+        }
+        let mut asked = [(CHUNKS, ids.as_flattened().to_vec()), (CHUNKS, vec![0; 32])];
+        assert_ne!(requested(&asked).unwrap().0, same);
+        asked[1].1.pop();
+        assert!(requested(&asked).is_err());
+        asked[1].1.resize((wire::MANY + 1) * size_of::<Id>(), 0);
+        assert!(requested(&asked).is_err());
+    }
 
     /// No path of a request leads out of the root, and none names what is no repository.
     #[test]

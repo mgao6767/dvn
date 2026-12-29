@@ -10,16 +10,32 @@ history takes precedence over performance work. See the
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Bound temporary storage for multi-column keys
+## 2. Give the rebase editor a private working file
 
-**2026-12-29.** [Parquet and Feather](dvn-core/src/table/lookup/columns.rs)
-allocate candidate rows and a second array of matches for each group
-or batch. Check whether intersecting ordered matches in place helps.
-Measure dense matches, sparse hits and early misses. Preserve the
-first and last rows requested, errors, duplicates across windows
-and the number of key columns needed to rule out a group.
+**2026-12-29.** A malformed editor command left the list of commits
+in the temporary directory. [The editor](dvn-cli/src/todo.rs) writes
+to a name based on the process ID. Protect earlier files and check
+cleanup when starting, running or reading the editor fails.
+
+## 3. Resolve an interactive rebase plan once
+
+**2026-12-29.** [Rebase](dvn-core/src/sequence.rs) formats and scans
+the entire list of IDs again for each edited line. Measure large
+plans and small controls. Preserve ambiguity checks, the user's
+order and the branch, files, index and reflog on rejection.
 
 ## Completed investigations
+
+### Bound temporary storage for multi-column keys
+
+**2026-12-29.** [Parquet and Feather](dvn-core/src/table/lookup/columns.rs)
+intersect two bitmaps. A dense window takes 4 KiB instead of 144 KiB.
+On [524,288 rows](benchmarks/history.md#intersect-matches-in-a-window)
+the dense Parquet lookup fell from 19.70 to 18.17 ms. Sparse runs
+overlapped. All 4,096 combinations of three fields over four rows
+agreed with a row scan. The old and new builds gave identical answers
+on 48 further files and 80 damaged copies. The [reader cross-check](scripts/crosscheck.py)
+matched 1,155,628 cells across 44 Parquet and Feather files.
 
 ### Check the cost of reading a second Parquet piece
 

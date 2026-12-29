@@ -487,6 +487,48 @@ encoding and group size. The [earlier experiment](#checking-the-encoded-pages-af
 found that eagerly reading later columns added 21.80 MiB for a wide
 year. Keep the check within a piece the search already needs.
 
+### Intersect matches in a window
+
+**2026-12-29.** Compare `082785f` with the [shared column search](../dvn-core/src/table/lookup/columns.rs).
+In a window with 16,384 first-field matches the previous search held
+128 KiB of row numbers and 16 KiB of flags. Two bitmaps take 4 KiB
+in total. This is scratch space for the intersection alone. The
+single-field search still visits the column directly.
+
+Use eight revisions of 524,288 rows, in groups or batches of 32,768.
+Write three signed 32-bit columns with PyArrow. Use Snappy, dictionaries
+and version two pages for Parquet and LZ4 for Feather. In revision
+`i` starting at zero, set `firm` to 7 everywhere (dense), every 4,096
+rows (sparse) or only in row zero. Set other firms to `8 + i`. Set
+`year` to `1999 - i` except for 2020 in row zero. The amount `at` is
+the row number modulo 101 except for row zero, which has 505 in
+revision 3 and 500 otherwise.
+
+```sh
+dvn --threads 1 --memory 32MiB --json log --key firm=7,year=2020 --columns at -- panel.parquet
+```
+
+Repeat with `panel.feather`. PyArrow found exactly one matching row
+per revision. Both builds gave the same three changes in text and
+byte-identical JSON. These Windows medians and ranges include startup.
+Alternate the builds for seven runs after one warm-up each. Leave
+the system cache alone. These compressed files have many repeated
+values and Parquet groups can reuse earlier answers.
+
+| Format | Firm matches | Previous ms | Current ms |
+|---|---|---:|---:|
+| Parquet | Dense | 19.70 (19.4–20.5) | 18.17 (18.1–18.3) |
+| Parquet | Sparse | 17.31 (16.8–17.7) | 17.35 (16.8–17.6) |
+| Parquet | Row zero | 16.22 (15.8–16.4) | 16.16 (15.8–16.5) |
+| Feather | Dense | 113.33 (112.3–128.9) | 111.22 (102.8–112.7) |
+| Feather | Sparse | 89.47 (87.6–91.8) | 86.05 (85.7–87.4) |
+| Feather | Row zero | 75.97 (74.8–77.1) | 73.13 (72.4–74.9) |
+
+On the wider moving-row controls in [the observation benchmark](../scripts/observation-bench.py),
+use `200000 8 7 parquet` and `200000 8 7 feather`. The ranges overlapped.
+Parquet took 137 and 139 ms and Feather 365 and 362 ms respectively.
+Both builds identified the same older duplicate at either end.
+
 ### Follow two columns in Feather
 
 The same [benchmark](../scripts/observation-bench.py) can alternate

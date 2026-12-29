@@ -37,7 +37,31 @@ pub(super) fn gather(
     Ok(true)
 }
 
+impl Position {
+    fn count_unpaired(self, tally: &mut Tally<'_>) -> bool {
+        if self.new == NONE {
+            tally.removed += 1;
+            tally.keep(Mark::Removed, (u64::from(self.old), 0), |_| false);
+        } else if self.old == NONE {
+            tally.added += 1;
+            tally.keep(Mark::Added, (0, u64::from(self.new)), |_| false);
+        } else {
+            return false;
+        }
+        true
+    }
+}
+
 impl Runs<Position> {
+    /// A summary can count additions and removals in key order.
+    /// Shared rows still need file order to detect moves.
+    pub(super) fn record(&mut self, pair: Position, tally: &mut Tally<'_>) -> Result<()> {
+        if tally.pick.counts_only() && pair.count_unpaired(tally) {
+            return Ok(());
+        }
+        self.push(pair)
+    }
+
     pub(super) fn count(
         self,
         tables: &mut Tables<'_>,
@@ -99,14 +123,8 @@ fn count(
     }
     let mut at = 0;
     for pair in pending {
-        let (old, new) = (u64::from(pair.old), u64::from(pair.new));
-        if pair.new == NONE {
-            tally.removed += 1;
-            tally.keep(Mark::Removed, (old, 0), |_| false);
-        } else if pair.old == NONE {
-            tally.added += 1;
-            tally.keep(Mark::Added, (0, new), |_| false);
-        } else {
+        if !pair.count_unpaired(tally) {
+            let (old, new) = (u64::from(pair.old), u64::from(pair.new));
             let a = &was[at * widths.0..][..widths.0];
             let b = &now[at * widths.1..][..widths.1];
             tables.changed(a, b, (old, new), tally);

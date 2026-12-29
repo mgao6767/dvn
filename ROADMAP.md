@@ -11,11 +11,12 @@ history takes precedence over performance work. See the
 and Linux. Repeat it on APFS. Check locks, replacement and recovery
 before and after publication with an independent edit present.
 
-## 2. Check temporary writes while pairing rows
+## 2. Measure the cost of a short keyed listing
 
-**2026-12-29.** Measure temporary usage for wide composite keys
-and mostly disjoint inputs. Interrupt a write with a space limit,
-check cleanup and retry with the same memory allowance.
+**2026-12-29.** A three-row listing still orders 475,000 positions
+in the [disjoint case](benchmarks/keys.md#space-while-matching-mostly-disjoint-keys).
+Check whether a bounded selection can keep the exact change numbers,
+matching counts and row order under filters, offsets and late repeats.
 
 ## Completed investigations
 
@@ -100,17 +101,6 @@ matched direct counts on 6,561 tree pairs and cut the median for
 The first probe read 4.75 MiB for one sparse CSV edit. Reusing an
 unchanged prefix and the delimiter sample passed the original
 [4 MiB read limit](dvn-core/src/tests.rs) on Windows and Linux.
-No public declaration changed. Independent readers agreed on all
-3,168,341 cells across 263 files and detected 6,715 injected changes.
-The paired checks found 498 changed rows across 112 pairs, with
-224 exact restores and 16 damaged files restored.
-
-The Windows workspace passed 756 tests with nine ignored. After
-adding the temporary-file diagnostic and its regression test,
-the affected Windows suites passed all 411 enabled tests. Linux
-passed 263 library tests and all three keyed comparison tests for
-large files. Clippy, formatting and rustdoc passed. APFS remains
-untested here.
 
 ### Compare rows by position or by key
 
@@ -122,6 +112,19 @@ and used 7.3 MiB more peak memory. [Measurements and trade-offs](benchmarks/keys
 include ten million rows per side and the earlier in-memory comparison.
 Stopping a sort during both the fingerprint and position passes
 left no temporary files. A retry found the same change.
+
+The [Linux check](scripts/check-pair-space.py) filled private volumes
+during both sorts. Both failures left the inputs intact and returned
+every block and inode. A summary used to fail at 19 MiB as well.
+Counting unmatched rows during the merge reduced [temporary space](benchmarks/keys.md#space-while-matching-mostly-disjoint-keys)
+from 21,644,960 to 18,500,000 bytes. Shared rows still determine
+relative order. All 384 text and JSON comparisons matched the earlier
+build, including filters, ranges, reordering and late duplicates.
+
+Windows passed 778 release tests and Linux passed 277 library tests.
+The [reader checks](scripts/crosscheck.py) agreed on all 3,168,469
+cells in 271 files and detected 6,763 mutations. [Paired comparisons](scripts/check-diff.py)
+verified 498 changed rows, 224 exact restores and 16 damaged files.
 
 ### Reuse a Parquet lookup when the first field rules out a group
 

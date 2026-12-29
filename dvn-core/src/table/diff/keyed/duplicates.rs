@@ -90,7 +90,8 @@ fn repeated_keys_meet_across_runs_in_original_row_order() {
         .unwrap();
     }
     let mut twice = [Twice::default(), Twice::default()];
-    let pairs = join(rows, &mut twice, 64).unwrap();
+    let mut pairs = Runs::new(64);
+    join(rows, &mut twice, |pair| pairs.push(pair)).unwrap();
     for seen in twice {
         assert_eq!(seen.first, Some((17, 0)));
         assert_eq!(seen.count, 5000 - 17);

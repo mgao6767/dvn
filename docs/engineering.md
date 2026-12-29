@@ -99,8 +99,12 @@ from an anonymous temporary file. Sorting by key, side and row puts
 the first occurrence before [every repeat](../dvn-core/src/table/diff/keyed/duplicates.rs),
 even across runs. Check both versions before reporting a change.
 
-The [matcher](../dvn-core/src/table/diff/keyed.rs) uses the same sort
-to put paired positions in report order. Read [changed pairs](../dvn-core/src/table/diff/keyed/changes.rs)
+The [matcher](../dvn-core/src/table/diff/keyed.rs) emits one position
+per key. For [counts alone](../dvn-core/src/list.rs), additions and
+removals can be counted as their keys meet. Sort shared positions
+even then to detect a change in relative order. A range starting
+after the first change needs the order of all positions to count
+matches before the range. Read [changed pairs](../dvn-core/src/table/diff/keyed/changes.rs)
 in ascending order on each side. List changes and additions in new
 row order, then removals in old row order. The [old row cache](../dvn-core/src/table/diff/keyed/ahead.rs)
 allows a forward reader to show earlier values after a reorder.

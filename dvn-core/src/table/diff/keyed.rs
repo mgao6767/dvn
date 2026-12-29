@@ -101,12 +101,15 @@ impl Record for Position {
 
 /// All occurrences of a key meet here, including repeats in different runs.
 /// Only the first row of either version needs to be kept until the next key.
-fn join(notes: Runs<Row>, twice: &mut [Twice; 2], room: usize) -> Result<Runs<Position>> {
-    let mut pairs = Runs::new(room);
+fn join(
+    notes: Runs<Row>,
+    twice: &mut [Twice; 2],
+    mut visit: impl FnMut(Position) -> Result<()>,
+) -> Result<()> {
     let mut first = [None, None];
     let mut key = None;
     let mut emit = |[old, new]: [Option<Row>; 2]| {
-        pairs.push(Position {
+        visit(Position {
             old: old.map_or(NONE, |r| r.at),
             new: new.map_or(NONE, |r| r.at),
             changed: old.zip(new).is_some_and(|(a, b)| a.values != b.values),
@@ -131,22 +134,22 @@ fn join(notes: Runs<Row>, twice: &mut [Twice; 2], room: usize) -> Result<Runs<Po
     if key.is_some() {
         emit(first)?;
     }
-    Ok(pairs)
+    Ok(())
 }
 
 fn pair(
     tables: &mut Tables<'_>,
-    keys: &[usize],
-    most: usize,
+    scan: Scan<'_>,
     crew: Option<&Crew<'_>>,
     report: &mut Report<'_>,
     room: usize,
+    tally: &mut Tally<'_>,
 ) -> Result<Answer<Runs<Position>>> {
     if tables.old.count().max(tables.new.count()) >= u64::from(NONE) {
         return Ok(Err("a key takes no more than 4 billion rows"));
     }
     let mut twice = [Twice::default(), Twice::default()];
-    if let [key] = keys {
+    if let [key] = scan.keys {
         let columns = tables.columns;
         let key = &columns.shared[*key];
         twice[0].groups(tables.old, key.old, columns.numbers);
@@ -156,14 +159,14 @@ fn pair(
     }
     let mut notes = Runs::new(room - room / 4);
     if !twice.iter().any(Twice::found) {
-        let scan = Scan { keys, most };
         for new in [false, true] {
             if !tables.marks(new, &scan, crew, &mut notes)? {
                 return Ok(Err(ASTRAY));
             }
         }
     }
-    let pairs = join(notes, &mut twice, room / 4)?;
+    let mut pairs = Runs::new(room / 4);
+    join(notes, &mut twice, |pair| pairs.record(pair, tally))?;
     if twice[0].refuse(tables.old, "old", report)? || twice[1].refuse(tables.new, "new", report)? {
         return Ok(Err(ASTRAY));
     }
@@ -179,13 +182,14 @@ pub(super) fn compare(
     report: &mut Report<'_>,
 ) -> Result<Answer<()>> {
     let room = (report.room / 2).max(LEAST);
-    let pairs = match pair(&mut tables, keys, most, crew, report, room)? {
-        Ok(pairs) => pairs,
-        Err(why) => return Ok(Err(why)),
-    };
     let columns = tables.columns;
     let pick = columns.pick(report.opts, tables.old, tables.new);
     let mut tally = Tally::new(columns.shared.len(), &pick);
+    let scan = Scan { keys, most };
+    let pairs = match pair(&mut tables, scan, crew, report, room, &mut tally)? {
+        Ok(pairs) => pairs,
+        Err(why) => return Ok(Err(why)),
+    };
     if !pairs.count(&mut tables, room, most, &mut tally)? {
         return Ok(Err(ASTRAY));
     }

@@ -161,6 +161,11 @@ impl Pick {
                 None => true,
             }
     }
+
+    /// A range starting later still needs the number of matches before it.
+    pub fn counts_only(&self) -> bool {
+        self.most == 0 && self.from == 1
+    }
 }
 /// The changes that were picked in one part of a file. Their numbers count from its start.
 #[derive(Default)]

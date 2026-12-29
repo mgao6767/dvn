@@ -57,6 +57,45 @@ checksums and a retry reported one change. The [CLI regression test](../dvn-cli/
 also makes the temporary folder unavailable and repeats the comparison
 with enough memory to finish in RAM.
 
+## Space while matching mostly disjoint keys
+
+**2026-12-29.** Run the [Linux check](../scripts/check-pair-space.py)
+with unprivileged user namespaces available. Each test volume exists
+only in the child process's private mount namespace.
+
+```sh
+python3 scripts/check-pair-space.py target/debug/dvn
+```
+
+Each CSV has 250,000 rows keyed by a 40-character code and an integer.
+Only 25,000 keys occur on both sides. With one worker at 32 MiB, the
+first sort writes 500,000 fingerprints of 37 bytes each. A listing
+orders 475,000 positions, each nine bytes. The two files overlap for
+part of the merge.
+
+On Linux under WSL, a 1 MiB tmpfs filled while writing fingerprints.
+A 19 MiB tmpfs filled while writing positions for a three-row listing.
+Both returned `no-space` and exit 5 with empty stdout. Free blocks and
+inodes returned to their original counts before each mount disappeared.
+The retry reported 225,000 additions, 225,000 removals and no changed
+values. The first three additions began on line 25,002. Both input
+checksums survived every run.
+
+Before, `--limit 0` also ran out of space at 19 MiB. Counting unmatched
+keys during the merge now leaves just 25,000 shared positions to order
+in memory. The summary fits. Sampling open temporary files every 5 ms
+on unrestricted runs gave a peak of 18,500,000 bytes for the summary,
+down from 21,644,960. The listing still used 21,644,960 bytes.
+
+Windows release builds gave byte-identical JSON on the same inputs.
+These are medians of seven runs per build after warming each once,
+alternating their order. Process I/O includes the temporary files.
+
+| Changes shown | ms before | ms after | MiB read before | MiB read after | MiB written before | MiB written after |
+|---|---:|---:|---:|---:|---:|---:|
+| 0 | 297.45 | 271.49 | 100.24 | 96.16 | 21.72 | 17.64 |
+| 3 | 297.04 | 297.22 | 101.24 | 101.24 | 21.72 | 21.72 |
+
 ## Earlier in-memory comparison
 
 **2026-12-29.** [Column selection](../dvn-core/src/table/diff/compare.rs)

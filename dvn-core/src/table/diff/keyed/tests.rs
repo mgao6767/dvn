@@ -34,7 +34,8 @@ fn positions_and_changes_agree_with_direct_key_lookups() {
                 }
             }
             let mut twice = [Twice::default(), Twice::default()];
-            let pairs = join(rows, &mut twice, 4096).unwrap();
+            let mut pairs = Runs::new(4096);
+            join(rows, &mut twice, |pair| pairs.push(pair)).unwrap();
             assert!(!twice.iter().any(Twice::found));
             let mut result = Vec::new();
             pairs
@@ -62,6 +63,50 @@ fn positions_and_changes_agree_with_direct_key_lookups() {
                 }
             }
             assert_eq!(result, expected);
+        }
+    }
+}
+
+#[test]
+fn a_summary_sorts_only_shared_rows_unless_the_start_depends_on_order() {
+    use crate::{DiffOptions, list::Pick};
+    for (from, limit, retained) in [(1, 0, 2), (2, 0, 4), (1, 1, 4)] {
+        let opts = DiffOptions {
+            limit: Some(limit),
+            changes: Some((from, 8)),
+            ..Default::default()
+        };
+        let pick = Pick::new(&opts, None);
+        let mut tally = Tally::new(0, &pick);
+        let mut pairs = Runs::new(64);
+        for (old, new) in [(2, 0), (NONE, 1), (1, NONE), (0, 2)] {
+            pairs
+                .record(
+                    Position {
+                        old,
+                        new,
+                        changed: false,
+                    },
+                    &mut tally,
+                )
+                .unwrap();
+        }
+        let mut stored = Vec::new();
+        pairs
+            .sorted(|p| {
+                stored.push((p.old, p.new));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(stored.len(), retained);
+        if retained == 2 {
+            assert_eq!(stored, [(2, 0), (0, 2)]);
+            assert_eq!((tally.added, tally.removed), (1, 1));
+            let mut kept = Kept::default();
+            kept.join(tally.found, &pick, 0, 0).unwrap();
+            assert_eq!(kept.after(), 2);
+        } else {
+            assert_eq!(tally.rows(), 0);
         }
     }
 }

@@ -7,9 +7,9 @@ use super::{
     RECORD, TREES, confused, failure, files, history, read_ids,
 };
 use crate::{
-    Limits, Result,
+    Result,
     buffer::Buffer,
-    format::{Id, Records},
+    format::Id,
     maintenance::Scratch,
     pack::Store,
     remote::{Have, Source},
@@ -20,19 +20,16 @@ use std::{
 };
 
 pub(crate) struct Incoming {
-    pub(crate) dir: Scratch,
     // The record kind is part of its ID. Commits, trees and file records
     // can share one flat directory until they reach the repository.
-    records: Records,
+    pub(crate) dir: Scratch,
     forgotten: BTreeSet<Id>,
 }
 
 impl Incoming {
-    pub(crate) fn new(limits: Limits, tmp: &Path) -> Result<Self> {
-        let dir = Scratch::incoming(tmp)?;
+    pub(crate) fn new(tmp: &Path) -> Result<Self> {
         Ok(Self {
-            records: Records::new(dir.path(), limits),
-            dir,
+            dir: Scratch::incoming(tmp)?,
             forgotten: BTreeSet::new(),
         })
     }
@@ -59,17 +56,13 @@ impl Incoming {
                     if !kinds.contains(kind) {
                         return Err(confused());
                     }
-                    self.records.put(*kind, payload)?;
+                    self.dir.put(*kind, payload)?;
                 }
                 FORGOTTEN if question == FILES => forgotten.extend(read_ids(&body)?),
                 END => return Ok(forgotten),
                 _ => return Err(confused()),
             }
         }
-    }
-
-    pub(crate) fn flush(&self) -> Result<()> {
-        self.records.flush()
     }
 
     pub(crate) fn note_forgotten(
@@ -108,10 +101,10 @@ pub(crate) struct Far<'a> {
 }
 
 impl<'a> Far<'a> {
-    pub(crate) fn new(pipe: &'a mut Pipe, limits: Limits, tmp: &Path) -> Result<Self> {
+    pub(crate) fn new(pipe: &'a mut Pipe, tmp: &Path) -> Result<Self> {
         Ok(Self {
             pipe,
-            incoming: Incoming::new(limits, tmp)?,
+            incoming: Incoming::new(tmp)?,
         })
     }
 
@@ -119,9 +112,7 @@ impl<'a> Far<'a> {
         self.pipe.send(question, body.as_ref())?;
         // The list of commits we have can be large.
         drop(body);
-        let forgotten = self.incoming.read(question, || self.pipe.answer())?;
-        self.incoming.flush()?;
-        Ok(forgotten)
+        self.incoming.read(question, || self.pipe.answer())
     }
 
     /// Tell the sender which bases are already here. Release the list

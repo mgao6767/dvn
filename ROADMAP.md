@@ -14,17 +14,23 @@ with `TMPDIR` on APFS. Confirm that both competing opens report
 `repository-busy` and that independent edits survive recovery on
 both sides of publication.
 
-## 2. Reduce time spent staging incoming records
+## 2. Avoid a second temporary copy of HTTP push records
 
-**2026-12-30.** For a 512-file [HTTP push](docs/investigations/repository.md#measure-the-cost-of-staging-an-http-push)
-on ext4, moving staging under the lock raised median writer lock time
-from 200 to 664 ms. The request file added 98,006 bytes to 124,104
-bytes of staged records. Test writing private copies without syncing
-them. Keep the checks and durable writes before publication. Then try
-using the existing record memory budget for the request and check
-what happens when it spills to disk.
+**2026-12-30.** In the [512-file run](docs/investigations/repository.md#measure-the-cost-of-staging-an-http-push)
+the request file added 98,006 bytes to 124,104 bytes of staged records.
+Try using the existing record memory budget for the request. Check
+small requests and ones that spill to disk at the minimum memory limit.
 
 ## Recent results
+
+### Reduce time spent staging incoming records
+
+**2026-12-30.** [Direct writes](docs/investigations/repository.md#write-a-private-copy-once)
+in the private transfer directory reduced median total writer lock
+time on ext4 from 639 to 261 ms for 512 files and from 113 to 67 ms
+for one. Only the durable copies need syncing. The tip, restored bytes
+and outcome of a competing push stayed the same. The [interruption tests](dvn-cli/tests/remote/web/transfer.rs)
+cover an empty incoming record and the rename of a durable copy.
 
 ### Check the branch before storing records for a force push
 

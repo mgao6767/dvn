@@ -42,7 +42,15 @@ fn gc_recovers_interrupted_incoming_records() {
     let (_, ann, bob) = shared(&s, true);
     ann.commit("a.csv", "x\r\n1\r\n", "first");
     ann.ok(&["push"]);
-    for point in ["incoming-created", "receive-chunks", "receive-records"] {
+    for point in [
+        "incoming-created",
+        "incoming-record",
+        "receive-chunks",
+        // A fetch stops once. An HTTP push can retry after each
+        // durable rename and finish the remaining records on its own.
+        "record-renamed",
+        "receive-records",
+    ] {
         let tmp = stop_client(&bob, &["fetch"], point);
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0, "{point}");
         let dir = incoming_records(&bob);
@@ -528,7 +536,7 @@ fn a_push_over_a_web_server_that_is_interrupted_harms_nothing() {
     // Where the program at the server ends, and whether the branch has moved by then.
     let there = [
         ("http-push-buffered", false),
-        ("record-renamed", false),
+        ("incoming-record", false),
         ("http-chunks", false),
         ("http-chunks-named", false),
         ("before-head", false),

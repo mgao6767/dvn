@@ -477,7 +477,7 @@ pub fn answer_other(
             return match pipe.next()? {
                 (PUSH, body) => {
                     let ask = PushAsk::decode(&body)?;
-                    let mut source = Far::new(pipe, limits, &repo.db.join("tmp"))?;
+                    let mut source = Far::new(pipe, &repo.db.join("tmp"))?;
                     let done = repo.accept_push(&mut source, &ask)?;
                     pipe.send(DONE, &done.encode())?;
                     pipe.flush()

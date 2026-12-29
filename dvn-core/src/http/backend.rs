@@ -24,9 +24,9 @@ struct Fed {
 }
 
 impl Fed {
-    fn read(pipe: &mut Pipe, limits: Limits, tmp: &Path) -> Result<Self> {
+    fn read(pipe: &mut Pipe, tmp: &Path) -> Result<Self> {
         let mut fed = Self {
-            incoming: wire::Incoming::new(limits, tmp)?,
+            incoming: wire::Incoming::new(tmp)?,
             answered: HashMap::new(),
             asks: Vec::new(),
         };
@@ -41,7 +41,6 @@ impl Fed {
             }
             fed.answered.insert(key, forgotten);
         }
-        fed.incoming.flush()?;
         Ok(fed)
     }
 
@@ -236,7 +235,7 @@ pub(super) fn receive(
                 .named("remote-changed")
                 .next("see what is there now", "dvn fetch"));
             }
-            let mut fed = Fed::read(pipe, limits, &repo.db.join("tmp"))?;
+            let mut fed = Fed::read(pipe, &repo.db.join("tmp"))?;
             if ask.tip.is_none() && now.is_none() && seen.is_some() {
                 return pipe.send(DONE, &Accepted::default().encode());
             }
@@ -277,7 +276,7 @@ mod tests {
         message(&mut body, END, &[]);
         let tmp = tempfile::tempdir().unwrap();
         let mut pipe = Pipe::new(std::io::Cursor::new(body), std::io::sink());
-        let mut fed = Fed::read(&mut pipe, Limits::default(), tmp.path()).unwrap();
+        let mut fed = Fed::read(&mut pipe, tmp.path()).unwrap();
         fed.files(&[(first, true)]).unwrap();
         assert!(!fed.forgotten(&first));
     }
@@ -297,7 +296,7 @@ mod tests {
             }
             let tmp = tempfile::tempdir().unwrap();
             let mut pipe = Pipe::new(std::io::Cursor::new(body), std::io::sink());
-            let fed = Fed::read(&mut pipe, Limits::default(), tmp.path());
+            let fed = Fed::read(&mut pipe, tmp.path());
             if same {
                 let mut fed = fed.unwrap();
                 fed.files(&files).unwrap();

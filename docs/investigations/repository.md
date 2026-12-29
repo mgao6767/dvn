@@ -323,6 +323,27 @@ fresh clone reproduced every byte. With the last byte of a force push
 withheld, another push and `gc` completed. Resuming the first returned
 `remote-changed` and left the second tip in place on both revisions.
 
+#### Write a private copy once
+
+The [transfer directory](../../dvn-core/src/maintenance.rs) is private
+and never reused. Write each framed record directly with exclusive
+creation. On error the transfer stops. A retry starts in a different
+directory. The [receiver](../../dvn-core/src/remote/receive.rs) still
+checks the IDs and syncs its own copies before publishing references.
+
+In a first paired run, overlapping builds and tests coincided with
+wide variation for 512 files. Total lock times ranged from 751 to
+2,569 ms at `8eb549d` and from 283 to 1,088 ms with direct writes.
+Repeating the same five-run comparison without competing builds or
+tests gave these results. Temporary space was unchanged.
+
+| Files | Staging | Total writer lock, ms | Longest hold, ms | Push, ms |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | `8eb549d` | 113 (106–127) | 49 | 126 |
+| 1 | Direct | 67 (65–70) | 37 | 83 |
+| 512 | `8eb549d` | 639 (630–701) | 382 | 657 |
+| 512 | Direct | 261 (254–278) | 218 | 280 |
+
 ### Keep a forgotten file notice with its answer
 
 **2026-12-30.** With a notice in a history or tree reply, a two-commit

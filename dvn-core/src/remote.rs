@@ -245,7 +245,7 @@ impl Other {
         let tmp = destination.db.join("tmp");
         Ok(match self {
             Self::Near(repo) => Box::new(Local::new(repo)?),
-            Self::Far(session) => Box::new(Far::new(&mut session.pipe, destination.limits, &tmp)?),
+            Self::Far(session) => Box::new(Far::new(&mut session.pipe, &tmp)?),
             Self::Web(web) => Box::new(web.source(&tmp)?),
         })
     }

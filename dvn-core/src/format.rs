@@ -281,12 +281,21 @@ pub fn publish(path: &Path, data: &[u8]) -> Result<()> {
     sync_dir(parent)
 }
 pub fn put(dir: &Path, kind: u8, data: &[u8]) -> Result<Id> {
+    put_with(dir, kind, data, publish)
+}
+
+pub(crate) fn put_with(
+    dir: &Path,
+    kind: u8,
+    data: &[u8],
+    write: impl FnOnce(&Path, &[u8]) -> Result<()>,
+) -> Result<Id> {
     let key = record_id(kind, data)?;
     let p = dir.join(hex(&key));
     if p.try_exists()? {
         unframe(&read_small(&p)?, kind, Some(key))?;
     } else {
-        publish(&p, &framed(kind, data, key))?;
+        write(&p, &framed(kind, data, key))?;
     }
     Ok(key)
 }

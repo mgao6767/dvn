@@ -71,6 +71,19 @@ impl Scratch {
         &self.path
     }
 
+    /// No published name points into this directory. A failed write
+    /// ends the transfer and a retry starts in a fresh directory.
+    /// The receiver verifies the records again and syncs its own copies.
+    pub(crate) fn put(&self, kind: u8, data: &[u8]) -> Result<Id> {
+        use std::io::Write;
+        put_with(&self.path, kind, data, |path, bytes| {
+            let mut file = fs::File::create_new(path)?;
+            stop("incoming-record");
+            io_fault("incoming-record")?;
+            Ok(file.write_all(bytes)?)
+        })
+    }
+
     fn clear(&self) -> std::io::Result<()> {
         if crate::paths::link(&self.path.symlink_metadata()?) {
             return Ok(());
@@ -326,6 +339,19 @@ impl Repo {
         }
         Ok((garbage, empty_dirs, bytes))
     }
+}
+
+#[test]
+fn incoming_records_are_checked_before_reuse() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = Scratch::incoming(tmp.path()).unwrap();
+    let key = dir.put(b'T', b"tree").unwrap();
+    let path = dir.path().join(hex(&key));
+    assert_eq!(fs::read(&path).unwrap(), frame(b'T', b"tree").unwrap());
+    assert_eq!(dir.put(b'T', b"tree").unwrap(), key);
+    fs::write(&path, frame(b'T', b"other").unwrap()).unwrap();
+    assert!(dir.put(b'T', b"tree").is_err());
+    assert_eq!(fs::read(path).unwrap(), frame(b'T', b"other").unwrap());
 }
 
 #[test]

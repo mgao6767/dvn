@@ -500,7 +500,7 @@ fn a_buffered_push_checks_for_an_overlapping_update_under_the_lock() {
         .env("DVN_TEST_STOP", "http-push-buffered")
         .env("DVN_TEST_WAIT", "1")
         // A stale push should be refused before trying to store its records.
-        .env("DVN_TEST_IO", "first-record-sync")
+        .env("DVN_TEST_IO", "incoming-record")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

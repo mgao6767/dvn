@@ -387,9 +387,7 @@ fn overlapping_transfers_have_private_folders() {
     // Keep them all live until the last has opened. Dropping one must
     // leave all later transfers intact.
     let tmp = tempfile::tempdir().unwrap();
-    let transfers = crate::parallel::map(16, &[(); 64], |_| {
-        Incoming::new(Limits::default(), tmp.path())
-    });
+    let transfers = crate::parallel::map(16, &[(); 64], |_| Incoming::new(tmp.path()));
     for transfer in transfers {
         let transfer = transfer.unwrap();
         let root = transfer.dir.path().to_owned();
@@ -411,7 +409,7 @@ fn a_tree_answer_cannot_mark_a_file_forgotten() {
     let reply = [message(FORGOTTEN, &file), message(END, &[])].concat();
     let mut pipe = Pipe::new(std::io::Cursor::new(reply), std::io::sink());
     let tmp = tempfile::tempdir().unwrap();
-    let mut far = Far::new(&mut pipe, Limits::default(), tmp.path()).unwrap();
+    let mut far = Far::new(&mut pipe, tmp.path()).unwrap();
     let err = far.trees(&[[2; 32]]).unwrap_err();
     assert_eq!(err.name, "remote-failed");
     assert!(!far.forgotten(&file));
@@ -429,7 +427,7 @@ fn forgotten_files_belong_to_one_complete_file_answer() {
     ] {
         let mut pipe = Pipe::new(std::io::Cursor::new(bytes), std::io::sink());
         let tmp = tempfile::tempdir().unwrap();
-        let mut far = Far::new(&mut pipe, Limits::default(), tmp.path()).unwrap();
+        let mut far = Far::new(&mut pipe, tmp.path()).unwrap();
         let dir = far.commits().to_owned();
         assert_eq!(far.files(&files).is_ok(), valid);
         assert_eq!(far.forgotten(&first), valid);

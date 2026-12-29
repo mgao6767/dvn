@@ -6,6 +6,7 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 
 ## Unreleased
 
+- **Shorten the writer lock during transfers.** Fetch and push write temporary records directly. The receiver still verifies and syncs the copies it keeps before moving a branch.
 - **Report a stale HTTP force push before storing records.** If another push moved the branch, the server reports `remote-changed` even when writing the incoming records would fail.
 - **Keep unrelated files when transfers finish.** Fetch, push and remote repair now remove only recognised records or packs from their temporary directories. They leave links and nested directories alone.
 - **Recover interrupted transfers with `dvn gc`.** Fetch and push now stage incoming records in the receiving repository. If the process exits early, garbage collection can remove the records. An unknown file or link keeps the entire directory in place.

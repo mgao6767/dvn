@@ -452,15 +452,13 @@ impl Transfer<'_> {
             let payload = unframe(&raw, kind, Some(*id)).map_err(about)?.to_vec();
             Ok((kind, payload))
         });
-        let records = Records::new(self.dir.path(), self.web.limits);
         let mut all = Vec::with_capacity(got.len());
         for (id, got) in ids.iter().zip(got) {
             let (kind, payload) = got?;
-            records.put(kind, &payload)?;
+            self.dir.put(kind, &payload)?;
             self.filed.insert(*id);
             all.push((kind, payload))
         }
-        records.flush()?;
         Ok(all)
     }
     /// What the last commit of a branch there holds is not forgotten, whatever the list

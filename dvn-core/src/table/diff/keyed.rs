@@ -10,6 +10,7 @@
 mod ahead;
 mod changes;
 mod duplicates;
+mod positions;
 mod runs;
 mod scan;
 #[cfg(test)]
@@ -17,9 +18,14 @@ mod tests;
 
 use super::{ASTRAY, Answer, Crew, Plan, Tables, Tally, values::parts};
 use crate::format::Reader;
-use crate::{Result, list::Kept, report::Report};
+use crate::{
+    Result,
+    list::{Kept, Pick},
+    report::Report,
+};
 use ahead::Ahead;
 use duplicates::Twice;
+use positions::Positions;
 use runs::{Record, Runs};
 use scan::Scan;
 
@@ -143,8 +149,8 @@ fn pair(
     crew: Option<&Crew<'_>>,
     report: &mut Report<'_>,
     room: usize,
-    tally: &mut Tally<'_>,
-) -> Result<Answer<Runs<Position>>> {
+    pick: &Pick,
+) -> Result<Answer<Positions>> {
     if tables.old.count().max(tables.new.count()) >= u64::from(NONE) {
         return Ok(Err("a key takes no more than 4 billion rows"));
     }
@@ -165,8 +171,8 @@ fn pair(
             }
         }
     }
-    let mut pairs = Runs::new(room / 4);
-    join(notes, &mut twice, |pair| pairs.record(pair, tally))?;
+    let mut pairs = Positions::new(room / 4, tables.old.count(), pick);
+    join(notes, &mut twice, |pair| pairs.record(pair))?;
     if twice[0].refuse(tables.old, "old", report)? || twice[1].refuse(tables.new, "new", report)? {
         return Ok(Err(ASTRAY));
     }
@@ -184,18 +190,16 @@ pub(super) fn compare(
     let room = (report.room / 2).max(LEAST);
     let columns = tables.columns;
     let pick = columns.pick(report.opts, tables.old, tables.new);
-    let mut tally = Tally::new(columns.shared.len(), &pick);
     let scan = Scan { keys, most };
-    let pairs = match pair(&mut tables, scan, crew, report, room, &mut tally)? {
+    let pairs = match pair(&mut tables, scan, crew, report, room, &pick)? {
         Ok(pairs) => pairs,
         Err(why) => return Ok(Err(why)),
     };
-    if !pairs.count(&mut tables, room, most, &mut tally)? {
+    let mut tally = Tally::new(columns.shared.len(), &pick);
+    let mut kept = Kept::default();
+    if !pairs.count(&mut tables, room, most, &mut tally, &mut kept)? {
         return Ok(Err(ASTRAY));
     }
-    // There is just one tally, already in report order.
-    let mut kept = Kept::default();
-    kept.join(std::mem::take(&mut tally.found), &pick, 0, 0)?;
     let mut old = Ahead::new(tables.old);
     let mut tables = Tables {
         old: &mut old,

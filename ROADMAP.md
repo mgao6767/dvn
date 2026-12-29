@@ -5,20 +5,29 @@ question and check what has already landed. A reproduced risk to data or
 history takes precedence over performance work. See the
 [engineering guide](docs/engineering.md) for how to judge a change.
 
-## 1. Check overlapping restores on macOS
+## 1. Protect independently created files during recovery
+
+**2026-12-29.** Stop at `plan` before checkout stages an addition,
+then independently create the file with the bytes of the target.
+Two recoveries removed the file. Different bytes survived. Distinguish
+preparation from installation and test a retry after partial rollback.
+
+## 2. Check overlapping restores on macOS
 
 **2026-12-29.** The controlled restore case below passes on Windows
 and Linux. Repeat it on APFS. Check locks, replacement and recovery
 before and after publication with an independent edit present.
 
-## 2. Measure the cost of a short keyed listing
-
-**2026-12-29.** A three-row listing still orders 475,000 positions
-in the [disjoint case](benchmarks/keys.md#space-while-matching-mostly-disjoint-keys).
-Check whether a bounded selection can keep the exact change numbers,
-matching counts and row order under filters, offsets and late repeats.
-
 ## Completed investigations
+
+### Bound a short keyed listing
+
+**2026-12-29.** [Row positions](dvn-core/src/table/diff/keyed/positions.rs)
+now use gaps for additions and retain only the earliest removals
+that can be shown. A worker asking for changes 2 to 4 kept 10,000
+matches. [Four suffice](dvn-core/src/list.rs). The [three-row listing](benchmarks/keys.md#short-listings)
+fell from 299 to 276 ms and now fits on a 19 MiB volume. Both builds
+agreed on 576 comparisons. Deep offsets still use the full sort.
 
 ### Check IPAC records while following a key
 
@@ -105,25 +114,11 @@ unchanged prefix and the delimiter sample passed the original
 ### Compare rows by position or by key
 
 **2026-12-29.** [Sorted runs](dvn-core/src/table/diff/keyed/runs.rs)
-keep key fingerprints and paired positions within separate allowances.
-On two CSVs with a million rows each, `diff --key id` at 32 MiB took
-0.77 s instead of 1.83 s. At 512 MiB it took 0.67 s instead of 0.68 s
-and used 7.3 MiB more peak memory. [Measurements and trade-offs](benchmarks/keys.md)
-include ten million rows per side and the earlier in-memory comparison.
-Stopping a sort during both the fingerprint and position passes
-left no temporary files. A retry found the same change.
-
-The [Linux check](scripts/check-pair-space.py) filled private volumes
-during both sorts. Both failures left the inputs intact and returned
-every block and inode. A summary used to fail at 19 MiB as well.
-Counting unmatched rows during the merge reduced [temporary space](benchmarks/keys.md#space-while-matching-mostly-disjoint-keys)
-from 21,644,960 to 18,500,000 bytes. Shared rows still determine
-relative order. All 384 text and JSON comparisons matched the earlier
-build, including filters, ranges, reordering and late duplicates.
-
-Windows passed 778 release tests and Linux passed 277 library tests.
-The [reader checks](scripts/crosscheck.py) agreed on all 3,168,469
-cells in 271 files and detected 6,763 mutations. [Paired comparisons](scripts/check-diff.py)
+cut [one million rows per side](benchmarks/keys.md) at 32 MiB from
+1.83 to 0.77 s. Both interruption and a [full volume](scripts/check-pair-space.py)
+left the inputs intact. A retry found the expected changes. The
+[reader checks](scripts/crosscheck.py) agreed on all 3,168,469 cells
+in 271 files and detected 6,763 mutations. [Paired comparisons](scripts/check-diff.py)
 verified 498 changed rows, 224 exact restores and 16 damaged files.
 
 ### Reuse a Parquet lookup when the first field rules out a group

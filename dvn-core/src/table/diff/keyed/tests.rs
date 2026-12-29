@@ -34,12 +34,19 @@ fn positions_and_changes_agree_with_direct_key_lookups() {
                 }
             }
             let mut twice = [Twice::default(), Twice::default()];
-            let mut pairs = Runs::new(4096);
-            join(rows, &mut twice, |pair| pairs.push(pair)).unwrap();
+            let pick = Pick::new(
+                &crate::DiffOptions {
+                    limit: Some(u64::MAX),
+                    ..Default::default()
+                },
+                None,
+            );
+            let mut pairs = Positions::new(4096, old.len() as u64, &pick);
+            join(rows, &mut twice, |pair| pairs.record(pair)).unwrap();
             assert!(!twice.iter().any(Twice::found));
             let mut result = Vec::new();
             pairs
-                .sorted(|row| {
+                .sorted(new.len() as u32, |row| {
                     result.push(row);
                     Ok(())
                 })
@@ -68,46 +75,87 @@ fn positions_and_changes_agree_with_direct_key_lookups() {
 }
 
 #[test]
-fn a_summary_sorts_only_shared_rows_unless_the_start_depends_on_order() {
-    use crate::{DiffOptions, list::Pick};
-    for (from, limit, retained) in [(1, 0, 2), (2, 0, 4), (1, 1, 4)] {
-        let opts = DiffOptions {
-            limit: Some(limit),
-            changes: Some((from, 8)),
+fn a_summary_sorts_only_shared_rows_and_reconstructs_gaps() {
+    let pick = Pick::new(
+        &crate::DiffOptions {
+            limit: Some(0),
             ..Default::default()
-        };
-        let pick = Pick::new(&opts, None);
-        let mut tally = Tally::new(0, &pick);
-        let mut pairs = Runs::new(64);
-        for (old, new) in [(2, 0), (NONE, 1), (1, NONE), (0, 2)] {
-            pairs
-                .record(
-                    Position {
-                        old,
-                        new,
-                        changed: false,
-                    },
-                    &mut tally,
-                )
-                .unwrap();
-        }
-        let mut stored = Vec::new();
+        },
+        None,
+    );
+    let mut pairs = Positions::new(64, 3, &pick);
+    for (old, new) in [(2, 0), (NONE, 1), (1, NONE), (0, 2)] {
         pairs
-            .sorted(|p| {
-                stored.push((p.old, p.new));
-                Ok(())
+            .record(Position {
+                old,
+                new,
+                changed: false,
             })
             .unwrap();
-        assert_eq!(stored.len(), retained);
-        if retained == 2 {
-            assert_eq!(stored, [(2, 0), (0, 2)]);
-            assert_eq!((tally.added, tally.removed), (1, 1));
-            let mut kept = Kept::default();
-            kept.join(tally.found, &pick, 0, 0).unwrap();
-            assert_eq!(kept.after(), 2);
-        } else {
-            assert_eq!(tally.rows(), 0);
+    }
+    let mut result = Vec::new();
+    let removed = pairs
+        .sorted(4, |p| {
+            result.push((p.old, p.new));
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(result, [(2, 0), (NONE, 1), (0, 2), (NONE, 3)]);
+    let mut tally = Tally::new(0, &pick);
+    let mut kept = Kept::default();
+    removed.append(&mut tally, &mut kept).unwrap();
+    assert_eq!(tally.removed, 1);
+    assert_eq!(kept.after(), 1);
+}
+
+#[test]
+fn a_short_listing_counts_all_removals_but_keeps_only_the_requested_rows() {
+    use super::super::Mark;
+    for (start, limit, only, expected, matching, after) in [
+        (1, 2, None, vec![(1, 0), (2, 2)], 7, 5),
+        (3, 2, Some(Mark::Removed), vec![(3, 5), (4, 7)], 7, 3),
+        (3, 0, Some(Mark::Removed), vec![], 7, 5),
+        (3, 1, Some(Mark::Changed), vec![], 0, 0),
+        (8, 9, None, vec![], 7, 0),
+    ] {
+        let pick = Pick::new(
+            &crate::DiffOptions {
+                limit: Some(limit),
+                only,
+                changes: Some((start, 9)),
+                ..Default::default()
+            },
+            None,
+        );
+        let mut pairs = Positions::new(256, 14, &pick);
+        for old in [12, 7, 13, 5, 2, 9, 0] {
+            pairs
+                .record(Position {
+                    old,
+                    new: NONE,
+                    changed: false,
+                })
+                .unwrap();
         }
+        let removed = pairs
+            .sorted(0, |_| panic!("unpaired row in sort"))
+            .unwrap()
+            .unwrap();
+        let mut tally = Tally::new(0, &pick);
+        let mut kept = Kept::default();
+        removed.append(&mut tally, &mut kept).unwrap();
+        assert_eq!(
+            (tally.removed, kept.matching, kept.after()),
+            (7, matching, after)
+        );
+        let rows = kept.list.read().unwrap().next(10).unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|entry| (entry.n, entry.old.start))
+                .collect::<Vec<_>>(),
+            expected
+        );
     }
 }
 

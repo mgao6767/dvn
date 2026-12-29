@@ -1,8 +1,8 @@
 //! Read only changed pairs, in file order on each side. Report them
 //! with additions in new row order, then removals in old row order.
 use super::super::{Mark, Rows, Tables, Tally, Window};
-use super::{BATCH, NONE, Position, Runs};
-use crate::Result;
+use super::{BATCH, NONE, Position, Positions};
+use crate::{Result, list::Kept};
 
 /// Rows that are not wanted are read along between those that are, if they are this few.
 const NEAR: u64 = 64;
@@ -52,29 +52,21 @@ impl Position {
     }
 }
 
-impl Runs<Position> {
-    /// A summary can count additions and removals in key order.
-    /// Shared rows still need file order to detect moves.
-    pub(super) fn record(&mut self, pair: Position, tally: &mut Tally<'_>) -> Result<()> {
-        if tally.pick.counts_only() && pair.count_unpaired(tally) {
-            return Ok(());
-        }
-        self.push(pair)
-    }
-
+impl Positions {
     pub(super) fn count(
         self,
         tables: &mut Tables<'_>,
         room: usize,
         most: usize,
         tally: &mut Tally<'_>,
+        kept: &mut Kept,
     ) -> Result<bool> {
         let widths = (tables.old.width(), tables.new.width());
         let batch = (room / 2 / (widths.0 + widths.1 + 64)).clamp(1, BATCH);
         let mut pending = Vec::new();
         let mut last = None;
         let mut sound = true;
-        self.sorted(|pair| {
+        let removed = self.sorted(tables.new.count() as u32, |pair| {
             if pair.new != NONE && pair.old != NONE {
                 // Additions and removals do not change the relative
                 // order of the rows the versions have in common.
@@ -92,6 +84,12 @@ impl Runs<Position> {
             Ok(())
         })?;
         sound = sound && count(tables, &pending, most, tally)?;
+        if sound {
+            kept.join(std::mem::take(&mut tally.found), tally.pick, 0, 0)?;
+            if let Some(removed) = removed {
+                removed.append(tally, kept)?;
+            }
+        }
         tally.marked = (tables.old.marked(), tables.new.marked());
         Ok(sound)
     }

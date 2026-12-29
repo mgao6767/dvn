@@ -96,6 +96,29 @@ alternating their order. Process I/O includes the temporary files.
 | 0 | 297.45 | 271.49 | 100.24 | 96.16 | 21.72 | 17.64 |
 | 3 | 297.04 | 297.22 | 101.24 | 101.24 | 21.72 | 21.72 |
 
+## Short listings
+
+**2026-12-29.** The same 250,000-row files need just 25,000 shared
+positions and up to three removals to list the first three changes.
+Before, all 475,000 positions were sorted. These Windows release
+builds used the same settings as above, alternating order for seven
+runs after warming each once. The baseline was `b850553`. All JSON
+matched byte for byte. The ranges below include all timed runs.
+
+| Selection | Median ms before (range) | Median ms after (range) | MiB written before | MiB written after |
+|---|---:|---:|---:|---:|
+| `--limit 0` | 271.75 (269–274) | 272.00 (271–274) | 17.64 | 17.64 |
+| `--limit 3` | 298.97 (297–313) | 275.95 (273–281) | 21.72 | 17.64 |
+| `--changes 2: --limit 3` | 309.29 (304–315) | 276.20 (273–289) | 21.72 | 17.64 |
+
+On Linux both the summary and listing now fit in 19 MiB and peaked
+at 18,500,000 temporary bytes on the unrestricted retries. To exercise
+the second sort the [check](../scripts/check-pair-space.py) also asks
+for three changes starting at 300,001 with 400,000 rows per side. The
+first sort fits in 29 MiB. The second fails cleanly there. Its retry
+returns three removals starting on line 75,002. All failed comparisons
+released the space before unmount and left both inputs intact.
+
 ## Earlier in-memory comparison
 
 **2026-12-29.** [Column selection](../dvn-core/src/table/diff/compare.rs)

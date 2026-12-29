@@ -162,9 +162,11 @@ impl Pick {
             }
     }
 
-    /// A range starting later still needs the number of matches before it.
-    pub fn counts_only(&self) -> bool {
-        self.most == 0 && self.from == 1
+    /// At most `from - 1` matches can precede the requested range.
+    /// Earlier parts of the file can only reduce that number.
+    pub fn prefix(&self) -> u64 {
+        self.to
+            .min(self.from.saturating_sub(1).saturating_add(self.most))
     }
 }
 /// The changes that were picked in one part of a file. Their numbers count from its start.
@@ -178,9 +180,7 @@ impl Found {
     /// Take a change that is to be listed if its number allows it.
     pub fn take(&mut self, pick: &Pick, entry: Entry) {
         self.matching += 1;
-        // What comes later has too high a number in the whole file as well.
-        let room = pick.from > 1 || self.list.len() < pick.most;
-        if entry.n <= pick.to && room && self.failed.is_none() {
+        if entry.n <= pick.to && self.list.len() < pick.prefix() && self.failed.is_none() {
             self.failed = self.list.push(entry).err()
         }
     }
@@ -197,7 +197,18 @@ impl Kept {
     /// A whole run of additions or removals. Count all of them, but
     /// only make entries for the requested part of the run.
     pub fn unpaired(&mut self, pick: &Pick, n: u64, mark: Change, rows: Range<u64>) -> Result<u64> {
-        let count = rows.end - rows.start;
+        self.unpaired_by(pick, n, mark, rows.end - rows.start, |i| rows.start + i)
+    }
+
+    /// Only look up a position if the entry will be shown.
+    pub fn unpaired_by(
+        &mut self,
+        pick: &Pick,
+        n: u64,
+        mark: Change,
+        count: u64,
+        at: impl Fn(u64) -> u64,
+    ) -> Result<u64> {
         n.checked_add(count)
             .ok_or_else(|| bad("too many changes"))?;
         if !pick.takes(mark, |_| false) {
@@ -214,7 +225,7 @@ impl Kept {
             if i % 16384 == 0 {
                 crate::watch::check()?;
             }
-            let at = rows.start + i;
+            let at = at(i);
             let row = |side| if mark == side { at..at + 1 } else { 0..0 };
             self.list.push(Entry {
                 n: n + i + 1,
@@ -292,6 +303,50 @@ impl Reading {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_limited_range_keeps_only_the_prefix_each_worker_can_contribute() {
+        for (from, limit, preceding) in [(2, 3, 0), (4, 3, 2), (4, 0, 1), (1, 0, 0)] {
+            let pick = Pick::new(
+                &DiffOptions {
+                    limit: Some(limit),
+                    changes: Some((from, u64::MAX)),
+                    ..Default::default()
+                },
+                None,
+            );
+            let mut found = Found::default();
+            // Only alternate changes pass the filter.
+            for i in 0..10_000 {
+                found.take(
+                    &pick,
+                    Entry {
+                        n: i * 2 + 1,
+                        mark: Change::Added,
+                        old: 0..0,
+                        new: i..i + 1,
+                        net: 0,
+                    },
+                );
+            }
+            assert!(
+                found.list.len() <= from - 1 + limit,
+                "kept {} entries",
+                found.list.len()
+            );
+            let mut kept = Kept::default();
+            kept.join(found, &pick, preceding, 0).unwrap();
+            let skip = (from - 1 - preceding).div_ceil(2);
+            assert_eq!(kept.after(), 10_000 - skip - limit);
+            let entries = kept.list.read().unwrap().next(10).unwrap();
+            let shown: Vec<_> = entries.iter().map(|e| e.n).collect();
+            let expected: Vec<_> = (skip..skip + limit)
+                .map(|i| preceding + 2 * i + 1)
+                .collect();
+            assert_eq!(shown, expected);
+        }
+    }
+
     #[test]
     fn entries_come_back_from_memory_and_disk() {
         let mut x = 7u64;

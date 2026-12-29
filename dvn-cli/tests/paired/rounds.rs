@@ -1,6 +1,54 @@
 use super::*;
 
 #[test]
+fn a_short_page_of_removals_keeps_the_numbers_of_all_changes() {
+    let s = Sandbox::new();
+    let mut old = String::from("id,v\n");
+    for id in 1..=12 {
+        old.push_str(&format!("{id},{id}\n"));
+    }
+    fs::write(s.0.join("a.csv"), old).unwrap();
+    fs::write(
+        s.0.join("b.csv"),
+        b"id,v\n16,1\n9,18\n4,4\n15,2\n7,7\n17,5\n",
+    )
+    .unwrap();
+    // Three additions and one changed pair come before all removals.
+    // IDs 4, 7 and 9 survive in a different order.
+    let (code, out, error) = run(
+        &s,
+        ["a.csv", "b.csv"],
+        &[
+            "--json",
+            "--key",
+            "id",
+            "--only",
+            "removed",
+            "--changes",
+            "7:",
+            "--limit",
+            "2",
+        ],
+    );
+    assert_eq!(code, Some(0), "{error}");
+    let mut lines = out.lines();
+    let file = lines.next().unwrap();
+    assert!(
+        file.contains(r#""added":3,"removed":9,"changed":1,"matching":9,"shown":2"#),
+        "{file}"
+    );
+    assert!(file.contains("rows that both versions have are in another order"));
+    for (n, id) in [(7, 3), (8, 5)] {
+        let row = lines.next().unwrap();
+        let expected = format!(
+            r#""n":{n},"change":"removed","old_line":{},"old":["{id}","{id}"]"#,
+            id + 1
+        );
+        assert!(row.contains(&expected), "{row}");
+    }
+}
+
+#[test]
 fn a_long_file_is_paired_across_sorted_runs() {
     let rows = 450_000;
     let table = panel(rows);

@@ -16,11 +16,11 @@ import tempfile
 from pathlib import Path
 
 
-def inputs(folder):
+def inputs(folder, rows=250000):
     for path, start in [("a.csv", 0), ("b.csv", 225000)]:
         with (folder / path).open("w", encoding="ascii") as out:
             out.write("code,id,amount\n")
-            for n in range(start, start + 250000):
+            for n in range(start, start + rows):
                 out.write(f"{n // 1000:040},{n % 1000},{n % 17}\n")
 
 
@@ -79,13 +79,16 @@ def measure(process, scratch):
             continue
 
 
-def compare(binary, folder, size, limit):
+def compare(binary, folder, size, limit, *, offset=0, full=False):
     scratch = folder / "scratch"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("DVN_", "GIT_"))}
     env.update(TMPDIR=str(scratch), GIT_CEILING_DIRECTORIES=str(folder),
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     args = [binary, "--threads", "1", "--memory", "32MiB", "--json", "diff",
-            "--key", "code,id", "--limit", str(limit), "--no-index", "a.csv", "b.csv"]
+            "--key", "code,id", "--limit", str(limit)]
+    if offset:
+        args.extend(["--changes", f"{offset + 1}:"])
+    args.extend(["--no-index", "a.csv", "b.csv"])
     if size:
         args = limited(args, size)
     with subprocess.Popen(args, cwd=folder, env=env, stdout=subprocess.PIPE,
@@ -96,7 +99,7 @@ def compare(binary, folder, size, limit):
             output, error, peak = measure(process, scratch)
     if any(scratch.iterdir()):
         raise ValueError("temporary files remain")
-    if size and limit:
+    if full:
         if process.returncode != 5 or output or json.loads(error)["error"] != "no-space":
             raise ValueError((process.returncode, output[:400], error[:400]))
         if b"temporary file for pairing rows" not in error:
@@ -112,10 +115,12 @@ def compare(binary, folder, size, limit):
         if end["type"] != "end" or len(rows) != limit:
             raise ValueError(output[:400])
         for i, row in enumerate(rows):
-            if row["change"] != "added" or row["new_line"] != 25002 + i:
+            kind, line, first = ("removed", "old_line", offset - 225000 + 2) if offset else (
+                "added", "new_line", 25002)
+            if row["n"] != offset + i + 1 or row["change"] != kind or row[line] != first + i:
                 raise ValueError(row)
         if size:
-            print(f"{size} MiB: summary fits", flush=True)
+            print(f"{size} MiB: limit {limit} fits", flush=True)
         elif not peak:
             raise ValueError("no temporary files observed during the retry")
         else:
@@ -129,14 +134,25 @@ def main():
     with tempfile.TemporaryDirectory(prefix="dvn-keys-") as tmp:
         folder = Path(tmp).resolve()
         (folder / "scratch").mkdir()
-        inputs(folder)
-        original = checksums(folder)
-        # The fingerprints consume 18,500,000 bytes. At 19 MiB they fit,
-        # but the position runs exhaust the remaining space.
-        for size, limit in [(1, 3), (19, 3), (None, 3), (19, 0), (None, 0)]:
-            compare(binary, folder, size, limit)
+        def check(size, limit, **options):
+            original = checksums(folder)
+            compare(binary, folder, size, limit, **options)
             if checksums(folder) != original:
                 raise ValueError("a comparison changed its inputs")
+
+        # The fingerprints consume 18,500,000 bytes. Both the summary
+        # and the first three additions should now fit at 19 MiB.
+        inputs(folder)
+        check(1, 3, full=True)
+        for limit in (3, 0):
+            check(19, limit)
+            check(None, limit)
+
+        # At a deep offset the first sort fits (29,600,000 bytes),
+        # but the second fills the volume. Retry into the removals.
+        inputs(folder, 400000)
+        check(29, 3, offset=300000, full=True)
+        check(None, 3, offset=300000)
 
 
 if __name__ == "__main__":

@@ -10,15 +10,35 @@ history takes precedence over performance work. See the
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Retry a failed pack transfer on the same store
+## 2. Share the loop that reads across pieces
 
-**2026-12-30.** [Transfer](dvn-core/src/pack/transfer.rs) has two
-copies of the cleanup after a failed seal. [Writing](dvn-core/src/pack/write.rs)
-adds the pack to the open store before verifying the chunks. Check
-what a retry on that handle can still see. Include a malformed
-last record and confirm earlier packs remain readable.
+**2026-12-30.** Start with [Stata](dvn-core/src/table/stata.rs).
+Separate the long string dictionary from the header layout.
+[Fixed rows](dvn-core/src/table/diff/version.rs), [SAS pages](dvn-core/src/table/packed.rs),
+[Feather](dvn-core/src/table/feather/batch.rs) and [Parquet](dvn-core/src/table/parquet/footer.rs)
+also assemble bytes across pieces. Can [Text](dvn-core/src/rows.rs)
+own that loop while each reader decides what a short read means?
+Check partial ranges, I/O errors, memory use and table IDs.
+
+## 3. Separate reader tests from format fixtures
+
+**2026-12-30.** The [R tests](dvn-core/src/table/r_table.rs) depend
+on the Parquet test module for a file in memory. Review this alongside
+[Parquet](dvn-core/src/table/parquet_table.rs) and the existing
+[test data](dvn-core/src/table/test_data.rs). Keep the same coverage
+and check both readers against independently generated files.
 
 ## Completed investigations
+
+### Retry a failed pack transfer on the same store
+
+**2026-12-30.** After a bad final chunk, the open store still
+reported a chunk from the deleted pack as present. [Pack transfer](dvn-core/src/pack/transfer.rs)
+now tracks the packs added by each transfer and drops their entries
+and open files on failure. Tests retry local and streamed transfers on
+the same store in both pack formats. They read the previous and new
+bytes and check that a failed repair leaves the original readable
+even when the replacement has the same pack ID.
 
 ### Protect live objects when the filename changes case
 

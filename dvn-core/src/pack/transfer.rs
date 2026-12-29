@@ -46,11 +46,7 @@ impl Store {
         }
         drop(listed);
         todo.sort_unstable();
-        let shares = self.limits.writing(dir);
-        let lanes = Lanes::from(shares).in_order();
-        let limits = (shares.workers, shares.room);
         let compact = self.compact;
-        let mut writer = Writer::new(dir, tmp, self, limits, lanes);
         // How deep each new chunk is: how many others lie between it and one that stands
         // alone.
         let mut depths: std::collections::HashMap<Id, u8> = std::collections::HashMap::new();
@@ -59,7 +55,7 @@ impl Store {
             let coming: std::collections::HashSet<Id> = todo.iter().map(|item| item.3).collect();
             let mut later = Vec::new();
             crate::parallel::ordered(
-                limits,
+                (writer.threads, writer.room),
                 |item: &Foreign| crate::buffer::footprint(item.4 as usize),
                 |item: Foreign| {
                     let (_, offset, pack, key, stored, len) = item;
@@ -133,30 +129,16 @@ impl Store {
             )?;
             Ok(later)
         };
-        let mut work = || -> Result<()> {
+        let packs = self.receive(dir, tmp, |writer| {
             while !todo.is_empty() {
                 let before = todo.len();
-                todo = pass(&mut writer, std::mem::take(&mut todo))?;
+                todo = pass(writer, std::mem::take(&mut todo))?;
                 if todo.len() == before {
                     return Err(bad("chunks build on each other in a circle"));
                 }
             }
             Ok(())
-        };
-        let mut done = work();
-        if done.is_ok() {
-            done = writer.seal()
-        }
-        let packs = std::mem::take(&mut writer.packs);
-        drop(writer);
-        if let Err(e) = done {
-            for pack in packs {
-                for ext in ["pack", "idx"] {
-                    let _ = fs::remove_file(dir.join(format!("{}.{ext}", hex(&pack))));
-                }
-            }
-            return Err(e);
-        }
+        })?;
         Ok((packs, depths.len() as u64, bytes))
     }
     /// The entries of the index of a pack as another repository gives it out, checked as
@@ -221,34 +203,50 @@ impl Store {
         let mut store = Self::load(dir, &[], profile, compact)?
             .with_dense(compact)
             .limited(limits);
-        let shares = limits.writing(dir);
+        store.receive(dir, tmp, |writer| {
+            writer.checked = false;
+            let mut seen = std::collections::HashSet::new();
+            feed(&mut |key, len, payload| match seen.insert(key) {
+                true => writer.append(key, len, payload),
+                false => Ok(()),
+            })
+        })?;
+        Ok(store)
+    }
+    /// New packs must be visible to check chunks that build on earlier
+    /// arrivals. Keep them only after the whole transfer succeeds.
+    fn receive(
+        &mut self,
+        dir: &Path,
+        tmp: &Path,
+        write: impl FnOnce(&mut Writer<'_>) -> Result<()>,
+    ) -> Result<Vec<Id>> {
+        let first = self.segments.len();
+        let shares = self.limits.writing(dir);
         let lanes = Lanes::from(shares).in_order();
-        let mut writer = Writer::new(dir, tmp, &mut store, (shares.workers, shares.room), lanes);
-        writer.checked = false;
-        let mut seen = std::collections::HashSet::new();
-        let mut done = feed(&mut |key, len, payload| match seen.insert(key) {
-            true => writer.append(key, len, payload),
-            false => Ok(()),
-        });
-        if done.is_ok() {
-            done = writer.seal()
+        let mut writer = Writer::new(dir, tmp, self, (shares.workers, shares.room), lanes);
+        if let Err(error) = write(&mut writer).and_then(|()| writer.seal()) {
+            drop(writer);
+            self.discard_from(dir, first);
+            return Err(error);
         }
-        drop(writer);
-        match done {
-            Ok(()) => Ok(store),
-            Err(e) => {
-                store.discard();
-                Err(e)
-            }
-        }
+        Ok(std::mem::take(&mut writer.packs))
     }
     /// Remove the packs of a store that `gather` made.
-    pub(crate) fn discard(self) {
-        let packs: Vec<Id> = self.segments.iter().map(|s| s.pack).collect();
+    pub(crate) fn discard(mut self) {
         let dir = self.dir.clone();
-        // Its files are open until it is gone.
-        drop(self);
-        for pack in packs {
+        self.discard_from(&dir, 0);
+    }
+    fn discard_from(&mut self, dir: &Path, first: usize) {
+        // Release open files before unlinking them. A retry may write
+        // the same pack ID and must read the new index and contents.
+        self.pack_files = Default::default();
+        self.cache = Default::default();
+        for segment in self.segments.drain(first..) {
+            let pack = segment.pack;
+            if let Some(incoming) = &mut self.incoming {
+                incoming.packs.remove(&pack);
+            }
             for ext in ["pack", "idx"] {
                 let _ = fs::remove_file(dir.join(format!("{}.{ext}", hex(&pack))));
             }
@@ -382,14 +380,10 @@ impl Store {
         tmp: &Path,
         feed: impl FnOnce(&mut dyn FnMut(Id, u32, Buffer) -> Result<()>) -> Result<()>,
     ) -> Result<(Vec<Id>, u64, u64)> {
-        let shares = self.limits.writing(dir);
-        let lanes = Lanes::from(shares).in_order();
-        let limits = (shares.workers, shares.room);
         let longest = self.max_chunk();
-        let mut writer = Writer::new(dir, tmp, self, limits, lanes);
         let mut depths: std::collections::HashMap<Id, u8> = std::collections::HashMap::new();
         let mut bytes = 0u64;
-        let mut done = {
+        let packs = self.receive(dir, tmp, |writer| {
             let mut take = |key: Id, len: u32, payload: Buffer| -> Result<()> {
                 if len as usize > longest || payload.len() > len as usize {
                     return Err(bad("a chunk came longer than a chunk can be"));
@@ -432,20 +426,86 @@ impl Store {
                 writer.append(key, len, payload)
             };
             feed(&mut take)
-        };
-        if done.is_ok() {
-            done = writer.seal()
-        }
-        let packs = std::mem::take(&mut writer.packs);
-        drop(writer);
-        if let Err(e) = done {
-            for pack in packs {
-                for ext in ["pack", "idx"] {
-                    let _ = fs::remove_file(dir.join(format!("{}.{ext}", hex(&pack))));
-                }
-            }
-            return Err(e);
-        }
+        })?;
         Ok((packs, depths.len() as u64, bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_repair_discards_only_the_incoming_copy() {
+        let original = tempfile::tempdir().unwrap();
+        let incoming = tempfile::tempdir().unwrap();
+        let dir = original.path();
+        let tmp = incoming.path();
+        let key = id(b'B', b"data");
+        let mut store = Store::load(dir, &[], Profile::Fixed, true).unwrap();
+        let send = |take: &mut dyn FnMut(Id, u32, Buffer) -> Result<()>| {
+            take(key, 4, b"data".to_vec().into())
+        };
+        let (packs, _, _) = store.accept(dir, dir, send).unwrap();
+        let mut repair = crate::pack::Repairs::default().receiving(&store, tmp, &[key]);
+        // Even a replacement with the same pack ID belongs to this attempt.
+        let result = repair.receive(tmp, tmp, |writer| {
+            writer.append(key, 4, b"data".to_vec().into())?;
+            writer.seal()?;
+            assert_eq!(writer.packs, packs);
+            writer.append(id(b'B', b"last"), 4, b"oops".to_vec().into())
+        });
+        assert!(result.is_err());
+        assert!(repair.incoming.as_ref().unwrap().packs.is_empty());
+        assert!(!repair.contains(&key).unwrap());
+        assert_eq!(fs::read_dir(tmp).unwrap().count(), 0);
+        assert_eq!(&*store.read(key, 4).unwrap(), b"data");
+        assert_eq!(repair.accept(tmp, tmp, send).unwrap().0, packs);
+        assert_eq!(&*repair.read(key, 4).unwrap(), b"data");
+    }
+
+    #[test]
+    fn a_failed_transfer_can_be_retried_on_the_same_store() {
+        for compact in [false, true] {
+            for local in [false, true] {
+                let receiving = tempfile::tempdir().unwrap();
+                let dir = receiving.path();
+                let mut store = Store::load(dir, &[], Profile::Fixed, compact).unwrap();
+                let old = id(b'B', b"kept");
+                store
+                    .accept(dir, dir, |take| take(old, 4, b"kept".to_vec().into()))
+                    .unwrap();
+                let first = id(b'B', b"next");
+                let last = id(b'B', b"last");
+                let transfer = |store: &mut Store, bytes: &[u8]| {
+                    let send = |take: &mut dyn FnMut(Id, u32, Buffer) -> Result<()>| {
+                        take(first, 4, b"next".to_vec().into())?;
+                        take(last, 4, bytes.to_vec().into())
+                    };
+                    if local {
+                        let source = tempfile::tempdir().unwrap();
+                        let src = source.path();
+                        let other = Store::gather(
+                            src,
+                            src,
+                            (Profile::Fixed, compact),
+                            Limits::default(),
+                            send,
+                        )?;
+                        store.adopt(&other, &[first, last], dir, dir)
+                    } else {
+                        store.accept(dir, dir, send)
+                    }
+                };
+                assert!(transfer(&mut store, b"oops").is_err());
+                assert_eq!(&*store.read(old, 4).unwrap(), b"kept");
+                assert!(!store.contains(&first).unwrap());
+                assert!(!store.contains(&last).unwrap());
+                let (packs, chunks, _) = transfer(&mut store, b"last").unwrap();
+                assert_eq!((packs.len(), chunks), (1, 2));
+                assert_eq!(&*store.read(first, 4).unwrap(), b"next");
+                assert_eq!(&*store.read(last, 4).unwrap(), b"last");
+            }
+        }
     }
 }

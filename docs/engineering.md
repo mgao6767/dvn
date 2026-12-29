@@ -263,6 +263,10 @@ state. See the [retry tests](../dvn-core/src/tests/intent.rs).
   and manifests and rechecks the working files. It takes a shared
   reference to the repository. The caller still owns the decision to
   publish. A stash checks reused data for both versions together.
+- [Pack transfer](../dvn-core/src/pack/transfer.rs) adds incoming
+  packs to the open store so later chunks can depend on earlier ones.
+  A failed check must also remove those entries from the store.
+  Otherwise a retry can skip chunks that are no longer on disk.
 - [Path selection](../dvn-core/src/index/add.rs) checks tracked paths
   for removals and shares one set of ignore rules across file, folder
   and pattern arguments. It prepares a candidate index for `add` or

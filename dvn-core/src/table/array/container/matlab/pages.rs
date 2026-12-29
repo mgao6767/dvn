@@ -3,13 +3,14 @@
 //! can still share a MATLAB subsystem.
 use super::{BAD, Contents, LARGE, MANY, SIZE, Type, check, level4};
 use crate::{
-    Result, bad,
+    Result,
     rows::{self, Text},
     table::{
-        array::{Data, Grid, Packing, Part, Scale, gzip::take},
+        array::{Data, Grid, Packing, Part, Scale},
         contained,
         layout::uint,
-        r_stream::{Cursor, Step, Stop},
+        reader::{Step, Stop},
+        stream::Cursor,
     },
 };
 use std::ops::Range;
@@ -47,14 +48,11 @@ impl<T: Text> Pages<T> {
             let (_, at, decoder) = self.here.as_mut().unwrap();
             decoder.skip(range.start - *at, &mut self.text)?;
             into.resize((range.end - range.start) as usize, 0);
-            take(decoder, &mut self.text, into)?;
+            decoder.take(&mut self.text, into)?;
             *at = range.end;
             Ok(())
         };
-        read().map_err(|why| match why {
-            Stop::Why(why) => bad(why),
-            Stop::Fail(error) => error,
-        })
+        read().map_err(Stop::damaged)
     }
 }
 
@@ -233,7 +231,7 @@ fn dense(
 ) -> Step<bool> {
     // A bounded prefix covers flags, dimensions and a variable name.
     let mut prefix = [0; 4608];
-    take(&mut cursor.copy()?, text, &mut prefix)?;
+    cursor.copy()?.take(text, &mut prefix)?;
     let mut tail = prefix.as_slice();
     let (tag, flags) = check::element(&mut tail, big).map_err(Stop::Why)?;
     if tag != 6 || flags.len() != 8 {

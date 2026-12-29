@@ -1,8 +1,40 @@
 //! Shared contracts for reading tables. Schema inspection and cell decoding
 //! can be used without reading another row or choosing a comparison.
 use super::layout::{Column, Format, Kind};
-use crate::{Result, Value, report};
+use crate::{Error, Result, Value, report};
 use std::{borrow::Cow, ops::Range};
+
+/// What was asked for, or the reason why there is none.
+pub(crate) type Answer<T> = std::result::Result<T, &'static str>;
+
+/// Why reading ends: a reason to tell about this file, or an error of the disk.
+pub(super) enum Stop {
+    Why(&'static str),
+    Fail(Error),
+}
+impl Stop {
+    /// A reader that already accepted the layout must deliver the values.
+    pub(super) fn damaged(self) -> Error {
+        match self {
+            Self::Why(why) => crate::bad(why),
+            Self::Fail(error) => error,
+        }
+    }
+}
+impl From<Error> for Stop {
+    fn from(e: Error) -> Self {
+        Self::Fail(e)
+    }
+}
+pub(super) type Step<T> = std::result::Result<T, Stop>;
+/// Tell the reasons from the errors.
+pub(super) fn answer<T>(step: Step<T>) -> Result<Answer<T>> {
+    match step {
+        Ok(found) => Ok(Ok(found)),
+        Err(Stop::Why(why)) => Ok(Err(why)),
+        Err(Stop::Fail(e)) => Err(e),
+    }
+}
 
 /// A number that is compared with a tolerance.
 #[derive(Clone, Copy, PartialEq, Debug)]

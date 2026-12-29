@@ -11,13 +11,18 @@
 mod decode;
 mod values;
 
-use super::r_stream::{Cursor, DAMAGED, Step, Stop};
+use super::{
+    reader::{Step, Stop},
+    stream::Cursor,
+};
 use crate::rows::Text;
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 use values::{int, long, textual, utf8};
 
 pub(super) use values::{NUMBER, TEXTUAL, Value, number, value};
 
+pub(super) const DAMAGED: &str =
+    "the file is damaged, or R wrote it in a way that dvn does not know";
 const NO_FRAME: &str = "it holds an R object that is no data frame";
 const SAVED: &str = "save() wrote it, which may keep many objects: saveRDS() writes one table";
 const FORM: &str = "it is not in the usual binary form of R";
@@ -58,13 +63,13 @@ const MISSING: i32 = i32::MIN;
 /// What the first bytes of a file, unpacked, say.
 pub(super) enum Start {
     /// `saveRDS` in its usual form.
-    Object,
+    Object(u8),
     /// Another file of R, and why it is not read.
     Other(&'static str),
 }
 fn start(head: &[u8]) -> Option<Start> {
     match head {
-        [b'X', b'\n', 0, 0, 0, 2 | 3, ..] => Some(Start::Object),
+        [b'X', b'\n', 0, 0, 0, version @ (2 | 3), ..] => Some(Start::Object(*version)),
         [b'B', b'\n', 2 | 3, 0, 0, 0, ..] => Some(Start::Other(FORM)),
         [b'R', b'D', b'X' | b'B' | b'A', b'2' | b'3', b'\n', ..] => Some(Start::Other(SAVED)),
         _ => None,
@@ -391,16 +396,13 @@ impl Column {
 impl Frame {
     pub fn read(size: u64, text: &mut impl Text) -> Step<Self> {
         let mut at = Cursor::open(size, text)?;
-        let head = {
-            let some = at.some(text)?;
-            start(&some[..some.len().min(8)])
-        };
-        match head {
-            Some(Start::Object) => {}
+        let mut head = [0; 6];
+        let n = at.read(text, &mut head)?;
+        let version = match start(&head[..n]) {
+            Some(Start::Object(version)) => version,
             Some(Start::Other(why)) => return Err(Stop::Why(why)),
             None => return Err(Stop::Why(DAMAGED)),
-        }
-        at.skip(2, text)?;
+        };
         let mut walk = Walk {
             at,
             text,
@@ -408,8 +410,7 @@ impl Frame {
             known: Vec::new(),
             marks: 0,
         };
-        // The version of the form, that of R, and the oldest one that can read it.
-        let version = walk.int()?;
+        // The version of R and the oldest one that can read this form.
         walk.int()?;
         walk.int()?;
         if version == 3 {

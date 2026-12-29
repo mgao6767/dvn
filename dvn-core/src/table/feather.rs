@@ -16,8 +16,7 @@ mod values;
 use super::{
     diff::{self, Answer, Number, Plan, Rows, Value},
     layout::{Column, Format, Kind as Shown},
-    r_stream::answer,
-    reader::{Coverage, Decode, Schema},
+    reader::{Coverage, Decode, Schema, answer},
 };
 use crate::{
     Result,

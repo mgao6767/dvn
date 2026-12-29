@@ -1,10 +1,8 @@
-//! The bytes of an R data file, unpacked on the way, from any place that was noted.
-//!
-//! In a data frame one column follows the other, so a row lies in as many places as there
-//! are columns. gzip has no places to start from. But a decoder can be copied where a
-//! column starts, and the copy goes on from there. So one pass finds the columns, and then
-//! all of them are read side by side, each by its own decoder. Nothing unpacked is ever
-//! written to the disk.
+//! A position in plain, gzip or zlib data. A copy of the decoder
+//! can resume at that position without unpacking the file to disk.
+//! R can resume each column independently. MATLAB can return to the
+//! start of a compressed matrix.
+use super::reader::{Step, Stop};
 use crate::{Error, Result, rows::Text};
 use libz_rs_sys as zlib;
 use std::sync::Arc;
@@ -14,29 +12,18 @@ const HELD: usize = 8 << 20;
 /// Bytes that are unpacked in one go.
 const OUT: usize = 16 << 10;
 
-pub(super) const DAMAGED: &str =
-    "the file is damaged, or R wrote it in a way that dvn does not know";
 const CUT: &str = "the file ends too early";
 const MORE: &str = "something follows after its data";
 
-/// Why reading ends: a reason to tell about this file, or an error of the disk.
-pub(super) enum Stop {
-    Why(&'static str),
-    Fail(Error),
-}
-impl From<Error> for Stop {
-    fn from(e: Error) -> Self {
-        Self::Fail(e)
+/// A piece can end between the two bytes of the gzip signature.
+pub(super) fn gzip(size: u64, text: &mut impl Text) -> Result<bool> {
+    if size < 2 {
+        return Ok(false);
     }
-}
-pub(super) type Step<T> = std::result::Result<T, Stop>;
-/// Tell the reasons from the errors.
-pub(super) fn answer<T>(step: Step<T>) -> Result<super::diff::Answer<T>> {
-    match step {
-        Ok(found) => Ok(Ok(found)),
-        Err(Stop::Why(why)) => Ok(Err(why)),
-        Err(Stop::Fail(e)) => Err(e),
-    }
+    Ok(match text.after(0, 2)? {
+        [0x1f] => text.after(1, 2)?.first() == Some(&0x8b),
+        bytes => bytes.starts_with(b"\x1f\x8b"),
+    })
 }
 
 /// A decoder of gzip or zlib that can be copied.
@@ -157,10 +144,14 @@ impl Cursor {
         })
     }
     pub fn open(size: u64, text: &mut impl Text) -> Step<Self> {
-        let start = |from| Self::start(size, from);
-        if size == 0 || !text.after(0, size)?.starts_with(b"\x1f\x8b") {
-            return Ok(start(Way::Plain));
+        if gzip(size, text)? {
+            Self::gzip(size, text)
+        } else {
+            Ok(Self::start(size, Way::Plain))
         }
+    }
+    pub fn gzip(size: u64, text: &mut impl Text) -> Step<Self> {
+        let start = |from| Self::start(size, from);
         let mut some = start(Way::Packed(Unpack::new(31)?));
         let mut all = Vec::new();
         while all.len() <= HELD {
@@ -240,16 +231,44 @@ impl Cursor {
         }
         Ok(!self.out.is_empty())
     }
-    /// The bytes that are here, at least one.
-    pub fn some(&mut self, text: &mut impl Text) -> Step<&[u8]> {
-        if self.used == self.out.len() && !self.fill(text)? {
-            return Err(Stop::Why(CUT));
+    fn available(&mut self, text: &mut impl Text) -> Step<&[u8]> {
+        if self.used == self.out.len() {
+            self.fill(text)?;
         }
         Ok(&self.out[self.used..])
+    }
+    /// The bytes that are here, at least one.
+    pub fn some(&mut self, text: &mut impl Text) -> Step<&[u8]> {
+        match self.available(text)? {
+            [] => Err(Stop::Why(CUT)),
+            bytes => Ok(bytes),
+        }
     }
     /// Go past bytes that `some` gave.
     pub fn eat(&mut self, n: usize) {
         self.used += n
+    }
+    /// Fill a buffer across pieces. A short prefix is enough for
+    /// some signatures. Values and samples always need every byte.
+    pub fn read(&mut self, text: &mut impl Text, into: &mut [u8]) -> Step<usize> {
+        let mut filled = 0;
+        while filled < into.len() {
+            let part = self.available(text)?;
+            if part.is_empty() {
+                break;
+            }
+            let n = part.len().min(into.len() - filled);
+            into[filled..filled + n].copy_from_slice(&part[..n]);
+            self.eat(n);
+            filled += n;
+        }
+        Ok(filled)
+    }
+    pub fn take(&mut self, text: &mut impl Text, into: &mut [u8]) -> Step<()> {
+        if self.read(text, into)? != into.len() {
+            return Err(Stop::Why(CUT));
+        }
+        Ok(())
     }
     pub fn array<const N: usize>(&mut self, text: &mut impl Text) -> Step<[u8; N]> {
         if let Some(bytes) = self.out[self.used..].first_chunk() {
@@ -257,14 +276,7 @@ impl Cursor {
             return Ok(*bytes);
         }
         let mut bytes = [0; N];
-        let mut filled = 0;
-        while filled < N {
-            let part = self.some(text)?;
-            let n = part.len().min(N - filled);
-            bytes[filled..filled + n].copy_from_slice(&part[..n]);
-            self.eat(n);
-            filled += n
-        }
+        self.take(text, &mut bytes)?;
         Ok(bytes)
     }
     pub fn int(&mut self, text: &mut impl Text) -> Step<i32> {

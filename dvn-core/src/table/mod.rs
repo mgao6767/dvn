@@ -21,13 +21,13 @@ mod parquet_rows;
 mod parquet_table;
 pub(crate) mod probe;
 pub(crate) mod r;
-mod r_stream;
 pub(crate) mod r_table;
 pub(crate) mod reader;
 mod sas;
 pub(crate) mod show;
 pub(crate) mod spss;
 pub(crate) mod stata;
+mod stream;
 #[cfg(test)]
 mod test_data;
 pub(crate) mod text;

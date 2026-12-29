@@ -17,9 +17,8 @@ mod dictionary;
 use super::{
     diff::{self, Answer, Number, Plan, Rows, Value},
     layout::{Column, Format, Layout},
-    r_stream::{Step, Stop, answer},
+    reader::{Coverage, Decode, Schema, Step, Stop, answer},
 };
-use crate::table::reader::{Coverage, Decode, Schema};
 use crate::{Result, report::Report, rows::Text};
 use std::borrow::Cow;
 use std::ops::Range;

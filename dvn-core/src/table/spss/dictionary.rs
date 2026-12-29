@@ -5,7 +5,7 @@ mod layout;
 use super::{
     super::{
         layout::{COLUMNS, Kind, uint},
-        r_stream::{Step, Stop},
+        reader::{Step, Stop},
     },
     CUT, DAMAGED, Feed, LONG, MOST, Table, Walk, blocks, starts,
 };

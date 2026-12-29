@@ -40,7 +40,7 @@ use columns::{outside, suspects};
 use std::ops::Range;
 use values::decimals;
 
-pub(crate) use super::reader::{Number, Rows};
+pub(crate) use super::reader::{Answer, Number, Rows};
 pub(crate) use crate::Value;
 pub(super) use columns::differ;
 pub(crate) use columns::{matched, place, still};
@@ -159,8 +159,6 @@ pub(crate) struct Crew<'a> {
     pub run: &'a (dyn Fn(&mut Job<'_>) -> Result<bool> + Sync),
 }
 
-/// What was asked for, or the reason why there is none.
-pub(crate) type Answer<T> = std::result::Result<T, &'static str>;
 pub(crate) const ASTRAY: &str = "the rows are not where the header says";
 
 /// A version whose rows are where arithmetic finds them.

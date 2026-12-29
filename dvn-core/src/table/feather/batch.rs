@@ -4,7 +4,7 @@ use super::{
         diff::{self, Answer},
         layout::{COLUMNS, Column, Kind as Shown},
         parquet_rows::NULL,
-        r_stream::{Step, Stop, answer},
+        reader::{Step, Stop, answer},
     },
     CUT, DAMAGED, FOREIGN, Field, LARGE, LONG, MAGIC, MOST, Part, Side, place,
     values::{Item, Kind, Own, each, written},

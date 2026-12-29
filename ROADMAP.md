@@ -10,22 +10,53 @@ history takes precedence over performance work. See the
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Give shared stream decoding a format-independent home
-
-**2026-12-30.** Arrays, Feather and SPSS use [R stream errors](dvn-core/src/table/r_stream.rs).
-[Probing](dvn-core/src/table/probe.rs) reads a gzip signature across
-pieces, but R, NIfTI, MRC and FITS then check only the first piece.
-Try a split after one byte. Keep a damaged stream distinct from
-an I/O failure and preserve file and table IDs.
-
-## 3. Keep dates and times independent of Parquet
+## 2. Keep dates and times independent of Parquet
 
 **2026-12-30.** R and Feather import [date and time formatting](dvn-core/src/table/parquet_rows/values.rs)
 from Parquet. Separate shared rendering from each format's rules for
 units, rounding and time zones. Check pre-epoch dates and fractions
-of a second against the original libraries.
+of a second against the original libraries. NumPy also converts a
+day from 1970 by adding the offset to 1960. Keep the fixed fractional
+digits in NumPy. Preserve the distinction between null and the text
+`null` in both Arrow formats.
+
+## 3. Reuse private temporary directories for transfers
+
+**2026-12-30.** [Transfer staging](dvn-core/src/wire/receive.rs)
+constructs a directory name from the process ID and clock, then
+removes it by hand. Check whether the existing `tempfile` dependency
+can own that lifetime. Keep Unix mode 0700 at creation. Check an
+interrupted request, retry, overlapping requests and cleanup on
+Windows. A push over HTTP needs only the outgoing request file.
+
+## 4. Keep the roadmap easy to scan
+
+**2026-12-30.** Almost a thousand lines of completed work now
+separate the queue from its maintenance instructions. Keep the
+current evidence here and group older results by operation. Verify
+every link and retain the controls, unsuccessful attempts and limits.
 
 ## Completed investigations
+
+### Read a signature across file pieces
+
+**2026-12-30.** The probe identified an R file whose first piece
+contained one byte. Opening the same file reported damage, even when
+reading the next byte failed with an I/O error. The [reader](dvn-core/src/table/reader.rs)
+now owns that distinction. The [stream](dvn-core/src/table/stream.rs)
+reads across pieces for R, compressed images and MATLAB matrices.
+[Plain and gzip tests](dvn-core/src/table/r_table/tests.rs) check
+the header separately from a short stream and a failed read.
+
+A plain and a gzip copy of the R fixture decoded byte for byte at
+257 piece sizes each. Three of 102 image cases previously failed
+with a split gzip signature. All 102 passed with the same NIfTI,
+MRC and FITS samples, including backwards reads. Both CLIs agreed
+on 618 reports. [Independent readers](scripts/crosscheck.py) matched
+3,168,469 cells across 271 files. [Rounds 7400 to 7407](scripts/check-diff.py)
+checked 224 pairs, 1,194 changed rows, 448 restores and 32 damaged
+files restored exactly. The Windows damaged-file run passed with
+`DVN_DAMAGED=1000-3000`.
 
 ### Keep a forgotten file notice with its answer
 

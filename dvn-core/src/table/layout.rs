@@ -14,6 +14,7 @@ use values::{
     xpt_value,
 };
 
+pub(super) use super::reader::Answer;
 pub(super) use values::{date, named, plain, until_zero};
 
 /// The most that is read of a file to learn its layout.
@@ -458,9 +459,6 @@ impl Layout {
         }
     }
 }
-
-/// Why a file has no layout, as `diff` says it.
-pub(super) type Answer<T> = std::result::Result<T, &'static str>;
 
 /// This reason is no last word: `packed` reads such files.
 pub(super) const COMPRESSED: &str = "compressed";

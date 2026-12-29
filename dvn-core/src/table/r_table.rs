@@ -4,9 +4,8 @@ use super::{
     layout::{Column, Format, Kind as Shown, plain},
     parquet_rows::{clock, day_of},
     r::{self, Active, Frame, Kind, ROWS},
-    r_stream::{Step, Stop, answer},
+    reader::{Coverage, Decode, Schema, Step, Stop, answer},
 };
-use crate::table::reader::{Coverage, Decode, Schema};
 use crate::{
     Result,
     diff::Span,
@@ -199,7 +198,7 @@ impl<'a, T: Text + Send> Side<'a, T> {
             let text = text.filter(|_| long).map(<[u8]>::to_vec);
             found = Some((cell.to_vec(), text))
         })?;
-        let cell = found.ok_or(Stop::Why(super::r_stream::DAMAGED))?;
+        let cell = found.ok_or(Stop::Why(r::DAMAGED))?;
         if self.size > KEPT {
             self.known.clear();
             self.size = 0
@@ -483,7 +482,7 @@ pub(crate) fn describe<T: Text + Send>(
     .into_iter();
     let mut next = |which| -> Result<std::result::Result<Frame, String>> {
         let frame = frames.next().transpose()?;
-        let frame = frame.unwrap_or(Err(super::r_stream::DAMAGED));
+        let frame = frame.unwrap_or(Err(r::DAMAGED));
         let told = |why| format!("the {which} version is an R file that cannot be read: {why}");
         Ok(frame.map_err(told))
     };

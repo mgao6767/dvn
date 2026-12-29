@@ -154,3 +154,48 @@ fn a_damaged_file_never_does_more_than_say_so() {
     }
     assert!(values(&[&whole[..], b"more"].concat()).is_err());
 }
+
+/// The first byte may be the last one in a piece. Reaching the end
+/// of the supplied bytes before the promised size simulates an I/O error.
+struct Single<'a>(&'a [u8]);
+
+impl Text for Single<'_> {
+    fn after(&mut self, at: u64, _: u64) -> Result<&[u8]> {
+        match self.0.get(at as usize) {
+            Some(byte) => Ok(std::slice::from_ref(byte)),
+            None => Err(std::io::Error::other("failed piece").into()),
+        }
+    }
+    fn before(&mut self, _: u64, _: u64) -> Result<&[u8]> {
+        unreachable!()
+    }
+    fn piece(&self, at: u64) -> (crate::format::Id, u64, u64) {
+        crate::table::test_data::piece(self.0, at, 1)
+    }
+}
+
+#[test]
+fn plain_and_gzip_headers_can_span_pieces() {
+    let gzip = packed(FRAME);
+    for bytes in [FRAME, gzip.as_slice()] {
+        let size = bytes.len() as u64;
+        let mut file = Single(bytes);
+        let probe = crate::table::probe::probe(&mut file, size).unwrap();
+        assert_eq!(probe.format, Some(crate::table::probe::Known::Rds));
+        let frame = answer(Frame::read(size, &mut file)).unwrap().unwrap();
+        assert_eq!((frame.rows, frame.columns.len()), (3, 12));
+    }
+}
+
+#[test]
+fn a_damaged_stream_and_a_failed_read_are_different() {
+    let gzip = packed(FRAME);
+    let size = gzip.len() as u64;
+    let cut = &gzip[..gzip.len() - 1];
+    let short = answer(Frame::read(size - 1, &mut Single(cut)));
+    assert!(matches!(short, Ok(Err(_))));
+    for bytes in [&gzip[..1], cut] {
+        let failed = answer(Frame::read(size, &mut Single(bytes)));
+        assert!(matches!(failed, Err(e) if e.message.contains("failed piece")));
+    }
+}

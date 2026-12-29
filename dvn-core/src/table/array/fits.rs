@@ -190,7 +190,7 @@ fn read(head: &[u8], index: usize) -> Answer<Unit> {
 
 pub(super) fn open<T: Text>(mut size: u64, mut text: T, room: usize) -> Step<Array<T>> {
     let mut extra = Contents::new(room);
-    let mut data = if text.after(0, size)?.starts_with(b"\x1f\x8b") {
+    let mut data = if crate::table::stream::gzip(size, &mut text)? {
         if size > extra.room as u64 {
             return Err(Stop::Why(LARGE));
         }

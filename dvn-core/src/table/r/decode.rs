@@ -1,8 +1,7 @@
 use super::{
-    super::r_stream::{Cursor, DAMAGED, Step, Stop},
-    AGAIN, ALTERNATIVE, CHARS, CODE, Column, DEEP, DEPTH, Frame, INT, Item, Kind, LEVELS, LIST,
-    LOGICAL, NO_FRAME, NOTHING, PAIRS, REAL, ROWS, SIDES, SYMBOL, Stored, TEXT, TEXTS, Texts, WIDE,
-    Walk, chars, gather,
+    AGAIN, ALTERNATIVE, CHARS, CODE, Column, Cursor, DAMAGED, DEEP, DEPTH, Frame, INT, Item, Kind,
+    LEVELS, LIST, LOGICAL, NO_FRAME, NOTHING, PAIRS, REAL, ROWS, SIDES, SYMBOL, Step, Stop, Stored,
+    TEXT, TEXTS, Texts, WIDE, Walk, chars, gather,
     values::{Value, utf8, value},
     words,
 };

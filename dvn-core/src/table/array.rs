@@ -4,9 +4,8 @@
 use super::{
     diff::{self, Answer, Number, Plan, Rows, Value},
     layout::{COLUMNS, Column, Format, HEADER, Kind, plain, uint},
-    r_stream::{Step, Stop, answer},
+    reader::{Coverage, Decode, Schema, Step, Stop, answer},
 };
-use crate::table::reader::{Coverage, Decode, Schema};
 use crate::{
     Result,
     report::Report,
@@ -241,7 +240,7 @@ pub(crate) fn open<T: Text>(
         Format::Hdf5 | Format::Netcdf | Format::Mat | Format::Npz => {
             return answer(container::open(format, size, text, room));
         }
-        Format::Nifti | Format::Mrc if text.after(0, size)?.starts_with(b"\x1f\x8b") => {
+        Format::Nifti | Format::Mrc if super::stream::gzip(size, &mut text)? => {
             return answer(gzip::open(format, size, text));
         }
         _ => {}

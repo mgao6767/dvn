@@ -12,7 +12,7 @@ use crate::{
     table::{
         array::{Data, Packing, Part, Scale},
         contained,
-        r_stream::{Step, Stop},
+        reader::{Step, Stop},
     },
 };
 use hdf5_reader::{Hdf5File, RangeRequestStorage, SliceInfo, SliceInfoElem, error::Error};

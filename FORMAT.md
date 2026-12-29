@@ -47,6 +47,8 @@ The reader rejects trailing bytes, truncated records, unsupported headers and ID
 | S, state | u64 generation, optional tip commit ID, u64 tracked count, tracked entries, u64 pack count, ordered I IDs. With `refs-v1`, parts may follow: see [Names](#names) |
 | I, pack index | u64 record count followed by 48-byte entries sorted by full chunk ID |
 | J, checkout journal | old S ID, intended S ID, transaction directory name string, u64 change count, ordered (path string, optional old F ID, optional new F ID) entries |
+| W, checkout with staging locations | J with a u8 location flag after each entry |
+| A, checkout adding working files | W with a separate preparation marker as described [below](#state-and-transaction-files) |
 | G, forgotten contents | u64 count, F IDs in ascending order |
 | D, IDs of one forgotten fixed file | fixed F ID, Gear F ID |
 | E, seen files | u64 entry count, ordered (path string, four u64 fields of a hint, F ID) entries, 0 or 1, and after a 1 u64 count and ordered (path string, F ID) entries |
@@ -315,14 +317,20 @@ On a fetch or push with tag updates, dvn publishes a framed R record at `transac
 A journal in `transactions/active` references an exclusively created transaction directory. For zero-based change N, `new-N` holds the fully decoded target and `old-N` holds the renamed original. Their presence and expected content identify progress between renames. For changes on a separate Unix mount, the W journal uses the J layout with a trailing u8 location flag in each change entry. A value of one places that entry's stage directory in the target's parent, named `.dvn-<transaction directory name>-N`. Zero selects the central transaction directory.
 
 The durable journal precedes reconstruction and all working file moves.
-For a checkout that adds files, dvn creates and syncs an empty
-`preparing` file in the transaction directory before publishing the
-journal. It removes that marker and syncs the directory after all
-`new-N` files are durable and before the first move. Earlier J and W
-journals have the same layout but no marker.
+For a checkout adding a working file, use A even when all location
+flags are zero. After all `new-N` files are durable, create and sync
+an empty `prepared` file in the transaction directory and sync that
+directory before the first move. Keep the marker until the active
+journal is retired. Older readers reject A before attempting rollback.
+Completed checkouts need no new repository format.
 
-Old HEAD rolls back changes in reverse order. A missing `new-N` can
-indicate installation only once preparation is over. To withdraw an
+Old HEAD rolls back changes in reverse order. For an addition, only
+an A journal with `prepared` permits a missing `new-N` to indicate
+installation. Leave ambiguous additions in place as local changes.
+J and W writers could stop before staging, with no evidence left
+to distinguish this from installation. Some development builds left
+an empty `preparing` marker during staging. Remove it during cleanup.
+For a replacement, the backup proves installation began. To withdraw an
 installed file, its contents must match the target. Move it back to
 `new-N` so recovery can resume without withdrawing a later edit.
 An existing `old-N` must match the recorded original. Restore it

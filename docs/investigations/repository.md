@@ -4,6 +4,29 @@
 
 ## Checkout and recovery
 
+### Recover additions across versions
+
+**2026-12-30.** Repeated the [16 Windows cases](review-2026-12-30.md#interrupted-checkout)
+using `status --short` followed by `recover`. The new reader left all
+four legacy additions in place, including the one actually installed.
+With a new writer it kept all three independent edits and rolled back
+the installation. The old reader exited 4 twice on each new A journal,
+leaving the working path and journal intact for the new reader.
+The old-to-old control still removed the matching edit at `plan`.
+All HEADs and exported bytes matched and `fsck` passed after recovery.
+
+The [legacy cases](../../dvn-core/src/checkout/journal.rs) build J and W
+records independently, including a stage beside the working file,
+and check the index and an unstaged edit after two opens. The
+[CLI cases](../../dvn-cli/tests/workflow/recovery.rs) cover missing
+preparation evidence, withdrawal and publication. All 19 Windows and
+21 Linux recovery cases passed. The separate [Linux mount test](../../dvn-cli/tests/workflow.rs)
+also passed on ext4 with a tmpfs mounted below the working directory.
+Run it with `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="unshare -Ur --"`
+on x86-64 Linux where unprivileged user namespaces are available.
+The test now commits tracked edits with `-a` and stops an addition at
+`plan`, `prepared` and `install-0` on the second filesystem.
+
 ### Protect destinations without exclusive rename
 
 **2026-12-30.** Under a simulated `ENOSYS` on Linux, a file

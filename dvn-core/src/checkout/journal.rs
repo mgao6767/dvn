@@ -9,9 +9,10 @@ use std::{
 /// Beside the files of a checkout whose repository is outside the working folder: which
 /// folder that is, since nothing else ties them together.
 pub(super) const FOLDER: &str = "folder";
-/// Until all targets have been staged, a missing new-N cannot tell us
-/// whether an addition was installed. No working file has moved yet.
-pub(super) const PREPARING: &str = "preparing";
+// Older readers must refuse a pending addition before touching working files.
+const ADDITIONS: u8 = b'A';
+const PREPARED: &str = "prepared";
+const PREPARING: &str = "preparing"; // Earlier development builds.
 pub(super) fn text(path: &Path) -> Result<&str> {
     path.to_str().ok_or_else(|| {
         Error::invalid("the name of the working folder is not UTF-8").named("unsupported-path")
@@ -27,7 +28,7 @@ const TARGET: &str = "new-";
 /// A backup can be the last copy of a working file. Never collect it
 /// or an unfamiliar file in an abandoned transaction.
 pub(crate) fn disposable(name: &str) -> bool {
-    matches!(name, FOLDER | PREPARING)
+    matches!(name, FOLDER | PREPARING | PREPARED)
         || name
             .strip_prefix(TARGET)
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
@@ -53,6 +54,7 @@ impl Stage {
 }
 
 pub(super) struct Plan {
+    pub(super) kind: u8,
     pub(super) old: Id,
     pub(super) new: Id,
     pub(super) dir: String,
@@ -60,10 +62,14 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    fn adds_files(&self) -> bool {
-        self.changes
-            .iter()
-            .any(|c| c.old.is_none() && c.new.is_some())
+    pub(super) fn preparation(&self, dir: &Path) -> (PathBuf, bool) {
+        // An old preparing marker may need cleanup. Its absence proves
+        // nothing because released J and W writers never created it.
+        if self.kind == ADDITIONS {
+            (dir.join(PREPARED), true)
+        } else {
+            (dir.join(PREPARING), false)
+        }
     }
 
     pub(super) fn directory(&self, repo: &Repo) -> PathBuf {
@@ -87,9 +93,9 @@ impl Plan {
     pub(super) fn prepared(&self, repo: &Repo) -> Result<()> {
         // Every new-N is durable. From here on, only installation
         // can take an addition out of its staging directory.
-        if self.adds_files() {
+        if self.kind == ADDITIONS {
             let dir = self.directory(repo);
-            fs::remove_file(dir.join(PREPARING))?;
+            synced_new(&dir.join(PREPARED), &[])?;
             sync_dir(&dir)?;
             stop("prepared");
         }
@@ -101,21 +107,24 @@ impl Plan {
         v.extend(self.new);
         string(&mut v, &self.dir)?;
         v.extend((self.changes.len() as u64).to_le_bytes());
-        let extended = self.changes.iter().any(|c| c.local_stage);
         for c in &self.changes {
             string(&mut v, &c.path)?;
             opt(&mut v, c.old);
             opt(&mut v, c.new);
-            if extended {
+            if self.kind != b'J' {
                 v.push(u8::from(c.local_stage))
             }
         }
-        frame(if extended { b'W' } else { b'J' }, &v)
+        frame(self.kind, &v)
     }
     pub(super) fn load(db: &Path) -> Result<Self> {
         let raw = read_small(&active(db))?;
-        let extended = raw.get(5) == Some(&b'W');
-        let mut r = Reader(unframe(&raw, if extended { b'W' } else { b'J' }, None)?);
+        let kind = match raw.get(5) {
+            Some(&ADDITIONS) => ADDITIONS,
+            Some(b'W') => b'W',
+            _ => b'J',
+        };
+        let mut r = Reader(unframe(&raw, kind, None)?);
         let old = r.id()?;
         let new = r.id()?;
         if new == old {
@@ -139,7 +148,7 @@ impl Plan {
                 path,
                 old: r.opt()?,
                 new: r.opt()?,
-                local_stage: extended
+                local_stage: kind != b'J'
                     && match r.take(1)?[0] {
                         0 => false,
                         1 => true,
@@ -150,6 +159,7 @@ impl Plan {
         r.end()?;
         paths::names(changes.iter().map(|c| &c.path))?;
         Ok(Self {
+            kind,
             old,
             new,
             dir,
@@ -163,7 +173,15 @@ impl Repo {
     pub(super) fn begin_install(&self, state: &mut State, changes: Vec<Change>) -> Result<Plan> {
         let name = format!("txn-{}", unique());
         let key = self.stage_state(state)?;
+        let kind = if changes.iter().any(|c| c.old.is_none() && c.new.is_some()) {
+            ADDITIONS
+        } else if changes.iter().any(|c| c.local_stage) {
+            b'W'
+        } else {
+            b'J'
+        };
         let plan = Plan {
+            kind,
             old: self.state_id,
             new: key,
             dir: name,
@@ -173,7 +191,8 @@ impl Repo {
         fs::create_dir(&dir)?;
         if self.apart {
             let root = self.root.canonicalize()?;
-            synced_new(&dir.join(FOLDER), text(&root)?.as_bytes())?
+            synced_new(&dir.join(FOLDER), text(&root)?.as_bytes())?;
+            sync_dir(&dir)?;
         }
         for (n, c) in plan
             .changes
@@ -186,10 +205,6 @@ impl Repo {
             fs::create_dir(&stage)?;
             sync_dir(stage.parent().unwrap())?;
         }
-        if plan.adds_files() {
-            synced_new(&dir.join(PREPARING), &[])?;
-            sync_dir(&dir)?;
-        }
         publish(&active(&self.db), &plan.bytes()?)?;
         stop("plan");
         Ok(plan)
@@ -200,26 +215,78 @@ impl Repo {
 mod tests {
     use super::*;
 
-    /// Build the two published layouts independently of the journal writer.
+    #[test]
+    fn an_old_journal_cannot_prove_an_addition_was_installed() {
+        for kind in *b"JW" {
+            for writable in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                let work = root.path();
+                Repo::init(work).unwrap();
+                let mut repo = Repo::open(work, true).unwrap();
+                fs::write(work.join("b"), b"staged").unwrap();
+                repo.add(work, &["b".into()], Default::default(), |_| {
+                    std::ops::ControlFlow::Continue(())
+                })
+                .unwrap();
+                fs::write(work.join("b"), b"later").unwrap();
+                let head = repo.state_id;
+                let staged = repo.state.staged.clone();
+                let dir = repo.db.join("transactions/txn-7");
+                fs::create_dir(&dir).unwrap();
+                let external = work.join(".dvn-txn-7-0");
+                if kind == b'W' {
+                    fs::create_dir(&external).unwrap();
+                }
+
+                // At both plan and install-0 the old writer left no new-0.
+                // A file created after plan can have the exact target ID.
+                fs::write(work.join("a"), b"updated").unwrap();
+                let mut data = head.to_vec();
+                data.extend([7; 32]);
+                string(&mut data, "txn-7").unwrap();
+                data.extend(1u64.to_le_bytes());
+                string(&mut data, "a").unwrap();
+                opt(&mut data, None);
+                opt(&mut data, repo.working_id("a", None).unwrap());
+                if kind == b'W' {
+                    data.push(1);
+                }
+                fs::write(active(&repo.db), frame(kind, &data).unwrap()).unwrap();
+                drop(repo);
+
+                for write in [writable, true] {
+                    let repo = Repo::open(work, write).unwrap();
+                    assert_eq!(repo.state_id, head);
+                    assert_eq!(repo.state.staged, staged);
+                    assert_eq!(fs::read(work.join("a")).unwrap(), b"updated");
+                    assert_eq!(fs::read(work.join("b")).unwrap(), b"later");
+                    assert!(!active(&repo.db).exists());
+                    assert!(!dir.exists() && !external.exists());
+                }
+            }
+        }
+    }
+
+    /// Build each layout independently of the journal writer.
     #[test]
     fn checkout_journals_keep_their_original_bytes() {
         let db = tempfile::tempdir().unwrap();
         fs::create_dir(db.path().join("transactions")).unwrap();
         let active = db.path().join("transactions/active");
-        for kind in *b"JW" {
+        for kind in *b"JWA" {
             let mut data = vec![1; 32];
             data.extend([2; 32]);
             data.extend(b"\x05\0\0\0txn-7");
             data.extend(2u64.to_le_bytes());
             data.extend(b"\x01\0\0\0a\0\x01");
             data.extend([3; 32]);
-            if kind == b'W' {
+            if kind != b'J' {
                 data.push(1);
             }
             data.extend(b"\x01\0\0\0b\x01");
             data.extend([4; 32]);
             data.push(0);
-            if kind == b'W' {
+            if kind != b'J' {
                 data.push(0);
             }
             let raw = frame(kind, &data).unwrap();
@@ -233,7 +300,7 @@ mod tests {
             let b = &plan.changes[1];
             assert_eq!((a.path.as_str(), a.old, a.new), ("a", None, Some([3; 32])));
             assert_eq!((b.path.as_str(), b.old, b.new), ("b", Some([4; 32]), None));
-            assert_eq!(a.local_stage, kind == b'W');
+            assert_eq!(a.local_stage, kind != b'J');
             assert!(!b.local_stage);
             assert_eq!(plan.bytes().unwrap(), raw);
 
@@ -249,7 +316,7 @@ mod tests {
         for name in ["old-0", "new-", "new-x", "draft", "new-1.bak"] {
             assert!(!disposable(name), "{name}");
         }
-        for name in ["new-0", "new-123", "preparing", "folder"] {
+        for name in ["new-0", "new-123", "preparing", "prepared", "folder"] {
             assert!(disposable(name), "{name}");
         }
     }

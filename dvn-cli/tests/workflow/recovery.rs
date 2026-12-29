@@ -283,6 +283,36 @@ fn an_interrupted_rm_keeps_the_files_and_index_together() {
 }
 
 #[test]
+fn only_a_prepared_addition_can_be_withdrawn_on_open() {
+    for lose_marker in [false, true] {
+        let s = two_versions();
+        s.ok(&["rm", "--", "a"]);
+        s.ok(&["commit", "-a", "-m", "remove a"]);
+        let head = s.read(".dvn/HEAD");
+        crash(&s, &["checkout", "HEAD~1", "--", "a"], "install-0");
+        assert_eq!(s.read(".dvn/transactions/active")[5], b'A');
+        let marker = fs::read_dir(s.0.join(".dvn/transactions"))
+            .unwrap()
+            .map(|e| e.unwrap().path().join("prepared"))
+            .find(|p| p.is_file())
+            .unwrap();
+        if lose_marker {
+            fs::remove_file(&marker).unwrap();
+        }
+        s.ok(&["status", "--short"]);
+        s.ok(&["recover"]);
+        assert_eq!(s.read(".dvn/HEAD"), head);
+        if lose_marker {
+            assert_eq!(s.read("a"), b"updated");
+        } else {
+            assert!(!s.0.join("a").exists());
+        }
+        assert!(!marker.parent().unwrap().exists());
+        s.ok(&["fsck"]);
+    }
+}
+
+#[test]
 fn an_independent_file_can_match_the_intended_checkout() {
     for point in ["plan", "staged-0", "prepared"] {
         let s = two_versions();

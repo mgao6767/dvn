@@ -83,7 +83,7 @@ printf original > volume/data
 "$DVN" add -- volume/data
 "$DVN" commit -m first
 printf updated > volume/data
-"$DVN" commit -m second
+"$DVN" commit -a -m second
 DVN_TEST_STOP=install-0 "$DVN" checkout HEAD~1 && exit 90
 test "$?" = 86
 "$DVN" recover
@@ -91,6 +91,24 @@ test "$(cat volume/data)" = updated
 "$DVN" checkout HEAD~1
 test "$(cat volume/data)" = original
 "$DVN" checkout --force HEAD
+rm volume/data
+for point in plan prepared install-0; do
+    DVN_TEST_STOP=$point "$DVN" checkout --force HEAD -- volume/data && exit 93
+    test "$?" = 86
+    if test "$point" != install-0; then
+        printf updated > volume/data
+    fi
+    "$DVN" recover
+    "$DVN" recover
+    if test "$point" = install-0; then
+        test ! -e volume/data
+    else
+        test "$(cat volume/data)" = updated
+        rm volume/data
+    fi
+    test -z "$(find volume -name '.dvn-txn-*')"
+done
+"$DVN" checkout --force HEAD -- volume/data
 head -c 3145728 /dev/zero > volume/big
 "$DVN" add -- volume/big
 "$DVN" commit -m large
@@ -109,7 +127,7 @@ printf one > volume/sub/f
 "$DVN" add -- volume/sub/f
 "$DVN" commit -m three
 printf two > volume/sub/f
-"$DVN" commit -m four
+"$DVN" commit -a -m four
 for point in backup-0 after-head; do
     DVN_TEST_STOP=$point "$DVN" checkout HEAD~1 -- volume/sub/f && exit 92
     test "$?" = 86

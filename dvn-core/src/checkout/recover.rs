@@ -2,7 +2,7 @@
 use super::{
     Change, Plan,
     export::prepare_parents,
-    journal::{self, FOLDER, PREPARING},
+    journal::{self, FOLDER},
     move_synced,
 };
 use crate::{Error, Recovery, Repo, Result, bad, format::*, paths, scan};
@@ -43,8 +43,9 @@ impl Repo {
                 .about(was));
             }
         }
-        let preparing = dir.join(PREPARING);
-        let staging = preparing.try_exists()?;
+        let (marker, records_preparation) = plan.preparation(&dir);
+        let marked = marker.try_exists()?;
+        let prepared = records_preparation && marked;
         let conflict = |p: &str, stage: &Path| {
             Error::conflict(format!(
                 "an interrupted checkout cannot be undone, because {p} changed since. Move it to a new name first. What it was before is in {}",
@@ -89,8 +90,10 @@ impl Repo {
                     fs::remove_file(&backup)?;
                     sync_dir(stage)?;
                 }
-            } else if has_backup || c.old.is_none() {
-                let installed = !staging && c.new.is_some() && !temp.try_exists()?;
+            } else if has_backup || (c.old.is_none() && prepared) {
+                // A backup proves that installation began. For additions
+                // only a durable preparation marker can prove as much.
+                let installed = c.new.is_some() && !temp.try_exists()?;
                 if !installed && !has_backup {
                     continue;
                 }
@@ -126,8 +129,8 @@ impl Repo {
                 sync_dir(stage.parent().unwrap())?
             }
         }
-        if staging {
-            fs::remove_file(preparing)?;
+        if marked {
+            fs::remove_file(marker)?;
         }
         if folder.try_exists()? {
             fs::remove_file(folder)?

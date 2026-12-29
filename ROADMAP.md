@@ -6,30 +6,16 @@ inputs, find the correction that changed a value and verify both versions.
 An interruption must leave independent work safe.
 
 The [30 December review](docs/investigations/review-2026-12-30.md) covers
-the 46 commits from `v0.8.0` to `fab2092`. Start with item 1. Run the
+the 46 commits from `v0.8.0` to `fab2092`. Run the
 APFS check whenever a Mac is available. A reproduced risk to working
 files or history takes priority over measurements.
 
-## 1. Protect files when an older checkout was interrupted
+**2026-12-30.** [Checkout recovery across versions](docs/investigations/repository.md#recover-additions-across-versions)
+now preserves ambiguous additions from older journals. The Windows
+matrix and Linux external staging check passed. Repeat the recovery
+tests on APFS when a Mac is available.
 
-**Reproduced on Windows.** After a 0.8.0 checkout stopped at `plan`,
-even `status --short` in the new build removed an independently created
-file matching the intended addition. HEAD and the saved bytes survived.
-The [16 recovery cases](docs/investigations/review-2026-12-30.md#interrupted-checkout)
-show why missing staging files alone cannot establish ownership.
-
-- Add the old writer's state to the [recovery tests](dvn-cli/tests/workflow/recovery.rs).
-  Pair it with a real installation stopped before publication. Cover
-  repeated recovery and the implicit recovery on open.
-- Where the [journal](FORMAT.md#state-and-transaction-files) cannot
-  distinguish them, preserve the file and provide a way to finish
-  recovery. Check old J and W records, staged work and external staging.
-  Retain automatic rollback where there is proof of installation.
-- Repeat the version matrix. Account for older readers that cannot
-  understand new evidence. Update the [precaution](docs/guide.md#publication-and-recovery)
-  to describe any remaining limits.
-
-## 2. Recover the history behind a Git tag
+## 1. Recover the history behind a Git tag
 
 All [eight ordinary clone cases](docs/investigations/review-2026-12-30.md#ordinary-repositories)
 passed. In the [Git merge test](docs/investigations/review-2026-12-30.md#corrections-behind-a-git-tag),
@@ -46,7 +32,7 @@ before replacing the lock. Use an ordinary merge and one already
 protected by a tag as controls. Preserve the published merge ID,
 staged and unstaged edits and exact locked inputs.
 
-## 3. Verify one observation from source to restored file
+## 2. Verify one observation from source to restored file
 
 Combine the [paired reader checks](scripts/check-diff.py) with the
 [CSV history cases](dvn-cli/tests/reproduce/mod.rs). Extend the Git
@@ -60,7 +46,7 @@ specific gap. [Plain fixed-width text](docs/investigations/tables.md#identify-co
 still needs a schema, and [nested Parquet](docs/investigations/tables.md#parquet-columns-and-nested-values)
 already has coverage.
 
-## 4. Measure the cost of saving a small change
+## 3. Measure the cost of saving a small change
 
 Start with the [table benchmark](benchmarks/README.md#tables). Hold a
 one-row edit fixed and vary the untouched bytes and file count separately.

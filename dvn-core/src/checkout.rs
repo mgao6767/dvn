@@ -388,6 +388,7 @@ pub(crate) mod tests {
     /// Leave the repository as a checkout does that ends after it moved this file away.
     pub fn interrupt(repo: &Repo, path: &str, new: &str) {
         let plan = Plan {
+            kind: b'J',
             old: repo.state_id,
             new: [7; 32],
             dir: format!("txn-{}", unique()),
@@ -423,6 +424,7 @@ pub(crate) mod tests {
         // A checkout that ended before it moved the first file.
         let begin = || {
             let plan = Plan {
+                kind: b'J',
                 old,
                 new: [7; 32],
                 dir: format!("txn-{}", unique()),

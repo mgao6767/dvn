@@ -8,7 +8,7 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 
 ### Recovery and working files
 
-- **Keep independent files during checkout recovery.** New checkouts record when preparation is in progress. Recovery can then keep a matching file created before installation and remember a rollback across retries. If 0.8.0 stopped during checkout, [copy new files aside before reopening](docs/guide.md#publication-and-recovery).
+- **Keep independent files during checkout recovery.** Recovery leaves ambiguous additions from interrupted 0.8.0 checkouts in place. New checkouts record when staging finishes and remember a rollback across retries. [Use the updated dvn for recovery](docs/guide.md#publication-and-recovery) before switching back to 0.8.0.
 - **Leave new files alone after a rename.** Export, pack repair and staging could delete a file that another writer created under a temporary name after dvn had finished using it. Cleanup now stops when each file reaches its destination.
 - **Protect existing files during updates.** Git setup, metadata, tags and `dvn.lock` updates leave a pre-existing file alone if its name collides with a temporary file.
 - **Keep rebase plans private.** Interactive rebase creates a fresh temporary file for each plan. An invalid editor command no longer leaves commit subjects behind.

@@ -336,7 +336,9 @@ Commit publishes an immutable state through a final atomic HEAD replacement. Rea
 
 The next repository open recovers an interrupted checkout under the writer lock. `dvn recover` runs this explicitly. If you edited a file after the interruption, recovery checks its contents before rolling back an installation.
 
-**If 0.8.0 stopped during checkout**, copy any files you created afterwards outside the working folder before running even `dvn status`. If a new file exactly matches a version checkout meant to add, recovery can mistake it for an installed file and remove it. Upgrading before reopening cannot supply the missing information. Avoid switching to an older binary during recovery. See the [recovery tests across versions](investigations/review-2026-12-30.md#interrupted-checkout).
+**If 0.8.0 stopped during checkout**, use the updated dvn for the first open, even for `dvn status`. The old binary can remove a new file that happens to match the intended addition. The updated version leaves ambiguous additions in place. Check `dvn status` afterwards and keep or remove those local files as appropriate.
+
+If you switch back to 0.8.0 during a newer checkout that adds files, it reports an unsupported or corrupt record header. Run `dvn recover` with the newer version before using the older one. See the [recovery tests across versions](investigations/repository.md#recover-additions-across-versions).
 
 You may need to intervene if checkout moved a file aside, stopped before publishing and another program then wrote a different file in its place. Recovery changes nothing and names the file. Move that file to a new name and run `dvn recover` to put the original back. Until then `log`, `diff`, `fsck` and `checkout ... --output` still work with a warning, and commands that change the repository exit with code 3.
 

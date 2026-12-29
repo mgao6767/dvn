@@ -302,7 +302,9 @@ the replacements and rechecks each path
 immediately before moving it. [Recovery](../dvn-core/src/checkout/recover.rs)
 uses the published `HEAD` to decide whether to undo the moves or
 finish cleanup. A missing staged file means installation only after
-preparation finishes. To withdraw a file, reverse its rename and
+preparation finishes. An addition needs an A journal and its
+`prepared` marker. For older J and W journals, leave any addition in
+place. To withdraw a file, reverse its rename and
 keep it in staging until the journal is retired. A retry must leave
 a new working file alone even when its bytes match the target.
 On open, recovery passes the changes from the verified journal to the
@@ -326,11 +328,12 @@ The [recovery tests](../dvn-cli/tests/workflow/recovery.rs) simulate
 unavailable exclusive rename with `DVN_TEST_IO=exclusive-rename`
 and interrupt publication at `linked-file` in a test build.
 
-For a W journal on Linux, use an isolated mount namespace. Put a
+For external staging on Linux, use an isolated mount namespace. Put a
 temporary repository on ext4 and mount a small tmpfs at its `m`
 directory. Commit `a`, `m/b` and `m/c`. Change the first two, remove
 the third and commit again. Interrupt `checkout HEAD~1 -- .` in
-the test build. Inspect the journal kind before reopening the repository.
+the test build. Check for an A journal before reopening the repository.
+Repeat for just the two replacements to exercise W.
 
 Test `plan`, both of the first two staged files, `prepared`, both
 backups, all three installations, `before-head` and `after-head`.

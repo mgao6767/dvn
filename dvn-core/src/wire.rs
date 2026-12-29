@@ -23,7 +23,7 @@ use crate::{
 };
 use std::io::{BufReader, BufWriter, Read, Write};
 
-pub(crate) use receive::{Far, Incoming, Scratch};
+pub(crate) use receive::{Far, Incoming, scratch};
 pub(crate) use send::{Sending, Session, answer, give, known};
 
 /// What each side says first. The digit is the version of the protocol.
@@ -109,6 +109,16 @@ impl Pipe {
     }
     pub(crate) fn flush(&mut self) -> Result<()> {
         self.w.flush().map_err(broke)
+    }
+    /// Finish reading the bounded HTTP request before taking the writer
+    /// lock. Larger replies spill to an anonymous file, closed even on exit.
+    pub(crate) fn buffer_request(&mut self) -> Result<()> {
+        use std::io::Seek;
+        let mut body = tempfile::spooled_tempfile(1 << 16);
+        std::io::copy(&mut self.r, &mut body)?;
+        body.rewind()?;
+        self.r = Box::new(BufReader::new(body));
+        Ok(())
     }
     /// Say what each side says first, without waiting for the same.
     pub(crate) fn say(&mut self) -> Result<()> {
@@ -467,7 +477,8 @@ pub fn answer_other(
             return match pipe.next()? {
                 (PUSH, body) => {
                     let ask = PushAsk::decode(&body)?;
-                    let done = repo.accept_push(&mut Far::new(pipe, limits)?, &ask)?;
+                    let mut source = Far::new(pipe, limits, &repo.db.join("tmp"))?;
+                    let done = repo.accept_push(&mut source, &ask)?;
                     pipe.send(DONE, &done.encode())?;
                     pipe.flush()
                 }

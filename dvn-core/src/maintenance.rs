@@ -21,6 +21,25 @@ fn pack_id(s: &str) -> Option<Id> {
         .or_else(|| s.strip_suffix(".idx"))
         .and_then(|v| parse(v).ok())
 }
+/// Only a writer can create or use these directories. Once gc holds
+/// the lock, any remaining ones belong to interrupted operations.
+fn staging(dir: &str, name: &str) -> Option<fn(&str) -> bool> {
+    let (prefix, suffix) = name.split_once('-')?;
+    if !generated_name(suffix) {
+        return None;
+    }
+    match (dir, prefix) {
+        ("transactions", "txn") => Some(crate::checkout::disposable),
+        ("tmp", "repair") => Some(|s| pack_id(s).is_some() || temporary(s)),
+        ("tmp", "incoming") => Some(|s| parse(s).is_ok() || temporary(s)),
+        _ => None,
+    }
+}
+
+fn temporary(name: &str) -> bool {
+    name.strip_prefix("tmp-").is_some_and(generated_name)
+}
+
 /// The commits, trees, file records and pages reachable from the current
 /// state and its reflogs. The pack catalogue may change during gc, but
 /// the IDs of these objects do not.
@@ -193,10 +212,7 @@ impl Repo {
                 let path = item.path();
                 let filename = item.file_name();
                 let s = filename.to_string_lossy();
-                let checkout =
-                    dir == "transactions" && s.strip_prefix("txn-").is_some_and(generated_name);
-                let repair = dir == "tmp" && s.strip_prefix("repair-").is_some_and(generated_name);
-                if (checkout || repair)
+                if let Some(disposable) = staging(dir, &s)
                     && item.file_type()?.is_dir()
                     && !crate::paths::link(&item.metadata()?)
                 {
@@ -208,13 +224,7 @@ impl Repo {
                         let file = file?;
                         let name = file.file_name();
                         let name = name.to_string_lossy();
-                        let known = if repair {
-                            pack_id(&name).is_some()
-                                || name.strip_prefix("tmp-").is_some_and(generated_name)
-                        } else {
-                            crate::checkout::disposable(&name)
-                        };
-                        if !known
+                        if !disposable(&name)
                             || !file.file_type()?.is_file()
                             || crate::paths::link(&file.metadata()?)
                         {
@@ -232,7 +242,7 @@ impl Repo {
                     }
                     continue;
                 }
-                let stale = s.strip_prefix("tmp-").is_some_and(generated_name)
+                let stale = temporary(&s)
                     || match dir {
                         "states" => parse(&s).is_ok_and(|id| id != self.state_id),
                         "commits" => parse(&s).is_ok_and(|id| !objects.commits.contains(&id)),

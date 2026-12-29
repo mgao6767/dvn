@@ -30,7 +30,7 @@ impl Repo {
         let wanted: Vec<_> = chunks.iter().map(|&(key, _)| key).collect();
         let mut incoming = repairs.receiving(store, dir.path(), &wanted);
         other
-            .source(self.limits)?
+            .source(self)?
             .chunks(&mut incoming, &wanted, dir.path(), &tmp)?;
         other.end();
         stop("repair-received");

@@ -14,7 +14,18 @@ with `TMPDIR` on APFS. Confirm that both competing opens report
 `repository-busy` and that independent edits survive recovery on
 both sides of publication.
 
-## 2. Recover incoming records after a fetch process exits
+## 2. Keep unknown files when a transfer finishes
+
+**2026-12-30.** On Windows, pausing a fetch at `receive-chunks`,
+adding `notes` in its incoming directory and resuming the fetch lost
+`notes`. Normal [cleanup](dvn-core/src/wire/receive.rs) removes the
+whole directory. Check [repair](dvn-core/src/remote/repair.rs) too.
+Keep unrelated files and links intact without accumulating a list of
+every received record in memory.
+
+## Recent results
+
+### Recover incoming records after a fetch process exits
 
 **2026-12-30.** On Windows, a [stream fetch](dvn-core/src/wire/receive.rs)
 with an isolated temporary folder left four records there when stopped
@@ -22,14 +33,24 @@ at either `receive-chunks` or `receive-records`. Stops at `before-head`
 and `after-head` left none. All four retries restored the expected
 bytes and passed `fsck`. Retrying left the earlier folders in place.
 
-[Fetch](dvn-core/src/remote/fetch.rs) releases its stream source before
-publishing HEAD. Check whether it can stage records under the repository
-lock and recover them like [repair packs](dvn-cli/tests/remote/integrity.rs).
-An [HTTP push](dvn-core/src/http/backend.rs) reads the request before
-taking that lock. Test overlapping requests and unknown files before
-extending cleanup there. Keep other transfers' folders intact.
+[Fetch and push](dvn-cli/tests/remote/web/transfer.rs) stage incoming
+records under the receiving repository's writer lock. [Garbage collection](dvn-core/src/maintenance.rs)
+recognises the files left after an interruption. A dry run leaves
+them in place. An unknown file pins the directory. Interrupting the
+sweep and retrying restores the expected history and CRLF bytes.
 
-## Recent results
+An [HTTP push](dvn-core/src/http/backend.rs) stopped at
+`record-renamed` left 131,120 bytes outside the repository. The
+server now buffers the request before taking the lock, spilling to
+an anonymous file above 64 KiB. The same stop left one file for
+`gc`, which removed all 131,120 bytes. In the [overlap test](dvn-cli/tests/remote/web/credentials.rs)
+a second push and `gc` completed while the first request waited.
+The stale force push then failed with `remote-changed`.
+
+Git also staged a push under the receiver's objects directory. A
+rejecting pre-receive hook left no reference or quarantine directory.
+Retry, fetch, `gc` and pull reproduced the index, tip and working bytes.
+Older system temporary folders have no reliable owner and stay untouched.
 
 ### Leave a temporary name alone after publication
 
@@ -86,8 +107,6 @@ directory behind. The client now uses one temporary file and rewinds
 it on every attempt. [Whole packs](dvn-core/src/web.rs) also stay
 open by handle. The [interruption tests](dvn-cli/tests/remote/web/transfer.rs)
 check cleanup before retry and compare the restored bytes afterwards.
-An abrupt process exit can still leave a private directory of incoming
-records in the system temporary folder.
 
 ## Earlier investigations
 

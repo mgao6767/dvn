@@ -422,25 +422,6 @@ fn the_program_for_a_web_server_answers_one_request() {
         (0..32).map(|byte| digits(byte * 2)).collect()
     };
     let old = id(ann.read(".dvn/tags/v1").trim());
-    let push = |seen: Option<&[u8]>, force: u8| {
-        let mut ask = 4u32.to_le_bytes().to_vec();
-        ask.extend(b"main");
-        ask.push(1);
-        ask.extend(&old);
-        ask.push(force);
-        ask.extend(0u32.to_le_bytes());
-        match seen {
-            Some(seen) => {
-                ask.push(1);
-                ask.extend(seen)
-            }
-            None => ask.push(0),
-        }
-        let mut body = b"DVNP1\nP".to_vec();
-        body.extend((ask.len() as u32).to_le_bytes());
-        body.extend(ask);
-        body
-    };
     let inner = desk(&s, "served/inner.dvn", BOB);
     let before = inner.ids();
     assert_eq!(before.len(), 2);
@@ -450,7 +431,7 @@ fn the_program_for_a_web_server_answers_one_request() {
             "/inner.dvn/dvn-receive-pack",
             down,
             Some(USER),
-            &push(seen, 1),
+            &push_request(&old, seen, 1),
         );
         assert_eq!(status(&answer), "200");
         let text = String::from_utf8_lossy(&answer).to_string();
@@ -463,10 +444,81 @@ fn the_program_for_a_web_server_answers_one_request() {
         "/inner.dvn/dvn-receive-pack",
         down,
         Some(USER),
-        &push(None, 0),
+        &push_request(&old, None, 0),
     );
     assert!(answer.windows(11).any(|w| w == b"\r\n\r\nDVNP1\nh"));
     assert_eq!(inner.ids(), before);
     inner.ok(&["fsck"]);
+    hub.ok(&["fsck"]);
+}
+
+fn push_request(tip: &[u8], seen: Option<&[u8]>, force: u8) -> Vec<u8> {
+    let mut ask = 4u32.to_le_bytes().to_vec();
+    ask.extend(b"main");
+    ask.push(1);
+    ask.extend(tip);
+    ask.push(force);
+    ask.extend(0u32.to_le_bytes());
+    match seen {
+        Some(seen) => {
+            ask.push(1);
+            ask.extend(seen)
+        }
+        None => ask.push(0),
+    }
+    let mut body = b"DVNP1\nP".to_vec();
+    body.extend((ask.len() as u32).to_le_bytes());
+    body.extend(ask);
+    body
+}
+
+#[test]
+fn a_buffered_push_checks_for_an_overlapping_update_under_the_lock() {
+    use std::io::{BufRead, BufReader};
+    let s = Sandbox::new();
+    let (hub, ann, _) = shared(&s, false);
+    let server = Server::with_dvn(&s.0, &[("DVN_HTTP_RECEIVE", "1")]);
+    through(&server, &[&ann]);
+    ann.commit("a", "first", "one");
+
+    // Force against an empty branch. Send enough to spill to disk.
+    let mut body = push_request(&[0x11; 32], None, 1);
+    body.extend(b"t\0\0\0\0r");
+    let size = 128 * 1024u32;
+    body.extend((size + 1).to_le_bytes());
+    body.push(b'T');
+    body.resize(body.len() + size as usize, 0);
+    body.extend(b".\0\0\0\0");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dvn"))
+        .arg("http-backend")
+        .env("DVN_PROJECT_ROOT", &s.0)
+        .env("PATH_INFO", "/shared.dvn/dvn-receive-pack")
+        .env("REQUEST_METHOD", "POST")
+        .env("REMOTE_USER", USER)
+        .env("CONTENT_TYPE", "application/x-dvn-receive-pack-request")
+        .env("CONTENT_LENGTH", body.len().to_string())
+        .env("DVN_TEST_STOP", "http-push-buffered")
+        .env("DVN_TEST_WAIT", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(&body).unwrap();
+    let mut ready = String::new();
+    BufReader::new(child.stderr.as_mut().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert_eq!(ready.trim(), "http-push-buffered");
+    ann.ok(&["push"]);
+    hub.ok(&["gc"]);
+    input.write_all(b"+").unwrap();
+    drop(input);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("remote-changed"));
+    assert_eq!(hub.ids(), ann.ids());
+    assert_eq!(fs::read_dir(hub.dir.join("tmp")).unwrap().count(), 0);
     hub.ok(&["fsck"]);
 }

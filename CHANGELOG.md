@@ -6,6 +6,7 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 
 ## Unreleased
 
+- **Recover interrupted transfers with `dvn gc`.** Fetch and push now stage incoming records in the receiving repository. If the process exits early, garbage collection can remove the records. An unknown file or link keeps the entire directory in place.
 - **Leave new files alone after a rename.** Export, pack repair and staging could delete a file that another writer created under a temporary name after dvn had finished using it. Cleanup now stops when each file reaches its destination.
 - **Protect existing files during updates.** Git setup, metadata, tags and `dvn.lock` updates leave a pre-existing file alone if its name collides with a temporary file.
 - **Run transfers concurrently.** Transfers in the same process no longer compete for a directory name based on the clock. An interrupted HTTP push or whole-pack download releases its temporary file when the process exits.

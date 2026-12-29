@@ -124,12 +124,6 @@ pub(crate) struct Web {
     tip: Option<Id>,
     staged: Vec<Id>,
     forgotten: BTreeSet<Id>,
-    /// Whether what a branch holds was taken off the forgotten list yet.
-    settled: bool,
-    dir: crate::wire::Scratch,
-    /// The commits that are here already.
-    /// The records that were filed.
-    filed: HashSet<Id>,
     /// The chunks of the packs whose indices were read, which are the newest `read`.
     index: HashMap<Id, Place>,
     read: usize,
@@ -213,79 +207,23 @@ impl Web {
             packs: state.packs.clone(),
             tip: state.tip,
             staged: state.staged.values().copied().collect(),
-            settled: forgotten.is_empty(),
             forgotten,
-            dir: crate::wire::Scratch::new()?,
-            filed: HashSet::new(),
             index: HashMap::new(),
             read: 0,
             lengths: HashMap::new(),
             whole: Mutex::default(),
         })
     }
-    /// Bring records of one folder there and file them here. Each is compared with the ID
-    /// that it was asked for by. Returns the kind and the content of each that is new.
-    fn records(&mut self, folder: &str, ids: &[Id], kinds: &[u8]) -> Result<Vec<(u8, Vec<u8>)>> {
-        let mut asked = HashSet::new();
-        let ids: Vec<Id> = ids
-            .iter()
-            .copied()
-            .filter(|id| !self.filed.contains(id) && asked.insert(*id))
-            .collect();
-        let client = &self.client;
-        let got = crate::parallel::map(self.threads, &ids, |id| -> Result<(u8, Vec<u8>)> {
-            let path = format!("{folder}/{}", hex(id));
-            let raw = client.needed(&path, MOST)?;
-            let about = |e: Error| e.told(|message| format!("{message}: {}", client.url(&path)));
-            let kind = *raw
-                .get(5)
-                .ok_or_else(|| about(bad("a record is cut short")))?;
-            if !kinds.contains(&kind) {
-                return Err(about(bad(
-                    "a record is of another kind than its place says",
-                )));
-            }
-            let payload = unframe(&raw, kind, Some(*id)).map_err(about)?.to_vec();
-            Ok((kind, payload))
-        });
-        let dir = match folder {
-            "commits" => &self.dir.commits,
-            _ => &self.dir.manifests,
-        };
-        let records = Records::new(dir, self.limits);
-        let mut all = Vec::with_capacity(got.len());
-        for (id, got) in ids.iter().zip(got) {
-            let (kind, payload) = got?;
-            records.put(kind, &payload)?;
-            self.filed.insert(*id);
-            all.push((kind, payload))
-        }
-        records.flush()?;
-        Ok(all)
-    }
-    /// What the last commit of a branch there holds is not forgotten, whatever the list
-    /// says: a repository reads its own list so.
-    fn settle(&mut self) -> Result<()> {
-        if std::mem::replace(&mut self.settled, true) {
-            return Ok(());
-        }
-        let mut tips: Vec<Id> = self.info.heads.iter().map(|(_, id)| *id).collect();
-        tips.extend(self.tip);
-        self.records("commits", &tips, b"CM")?;
-        let mut trees = Vec::new();
-        for tip in &tips {
-            trees.push(Commit::load(&self.dir.commits, *tip)?.tree)
-        }
-        self.records("manifests", &trees, b"T")?;
-        for tree in trees {
-            for file in load_tree(&self.dir.manifests, tree)?.into_values() {
-                self.forgotten.remove(&file);
-            }
-        }
-        for file in &self.staged {
-            self.forgotten.remove(file);
-        }
-        Ok(())
+
+    // Discovery can precede the creation of a clone. Stage records only
+    // once the destination exists and its writer lock is held.
+    pub(crate) fn source(&mut self, tmp: &Path) -> Result<impl Source + '_> {
+        Ok(Transfer {
+            dir: crate::wire::scratch(tmp)?,
+            filed: HashSet::new(),
+            settled: self.forgotten.is_empty(),
+            web: self,
+        })
     }
     /// Know where each of these chunks lies. The indices are read from the newest pack
     /// back, as far as it takes: what a repository lacks is mostly in the newest.
@@ -480,12 +418,82 @@ fn children(kind: u8, payload: &[u8]) -> Result<Vec<Id>> {
     Ok(all)
 }
 
-impl Source for Web {
+struct Transfer<'a> {
+    web: &'a mut Web,
+    dir: tempfile::TempDir,
+    filed: HashSet<Id>,
+    settled: bool,
+}
+
+impl Transfer<'_> {
+    /// Bring records of one folder there and file them here. Each is compared with the ID
+    /// that it was asked for by. Returns the kind and the content of each that is new.
+    fn records(&mut self, folder: &str, ids: &[Id], kinds: &[u8]) -> Result<Vec<(u8, Vec<u8>)>> {
+        let mut asked = HashSet::new();
+        let ids: Vec<Id> = ids
+            .iter()
+            .copied()
+            .filter(|id| !self.filed.contains(id) && asked.insert(*id))
+            .collect();
+        let client = &self.web.client;
+        let got = crate::parallel::map(self.web.threads, &ids, |id| -> Result<(u8, Vec<u8>)> {
+            let path = format!("{folder}/{}", hex(id));
+            let raw = client.needed(&path, MOST)?;
+            let about = |e: Error| e.told(|message| format!("{message}: {}", client.url(&path)));
+            let kind = *raw
+                .get(5)
+                .ok_or_else(|| about(bad("a record is cut short")))?;
+            if !kinds.contains(&kind) {
+                return Err(about(bad(
+                    "a record is of another kind than its place says",
+                )));
+            }
+            let payload = unframe(&raw, kind, Some(*id)).map_err(about)?.to_vec();
+            Ok((kind, payload))
+        });
+        let records = Records::new(self.dir.path(), self.web.limits);
+        let mut all = Vec::with_capacity(got.len());
+        for (id, got) in ids.iter().zip(got) {
+            let (kind, payload) = got?;
+            records.put(kind, &payload)?;
+            self.filed.insert(*id);
+            all.push((kind, payload))
+        }
+        records.flush()?;
+        Ok(all)
+    }
+    /// What the last commit of a branch there holds is not forgotten, whatever the list
+    /// says: a repository reads its own list so.
+    fn settle(&mut self) -> Result<()> {
+        if std::mem::replace(&mut self.settled, true) {
+            return Ok(());
+        }
+        let mut tips: Vec<Id> = self.web.info.heads.iter().map(|(_, id)| *id).collect();
+        tips.extend(self.web.tip);
+        self.records("commits", &tips, b"CM")?;
+        let mut trees = Vec::new();
+        for tip in &tips {
+            trees.push(Commit::load(self.dir.path(), *tip)?.tree)
+        }
+        self.records("manifests", &trees, b"T")?;
+        for tree in trees {
+            for file in load_tree(self.dir.path(), tree)?.into_values() {
+                self.web.forgotten.remove(&file);
+            }
+        }
+        for file in &self.web.staged {
+            self.web.forgotten.remove(file);
+        }
+        Ok(())
+    }
+}
+
+impl Source for Transfer<'_> {
     fn commits(&self) -> &Path {
-        &self.dir.commits
+        self.dir.path()
     }
     fn manifests(&self) -> &Path {
-        &self.dir.manifests
+        self.dir.path()
     }
     /// The commits are asked for one after another, since each says which came before
     /// it, and those of several branches side by side.
@@ -501,7 +509,7 @@ impl Source for Web {
             }
             // One that was filed before is read from where it is.
             for id in round.iter().filter(|id| self.filed.contains(*id)) {
-                open.extend(Commit::load(&self.dir.commits, *id)?.parents())
+                open.extend(Commit::load(self.dir.path(), *id)?.parents())
             }
             for (kind, payload) in self.records("commits", &round, b"CM")? {
                 open.extend(Commit::parse(&payload, kind == b'M')?.parents())
@@ -520,8 +528,8 @@ impl Source for Web {
         // pages are below it. A page that was filed before came with all below it.
         let mut round = Vec::new();
         for (id, whole) in ids {
-            if *whole && !self.forgotten.contains(id) {
-                let raw = get(&self.dir.manifests, b'F', *id)?;
+            if *whole && !self.web.forgotten.contains(id) {
+                let raw = get(self.dir.path(), b'F', *id)?;
                 let mut r = Reader(&raw);
                 r.take(20)?;
                 round.push(r.id()?)
@@ -537,7 +545,7 @@ impl Source for Web {
         Ok(())
     }
     fn forgotten(&self, id: &Id) -> bool {
-        self.forgotten.contains(id)
+        self.web.forgotten.contains(id)
     }
     fn chunks(
         &mut self,
@@ -546,8 +554,9 @@ impl Source for Web {
         dir: &Path,
         tmp: &Path,
     ) -> Result<(Vec<Id>, u64, u64)> {
-        self.find(wanted)?;
-        let mut todo: Vec<(Place, Id)> = wanted.iter().map(|id| (self.index[id], *id)).collect();
+        self.web.find(wanted)?;
+        let mut todo: Vec<(Place, Id)> =
+            wanted.iter().map(|id| (self.web.index[id], *id)).collect();
         todo.sort_unstable_by_key(|(place, _)| (place.pack, place.offset));
         let (mut packs, mut chunks, mut bytes) = (Vec::new(), 0, 0);
         let mut at = 0;
@@ -558,13 +567,14 @@ impl Source for Web {
                 at += 1
             }
             let part: Vec<Id> = todo[start..at].iter().map(|(_, id)| *id).collect();
-            let got = self.turn(store, &part, dir, tmp);
+            let got = self.web.turn(store, &part, dir, tmp);
             // A pack that came whole stays for as long as a later turn reads from it.
             let later: HashSet<u32> = match got.is_ok() {
                 true => todo[at..].iter().map(|(place, _)| place.pack).collect(),
                 false => HashSet::new(),
             };
-            self.whole
+            self.web
+                .whole
                 .get_mut()
                 .unwrap()
                 .retain(|pack, _| later.contains(pack));

@@ -20,6 +20,58 @@ fn stop_client(desk: &Desk, args: &[&str], point: &str) -> tempfile::TempDir {
     tmp
 }
 
+fn incoming_records(desk: &Desk) -> PathBuf {
+    let mut entries = fs::read_dir(desk.dir.join(".dvn/tmp")).unwrap();
+    let dir = entries.next().unwrap().unwrap();
+    assert!(dir.file_name().to_str().unwrap().starts_with("incoming-"));
+    assert!(dir.file_type().unwrap().is_dir());
+    assert!(entries.next().is_none());
+    for record in fs::read_dir(dir.path()).unwrap() {
+        let record = record.unwrap();
+        assert!(record.file_type().unwrap().is_file());
+        let name = record.file_name().into_string().unwrap();
+        assert_eq!(name.len(), 64);
+        assert!(name.bytes().all(|c| c.is_ascii_hexdigit()));
+    }
+    dir.path()
+}
+
+#[test]
+fn gc_recovers_interrupted_incoming_records() {
+    let s = Sandbox::new();
+    let (_, ann, bob) = shared(&s, true);
+    ann.commit("a.csv", "x\r\n1\r\n", "first");
+    ann.ok(&["push"]);
+    for point in ["incoming-created", "receive-chunks", "receive-records"] {
+        let tmp = stop_client(&bob, &["fetch"], point);
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0, "{point}");
+        let dir = incoming_records(&bob);
+        let count = || fs::read_dir(&dir).unwrap().count();
+        let records = count();
+        assert_eq!(records == 0, point == "incoming-created");
+        bob.ok(&["gc", "--dry-run"]);
+        assert_eq!(count(), records);
+        // An unknown file keeps even the recognised records safe.
+        let keep = dir.join("notes");
+        fs::write(&keep, b"mine").unwrap();
+        bob.ok(&["gc"]);
+        assert_eq!(fs::read(&keep).unwrap(), b"mine");
+        assert_eq!(count(), records + 1);
+        fs::remove_file(keep).unwrap();
+        if records > 0 {
+            bob.crash(&["gc"], "gc-sweep");
+        }
+        bob.ok(&["gc"]);
+        assert!(!dir.exists());
+        bob.ok(&["fsck"]);
+    }
+    bob.ok(&["pull"]);
+    assert_eq!(bob.read("a.csv"), "x\r\n1\r\n");
+    assert_eq!(bob.ids(), ann.ids());
+    assert_eq!(fs::read_dir(bob.dir.join(".dvn/tmp")).unwrap().count(), 0);
+    bob.ok(&["fsck"]);
+}
+
 #[test]
 fn a_tag_that_names_a_remote_branch_is_refused_before_sending_data() {
     let s = Sandbox::new();
@@ -359,8 +411,11 @@ fn a_web_server_that_fails_harms_nothing() {
     // With no ranges, the complete pack is open when the process exits.
     // Check the repository's temporary files before reopening it for the retry.
     server.set(&sw.whole, true);
-    stop_client(&dan, &["fetch"], "http-whole-pack");
-    assert_eq!(fs::read_dir(dan.dir.join(".dvn/tmp")).unwrap().count(), 0);
+    let tmp = stop_client(&dan, &["fetch"], "http-whole-pack");
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+    let records = incoming_records(&dan);
+    dan.ok(&["gc"]);
+    assert!(!records.exists());
     assert_eq!(dan.ids(), before);
     assert_eq!(dan.end(&["pull"])["commits"], 1);
     assert_eq!(dan.read("big.csv"), second);
@@ -472,6 +527,8 @@ fn a_push_over_a_web_server_that_is_interrupted_harms_nothing() {
     let open = [("DVN_HTTP_RECEIVE", "1")];
     // Where the program at the server ends, and whether the branch has moved by then.
     let there = [
+        ("http-push-buffered", false),
+        ("record-renamed", false),
         ("http-chunks", false),
         ("http-chunks-named", false),
         ("before-head", false),
@@ -495,7 +552,15 @@ fn a_push_over_a_web_server_that_is_interrupted_harms_nothing() {
             let tmp = stop_client(&ann, &["push", "--tags"], point);
             assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0, "{point}");
         } else {
-            server.variables(&[open[0], ("DVN_TEST_STOP", point)]);
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().to_str().unwrap();
+            server.variables(&[
+                open[0],
+                ("DVN_TEST_STOP", point),
+                ("TMP", path),
+                ("TEMP", path),
+                ("TMPDIR", path),
+            ]);
             if moved {
                 // The HTTP retry finishes the committed batch on open.
                 ann.ok(&["push", "--tags"]);
@@ -507,7 +572,8 @@ fn a_push_over_a_web_server_that_is_interrupted_harms_nothing() {
                     "{point}"
                 );
             }
-            server.variables(&open)
+            server.variables(&open);
+            assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0, "{point}");
         }
         assert_eq!(hub.ids() != before, moved, "{point}");
         hub.ok(&["fsck"]);
@@ -521,6 +587,11 @@ fn a_push_over_a_web_server_that_is_interrupted_harms_nothing() {
         );
         bob.ok(&["fsck"]);
         hub.ok(&["gc"]);
+        assert_eq!(
+            fs::read_dir(hub.dir.join("tmp")).unwrap().count(),
+            0,
+            "{point}"
+        );
         hub.ok(&["fsck"]);
         ann.ok(&["push", "--tags"]);
         assert_eq!(hub.ids(), ann.ids(), "{point}");

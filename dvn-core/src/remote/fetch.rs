@@ -149,7 +149,7 @@ impl Repo {
             Received::default()
         } else {
             let tips: Vec<_> = changes.updates.iter().map(|(_, id)| *id).collect();
-            self.receive(&mut *other.source(self.limits)?, &tips, None)?
+            self.receive(&mut *other.source(self)?, &tips, None)?
         };
 
         let mut state = Cow::Borrowed(&self.state);

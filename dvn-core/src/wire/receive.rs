@@ -9,58 +9,45 @@ use super::{
 use crate::{
     Limits, Result,
     buffer::Buffer,
-    format::{Id, Records},
+    format::{Id, Records, stop, unique},
     pack::Store,
     remote::{Have, Source},
 };
 use std::{
     collections::{BTreeSet, HashSet},
-    fs,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
-/// Own the private folder as soon as it exists, even if creating
-/// one of its subfolders fails.
-pub(crate) struct Scratch {
-    _root: tempfile::TempDir,
-    pub(crate) commits: PathBuf,
-    pub(crate) manifests: PathBuf,
-}
-
-impl Scratch {
-    pub(crate) fn new() -> Result<Self> {
-        let mut builder = tempfile::Builder::new();
-        builder.prefix("dvn-far-");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o700));
-        }
-        let dir = builder.tempdir()?;
-        let folder = Self {
-            commits: dir.path().join("commits"),
-            manifests: dir.path().join("manifests"),
-            _root: dir,
-        };
-        fs::create_dir(&folder.commits)?;
-        fs::create_dir(&folder.manifests)?;
-        Ok(folder)
+/// A receiver holding the writer lock can leave its records for gc
+/// after a crash. Nothing outside this repository needs to be swept.
+pub(crate) fn scratch(tmp: &Path) -> Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        builder.permissions(fs::Permissions::from_mode(0o700));
     }
+    let dir = builder
+        .prefix(&format!("incoming-{}", unique()))
+        .rand_bytes(0)
+        .tempdir_in(tmp)?;
+    stop("incoming-created");
+    Ok(dir)
 }
 
 pub(crate) struct Incoming {
-    pub(crate) dir: Scratch,
-    commits: Records,
-    manifests: Records,
+    pub(crate) dir: tempfile::TempDir,
+    // The record kind is part of its ID. Commits, trees and file records
+    // can share one flat directory until they reach the repository.
+    records: Records,
     forgotten: BTreeSet<Id>,
 }
 
 impl Incoming {
-    pub(crate) fn new(limits: Limits) -> Result<Self> {
-        let dir = Scratch::new()?;
+    pub(crate) fn new(limits: Limits, tmp: &Path) -> Result<Self> {
+        let dir = scratch(tmp)?;
         Ok(Self {
-            commits: Records::new(&dir.commits, limits),
-            manifests: Records::new(&dir.manifests, limits),
+            records: Records::new(dir.path(), limits),
             dir,
             forgotten: BTreeSet::new(),
         })
@@ -73,10 +60,10 @@ impl Incoming {
         question: u8,
         mut next: impl FnMut() -> Result<(u8, Vec<u8>)>,
     ) -> Result<BTreeSet<Id>> {
-        let (kinds, records): (&[u8], _) = match question {
-            HISTORY => (b"CM", &self.commits),
-            TREES => (b"T", &self.manifests),
-            FILES => (b"FLN", &self.manifests),
+        let kinds: &[u8] = match question {
+            HISTORY => b"CM",
+            TREES => b"T",
+            FILES => b"FLN",
             _ => return Err(confused()),
         };
         let mut forgotten = BTreeSet::new();
@@ -88,7 +75,7 @@ impl Incoming {
                     if !kinds.contains(kind) {
                         return Err(confused());
                     }
-                    records.put(*kind, payload)?;
+                    self.records.put(*kind, payload)?;
                 }
                 FORGOTTEN if question == FILES => forgotten.extend(read_ids(&body)?),
                 END => return Ok(forgotten),
@@ -98,8 +85,7 @@ impl Incoming {
     }
 
     pub(crate) fn flush(&self) -> Result<()> {
-        self.commits.flush()?;
-        self.manifests.flush()
+        self.records.flush()
     }
 
     pub(crate) fn note_forgotten(
@@ -138,10 +124,10 @@ pub(crate) struct Far<'a> {
 }
 
 impl<'a> Far<'a> {
-    pub(crate) fn new(pipe: &'a mut Pipe, limits: Limits) -> Result<Self> {
+    pub(crate) fn new(pipe: &'a mut Pipe, limits: Limits, tmp: &Path) -> Result<Self> {
         Ok(Self {
             pipe,
-            incoming: Incoming::new(limits)?,
+            incoming: Incoming::new(limits, tmp)?,
         })
     }
 
@@ -187,10 +173,10 @@ impl<'a> Far<'a> {
 
 impl Source for Far<'_> {
     fn commits(&self) -> &Path {
-        &self.incoming.dir.commits
+        self.incoming.dir.path()
     }
     fn manifests(&self) -> &Path {
-        &self.incoming.dir.manifests
+        self.incoming.dir.path()
     }
     fn history(&mut self, tips: &[Id], have: &mut Have<'_>) -> Result<()> {
         self.records(HISTORY, history(tips, &have.tips)).map(drop)

@@ -144,36 +144,6 @@ pub(crate) trait Source {
     ) -> Result<(Vec<Id>, u64, u64)>;
 }
 
-impl<S: Source + ?Sized> Source for &mut S {
-    fn commits(&self) -> &Path {
-        (**self).commits()
-    }
-    fn manifests(&self) -> &Path {
-        (**self).manifests()
-    }
-    fn history(&mut self, tips: &[Id], have: &mut Have<'_>) -> Result<()> {
-        (**self).history(tips, have)
-    }
-    fn trees(&mut self, ids: &[Id]) -> Result<()> {
-        (**self).trees(ids)
-    }
-    fn files(&mut self, ids: &[(Id, bool)]) -> Result<()> {
-        (**self).files(ids)
-    }
-    fn forgotten(&self, id: &Id) -> bool {
-        (**self).forgotten(id)
-    }
-    fn chunks(
-        &mut self,
-        store: &mut Store,
-        wanted: &[Id],
-        dir: &Path,
-        tmp: &Path,
-    ) -> Result<(Vec<Id>, u64, u64)> {
-        (**self).chunks(store, wanted, dir, tmp)
-    }
-}
-
 /// A repository in a folder of this machine: all of it is there already.
 pub(crate) struct Local<'a> {
     repo: &'a Repo,
@@ -271,11 +241,12 @@ impl Other {
             Self::Web(web) => web.info.clone(),
         }
     }
-    fn source(&mut self, limits: crate::Limits) -> Result<Box<dyn Source + '_>> {
+    fn source(&mut self, destination: &Repo) -> Result<Box<dyn Source + '_>> {
+        let tmp = destination.db.join("tmp");
         Ok(match self {
             Self::Near(repo) => Box::new(Local::new(repo)?),
-            Self::Far(session) => Box::new(Far::new(&mut session.pipe, limits)?),
-            Self::Web(web) => Box::new(&mut **web),
+            Self::Far(session) => Box::new(Far::new(&mut session.pipe, destination.limits, &tmp)?),
+            Self::Web(web) => Box::new(web.source(&tmp)?),
         })
     }
     fn send(&mut self, repo: &Repo, ask: &PushAsk) -> Result<Accepted> {

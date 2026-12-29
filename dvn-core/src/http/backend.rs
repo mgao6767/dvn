@@ -24,9 +24,9 @@ struct Fed {
 }
 
 impl Fed {
-    fn read(pipe: &mut Pipe, limits: Limits) -> Result<Self> {
+    fn read(pipe: &mut Pipe, limits: Limits, tmp: &Path) -> Result<Self> {
         let mut fed = Self {
-            incoming: wire::Incoming::new(limits)?,
+            incoming: wire::Incoming::new(limits, tmp)?,
             answered: HashMap::new(),
             asks: Vec::new(),
         };
@@ -68,10 +68,10 @@ impl Fed {
 
 impl Source for Fed {
     fn commits(&self) -> &Path {
-        &self.incoming.dir.commits
+        self.incoming.dir.path()
     }
     fn manifests(&self) -> &Path {
-        &self.incoming.dir.manifests
+        self.incoming.dir.path()
     }
     fn history(&mut self, tips: &[Id], have: &mut Have<'_>) -> Result<()> {
         self.ask(HISTORY, wire::history(tips, &have.tips));
@@ -222,8 +222,10 @@ pub(super) fn receive(
         }
         PUSH_SEEN => {
             let (ask, seen) = PushAsk::decode_seen(&body)?;
-            let mut fed = Fed::read(pipe, limits)?;
+            pipe.buffer_request()?;
+            stop("http-push-buffered");
             let mut repo = open(place, true, limits)?;
+            let mut fed = Fed::read(pipe, limits, &repo.db.join("tmp"))?;
             // Force and removal destroy only what the one who asks has seen. A branch
             // that is where the push wants it was moved by this push, sent twice.
             let now = repo.state.branch(&ask.branch);
@@ -273,8 +275,9 @@ mod tests {
         message(&mut body, END, &[]);
         message(&mut body, FILES, &wire::files(&[(first, true)]));
         message(&mut body, END, &[]);
+        let tmp = tempfile::tempdir().unwrap();
         let mut pipe = Pipe::new(std::io::Cursor::new(body), std::io::sink());
-        let mut fed = Fed::read(&mut pipe, Limits::default()).unwrap();
+        let mut fed = Fed::read(&mut pipe, Limits::default(), tmp.path()).unwrap();
         fed.files(&[(first, true)]).unwrap();
         assert!(!fed.forgotten(&first));
     }
@@ -292,8 +295,9 @@ mod tests {
                 }
                 message(&mut body, END, &[]);
             }
+            let tmp = tempfile::tempdir().unwrap();
             let mut pipe = Pipe::new(std::io::Cursor::new(body), std::io::sink());
-            let fed = Fed::read(&mut pipe, Limits::default());
+            let fed = Fed::read(&mut pipe, Limits::default(), tmp.path());
             if same {
                 let mut fed = fed.unwrap();
                 fed.files(&files).unwrap();

@@ -1,9 +1,6 @@
 //! Read a delimited record across pieces and count its physical lines.
 use super::Step;
-use crate::{
-    bad,
-    rows::{Record, Text},
-};
+use crate::rows::{Record, Text, required};
 use std::ops::Range;
 
 /// Bytes that no row is longer than.
@@ -110,10 +107,7 @@ impl<T: Text> Lines<T> {
                 self.used -= discard;
                 discard = 0;
             }
-            let part = self.text.after(self.at, self.size)?;
-            if part.is_empty() {
-                return Err(bad("a file ended too early"));
-            }
+            let part = required(self.text.after(self.at, self.size))?;
             self.buffer.extend_from_slice(part);
             self.at += part.len() as u64
         }

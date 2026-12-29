@@ -95,6 +95,15 @@ pub(crate) trait Text {
     fn piece(&self, at: u64) -> (Id, u64, u64);
 }
 
+/// Within a known line or range, every step must advance. An empty
+/// piece here means the source ended before its advertised length.
+pub(crate) fn required(part: Result<&[u8]>) -> Result<&[u8]> {
+    match part? {
+        [] => Err(crate::bad("a file ended too early")),
+        bytes => Ok(bytes),
+    }
+}
+
 /// A line that only one version has, or a line and what it became. The side that has no
 /// line is empty, and its range says where the line would be.
 pub(crate) struct Row<'a> {

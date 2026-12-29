@@ -2,8 +2,8 @@
 //! optional padding after the last field are uniform.
 use super::Header;
 use crate::{
-    Error, Result, bad,
-    rows::{Text, group},
+    Error, Result,
+    rows::{Text, group, required},
 };
 use std::ops::Range;
 
@@ -20,10 +20,7 @@ impl<T: Text> Cursor<T> {
     fn next(&mut self, line: u64) -> Result<&[u8]> {
         self.row.clear();
         while self.at < self.size {
-            let bytes = self.text.after(self.at, self.size)?;
-            if bytes.is_empty() {
-                return Err(bad("a file ended too early"));
-            }
+            let bytes = required(self.text.after(self.at, self.size))?;
             let end = memchr::memchr(b'\n', bytes);
             let n = end.unwrap_or(bytes.len());
             if self.row.len() + n > LONGEST {

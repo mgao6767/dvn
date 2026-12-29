@@ -102,6 +102,58 @@ fn a_range_keeps_its_prefix_and_reports_short_reads() {
     assert_eq!(into, b"abab");
 }
 
+/// Stop on a second request so a regression fails instead of hanging.
+#[derive(Default)]
+struct Missing {
+    named: std::cell::Cell<bool>,
+    read: bool,
+}
+
+impl Missing {
+    fn empty(&mut self) -> Result<&[u8]> {
+        assert!(!self.read, "requested the same missing bytes twice");
+        self.read = true;
+        Ok(&[])
+    }
+}
+
+impl Text for Missing {
+    fn after(&mut self, _: u64, _: u64) -> Result<&[u8]> {
+        self.empty()
+    }
+    fn before(&mut self, _: u64, _: u64) -> Result<&[u8]> {
+        self.empty()
+    }
+    fn piece(&self, _: u64) -> (Id, u64, u64) {
+        assert!(!self.named.replace(true), "asked for the same piece twice");
+        ([0; 32], 0, 0)
+    }
+}
+
+#[test]
+fn missing_bytes_stop_forward_and_backward_scans() {
+    assert!(records::line_end(&mut Missing::default(), 0, 1, &FRAME).is_err());
+    assert!(records::line_start(&mut Missing::default(), 1, 0, &FRAME).is_err());
+    assert!(records::inside(&mut Missing::default(), 0..1).is_err());
+    let (mut a, mut b) = (Missing::default(), Missing::default());
+    assert!(multiline(&mut a, &mut b, (1, 1), &[(0..1, 0..1)]).is_err());
+}
+
+#[test]
+fn missing_bytes_stop_alignment() {
+    let mut lines = Window::default();
+    assert!(lines.fill(&mut Missing::default(), (0, 1), 1, 1).is_err());
+    let (mut a, mut b) = (Missing::default(), Missing::default());
+    assert!(lead(&mut a, &mut b, 0..1, 0..1).is_err());
+    let (mut a, mut b) = (Missing::default(), Missing::default());
+    let around = Around {
+        floor: None,
+        ceiling: None,
+        size: 1,
+    };
+    assert!(super::align::shared_end(&mut a, &mut b, &(0..1, 0..1), around, &FRAME).is_err());
+}
+
 /// Pieces of a fixed length, which an insertion shifts.
 fn blocks(_: &[u8], at: usize) -> bool {
     at.is_multiple_of(37)

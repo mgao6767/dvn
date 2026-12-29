@@ -3,6 +3,7 @@ use super::{
     align::settle,
     delimited::{fields, open, split_first},
     fields::content,
+    required,
 };
 use crate::{Result, diff::Span};
 use std::ops::Range;
@@ -26,7 +27,7 @@ pub(super) fn line_start<T: Text>(
 ) -> Result<Seek> {
     let mut back = 0;
     while at - back > floor {
-        let bytes = side.before(at - back, floor)?;
+        let bytes = required(side.before(at - back, floor))?;
         if let Some(n) = memchr::memrchr(b'\n', bytes) {
             return Ok(Seek::At(back + (bytes.len() - 1 - n) as u64));
         }
@@ -53,7 +54,7 @@ fn crosses<T: Text>(side: &mut T, range: Range<u64>) -> Result<bool> {
     let mut at = range.start;
     let mut quoted = false;
     while at < range.end {
-        let part = side.after(at, range.end)?;
+        let part = required(side.after(at, range.end))?;
         let mut start = 0;
         for n in memchr::memchr_iter(b'"', part) {
             if quoted && memchr::memchr(b'\n', &part[start..n]).is_some() {
@@ -78,7 +79,7 @@ pub(super) fn inside<T: Text>(side: &mut T, gap: Range<u64>) -> Result<bool> {
     let floor = gap.start.max(at.saturating_sub(FRAME.most as u64));
     let mut odd = false;
     while at > floor {
-        let part = side.before(at, floor)?;
+        let part = required(side.before(at, floor))?;
         let mut end = part.len();
         for n in memchr::memrchr_iter(b'"', part) {
             if odd && memchr::memchr(b'\n', &part[n + 1..end]).is_some() {
@@ -134,7 +135,7 @@ pub(super) fn line_end<T: Text>(
 ) -> Result<Seek> {
     let mut ahead = 0;
     while at + ahead < ceiling {
-        let bytes = side.after(at + ahead, ceiling)?;
+        let bytes = required(side.after(at + ahead, ceiling))?;
         if let Some(n) = memchr::memchr(b'\n', bytes) {
             return Ok(Seek::At(ahead + n as u64 + 1));
         }

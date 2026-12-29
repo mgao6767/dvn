@@ -4,6 +4,7 @@ use super::{
     delimited::{fields, open},
     fields::{content, mix},
     records::{Seek, line_end, line_start},
+    required,
 };
 use crate::{
     Result,
@@ -22,13 +23,16 @@ pub(super) fn shared_end<T: Text>(
     let (mut a, mut b) = (x.end, y.end);
     while a > x.start && b > y.start {
         let (i, j) = (old.piece(a - 1), new.piece(b - 1));
-        if i.0 == j.0 && i.1 == j.1 {
+        if i == j && i.2 != 0 {
             let n = (i.1 + 1).min(a - x.start).min(b - y.start);
             a -= n;
             b -= n;
             continue;
         }
-        let (s, t) = (old.before(a, x.start)?, new.before(b, y.start)?);
+        let (s, t) = (
+            required(old.before(a, x.start))?,
+            required(new.before(b, y.start))?,
+        );
         let n = common_suffix(s, t);
         let all = n == s.len().min(t.len());
         a -= n as u64;
@@ -41,13 +45,15 @@ pub(super) fn shared_end<T: Text>(
     // it, back to the floor.
     let edge = match around.floor {
         None => true,
-        Some(floor) if floor < x.start => old.before(x.start, floor)?.last() == Some(&b'\n'),
+        Some(floor) if floor < x.start => {
+            required(old.before(x.start, floor))?.last() == Some(&b'\n')
+        }
         Some(_) => x.start == 0,
     };
     let starts = |side: &mut T, at: u64, begin: u64| -> Result<bool> {
         Ok(match at == begin {
             true => edge,
-            false => side.before(at, begin)?.last() == Some(&b'\n'),
+            false => required(side.before(at, begin))?.last() == Some(&b'\n'),
         })
     };
     if starts(old, a, x.start)? && starts(new, b, y.start)? {
@@ -85,7 +91,7 @@ impl Window {
     ) -> Result<bool> {
         let want = (end - from).min(size as u64) as usize;
         while self.bytes.len() < want {
-            let part = side.after(from + self.bytes.len() as u64, end)?;
+            let part = required(side.after(from + self.bytes.len() as u64, end))?;
             let part = &part[..part.len().min(want - self.bytes.len())];
             if memchr::memchr(0, part).is_some() {
                 return Ok(false);

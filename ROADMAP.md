@@ -10,23 +10,18 @@ history takes precedence over performance work. See the
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Check progress on a short piece
+## 2. Check the boundaries of a remote request
 
-**2026-12-30.** Some [row scans](dvn-core/src/rows/records.rs) and
-[alignment windows](dvn-core/src/rows/align.rs) assume that a piece
-always yields bytes before the advertised end. Check the sources,
-then use a bounded short reader to test forward and backward scans.
-An incomplete row must never look equal or stall a comparison.
+**2026-12-30.** The [protocol](docs/protocol.md#asking-for-records)
+allows 65,536 chunk IDs per request. At 65,537, the [HTTP handler](dvn-core/src/http/backend.rs)
+rejected a local request but the [stream handler](dvn-core/src/wire/send.rs)
+still looked for those chunks in an empty store and reported damage.
+Both reached storage at 65,536. [Decoding](dvn-core/src/wire.rs)
+copies 2 MiB for a full batch. Check the limit before lookup, share
+the check with push and borrow the IDs. Keep the distinct rules for
+bases, history and forgotten files. Check both transports and retries.
 
-## 3. Check the boundaries of a remote request
-
-**2026-12-30.** Trace record lengths and missing chunks from the
-[wire](dvn-core/src/wire.rs) and [HTTP](dvn-core/src/web.rs) readers
-to the receiving store. Which checks are part of the protocol and
-which belong to a transport? Keep the existing messages, memory
-limits and retries. Recheck both transports with interrupted replies.
-
-## 4. Give shared reader decisions a format-independent home
+## 3. Give shared reader decisions a format-independent home
 
 **2026-12-30.** R and Feather import [date and time formatting](dvn-core/src/table/parquet_rows/values.rs)
 from Parquet. Arrays, Feather and SPSS use [R stream errors](dvn-core/src/table/r_stream.rs).
@@ -34,6 +29,19 @@ Separate the common operations from format rules. Check pre-epoch
 dates, subsecond precision, unsupported features and I/O failures.
 
 ## Completed investigations
+
+### Stop row scans when a piece returns no bytes
+
+**2026-12-30.** A [bounded test source](dvn-core/src/rows/tests.rs)
+caught two scans requesting the same missing bytes again. The ordinary
+disk and repository sources already check reads. [Row comparison](dvn-core/src/rows.rs)
+now shares the short read check with CSV and IPAC. The prefix and
+suffix shortcuts require matching pieces with bytes remaining.
+
+Both builds agreed on 356 commands at 32 MiB with one and four
+workers, including 96 comparisons of quoted records spanning read
+boundaries and eight table ID refusals. The [independent checks](scripts/crosscheck.py)
+matched all 485,345 cells for text, IPAC and table IDs.
 
 ### Separate reader tests from format fixtures
 

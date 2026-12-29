@@ -4,6 +4,7 @@ use super::{
     delimited::{fields, open, split_first},
     print::{came_and_went, listed},
     records::sniff_records,
+    required,
 };
 use crate::diff::Seen;
 use crate::{
@@ -253,13 +254,16 @@ pub(crate) fn lead<T: Text>(old: &mut T, new: &mut T, x: Range<u64>, y: Range<u6
     let (mut p, mut q) = (x.start, y.start);
     while p < x.end && q < y.end {
         let (a, b) = (old.piece(p), new.piece(q));
-        if a.0 == b.0 && a.1 == b.1 {
+        if a == b && a.2 != 0 {
             let n = a.2.min(x.end - p).min(y.end - q);
             p += n;
             q += n;
             continue;
         }
-        let (a, b) = (old.after(p, x.end)?, new.after(q, y.end)?);
+        let (a, b) = (
+            required(old.after(p, x.end))?,
+            required(new.after(q, y.end))?,
+        );
         let n = a.len().min(b.len());
         let same = shared(&a[..n], &b[..n]);
         p += same as u64;

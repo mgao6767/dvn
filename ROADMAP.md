@@ -26,7 +26,7 @@ path as a control.
 
 **2026-12-30.** [Pathspecs](dvn-core/src/paths.rs) look up exact
 names and use ordered ranges for folders. [Index operations](dvn-core/src/index.rs)
-share the lookup. Restoring [2,048 names among 8,192 files](benchmarks/history.md#restore-many-paths-in-the-index)
+share the lookup. Restoring [2,048 names among 8,192 files](benchmarks/checkout.md#restore-many-paths-in-the-index)
 fell from 403 to 50 ms. One name took 46 ms. Across 90 restores,
 resets and removals both builds agreed on state IDs, output and
 working bytes, including 40 refusals. A [full scan](dvn-core/src/tests.rs)
@@ -39,7 +39,7 @@ overlapping arguments and a late refusal.
 **2026-12-30.** [Restore](dvn-core/src/checkout/restore.rs) shares
 the resolved target with path selection. [Checkout](dvn-core/src/checkout/preflight.rs)
 validates each name against its existing base tree. For [1,200
-staged deletions](benchmarks/history.md#restore-paths-already-staged-for-deletion),
+staged deletions](benchmarks/checkout.md#restore-paths-already-staged-for-deletion),
 reads fell from 70.42 to 0.12 MiB and time from 1,352 to 230 ms.
 One path still took about 21 ms. Across 75 commands both builds
 agreed on output, saved state and working files, including 50
@@ -53,7 +53,7 @@ when a path exists only in the current commit.
 **2026-12-30.** [Commit selection](dvn-core/src/sequence/rebase/order.rs)
 reuses verified revisions and the bounded tree cache. It indexes
 the smaller side and excludes every matching change. [Planning
-both ways](benchmarks/history.md#compare-changes-on-two-branches)
+both ways](benchmarks/rebase.md#compare-changes-on-two-branches)
 fell from 1,468 to 460 ms and 1,151 to 367 ms. Peak memory rose
 about 0.6 MiB. Straight history fell from 507 to 390 ms.
 All 768 combinations of repeated changes and branch sizes agreed
@@ -76,7 +76,7 @@ The two dvn builds recorded the same reflog actions.
 
 **2026-12-30.** [Replay](dvn-core/src/sequence.rs) walks the plan
 by position, copies the remainder only when saving state and keeps
-the same tree across skips. [Skipping 4,096 changes](benchmarks/history.md#skip-changes-during-a-rebase)
+the same tree across skips. [Skipping 4,096 changes](benchmarks/rebase.md#skip-changes-during-a-rebase)
 fell from 3,388 to 2,856 ms. Four skips still took 55 ms. The
 [interactive test](dvn-cli/tests/later/interactive.rs) skips two
 changes and pauses for an edit before a fixup. Files, status,
@@ -96,7 +96,7 @@ the list of commit IDs.
 
 **2026-12-29.** [Rebase planning](dvn-core/src/sequence/rebase.rs)
 now searches the offered commit names in sorted order. Rejecting
-a repeated pick after [2,048 steps](benchmarks/history.md#resolve-an-interactive-rebase-plan)
+a repeated pick after [2,048 steps](benchmarks/rebase.md#resolve-an-interactive-rebase-plan)
 fell from 829 to 501 ms. Eight steps still took 37 ms. A prefix
 must be unique within the plan. Tests check a rejected plan naming
 another branch. Git and dvn agreed on files, status, branch and
@@ -136,7 +136,7 @@ changes agreed with PyArrow in both text and JSON.
 
 **2026-12-29.** [Checkout](dvn-core/src/checkout.rs) now frees
 its plan before recovery verifies the journal and returns its paths
-for the report. For [2,500 files](benchmarks/history.md#memory-during-checkout)
+for the report. For [2,500 files](benchmarks/checkout.md#memory-during-checkout)
 the median peak fell from 15.00 to 14.08 MiB. Both builds read
 3.31 MiB and wrote 1.15 MiB. The reports and restored bytes agreed.
 Five files still took 32 ms. A test checks the order of additions,
@@ -146,7 +146,7 @@ modifications and removals and an immediate second checkout.
 
 **2026-12-29.** [Journal tests](dvn-core/src/checkout/journal.rs)
 pin J and W bytes and protect backup names. Reusing the verified
-changes on open cut reads of a [100,000-path journal](benchmarks/history.md#reading-history-during-an-interrupted-checkout)
+changes on open cut reads of a [100,000-path journal](benchmarks/checkout.md#reading-history-during-an-interrupted-checkout)
 from 9.54 to 4.77 MiB and time from 149 to 80 ms. Without a journal
 both builds took 9.5 ms. All 13 [two-volume interruptions](docs/engineering.md#recovery-across-filesystems)
 kept the expected files and cleaned up both stages.

@@ -2,7 +2,8 @@ use super::send::word;
 use super::*;
 use std::collections::HashMap;
 
-use crate::remote::{Where, place};
+use crate::remote::{Source, Where, place};
+use std::fs;
 
 use std::sync::{Arc, Mutex};
 
@@ -379,4 +380,36 @@ fn an_address_names_a_folder_or_another_machine() {
     }
     assert_eq!(word("/srv/my data/50%.dvn"), "/srv/my%20data/50%25.dvn");
     assert_eq!(unescaped(&word("C:\\a b\\é")).unwrap(), "C:\\a b\\é");
+}
+
+#[test]
+fn a_tree_answer_cannot_mark_a_file_forgotten() {
+    let file = [1; 32];
+    let reply = [message(FORGOTTEN, &file), message(END, &[])].concat();
+    let mut pipe = Pipe::new(std::io::Cursor::new(reply), std::io::sink());
+    let mut far = Far::new(&mut pipe, Limits::default()).unwrap();
+    let err = far.trees(&[[2; 32]]).unwrap_err();
+    assert_eq!(err.name, "remote-failed");
+    assert!(!far.forgotten(&file));
+}
+
+#[test]
+fn forgotten_files_belong_to_one_complete_file_answer() {
+    let (first, second) = ([1; 32], [2; 32]);
+    let reply = message(FORGOTTEN, [second, first].as_flattened());
+    let complete = [reply.clone(), message(END, &[])].concat();
+    for (bytes, files, valid) in [
+        (reply, vec![(first, true), (second, true)], false),
+        (complete.clone(), vec![(first, true)], false),
+        (complete, vec![(first, true), (second, true)], true),
+    ] {
+        let mut pipe = Pipe::new(std::io::Cursor::new(bytes), std::io::sink());
+        let mut far = Far::new(&mut pipe, Limits::default()).unwrap();
+        let dir = far.commits().parent().unwrap().to_owned();
+        assert_eq!(far.files(&files).is_ok(), valid);
+        assert_eq!(far.forgotten(&first), valid);
+        assert_eq!(far.forgotten(&second), valid);
+        drop(far);
+        assert!(!dir.exists());
+    }
 }

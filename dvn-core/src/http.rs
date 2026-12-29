@@ -26,9 +26,8 @@ use crate::{
 use backend::{below, open, receive, upload};
 use std::{
     collections::{HashMap, HashSet},
-    fs::{self, File},
+    fs::File,
     io::{Read, Write},
-    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
@@ -171,14 +170,6 @@ impl Write for Kept {
     }
 }
 
-/// A folder that goes when the work is done.
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 fn message(out: &mut Vec<u8>, tag: u8, body: &[u8]) {
     out.push(tag);
     out.extend((body.len() as u32).to_le_bytes());
@@ -250,8 +241,8 @@ fn requested(asked: &[(u8, Vec<u8>)]) -> Result<(Id, Vec<&[Id]>)> {
 pub(crate) fn push(client: &Client, info: &Info, repo: &Repo, ask: &PushAsk) -> Result<Accepted> {
     let mut sending = wire::Sending::locked(repo, ask)?;
     let seen = info.tip(&ask.branch);
-    let dir = Scratch(wire::scratch()?);
-    let path = dir.0.join("push");
+    let dir = wire::Scratch::new()?;
+    let path = dir.root.join("push");
     let mut request = Pipe::new(std::io::empty(), Kept(File::create(&path)?));
     request.say()?;
     request.send(PUSH_SEEN, &ask.encode_seen(seen))?;
@@ -447,6 +438,7 @@ pub fn backend(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn a_repeated_chunk_request_can_change_its_batch_sizes() {

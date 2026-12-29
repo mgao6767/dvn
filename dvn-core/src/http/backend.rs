@@ -6,79 +6,54 @@ use crate::{
     remote::{Accepted, Copied, Have, PushAsk, Source, WAIT, locate},
     repo::OpenOptions,
     wire::{
-        self, BASES, CHUNK, CHUNKS, DEPTHS, DEPTHS_NAMED, DONE, END, FILES, FORGOTTEN, HISTORY,
-        MANY, PUSH_SEEN, Pipe, RECORD, TREES, chunk_ids, confused, read_ids,
+        self, BASES, CHUNK, CHUNKS, DEPTHS, DEPTHS_NAMED, DONE, END, FILES, HISTORY, MANY,
+        PUSH_SEEN, Pipe, TREES, chunk_ids, confused, read_ids,
     },
 };
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
-    fs,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
 };
 
 /// What a push request brought along: the records, and the questions that they answer.
 /// Where the repository asks for more, the question is noted and the request ends.
 struct Fed {
-    dir: PathBuf,
-    commits: PathBuf,
-    manifests: PathBuf,
-    forgotten: BTreeSet<Id>,
-    answered: HashSet<Id>,
+    incoming: wire::Incoming,
+    answered: HashMap<Id, BTreeSet<Id>>,
     asks: Vec<(u8, Vec<u8>)>,
 }
 
 impl Fed {
-    /// Read the questions of a request and file the records that answer them. Each is
-    /// filed under the ID of what came.
     fn read(pipe: &mut Pipe, limits: Limits) -> Result<Self> {
-        let dir = wire::scratch()?;
         let mut fed = Self {
-            commits: dir.join("commits"),
-            manifests: dir.join("manifests"),
-            dir,
-            forgotten: BTreeSet::new(),
-            answered: HashSet::new(),
+            incoming: wire::Incoming::new(limits)?,
+            answered: HashMap::new(),
             asks: Vec::new(),
         };
-        let (commits, manifests) = (
-            Records::new(&fed.commits, limits),
-            Records::new(&fed.manifests, limits),
-        );
         while let Some((tag, body)) = pipe.maybe_next()? {
-            let kinds: &[u8] = match tag {
-                HISTORY => b"CM",
-                TREES => b"T",
-                FILES => b"FLN",
-                _ => return Err(confused()),
-            };
-            fed.answered.insert(id(tag, &body));
-            loop {
-                let (tag, body) = pipe.next()?;
-                match tag {
-                    RECORD => {
-                        let (kind, payload) = body.split_first().ok_or_else(confused)?;
-                        if !kinds.contains(kind) {
-                            return Err(confused());
-                        }
-                        match kind {
-                            b'C' | b'M' => commits.put(*kind, payload)?,
-                            _ => manifests.put(*kind, payload)?,
-                        };
-                    }
-                    FORGOTTEN if kinds == b"FLN" => fed.forgotten.extend(read_ids(&body)?),
-                    END => break,
-                    _ => return Err(confused()),
-                }
+            let key = id(tag, &body);
+            drop(body);
+            let forgotten = fed.incoming.read(tag, || pipe.next())?;
+            if let Some(previous) = fed.answered.get(&key)
+                && previous != &forgotten
+            {
+                return Err(confused());
             }
+            fed.answered.insert(key, forgotten);
         }
-        commits.flush()?;
-        manifests.flush()?;
+        fed.incoming.flush()?;
         Ok(fed)
     }
-    /// Note a question, unless the request answered it.
-    fn ask(&mut self, tag: u8, body: Vec<u8>) {
-        if !self.answered.contains(&id(tag, &body)) {
-            self.asks.push((tag, body))
+
+    /// Only the exact question asked under the repository lock can
+    /// use a notice that a previous request brought along.
+    fn ask(&mut self, tag: u8, body: Vec<u8>) -> BTreeSet<Id> {
+        match self.answered.remove(&id(tag, &body)) {
+            Some(forgotten) => forgotten,
+            None => {
+                self.asks.push((tag, body));
+                BTreeSet::new()
+            }
         }
     }
     /// Go on if nothing was asked. The error is for this program alone: the questions
@@ -91,18 +66,12 @@ impl Fed {
     }
 }
 
-impl Drop for Fed {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
-
 impl Source for Fed {
     fn commits(&self) -> &Path {
-        &self.commits
+        &self.incoming.dir.commits
     }
     fn manifests(&self) -> &Path {
-        &self.manifests
+        &self.incoming.dir.manifests
     }
     fn history(&mut self, tips: &[Id], have: &mut Have<'_>) -> Result<()> {
         self.ask(HISTORY, wire::history(tips, &have.tips));
@@ -110,18 +79,19 @@ impl Source for Fed {
     }
     fn trees(&mut self, all: &[Id]) -> Result<()> {
         for part in all.chunks(MANY) {
-            self.ask(TREES, part.as_flattened().to_vec())
+            self.ask(TREES, part.as_flattened().to_vec());
         }
         self.told()
     }
     fn files(&mut self, all: &[(Id, bool)]) -> Result<()> {
         for part in all.chunks(MANY) {
-            self.ask(FILES, wire::files(part))
+            let forgotten = self.ask(FILES, wire::files(part));
+            self.incoming.note_forgotten(part, forgotten)?
         }
         self.told()
     }
     fn forgotten(&self, id: &Id) -> bool {
-        self.forgotten.contains(id)
+        self.incoming.forgotten(id)
     }
     /// The chunks come in requests of their own, and are in the store before the push is
     /// sent again.
@@ -280,5 +250,57 @@ pub(super) fn receive(
             }
         }
         _ => Err(confused()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::message;
+    use super::*;
+
+    #[test]
+    fn only_the_answer_to_the_current_file_question_can_mark_it_forgotten() {
+        let (first, second) = ([1; 32], [2; 32]);
+        let mut body = Vec::new();
+        // A previous question included another file. The repository
+        // now asks for the first alone and gets a different answer.
+        message(
+            &mut body,
+            FILES,
+            &wire::files(&[(first, true), (second, true)]),
+        );
+        message(&mut body, wire::FORGOTTEN, &first);
+        message(&mut body, END, &[]);
+        message(&mut body, FILES, &wire::files(&[(first, true)]));
+        message(&mut body, END, &[]);
+        let mut pipe = Pipe::new(std::io::Cursor::new(body), std::io::sink());
+        let mut fed = Fed::read(&mut pipe, Limits::default()).unwrap();
+        fed.files(&[(first, true)]).unwrap();
+        assert!(!fed.forgotten(&first));
+    }
+
+    #[test]
+    fn repeated_questions_must_agree_about_forgotten_files() {
+        let file = [1; 32];
+        let files = [(file, true)];
+        for same in [false, true] {
+            let mut body = Vec::new();
+            for forgotten in [true, same] {
+                message(&mut body, FILES, &wire::files(&files));
+                if forgotten {
+                    message(&mut body, wire::FORGOTTEN, &file);
+                }
+                message(&mut body, END, &[]);
+            }
+            let mut pipe = Pipe::new(std::io::Cursor::new(body), std::io::sink());
+            let fed = Fed::read(&mut pipe, Limits::default());
+            if same {
+                let mut fed = fed.unwrap();
+                fed.files(&files).unwrap();
+                assert!(fed.forgotten(&file));
+            } else {
+                assert!(matches!(fed, Err(e) if e.name == "remote-failed"));
+            }
+        }
     }
 }

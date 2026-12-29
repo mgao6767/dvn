@@ -11,24 +11,19 @@
 //!
 //! docs/protocol.md has every byte.
 
+mod receive;
 mod send;
 
 use crate::{
     Error, Limits, Repo, Result,
-    buffer::Buffer,
     format::*,
-    pack::Store,
     pages::Profile,
-    remote::{Accepted, Copied, Have, Info, PushAsk, Source, WAIT, locate, unescaped},
+    remote::{Accepted, Copied, Info, PushAsk, WAIT, locate, unescaped},
     repo::OpenOptions,
 };
-use std::{
-    collections::BTreeSet,
-    fs,
-    io::{BufReader, BufWriter, Read, Write},
-    path::{Path, PathBuf},
-};
+use std::io::{BufReader, BufWriter, Read, Write};
 
+pub(crate) use receive::{Far, Incoming, Scratch};
 pub(crate) use send::{Sending, Session, answer, give, known};
 
 /// What each side says first. The digit is the version of the protocol.
@@ -403,185 +398,6 @@ impl Accepted {
             tags.push(r.string()?)
         }
         Ok(Self { copied, tags })
-    }
-}
-
-/// A folder of this machine that only this user reads, for records on their way.
-pub(crate) fn scratch() -> Result<PathBuf> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    let dir = std::env::temp_dir().join(format!("dvn-far-{}-{nanos}", std::process::id()));
-    #[cfg(unix)]
-    let builder = {
-        let mut builder = fs::DirBuilder::new();
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder
-    };
-    #[cfg(not(unix))]
-    let builder = fs::DirBuilder::new();
-    builder.create(&dir)?;
-    for part in ["commits", "manifests"] {
-        fs::create_dir(dir.join(part))?
-    }
-    Ok(dir)
-}
-
-/// A repository at the other end of a connection, as the receiving side reads it: what
-/// it asks for arrives in a folder of its own, under the IDs that this side computes.
-pub(crate) struct Far<'a> {
-    limits: Limits,
-    pipe: &'a mut Pipe,
-    dir: PathBuf,
-    commits: PathBuf,
-    manifests: PathBuf,
-    forgotten: BTreeSet<Id>,
-}
-
-impl<'a> Far<'a> {
-    pub(crate) fn new(pipe: &'a mut Pipe, limits: Limits) -> Result<Self> {
-        let dir = scratch()?;
-        Ok(Self {
-            limits,
-            pipe,
-            commits: dir.join("commits"),
-            manifests: dir.join("manifests"),
-            dir,
-            forgotten: BTreeSet::new(),
-        })
-    }
-    /// Take the records of an answer. Each is filed under the ID of what came, so a
-    /// record that is not the one asked for is simply not found later.
-    fn records(&mut self, kinds: &[u8]) -> Result<()> {
-        let (commits, manifests) = (
-            Records::new(&self.commits, self.limits),
-            Records::new(&self.manifests, self.limits),
-        );
-        loop {
-            let (tag, body) = self.pipe.next()?;
-            match tag {
-                RECORD => {
-                    let (kind, payload) = body.split_first().ok_or_else(confused)?;
-                    if !kinds.contains(kind) {
-                        return Err(confused());
-                    }
-                    match kind {
-                        b'C' | b'M' => commits.put(*kind, payload)?,
-                        _ => manifests.put(*kind, payload)?,
-                    };
-                }
-                FORGOTTEN => {
-                    self.forgotten.extend(read_ids(&body)?);
-                }
-                END => break,
-                FAILED => return Err(failure(&body)),
-                _ => return Err(confused()),
-            }
-        }
-        commits.flush()?;
-        manifests.flush()
-    }
-    /// Tell the sender which bases are already here. Release the list
-    /// and its depths before taking the chunks into the store.
-    fn ask_chunks(&mut self, store: &Store, part: &[Id]) -> Result<()> {
-        self.pipe.send(CHUNKS, part.as_flattened())?;
-        let (tag, body) = self.pipe.next()?;
-        let bases = match tag {
-            BASES => read_ids(&body)?,
-            FAILED => return Err(failure(&body)),
-            _ => return Err(confused()),
-        };
-        let depths = store.depths(bases)?;
-        if self.pipe.turns {
-            // The answer ended with the bases. The question goes again, and with it
-            // the chunks that are here, by their IDs.
-            let mut named = Vec::new();
-            for (base, depth) in bases.iter().zip(&depths) {
-                if let Some(depth) = depth {
-                    named.extend(base);
-                    named.push(*depth)
-                }
-            }
-            self.pipe.send(CHUNKS, part.as_flattened())?;
-            self.pipe.send(DEPTHS_NAMED, &named)?
-        } else {
-            // 255 says that a chunk is not here.
-            let depths: Vec<u8> = depths.iter().map(|d| d.unwrap_or(255)).collect();
-            self.pipe.send(DEPTHS, &depths)?
-        }
-        Ok(())
-    }
-}
-
-impl Drop for Far<'_> {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
-
-impl Source for Far<'_> {
-    fn commits(&self) -> &Path {
-        &self.commits
-    }
-    fn manifests(&self) -> &Path {
-        &self.manifests
-    }
-    fn history(&mut self, tips: &[Id], have: &mut Have<'_>) -> Result<()> {
-        self.pipe.send(HISTORY, &history(tips, &have.tips))?;
-        self.records(b"CM")
-    }
-    fn trees(&mut self, all: &[Id]) -> Result<()> {
-        for part in all.chunks(MANY) {
-            self.pipe.send(TREES, part.as_flattened())?;
-            self.records(b"T")?
-        }
-        Ok(())
-    }
-    fn files(&mut self, all: &[(Id, bool)]) -> Result<()> {
-        for part in all.chunks(MANY) {
-            self.pipe.send(FILES, &files(part))?;
-            self.records(b"FLN")?
-        }
-        Ok(())
-    }
-    fn forgotten(&self, id: &Id) -> bool {
-        self.forgotten.contains(id)
-    }
-    fn chunks(
-        &mut self,
-        store: &mut Store,
-        wanted: &[Id],
-        dir: &Path,
-        tmp: &Path,
-    ) -> Result<(Vec<Id>, u64, u64)> {
-        let (mut packs, mut chunks, mut bytes) = (Vec::new(), 0, 0);
-        for part in wanted.chunks(MANY) {
-            self.ask_chunks(store, part)?;
-            let pipe = &mut *self.pipe;
-            let wanted: BTreeSet<&Id> = part.iter().collect();
-            let got = store.accept(dir, tmp, |take| {
-                loop {
-                    let (tag, body) = pipe.next()?;
-                    match tag {
-                        CHUNK if body.len() >= 36 => {
-                            let key: Id = body[..32].try_into().unwrap();
-                            if !wanted.contains(&key) {
-                                return Err(confused());
-                            }
-                            let len = u32::from_le_bytes(body[32..36].try_into().unwrap());
-                            take(key, len, Buffer::copy(&body[36..]))?
-                        }
-                        END => return Ok(()),
-                        FAILED => return Err(failure(&body)),
-                        _ => return Err(confused()),
-                    }
-                }
-            })?;
-            packs.extend(got.0);
-            chunks += got.1;
-            bytes += got.2
-        }
-        Ok((packs, chunks, bytes))
     }
 }
 

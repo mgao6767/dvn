@@ -10,22 +10,38 @@ history takes precedence over performance work. See the
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Check which replies can mark a file forgotten
+## 2. Give shared stream decoding a format-independent home
 
-**2026-12-30.** The [protocol](docs/protocol.md#asking-for-records)
-allows forgotten IDs in a file answer. The [stream reader](dvn-core/src/wire.rs)
-takes them in a history or tree answer too. The [HTTP push reader](dvn-core/src/http/backend.rs)
-does its own check. Reproduce the difference. Keep one rule for
-records on both transports. Check partial replies, cleanup and retry.
+**2026-12-30.** Arrays, Feather and SPSS use [R stream errors](dvn-core/src/table/r_stream.rs).
+[Probing](dvn-core/src/table/probe.rs) reads a gzip signature across
+pieces, but R, NIfTI, MRC and FITS then check only the first piece.
+Try a split after one byte. Keep a damaged stream distinct from
+an I/O failure and preserve file and table IDs.
 
-## 3. Give shared reader decisions a format-independent home
+## 3. Keep dates and times independent of Parquet
 
 **2026-12-30.** R and Feather import [date and time formatting](dvn-core/src/table/parquet_rows/values.rs)
-from Parquet. Arrays, Feather and SPSS use [R stream errors](dvn-core/src/table/r_stream.rs).
-Separate the common operations from format rules. Check pre-epoch
-dates, subsecond precision, unsupported features and I/O failures.
+from Parquet. Separate shared rendering from each format's rules for
+units, rounding and time zones. Check pre-epoch dates and fractions
+of a second against the original libraries.
 
 ## Completed investigations
+
+### Keep a forgotten file notice with its answer
+
+**2026-12-30.** With a notice in a history or tree reply, a two-commit
+clone passed `fsck` but could not restore the first version. A stale
+file answer in an HTTP push had the same effect. The [receiver](dvn-core/src/wire/receive.rs)
+now takes notices only for files requested in that answer. [HTTP push](dvn-core/src/http/backend.rs)
+uses the exact question asked under lock. Conflicting answers left
+the server's `HEAD` unchanged. A clean retry restored both versions.
+
+Five malformed or interrupted fetches left the working file and
+tracking history unchanged and no temporary directory behind.
+All 15 restores after retry matched the source. In 16 mixed-build
+push and clone cases over stream and HTTP, `gc` and `fsck` succeeded,
+a genuinely forgotten version stayed unavailable and both retained
+versions were restored exactly.
 
 ### Check chunk requests before looking in the store
 

@@ -119,6 +119,12 @@ The asking side computes the ID of each record that comes and keeps the record u
 that ID. A record that was not asked for is under an ID that nobody looks up, so a
 wrong answer is never taken for a right one.
 
+A `g` has no file bytes to compare. It belongs only in the answer to
+an `f` that names those files. The receiver uses it once the answer
+is complete. In an HTTP push it must answer the exact question the
+server asks under lock. Two answers to the same question must agree
+about which files were forgotten.
+
 Chunks go in three steps, so that a small change to a large file stays small on the
 way:
 

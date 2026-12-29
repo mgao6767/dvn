@@ -129,9 +129,7 @@ pub(crate) struct Web {
     forgotten: BTreeSet<Id>,
     /// Whether what a branch holds was taken off the forgotten list yet.
     settled: bool,
-    dir: PathBuf,
-    commits: PathBuf,
-    manifests: PathBuf,
+    dir: crate::wire::Scratch,
     /// The commits that are here already.
     /// The records that were filed.
     filed: HashSet<Id>,
@@ -209,7 +207,6 @@ impl Web {
             heads: heads.collect(),
             tags,
         };
-        let dir = crate::wire::scratch()?;
         Ok(Self {
             client,
             address: address.to_string(),
@@ -221,9 +218,7 @@ impl Web {
             staged: state.staged.values().copied().collect(),
             settled: forgotten.is_empty(),
             forgotten,
-            commits: dir.join("commits"),
-            manifests: dir.join("manifests"),
-            dir,
+            dir: crate::wire::Scratch::new()?,
             filed: HashSet::new(),
             index: HashMap::new(),
             read: 0,
@@ -257,8 +252,8 @@ impl Web {
             Ok((kind, payload))
         });
         let dir = match folder {
-            "commits" => &self.commits,
-            _ => &self.manifests,
+            "commits" => &self.dir.commits,
+            _ => &self.dir.manifests,
         };
         let records = Records::new(dir, self.limits);
         let mut all = Vec::with_capacity(got.len());
@@ -282,11 +277,11 @@ impl Web {
         self.records("commits", &tips, b"CM")?;
         let mut trees = Vec::new();
         for tip in &tips {
-            trees.push(Commit::load(&self.commits, *tip)?.tree)
+            trees.push(Commit::load(&self.dir.commits, *tip)?.tree)
         }
         self.records("manifests", &trees, b"T")?;
         for tree in trees {
-            for file in load_tree(&self.manifests, tree)?.into_values() {
+            for file in load_tree(&self.dir.manifests, tree)?.into_values() {
                 self.forgotten.remove(&file);
             }
         }
@@ -494,7 +489,6 @@ impl Web {
 impl Drop for Web {
     fn drop(&mut self) {
         self.release(&HashSet::new());
-        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -518,10 +512,10 @@ fn children(kind: u8, payload: &[u8]) -> Result<Vec<Id>> {
 
 impl Source for Web {
     fn commits(&self) -> &Path {
-        &self.commits
+        &self.dir.commits
     }
     fn manifests(&self) -> &Path {
-        &self.manifests
+        &self.dir.manifests
     }
     /// The commits are asked for one after another, since each says which came before
     /// it, and those of several branches side by side.
@@ -537,7 +531,7 @@ impl Source for Web {
             }
             // One that was filed before is read from where it is.
             for id in round.iter().filter(|id| self.filed.contains(*id)) {
-                open.extend(Commit::load(&self.commits, *id)?.parents())
+                open.extend(Commit::load(&self.dir.commits, *id)?.parents())
             }
             for (kind, payload) in self.records("commits", &round, b"CM")? {
                 open.extend(Commit::parse(&payload, kind == b'M')?.parents())
@@ -557,7 +551,7 @@ impl Source for Web {
         let mut round = Vec::new();
         for (id, whole) in ids {
             if *whole && !self.forgotten.contains(id) {
-                let raw = get(&self.manifests, b'F', *id)?;
+                let raw = get(&self.dir.manifests, b'F', *id)?;
                 let mut r = Reader(&raw);
                 r.take(20)?;
                 round.push(r.id()?)

@@ -47,6 +47,11 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - run: rustup update stable
       - run: cargo +stable fmt --all -- --check
+      - name: Record the filesystem used by checkout recovery tests
+        if: runner.os == 'macOS'
+        run: |
+          device=$(df -P "${TMPDIR:-/tmp}" | awk 'END {print $1}')
+          diskutil info "$device" | grep 'File System Personality'
       - run: cargo +stable test --locked --workspace
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable build --locked --release --workspace

@@ -4,22 +4,23 @@ dvn follows [semantic versioning](https://semver.org). Before 1.0, a minor versi
 
 Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: where it says `dvn` for 0.3.0 or before, the command of that release was `rdv`, its folder `.rdv`, its lock `rdv.lock` and its variables `RDV_...`.
 
-## Unreleased
+## 0.9.0 (2026-12-30)
 
 ### Recovery and working files
 
-- **Keep independent files during checkout recovery.** Recovery leaves ambiguous additions from interrupted 0.8.0 checkouts in place. New checkouts record when staging finishes and remember a rollback across retries. [Use the updated dvn for recovery](docs/guide.md#publication-and-recovery) before switching back to 0.8.0.
+- **Keep independent files during checkout recovery.** Recovery leaves ambiguous additions from interrupted 0.8.0 checkouts in place. New checkouts record when staging finishes and remember a rollback across retries. [Use the updated dvn for recovery](https://github.com/mgao6767/dvn/blob/v0.9.0/docs/guide.md#publication-and-recovery) before switching back to 0.8.0.
 - **Leave new files alone after a rename.** Export, pack repair and staging could delete a file that another writer created under a temporary name after dvn had finished using it. Cleanup now stops when each file reaches its destination.
 - **Protect existing files during updates.** Git setup, metadata, tags and `dvn.lock` updates leave a pre-existing file alone if its name collides with a temporary file.
 - **Keep rebase plans private.** Interactive rebase creates a fresh temporary file for each plan. An invalid editor command no longer leaves commit subjects behind.
 - **Compare unresolved files.** `dvn diff -- data` and `dvn diff -- "data/*.csv"` now report conflicts under that folder even if the working file still matches our side. The JSON summary counts an edited, unresolved file once. The same patterns work with `diff --ours`, `--theirs` and `--base`, and with `restore --ours` or `--theirs`.
+- **Commit many small files.** dvn checks several paths at once and reuses their lengths to schedule the scan. It still reads every tracked byte during a full commit.
 - **Stash a selection.** `dvn stash push -- "*.csv"` now accepts the same patterns as `add`. Use `-u` to include matching untracked files. Other files keep their staged and working versions.
 - **Force-adding a folder.** In standalone repositories, `dvn add -f -- data` now includes ignored files under `data`, just as Git does. Use an explicit filename to include only that file. A plain `dvn add data` still respects `.dvnignore`.
 
 ### Git history and transfers
 
 - **Protect local corrections before the next commit.** If replacing a Git merge's lock would leave earlier saves protected only by the reflog, dvn stops with `unprotected-corrections` and suggests a tag. Create the tag and retry. Existing published IDs stay the same.
-- **Data saved during a Git merge.** `dvn log` and `dvn push` keep the corrections saved while a merge was open, even if the last correction restored the original bytes. In 0.8.0 a co-author could receive the right file but miss earlier corrections. Already shared merges keep their IDs. If you used 0.8.0 to share a merge, [protect missing corrections](https://github.com/mgao6767/dvn/blob/main/docs/git.md#corrections-saved-during-a-git-merge) in the original clone before the next data commit.
+- **Data saved during a Git merge.** `dvn log` and `dvn push` keep the corrections saved while a merge was open, even if the last correction restored the original bytes. In 0.8.0 a co-author could receive the right file but miss earlier corrections. Already shared merges keep their IDs. If you used 0.8.0 to share a merge, [protect missing corrections](https://github.com/mgao6767/dvn/blob/v0.9.0/docs/git.md#corrections-saved-during-a-git-merge) in the original clone before the next data commit.
 - **Fetch only what changed.** When the remote branches are up to date, `dvn fetch` skips the history request. It still checks `dvn.lock`, picks up new tags on those branches and honours `--prune`.
 - **Skip unnecessary push requests.** If the branch and requested tags are already up to date, `dvn push` stops after reading the remote's references. `-u` still sets the upstream. A tag that conflicts with a remote branch is refused before any data is sent.
 - **Report a stale HTTP force push before storing records.** If another push moved the branch, the server reports `remote-changed` even when writing the incoming records would fail.
@@ -27,12 +28,12 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 - **Recover interrupted transfers with `dvn gc`.** Fetch and push now stage incoming records in the receiving repository. If the process exits early, garbage collection can remove the records. An unknown file or link keeps the entire directory in place.
 - **Run transfers concurrently.** Transfers in the same process no longer compete for a directory name based on the clock. An interrupted HTTP push or whole-pack download releases its temporary file when the process exits.
 - **Shorten the writer lock during transfers.** Fetch and push write temporary records directly. The receiver still verifies and syncs the copies it keeps before moving a branch.
-- **Use less temporary space for HTTP pushes.** The server uses part of its record memory budget to buffer incoming metadata. Larger requests still spill to a temporary file.
+- **Use fewer temporary files during transfers.** Fetch and push keep small file records and pages in memory within the existing budget. HTTP pushes also buffer incoming requests. Larger requests and excess records spill to disk.
 - **Large repositories.** `dvn reflog expire --all` reuses parent records across branches while checking each branch's history separately. Commits and transfers now limit queued metadata by size as well as count, using the existing memory budget.
 
 ### Tables and comparisons
 
-- **Follow fixed-width IPAC observations.** `show`, `diff` and `log --key` read aligned IPAC headers, column-specific missing values and literal bars in captions. Existing [table IDs](FORMAT.md#table-ids) stay valid. `show --table-id` notes when the ID describes the original delimited interpretation.
+- **Follow fixed-width IPAC observations.** `show`, `diff` and `log --key` read aligned IPAC headers, column-specific missing values and literal bars in captions. Existing [table IDs](https://github.com/mgao6767/dvn/blob/v0.9.0/FORMAT.md#table-ids) stay valid. `show --table-id` notes when the ID describes the original delimited interpretation.
 - **Nested Parquet values.** `dvn show` and `dvn diff` read lists of lists, lists of records and records containing lists. A missing list, an empty list, a missing record and a record whose fields are all missing remain distinct.
 - **Compare large tables by key.** `dvn diff --key` hashes each row once. When the notes or paired positions exceed their memory allowance, dvn sorts them using temporary disk space. A counts-only comparison with `--limit 0` saves space by counting additions and removals as keys meet. Duplicate checks still cover the whole file.
 - **Follow one file with `dvn log --key`.** A directory or wildcard could give a misleading empty history. Supply the exact path, even for a deleted file. Ordinary `log` still accepts folders and patterns.

@@ -155,6 +155,30 @@ def check_links(text, source, root=None):
             raise RuntimeError(f"{source} links to a missing file: {link}")
 
 
+def archive_links(folder, version):
+    """Keep local links in the archive and point source references at its tag."""
+    for page in folder.rglob("*.md"):
+        def address(match):
+            start, link = match.groups()
+            if start != "](" or link.startswith(("https://", "http://", "#", "mailto:")):
+                return match.group()
+            path, mark, anchor = link.partition("#")
+            target = (page.parent / path).resolve()
+            if target.exists() or not target.is_relative_to(folder):
+                return match.group()
+            source = target.relative_to(folder)
+            if source.suffix not in (".rs", ".py") and not source.is_relative_to("docs/investigations"):
+                return match.group()
+            if not (ROOT / source).is_file():
+                return match.group()  # check_links will report the broken link.
+            return f"{start}https://github.com/mgao6767/dvn/blob/v{version}/{source.as_posix()}{mark}{anchor}"
+
+        text = page.read_text(encoding="utf-8")
+        updated = LINK.sub(address, text)
+        if text != updated:
+            page.write_text(updated, encoding="utf-8")
+
+
 def wheel_readme(version):
     """Use the repository README. Relative links on PyPI need the release they came from."""
     def address(match):
@@ -270,6 +294,7 @@ def main():
         (folder / contract).mkdir()
         for sample in (ROOT / contract).glob("*.txt"):
             shutil.copyfile(sample, folder / contract / sample.name)
+        archive_links(folder.resolve(), package["version"])
         copy_notices(metadata, package["id"], folder / "third-party")
         if os.name == "nt":
             archive = scratch / f"dvn-{host}.zip"

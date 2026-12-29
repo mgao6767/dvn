@@ -14,15 +14,45 @@ with `TMPDIR` on APFS. Confirm that both competing opens report
 `repository-busy` and that independent edits survive recovery on
 both sides of publication.
 
-## 2. Check cleanup after a temporary name changes hands
+## 2. Recover incoming records after a fetch process exits
 
-**2026-12-30.** [Export](dvn-core/src/checkout/export.rs) checks the
-temporary path again after installing the file. [Pack repair](dvn-core/src/pack/repair.rs)
-also removes a temporary path on drop. Pause just after a successful
-rename, recreate the old name with independent bytes and check both
-files after cleanup. Include a failed installation as a control.
+**2026-12-30.** On Windows, a [stream fetch](dvn-core/src/wire/receive.rs)
+with an isolated temporary folder left four records there when stopped
+at either `receive-chunks` or `receive-records`. Stops at `before-head`
+and `after-head` left none. All four retries restored the expected
+bytes and passed `fsck`. Retrying left the earlier folders in place.
+
+[Fetch](dvn-core/src/remote/fetch.rs) releases its stream source before
+publishing HEAD. Check whether it can stage records under the repository
+lock and recover them like [repair packs](dvn-cli/tests/remote/integrity.rs).
+An [HTTP push](dvn-core/src/http/backend.rs) reads the request before
+taking that lock. Test overlapping requests and unknown files before
+extending cleanup there. Keep other transfers' folders intact.
 
 ## Recent results
+
+### Leave a temporary name alone after publication
+
+**2026-12-30.** In four [competing writer tests](dvn-cli/tests/workflow/concurrent.rs),
+another process created a file at the old temporary name after a
+successful rename. [Export](dvn-core/src/checkout/export.rs) and
+[repair](dvn-core/src/pack/repair.rs) deleted it on success. A failed
+[pack index](dvn-core/src/pack/write.rs) or a failed sibling in a
+[record batch](dvn-core/src/format.rs) also deleted it. Cleanup now
+ends at each successful rename. The failed writes leave HEAD and
+staging unchanged and can be retried.
+
+Across both chunk profiles and both storage modes on Windows, all
+20 competing writes survived and 64 exports after retry matched
+byte for byte. The control claimed the destination before export.
+Both dvn and `git checkout-index --prefix=copy/` refused to overwrite
+it, kept the working edit and exported the same 1,358 bytes on retry.
+On Linux the export test passed with both exclusive rename and the
+hard-link fallback.
+
+These checks cover immediate cleanup. [Garbage collection](dvn-core/src/maintenance.rs)
+still treats generated names inside private repository directories
+as disposable.
 
 ### Preserve existing files when installation fails
 
@@ -62,8 +92,8 @@ records in the system temporary folder.
 ## Earlier investigations
 
 **2026-12-30.** All 60 entries from the previous roadmap matched
-after adjusting relative paths. All 241 links in the roadmap and
-the two collections resolved, including links to headings.
+after adjusting relative paths. All 241 links at the time of the
+move resolved, including links to headings.
 
 - [Checkout and recovery](docs/investigations/repository.md#checkout-and-recovery)
 - [Staging and publication](docs/investigations/repository.md#staging-and-publication)

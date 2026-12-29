@@ -9,8 +9,9 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
+pub(crate) use tempfile::TempPath;
 
 pub type Id = [u8; 32];
 pub const BLOCK: usize = 256 * 1024;
@@ -239,15 +240,35 @@ pub fn synced_new(path: &Path, data: &[u8]) -> Result<()> {
     Ok(write_synced(File::create_new(path)?, data)?)
 }
 
-/// The temporary name belongs to us only between successful creation
-/// and installation. The caller syncs the destination directory.
+/// Claim the path before taking responsibility for its cleanup. Keep
+/// create_new's permissions and file attributes when publishing it.
+pub(crate) fn temporary(path: PathBuf) -> std::io::Result<(File, TempPath)> {
+    let path = if path.is_absolute() {
+        path
+    } else {
+        std::path::absolute(path)?
+    };
+    let file = File::create_new(&path)?;
+    Ok((file, TempPath::try_from_path(path)?))
+}
+
+/// A successful installation releases the old name immediately, even
+/// if syncing the directory or writing an index later fails.
+pub(crate) fn install_temporary(
+    tmp: &mut TempPath,
+    path: &Path,
+    replace: bool,
+) -> std::io::Result<()> {
+    install_file(tmp, path, replace)?;
+    tmp.disable_cleanup(true);
+    Ok(())
+}
+
+/// The caller syncs the destination directory.
 pub(crate) fn install_bytes(tmp: &Path, path: &Path, data: &[u8], replace: bool) -> Result<()> {
-    let file = File::create_new(tmp)?;
-    let result = write_synced(file, data).and_then(|()| install_file(tmp, path, replace));
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    Ok(result?)
+    let (file, mut tmp) = temporary(tmp.to_owned())?;
+    write_synced(file, data)?;
+    Ok(install_temporary(&mut tmp, path, replace)?)
 }
 
 pub fn publish(path: &Path, data: &[u8]) -> Result<()> {
@@ -281,8 +302,16 @@ struct Waiting {
 }
 struct Unsynced {
     file: File,
-    tmp: PathBuf,
+    tmp: TempPath,
     path: PathBuf,
+    published: AtomicBool,
+}
+impl Drop for Unsynced {
+    fn drop(&mut self) {
+        // Each worker publishes independently. All have joined before
+        // cleanup, even if one failed or panicked.
+        self.tmp.disable_cleanup(*self.published.get_mut());
+    }
 }
 /// Write a record under a temporary name, unless a sound copy of it is already there.
 fn create(dir: &Path, record: &Waiting) -> Result<Option<Unsynced>> {
@@ -291,14 +320,14 @@ fn create(dir: &Path, record: &Waiting) -> Result<Option<Unsynced>> {
         unframe(&read_small(&path)?, record.kind, Some(record.key))?;
         return Ok(None);
     }
-    let tmp = dir.join(format!("tmp-{}", unique()));
-    let mut file = File::create_new(&tmp)?;
-    if let Err(error) = file.write_all(&record.framed) {
-        drop(file);
-        let _ = fs::remove_file(&tmp);
-        return Err(error.into());
-    }
-    Ok(Some(Unsynced { file, tmp, path }))
+    let (mut file, tmp) = temporary(dir.join(format!("tmp-{}", unique())))?;
+    file.write_all(&record.framed)?;
+    Ok(Some(Unsynced {
+        file,
+        tmp,
+        path,
+        published: AtomicBool::new(false),
+    }))
 }
 #[derive(Default)]
 struct Queue {
@@ -361,29 +390,23 @@ impl Records {
             // back and forth for each one. The files stay open, since a virus scanner may
             // look at each file that is opened again.
             let mut files = Vec::new();
-            let mut result = batch.iter().try_for_each(|record| {
+            for record in batch {
                 files.extend(create(&dir, record)?);
-                Ok(())
-            });
-            if result.is_ok() {
-                let publish = |item: &Unsynced| -> Result<()> {
-                    item.file.sync_all()?;
-                    rename_record(&item.tmp, &item.path)?;
-                    stop("record-renamed");
-                    Ok(())
-                };
-                result = crate::parallel::map(WRITERS, &files, publish)
-                    .into_iter()
-                    .collect();
             }
-            if result.is_err() {
-                // The renamed ones no longer have this name and stay as complete records.
-                for item in files {
-                    drop(item.file);
-                    let _ = fs::remove_file(item.tmp);
+            let publish = |item: &Unsynced| -> Result<()> {
+                #[cfg(feature = "fault-injection")]
+                if std::ptr::eq(item, &files[0]) {
+                    io_fault("first-record-sync")?;
                 }
-            }
-            result?;
+                item.file.sync_all()?;
+                rename_record(&item.tmp, &item.path)?;
+                item.published.store(true, Ordering::Relaxed);
+                stop_at("record-renamed", Some(&item.tmp));
+                Ok(())
+            };
+            crate::parallel::map(WRITERS, &files, publish)
+                .into_iter()
+                .collect::<Result<()>>()?;
         }
         // Also after finding every record present: a commit that stopped early may have
         // renamed them without getting this far.
@@ -395,12 +418,22 @@ pub fn get(dir: &Path, kind: u8, key: Id) -> Result<Vec<u8>> {
     Ok(unframe(&v, kind, Some(key))?.to_vec())
 }
 pub fn stop(point: &str) {
+    stop_at(point, None)
+}
+pub(crate) fn stop_at(point: &str, temporary: Option<&Path>) {
     // Only opt-in instrumented test builds interrupt processes.
     if cfg!(feature = "fault-injection") && std::env::var("DVN_TEST_STOP").as_deref() == Ok(point) {
         // A competing process can try the lock at this exact boundary.
         if std::env::var_os("DVN_TEST_WAIT").is_some() {
-            eprintln!("{point}");
-            let _ = std::io::stdin().read_exact(&mut [0]);
+            if let Some(name) = temporary.and_then(Path::file_name) {
+                eprintln!("{point} {}", name.to_string_lossy());
+            } else {
+                eprintln!("{point}");
+            }
+            let mut reply = [0];
+            if std::io::stdin().read_exact(&mut reply).is_ok() && reply == *b"+" {
+                return;
+            }
         }
         std::process::exit(86)
     }

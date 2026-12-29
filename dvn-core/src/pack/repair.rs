@@ -9,9 +9,9 @@ use crate::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File},
+    fs::File,
     io::{Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 /// A trial repair keeps the original indexes. Every record must fit back in
@@ -20,24 +20,13 @@ use std::{
 pub(crate) struct Repairs(BTreeMap<Id, Replacement>);
 struct Replacement {
     file: File,
-    path: Temporary,
-}
-struct Temporary(PathBuf);
-
-impl Drop for Temporary {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
+    path: TempPath,
 }
 
 impl Replacement {
     fn copy(mut source: File, tmp: &Path) -> Result<Self> {
-        let path = tmp.join(unique());
-        let file = File::create_new(&path)?;
-        let mut copy = Self {
-            file,
-            path: Temporary(path),
-        };
+        let (file, path) = temporary(tmp.join(unique()))?;
+        let mut copy = Self { file, path };
         let mut buffer = Buffer::new(1 << 20);
         loop {
             let n = source.read(&mut buffer)?;
@@ -54,7 +43,7 @@ impl Repairs {
     pub fn receiving(&self, store: &Store, dir: &Path, wanted: &[Id]) -> Store {
         let mut view = store.share();
         for (&id, copy) in &self.0 {
-            view.replacements.insert(id, copy.path.0.clone());
+            view.replacements.insert(id, copy.path.to_path_buf());
         }
         view.incoming = Some(Box::new(Incoming {
             first: view.segments.len(),
@@ -177,7 +166,7 @@ impl Repairs {
         let mut ready = BTreeMap::new();
         for (id, copy) in self.0 {
             copy.file.sync_all()?;
-            trial.replacements.insert(id, copy.path.0.clone());
+            trial.replacements.insert(id, copy.path.to_path_buf());
             ready.insert(id, copy.path);
         }
         for segment in &store.segments {
@@ -191,10 +180,10 @@ impl Repairs {
         io_fault("repair-install")?;
         // Each rename restores one original pack. An interruption needs no
         // rollback and the remaining packs can be repaired on the next run.
-        for (id, copy) in ready {
+        for (id, mut copy) in ready {
             let path = dir.join(format!("{}.pack", hex(&id)));
-            install_file(&copy.0, &path, true)?;
-            stop("repair-renamed");
+            install_temporary(&mut copy, &path, true)?;
+            stop_at("repair-renamed", Some(&copy));
         }
         sync_dir(&dir)
     }

@@ -1,5 +1,125 @@
 use super::*;
 
+/// Let another writer claim a name at the exact publication boundary.
+/// Close stdin to interrupt the command, or send '+' to let it finish.
+fn claim_name(s: &Sandbox, args: &[&str], point: &str, fault: &str, dir: &str) -> PathBuf {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::Stdio,
+    };
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dvn"))
+        .current_dir(&s.0)
+        .args(args)
+        .env("DVN_TEST_STOP", point)
+        .env("DVN_TEST_WAIT", "1")
+        .env("DVN_TEST_IO", fault)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(child.stderr.as_mut().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    let (stopped, name) = ready
+        .trim()
+        .split_once(' ')
+        .unwrap_or_else(|| panic!("{ready}"));
+    assert_eq!(stopped, point);
+    let tmp = s.0.join(dir).join(name);
+    let before = point == "export-ready";
+    let claimed = if before {
+        s.0.join("copy")
+    } else {
+        tmp.clone()
+    };
+    fs::File::create_new(&claimed)
+        .unwrap()
+        .write_all(b"independent")
+        .unwrap();
+    // A worker can publish another record from this batch at the same time.
+    child.stdin.take().unwrap().write_all(&[b'+'; 128]).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let code = if before {
+        3
+    } else if fault.is_empty() || fault == "exclusive-rename" {
+        0
+    } else {
+        5
+    };
+    assert_eq!(out.status.code(), Some(code), "{out:?}");
+    assert_eq!(
+        fs::read(&claimed).unwrap_or_else(|e| panic!("{point}: {e}")),
+        b"independent"
+    );
+    if before {
+        assert!(!tmp.exists());
+    }
+    claimed
+}
+
+#[test]
+fn export_leaves_a_reclaimed_name_alone() {
+    let check = |fault| {
+        let s = two_versions();
+        let args = ["checkout", "HEAD", "--output", "copy", "--", "a"];
+        claim_name(&s, &args, "export-ready", fault, ".");
+        fs::rename(s.0.join("copy"), s.0.join("saved")).unwrap();
+        claim_name(&s, &args, "export-renamed", fault, ".");
+        assert_eq!(s.read("copy"), b"updated");
+        assert_eq!(s.read("saved"), b"independent");
+        s.ok(&["verify"]);
+    };
+    check("");
+    // Also exercise publication by hard link on Unix.
+    #[cfg(unix)]
+    check("exclusive-rename");
+}
+
+#[test]
+fn repair_leaves_a_reclaimed_name_alone() {
+    let s = two_versions();
+    let packs = tree_of(&s.0.join(".dvn/packs"));
+    damage_pack(&s, 1, 7);
+    claim_name(&s, &["fsck", "--repair"], "repair-renamed", "", ".dvn/tmp");
+    assert_eq!(tree_of(&s.0.join(".dvn/packs")), packs);
+    s.ok(&["verify"]);
+}
+
+fn failed_staging(point: &str, fault: &str, dir: &str) {
+    let s = two_versions();
+    let head = s.read(".dvn/HEAD");
+    s.write("a", b"third");
+    s.write("b", b"fourth");
+    let status = s.ok(&["status", "-s"]);
+    let args = ["add", "a", "b"];
+    let claimed = claim_name(&s, &args, point, fault, dir);
+    assert_eq!(s.read(".dvn/HEAD"), head);
+    assert_eq!(s.ok(&["status", "-s"]), status);
+    s.ok(&args);
+    s.ok(&["commit", "-m", "retry"]);
+    s.ok(&["verify"]);
+    for (path, expected) in [("a", "third"), ("b", "fourth")] {
+        assert_eq!(
+            s.ok(&["checkout", "HEAD", "--output", "-", "--", path]),
+            expected
+        );
+    }
+    assert_eq!(fs::read(claimed).unwrap(), b"independent");
+}
+
+#[test]
+fn failed_pack_index_leaves_a_reclaimed_name_alone() {
+    failed_staging("pack-renamed", "pack-index", ".dvn/tmp");
+}
+
+#[test]
+fn failed_record_batch_leaves_a_reclaimed_name_alone() {
+    failed_staging("record-renamed", "first-record-sync", ".dvn/manifests");
+}
+
 /// Every file below a folder, by its path from there.
 fn tree_of(root: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     fn walk(

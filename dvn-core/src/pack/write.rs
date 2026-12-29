@@ -1,17 +1,12 @@
 use super::{COMPACT, END, Encoded, MAGIC, Store, TARGET, TARGET_ENTRIES, Writer};
 use crate::{Result, buffer::Buffer, format::*, limits::Shares, sink::Sink};
-use std::{
-    collections::BTreeMap,
-    fs::{self, File},
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, fs::File, io::Write, path::Path};
 
 /// Offset, stored length and logical length of each chunk in a pack.
 type Entries = BTreeMap<Id, (u64, u32, u32)>;
 pub(super) struct Pending {
-    path: PathBuf,
     sink: Sink,
+    path: TempPath,
     entries: Entries,
     end: u64,
 }
@@ -121,8 +116,7 @@ impl<'a> Writer<'a> {
     fn choose(&mut self) -> Result<()> {
         let open = self.active.len();
         if open == 0 || open < self.lanes.most && self.since >= self.lanes.after {
-            let path = self.tmp.join(unique());
-            let mut file = File::create_new(&path)?;
+            let (mut file, path) = temporary(self.tmp.join(unique()))?;
             file.write_all(if self.store.compact { COMPACT } else { MAGIC })?;
             self.active.push(Pending {
                 sink: Sink::new(
@@ -197,7 +191,7 @@ impl<'a> Writer<'a> {
 }
 
 impl Pending {
-    /// Write the rest and publish the pack with its index. A failure removes the file.
+    /// Write the rest and publish the pack with its index.
     fn finish(self, dir: &Path, compact: bool) -> Result<(Id, Entries)> {
         let Self {
             path,
@@ -205,13 +199,9 @@ impl Pending {
             entries,
             ..
         } = self;
-        let published = sink
-            .finish()
-            .and_then(|(file, digest)| publish_pack(dir, compact, file, digest, &path, &entries));
-        if published.is_err() {
-            let _ = fs::remove_file(&path);
-        }
-        Ok((published?, entries))
+        let (file, digest) = sink.finish()?;
+        let key = publish_pack(dir, compact, file, digest, path, &entries)?;
+        Ok((key, entries))
     }
 }
 fn publish_pack(
@@ -219,7 +209,7 @@ fn publish_pack(
     compact: bool,
     mut file: File,
     digest: Option<blake3::Hash>,
-    temporary: &Path,
+    mut temporary: TempPath,
     entries: &Entries,
 ) -> Result<Id> {
     let count = (entries.len() as u64).to_le_bytes();
@@ -241,22 +231,15 @@ fn publish_pack(
     drop(file);
     let path = dir.join(format!("{}.pack", hex(&key)));
     if path.try_exists()? {
-        fs::remove_file(temporary)?
+        temporary.close()?
     } else {
-        install_file(temporary, &path, false)?
+        install_temporary(&mut temporary, &path, false)?;
+        stop_at("pack-renamed", Some(&temporary));
     }
+    io_fault("pack-index")?;
     publish(
         &dir.join(format!("{}.idx", hex(&key))),
         &frame(kind, &index)?,
     )?;
     Ok(key)
-}
-
-impl Drop for Writer<'_> {
-    fn drop(&mut self) {
-        for p in self.active.drain(..) {
-            drop(p.sink);
-            let _ = fs::remove_file(p.path);
-        }
-    }
 }

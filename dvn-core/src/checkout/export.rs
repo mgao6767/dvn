@@ -1,7 +1,7 @@
 use super::exists;
 use crate::{Error, Repo, Result, format::*, paths, sink::Steady};
 use std::{
-    fs::{self, File},
+    fs,
     path::{Component, Path},
 };
 
@@ -127,23 +127,20 @@ impl Repo {
         }
         let size = self.file_size(key)?;
         crate::space::check(&parent, size)?;
-        let tmp = parent.join(format!(".dvn-export-{}", unique()));
-        let mut f = Steady::new(File::create_new(&tmp)?, &tmp);
-        let result = (|| {
-            self.restore(&self.store()?, key, self.shares().both(), None, &mut f)?;
-            f.finish()?.sync_all()?;
-            install_file(&tmp, &full, false).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    exists(dest)
-                } else {
-                    Error::unsupported(format!("publishing verified export: {e}"))
-                }
-            })?;
-            sync_dir(&parent)
-        })();
-        if tmp.try_exists()? {
-            fs::remove_file(tmp)?;
-        }
-        result.map(|()| size)
+        let (file, mut tmp) = temporary(parent.join(format!(".dvn-export-{}", unique())))?;
+        let mut f = Steady::new(file, &tmp);
+        self.restore(&self.store()?, key, self.shares().both(), None, &mut f)?;
+        f.finish()?.sync_all()?;
+        stop_at("export-ready", Some(&tmp));
+        install_temporary(&mut tmp, &full, false).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                exists(dest)
+            } else {
+                Error::unsupported(format!("publishing verified export: {e}"))
+            }
+        })?;
+        stop_at("export-renamed", Some(&tmp));
+        sync_dir(&parent)?;
+        Ok(size)
     }
 }

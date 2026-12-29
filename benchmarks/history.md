@@ -809,3 +809,36 @@ about 12 MiB. All three gave identical output, including every
 skipped subject in order. The branch, tip, log and file bytes
 were unchanged. Status and the temporary directory were empty
 and `fsck` passed before and after the runs.
+
+## Compare changes on two branches
+
+Compare the Windows release build of `629cf91` with the planner that
+reuses the revisions verified during the walk. Use the same `value.csv`
+starting at zero. On `main` increment the value by one in each of
+2,048 commits. From the base, make another branch `flip` with 1,024
+commits alternating between 1 and 0. Both branches change 0 to 1.
+That change appears 512 times on `flip`. Only the 512 changes back
+to 0 should remain when rebasing it onto `main`.
+
+Run `dvn --json rebase -i UPSTREAM BRANCH` with an editor that
+checks the list against the expected subjects in order and repeats
+the first pick at the end. As in the earlier editor test, this
+rejects the list before checkout. Alternate five measured runs
+after one warm-up per build. Leave the system cache alone.
+
+| Upstream | Branch | Picks | Previous median ms | Current median ms |
+|---|---|---:|---:|---:|
+| First 4 of flip | First 8 of main | 7 | 41 | 39 |
+| First 8 of main | First 4 of flip | 2 | 40 | 38 |
+| Base | main | 2,048 | 507 | 390 |
+| flip | First 1,000 of main | 999 | 887 | 279 |
+| flip | main | 2,047 | 1,468 | 460 |
+| main | flip | 512 | 1,151 | 367 |
+
+For the last two rows, process reads fell from 3.50 to 1.41 MiB
+and from 2.80 to 1.17 MiB. Median peak working sets rose from
+10.16 and 10.19 MiB to 10.72 MiB. At `--memory 32`, three runs
+gave medians of 462 and 369 ms and peaks of 10.85 and 10.70 MiB.
+Both builds agreed on output, status, branch, history, reflog
+and file bytes. The temporary directory stayed empty between runs
+and `fsck` passed before and after each series.

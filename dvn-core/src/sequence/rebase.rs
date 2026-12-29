@@ -1,17 +1,16 @@
 //! Select and validate the commits to replay before moving HEAD.
+mod order;
+
 use super::{Plan, SequenceEnd, Sequenced};
 use crate::{
     Error, Repo, Result,
     checkout::{Goal, Selection},
     format::{Id, hex},
-    history::History,
-    model::{Commit, EDIT, FIXUP, PICK, SQUASH, Sequence, State, changes, load_tree},
+    model::{EDIT, FIXUP, PICK, SQUASH, Sequence, State},
     names::Start,
     reflog::subject,
 };
-use std::collections::{BTreeSet, HashSet};
-
-type Patch = Vec<(String, Option<Id>, Option<Id>)>;
+use std::collections::BTreeSet;
 
 /// Only the commits offered to the editor are eligible. All names with
 /// one prefix are adjacent. A second match makes the word ambiguous.
@@ -28,63 +27,6 @@ fn resolve(names: &[(&str, &Id)], word: &str) -> Option<Id> {
 }
 
 impl Repo {
-    // Compare complete changes, including both file IDs. Even insignificant
-    // differences in a printed table can be significant in the original bytes.
-    fn patch(&self, commit: &Commit) -> Result<Patch> {
-        let before = self.tree(commit.parent)?;
-        let after = load_tree(&self.db.join("manifests"), commit.tree)?;
-        Ok(changes(&before, &after)
-            .map(|(p, a, b)| (p.clone(), a, b))
-            .collect())
-    }
-
-    fn rebase_order(&self, upstream: Id, tip: Id) -> Result<(Vec<Id>, bool)> {
-        let (left, right) = History::sides(self, upstream, tip)?;
-        let (mut todo, mut straight) = (Vec::new(), true);
-        if right.is_empty() {
-            return Ok((todo, straight));
-        }
-        // As in rev-list --cherry-pick, index the smaller side.
-        let (small, large) = if left.len() < right.len() {
-            (&left, &right)
-        } else {
-            (&right, &left)
-        };
-        let mut patches = HashSet::new();
-        for &id in small {
-            let commit = self.commit_obj(id)?;
-            if commit.merged.is_empty() {
-                patches.insert(self.patch(&commit)?);
-            }
-        }
-        let mut common = HashSet::new();
-        if !patches.is_empty() {
-            for &id in large {
-                let commit = self.commit_obj(id)?;
-                if commit.merged.is_empty() {
-                    let patch = self.patch(&commit)?;
-                    if patches.remove(&patch) {
-                        common.insert(patch);
-                        if patches.is_empty() {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        for &id in right.iter().rev() {
-            let commit = self.commit_obj(id)?;
-            if !commit.merged.is_empty()
-                || (!common.is_empty() && common.contains(&self.patch(&commit)?))
-            {
-                straight = false;
-            } else {
-                todo.push(id);
-            }
-        }
-        Ok((todo, straight))
-    }
-
     fn edit_rebase(&self, todo: &[Id], plan: Plan<'_>, name: &str) -> Result<(Vec<Id>, Vec<u8>)> {
         let mut listed = Vec::with_capacity(todo.len());
         for id in todo {

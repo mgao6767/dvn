@@ -363,10 +363,9 @@ impl History {
         let (left, right) = history.difference(repo, a, b)?;
         Ok((left.len(), right.len()))
     }
-    pub fn sides(repo: &Repo, a: Id, b: Id) -> Result<(Vec<Id>, Vec<Id>)> {
-        let mut history = Self::default();
-        let (left, right) = history.difference(repo, a, b)?;
-        Ok((left, history.ordered(right, false)))
+    pub fn sides(&mut self, repo: &Repo, a: Id, b: Id) -> Result<(Vec<Id>, Vec<Id>)> {
+        let (left, right) = self.difference(repo, a, b)?;
+        Ok((left, self.ordered(right, false)))
     }
     pub fn range(repo: &Repo, a: Id, b: Id) -> Result<Vec<Id>> {
         Ok(Self::default()

@@ -10,15 +10,28 @@ history takes precedence over performance work. See the
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Compare each change once when planning a rebase
+## 2. Resolve the trees for a path restore once
 
-**2026-12-30.** [Rebase planning](dvn-core/src/sequence/rebase.rs)
-computes some patches again to decide which commits to offer.
-Measure both orientations of a pair of branches and a straight
-history. Keep the smaller side indexed, match exact path and file
-IDs, omit every duplicate of an upstream change and preserve order.
+**2026-12-30.** [Restore](dvn-core/src/checkout/restore.rs) can
+resolve the same revision twice and load the base tree separately
+for each path missing from the target and index. Measure a folder
+of staged deletions and a single path. Check both the index and
+working files, path errors, unmerged files, locks and retry.
 
 ## Completed investigations
+
+### Compare each change once when planning a rebase
+
+**2026-12-30.** [Commit selection](dvn-core/src/sequence/rebase/order.rs)
+reuses verified revisions and the bounded tree cache. It indexes
+the smaller side and excludes every matching change. [Planning
+both ways](benchmarks/history.md#compare-changes-on-two-branches)
+fell from 1,468 to 460 ms and 1,151 to 367 ms. Peak memory rose
+about 0.6 MiB. Straight history fell from 507 to 390 ms.
+All 768 combinations of repeated changes and branch sizes agreed
+with a direct comparison. Git 2.45.2 agreed on four plans.
+Both builds rejected the same 23 of 40 damaged object cases
+before the editor and agreed on the final retry.
 
 ### Publish merges and picks through one checkout path
 

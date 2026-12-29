@@ -48,7 +48,45 @@ fn a_projected_key_uses_the_original_column_numbers() {
     assert_eq!(lookup("name=null", "firm")["firm"], "104");
     assert_eq!(lookup("huge=18446744073709551615", "state")["state"], "NY");
     assert_eq!(lookup("state=NY,firm=103", "firm")["firm"], "103");
+    let row = lookup("state=TX,name=007,big=-9007199254740993", "firm,story");
+    assert_eq!(row["firm"], "102");
+    assert_eq!(row["story"], "x".repeat(300) + "END");
+    assert!(lookup("name=null,firm=103", "state").is_null());
     assert!(lookup("firm=0101", "name").is_null());
+}
+
+#[test]
+fn a_key_in_a_later_batch_can_show_all_the_other_columns() {
+    let s = sandbox();
+    s.ok(&["init"]);
+    s.ok(&["add", "many.feather"]);
+    s.ok(&["commit", "-m", "first"]);
+    let log = s.ok(&[
+        "log",
+        "--json",
+        "--key",
+        "big=6001999.5,zero=0",
+        "--",
+        "many.feather",
+    ]);
+    let first: serde_json::Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    let row = &first["observation"]["new"];
+    assert_eq!(row["id"], "5999");
+    assert_eq!(row["tag"], "row 82");
+    let out = Command::new(env!("CARGO_BIN_EXE_dvn"))
+        .args([
+            "log",
+            "--json",
+            "--key",
+            "zero=0,tag=row 0",
+            "--",
+            "many.feather",
+        ])
+        .current_dir(&s.0)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("duplicate-key"));
 }
 
 #[test]

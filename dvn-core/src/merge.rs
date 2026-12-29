@@ -8,7 +8,7 @@ use crate::{
     Committed, Error, FileState, Head, Repo, Restored, Result,
     checkout::Goal,
     format::*,
-    model::{Merging, Tree, save_tree},
+    model::{Merging, Tree, changed_paths, changes, save_tree},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -117,18 +117,25 @@ impl MergeOptions {
 }
 pub(crate) type Conflicts = BTreeMap<String, [Option<Id>; 3]>;
 
+/// A merge or a replay must check the working copies of conflicted
+/// files too, even though the result keeps our version of them.
+pub(crate) fn merge_paths(head: &Tree, result: &Tree, conflicts: &Conflicts) -> Vec<String> {
+    let mut paths: Vec<_> = changed_paths(head, result).cloned().collect();
+    if !conflicts.is_empty() {
+        paths.extend(conflicts.keys().filter(|p| head.contains_key(*p)).cloned());
+        paths.sort_unstable();
+        paths.dedup();
+    }
+    paths
+}
+
 /// Merge by file: what each path gets, and the paths that both sides changed with their
 /// content in the base, in ours and in theirs. A path is unchanged on a side only if
 /// every base has what that side has. The result has a conflicted file as ours has it.
 pub(crate) fn three_way(bases: &[Tree], ours: &Tree, theirs: &Tree) -> (Tree, Conflicts) {
     let mut result = ours.clone();
     let mut conflicts = BTreeMap::new();
-    let paths: BTreeSet<&String> = ours.keys().chain(theirs.keys()).collect();
-    for p in paths {
-        let (o, t) = (ours.get(p).copied(), theirs.get(p).copied());
-        if o == t {
-            continue;
-        }
+    for (p, o, t) in changes(ours, theirs) {
         // What all bases have there, if they agree. None is then a base without the file.
         let first = bases.first().map(|base| base.get(p).copied());
         let base = first.filter(|first| bases.iter().all(|base| base.get(p).copied() == *first));
@@ -334,8 +341,8 @@ impl Repo {
             .filter_map(|(p, sides)| Some((p.clone(), sides[side]?)))
             .collect())
     }
-    /// The unmerged files that names stand for: a file, or every one in a folder, and all
-    /// of them without a name. Only those that this side has, or that are tracked.
+    /// The unmerged files matching the given paths, folders or patterns. With no
+    /// paths, take all of them. Only those that this side has, or that are tracked.
     pub fn unmerged_paths(&self, rev: &str, specs: &[String]) -> Result<Vec<String>> {
         let side = SIDES.iter().position(|side| *side == rev);
         let side = side.ok_or_else(|| Error::invalid(format!("{rev} is no side of a merge")))?;
@@ -348,11 +355,8 @@ impl Repo {
         }
         let mut found = BTreeSet::new();
         for spec in specs {
-            let folder = format!("{spec}/");
-            let inside: Vec<&String> = all
-                .clone()
-                .filter(|p| *p == spec || p.starts_with(&folder))
-                .collect();
+            let matcher = crate::paths::Pathspec::new(spec)?;
+            let inside: Vec<&String> = all.clone().filter(|p| matcher.matches(p)).collect();
             if inside.is_empty() {
                 return Err(Error::invalid(format!("{spec} is not unmerged"))
                     .named("unknown-path")
@@ -437,9 +441,9 @@ impl Repo {
         self.not_merging()?;
         let theirs = self.resolve(name)?;
         let forward = |repo: &mut Self| -> Result<Merged> {
-            repo.doing(|| format!("merge {name}: Fast-forward"));
+            let action = format!("merge {name}: Fast-forward");
             let was = repo.state.tip;
-            let files = repo.move_head(repo.state.head.clone(), Some(theirs), false)?;
+            let files = repo.move_head(repo.state.head.clone(), Some(theirs), false, action)?;
             if let Some(id) = was {
                 repo.original_head(id);
             }
@@ -488,15 +492,7 @@ impl Repo {
             Some(message) => message.to_string(),
             None => self.merge_message(name)?,
         };
-        // The files that change, and those that stay and have to be as the commit has them.
-        let all: BTreeSet<&String> = head.keys().chain(result.keys()).collect();
-        let mut selected: BTreeSet<String> = all
-            .into_iter()
-            .filter(|p| head.get(*p) != result.get(*p))
-            .cloned()
-            .collect();
-        selected.extend(conflicts.keys().filter(|p| head.contains_key(*p)).cloned());
-        let selected: Vec<String> = selected.into_iter().collect();
+        let selected = merge_paths(&head, &result, &conflicts);
         let open = !conflicts.is_empty();
         let merging = Merging {
             theirs,
@@ -515,15 +511,19 @@ impl Repo {
             // No working file is touched.
             true => {
                 let mut state = self.state.clone();
-                match tree {
+                let action = match tree {
                     Some(tree) => {
-                        let commit = self.commit_with(tree, &merging.message, &[theirs])?;
-                        state.set_tip(Some(commit))
+                        let (commit, action) = self.merge_commit(tree, &merging.message, theirs)?;
+                        state.set_tip(Some(commit));
+                        Some(action)
                     }
-                    None => state.merge = Some(merging),
-                }
+                    None => {
+                        state.merge = Some(merging);
+                        None
+                    }
+                };
                 let key = self.stage_state(&mut state)?;
-                self.switch(key, state)?;
+                self.switch_logged(key, state, action)?;
                 Vec::new()
             }
         };
@@ -555,12 +555,16 @@ impl Repo {
             self.not_merging()?
         }
         let merge = self.state.merge.clone().ok_or_else(none)?;
-        let files = self.undo_open(None)?;
+        let files = self.undo_open(None, None)?;
         Ok(self.merged(MergeEnd::Aborted, merge.theirs, files))
     }
     /// Undo an open merge or one commit of a sequence. With `from`, undo the whole
     /// cherry-pick, including the commits that went through before this one.
-    pub(crate) fn undo_open(&mut self, from: Option<Id>) -> Result<Vec<(String, FileState)>> {
+    pub(crate) fn undo_open(
+        &mut self,
+        from: Option<Id>,
+        action: Option<String>,
+    ) -> Result<Vec<(String, FileState)>> {
         let ours = self.state.tip.ok_or_else(none)?;
         let head = self.tree(Some(ours))?;
         let mut selected = BTreeSet::new();
@@ -568,8 +572,7 @@ impl Repo {
         if let Some(merge) = &self.state.merge {
             let trees = self.open_bases(ours, merge.theirs)?;
             let (result, conflicts) = three_way(&trees, &head, &self.tree(Some(merge.theirs))?);
-            let all = head.keys().chain(result.keys());
-            selected.extend(all.filter(|p| head.get(*p) != result.get(*p)).cloned());
+            selected.extend(changed_paths(&head, &result).cloned());
             selected.extend(conflicts.into_keys());
         }
         let tip = from.unwrap_or(ours);
@@ -577,8 +580,7 @@ impl Repo {
             head
         } else {
             let back = self.tree(Some(tip))?;
-            let all = head.keys().chain(back.keys());
-            selected.extend(all.filter(|p| head.get(*p) != back.get(*p)).cloned());
+            selected.extend(changed_paths(&head, &back).cloned());
             back
         };
         // A file that the merge brought and that was taken out since has nothing to undo.
@@ -593,14 +595,20 @@ impl Repo {
         match selected.is_empty() {
             false => {
                 let target = self.committed(hex(&tip), back);
-                self.install(&target, &selected, true, Goal::With(&Goal::Abort, &more))
+                self.install_as(
+                    &target,
+                    &selected,
+                    true,
+                    Goal::With(&Goal::Abort, &more),
+                    action,
+                )
             }
             true => {
                 let mut state = self.state.clone();
                 state.merge = None;
                 more(&mut state);
                 let key = self.stage_state(&mut state)?;
-                self.switch(key, state)?;
+                self.switch_logged(key, state, action)?;
                 Ok(Vec::new())
             }
         }

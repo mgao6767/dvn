@@ -5,9 +5,10 @@ use crate::{
     checkout::Goal,
     format::*,
     history::History,
-    merge::{Conflicts, three_way},
+    merge::{Conflicts, merge_paths, three_way},
     model::{
-        Commit, EDIT, FIXUP, Merging, PICK, SQUASH, Sequence, State, Tree, load_tree, save_tree,
+        Commit, EDIT, FIXUP, Merging, PICK, SQUASH, Sequence, State, Tree, changes, load_tree,
+        save_tree,
     },
     names::Start,
     reflog::subject,
@@ -39,13 +40,8 @@ impl Repo {
     fn patch(&self, commit: &Commit) -> Result<Patch> {
         let before = self.tree(commit.parent)?;
         let after = load_tree(&self.db.join("manifests"), commit.tree)?;
-        let paths: BTreeSet<_> = before.keys().chain(after.keys()).collect();
-        Ok(paths
-            .into_iter()
-            .filter_map(|p| {
-                let (a, b) = (before.get(p), after.get(p));
-                (a != b).then(|| (p.clone(), a.copied(), b.copied()))
-            })
+        Ok(changes(&before, &after)
+            .map(|(p, a, b)| (p.clone(), a, b))
             .collect())
     }
 
@@ -272,14 +268,7 @@ impl Repo {
                 sequence = next;
                 continue;
             }
-            let all: BTreeSet<&String> = head.keys().chain(result.keys()).collect();
-            let mut selected: BTreeSet<String> = all
-                .into_iter()
-                .filter(|p| head.get(*p) != result.get(*p))
-                .cloned()
-                .collect();
-            selected.extend(conflicts.keys().filter(|p| head.contains_key(*p)).cloned());
-            let selected: Vec<String> = selected.into_iter().collect();
+            let selected = merge_paths(&head, &result, &conflicts);
             let open = empty || !conflicts.is_empty();
             let merging = Merging {
                 theirs: from,
@@ -299,9 +288,6 @@ impl Repo {
                 true => Some(next.clone()),
                 false => None,
             };
-            if rebase {
-                self.doing(|| format!("rebase (pick): {about}"))
-            }
             let set = |state: &mut State| state.sequence = after.clone();
             let done = match selected.is_empty() {
                 false => {
@@ -313,22 +299,24 @@ impl Repo {
                 // No working file is touched.
                 true => (|| {
                     let mut state = self.state.clone();
-                    match tree {
+                    let action = match tree {
                         Some(tree) => {
-                            let commit = self.picked(tree, &merging.message, from, meld)?;
-                            state.set_tip(Some(commit))
+                            let (commit, action) =
+                                self.picked(tree, &merging.message, from, meld)?;
+                            state.set_tip(Some(commit));
+                            Some(action)
                         }
-                        None => state.merge = Some(merging.clone()),
-                    }
+                        None => {
+                            state.merge = Some(merging.clone());
+                            None
+                        }
+                    };
                     set(&mut state);
                     let key = self.stage_state(&mut state)?;
-                    self.switch(key, state)
+                    self.switch_logged(key, state, action)
                 })(),
             };
             if let Err(e) = done {
-                if let Ok(mut doing) = self.doing.lock() {
-                    *doing = None
-                }
                 return Err(self.open_still(e));
             }
             if open {
@@ -348,12 +336,14 @@ impl Repo {
         if self.state.sequence.is_some() {
             let mut state = self.state.clone();
             state.sequence = None;
-            if let Some((Some(branch), _)) = &sequence.rebase {
+            let action = if let Some((Some(branch), _)) = &sequence.rebase {
                 state.set_head(Some(branch.clone()), state.tip);
-                self.doing(|| format!("rebase (finish): returning to refs/heads/{branch}"))
-            }
+                Some(format!("rebase (finish): returning to refs/heads/{branch}"))
+            } else {
+                None
+            };
             let key = self.stage_state(&mut state)?;
-            self.switch(key, state)?
+            self.switch_logged(key, state, action)?
         }
         Ok(SequenceEnd::Done)
     }
@@ -568,8 +558,8 @@ impl Repo {
             if tip == onto {
                 return Ok(self.sequenced(true, SequenceEnd::UpToDate, Vec::new()));
             }
-            self.doing(|| format!("rebase (finish): moving to {}", hex(&onto)));
-            self.move_head(self.state.head.clone(), Some(onto), false)?;
+            let action = format!("rebase (finish): moving to {}", hex(&onto));
+            self.move_head(self.state.head.clone(), Some(onto), false, action)?;
             self.original_head(tip);
             return Ok(self.sequenced(true, SequenceEnd::Forward, Vec::new()));
         };
@@ -588,10 +578,10 @@ impl Repo {
         // `HEAD` leaves the branch, which keeps its commits until all are applied.
         let begun = sequence.clone();
         let set = move |state: &mut State| state.sequence = Some(begun.clone());
-        self.doing(|| format!("rebase (start): checkout {}", hex(&onto)));
+        let action = format!("rebase (start): checkout {}", hex(&onto));
         let target = self.committed(hex(&onto), self.tree(Some(onto))?);
         let goal = Goal::Switch(&None, Some(onto));
-        self.install(&target, &[], false, Goal::With(&goal, &set))?;
+        self.install_as(&target, &[], false, Goal::With(&goal, &set), Some(action))?;
         self.original_head(tip);
         self.ended(sequence, Vec::new())
     }
@@ -617,9 +607,6 @@ impl Repo {
                 self.switch(key, state)?;
                 None
             } else {
-                if rebase {
-                    self.doing(|| format!("rebase (pick): {about}"))
-                }
                 Some(self.commit_staged(&merge.message)?.id)
             };
             commits.push(Applied {
@@ -647,7 +634,7 @@ impl Repo {
                     .next("go on", format!("{command} --continue")),
             );
         };
-        self.undo_open(None)?;
+        self.undo_open(None, None)?;
         let commits = vec![Applied {
             from: hex(&merge.theirs),
             commit: None,
@@ -670,14 +657,14 @@ impl Repo {
             Some(branch) => format!("refs/heads/{branch}"),
             None => hex(&sequence.from),
         };
-        self.doing(|| format!("{what} (abort): returning to {to}"));
+        let action = format!("{what} (abort): returning to {to}");
         if rebase {
             let target = self.committed(hex(&sequence.from), self.tree(Some(sequence.from))?);
             let goal = Goal::Switch(&head, Some(sequence.from));
             let set = |state: &mut State| state.sequence = None;
-            self.install(&target, &[], true, Goal::With(&goal, &set))?;
+            self.install_as(&target, &[], true, Goal::With(&goal, &set), Some(action))?;
         } else {
-            self.undo_open(Some(sequence.from))?;
+            self.undo_open(Some(sequence.from), Some(action))?;
         }
         Ok(self.sequenced(rebase, SequenceEnd::Aborted, Vec::new()))
     }

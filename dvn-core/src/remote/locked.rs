@@ -115,7 +115,11 @@ impl Repo {
         let Some(id) = lock.commit.as_deref().map(parse).transpose()? else {
             return Ok(None);
         };
-        if !self.before(tips)?.contains(&id) {
+        if !tips.contains(&id)
+            && !Ancestry::default()
+                .unreachable(self, tips, [id])?
+                .is_empty()
+        {
             return Ok(None);
         }
         self.check_locked(id)?;

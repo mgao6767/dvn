@@ -1,4 +1,6 @@
 //! Rows that are paired by a key, columns with two names, and numbers within a tolerance.
+mod rounds;
+
 use super::{
     Numbers, Sandbox, Table, Trades, csv, numbers, packed_rds, panel, rds, sas, sas_binary, stata,
 };
@@ -581,38 +583,6 @@ fn a_key_works_in_parquet_files() {
     assert!(found.contains("0 added, 0 removed, 0 changed;"), "{found}");
     assert!(!found.contains("another order"), "{found}")
 }
-#[test]
-fn a_long_file_is_paired_in_several_rounds() {
-    let rows = 450_000;
-    let table = panel(rows);
-    let mut other: Table = table.clone();
-    other[1 + 400_000][4] = "none".into();
-    other.remove(1 + 300_000);
-    // The names stay on top.
-    other[1..].reverse();
-    let s = Sandbox::new();
-    fs::write(s.0.join("a.csv"), csv(&table, "\r\n")).unwrap();
-    fs::write(s.0.join("b.csv"), csv(&other, "\n")).unwrap();
-    let key = ["--key", "firm,month"];
-    let ask = |more: &[&str]| run(&s, ["a.csv", "b.csv"], &[&key, more].concat());
-    let (_, found, error) = ask(&["--memory", "2GiB"]);
-    assert_eq!(error, "");
-    assert!(
-        found.contains(
-            "  rows: 0 added, 1 removed, 1 changed; 450,000 -> 449,999 rows, 6 columns ("
-        ),
-        "{found}"
-    );
-    assert!(found.contains("\n  1   50,001  ->"), "{found}");
-    assert!(found.contains("\n  2  300,002  ---"), "{found}");
-    for more in [
-        &["--memory", "32MiB"][..],
-        &["--memory", "32MiB", "--threads", "1"],
-    ] {
-        assert_eq!(ask(more).1, found)
-    }
-}
-
 /// A row before the last one went and a new one came at the end, so the table has as many
 /// rows as before. Read row by row in place, the last two rows would each count as changed
 /// in every column. The row that both versions hold says otherwise.

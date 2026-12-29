@@ -4,9 +4,16 @@
 //! quotes as written. Comparisons by key, under other names or within a tolerance take
 //! the value without its quotes. A file in which any row has another number of fields is
 //! refused, because nobody could say which column a value belongs to.
+
+mod side;
+mod single;
+
+use side::Side;
+pub(crate) use single::{Job, single};
+
 use super::{
-    diff::{self, Crew, Plan, Readers, Rows, Value},
-    layout::{Column, Format, Kind},
+    diff::{self, Crew, Plan, Readers},
+    layout::Format,
 };
 use crate::{
     Result, bad,
@@ -135,23 +142,6 @@ fn number(text: &[u8]) -> Option<&[u8]> {
     }
     Some(text)
 }
-fn cell(value: &[u8], width: usize, into: &mut Vec<u8>) {
-    let from = into.len();
-    into.resize(from + width, 0);
-    let cell = &mut into[from..];
-    if value.len() < CELL {
-        cell[0] = value.len() as u8;
-        cell[1..=value.len()].copy_from_slice(value);
-        return;
-    }
-    cell[0] = FAR;
-    cell[1..17].copy_from_slice(&blake3::hash(value).as_bytes()[..16]);
-    if let Some(text) = number(value)
-        && let Some(space) = cell[17..].get_mut(..text.len())
-    {
-        space.copy_from_slice(text)
-    }
-}
 
 /// What is known of a file after it was read once.
 struct Sheet {
@@ -238,13 +228,47 @@ impl Sheet {
             places: Vec::new(),
         }
     }
+    fn fields<'a>(&self, row: &'a [u8]) -> rows::Split<'a> {
+        let parts = fields(row, self.comma);
+        match self.table_id {
+            true => parts,
+            false => parts.with_width(self.widths.len()),
+        }
+    }
+    /// Count the fields and return the same split for a key lookup.
+    /// Only comparisons with a tolerance need room for long decimals.
+    #[inline]
+    fn measure<'a>(&mut self, row: &'a [u8], tolerance: bool) -> (rows::Split<'a>, usize) {
+        if tolerance {
+            let parts = self.fields(row);
+            let mut count = 0;
+            for field in parts.clone() {
+                if field.len() >= CELL
+                    && let Some(width) = self.widths.get_mut(count)
+                    && let Some(text) = number(&unquoted(field))
+                {
+                    *width = (*width).max(17 + text.len());
+                }
+                count += 1;
+            }
+            return (parts, count);
+        }
+        let parts = fields(row, self.comma);
+        if memchr::memchr(b'"', row).is_none() {
+            return (parts, 1 + memchr::memchr_iter(self.comma, row).count());
+        }
+        if self.table_id {
+            return (parts.clone(), parts.count());
+        }
+        parts.counted(self.widths.len())
+    }
     /// Validate every record. A lookup can use its fields while they
     /// are here, without reading and decompressing the file again.
     fn scan<T: Text>(
         mut self,
         lines: &mut Lines<T>,
         tolerance: bool,
-        mut visit: impl FnMut(u64, &[u8]) -> Result<()>,
+        mut visit: impl FnMut(u64, rows::Split<'_>) -> Result<()>,
     ) -> Step<Self> {
         let width = self.widths.len();
         lines.seek(0);
@@ -263,24 +287,7 @@ impl Sheet {
             if std::mem::take(&mut first) || row.is_empty() && width > 1 {
                 continue;
             }
-            // For a plain record the vectorized delimiter count is
-            // enough. Quoted separators and long decimals need the fields.
-            let found = if !tolerance && memchr::memchr(b'"', row).is_none() {
-                1 + memchr::memchr_iter(self.comma, row).count()
-            } else {
-                fields(row, self.comma)
-                    .enumerate()
-                    .inspect(|&(i, field)| {
-                        if tolerance
-                            && i < width
-                            && field.len() >= CELL
-                            && let Some(text) = number(&unquoted(field))
-                        {
-                            self.widths[i] = self.widths[i].max(17 + text.len());
-                        }
-                    })
-                    .count()
-            };
+            let (parts, found) = self.measure(row, tolerance);
             if found != width {
                 return Ok(Err(format!(
                     "line {} has {} fields and line 1 has {}",
@@ -293,7 +300,7 @@ impl Sheet {
                 crate::watch::check()?;
                 self.places.push((at, from))
             }
-            visit(self.count, row)?;
+            visit(self.count, parts)?;
             self.count += 1
         }
     }
@@ -305,212 +312,6 @@ impl Sheet {
         place(rows.start / STEP)..place(rows.end.div_ceil(STEP))
     }
 }
-/// One version for the walker.
-struct Side<'a, T> {
-    sheet: &'a Sheet,
-    lines: Lines<T>,
-    columns: Vec<Column>,
-    /// The row that comes next, and its line.
-    next: (u64, u64),
-    /// The row that was asked for last, its line, and its bytes.
-    held: Option<(u64, u64)>,
-    row: Vec<u8>,
-    /// Where its values are in it.
-    fields: Vec<Range<usize>>,
-    notes: Vec<String>,
-}
-impl<'a, T: Text> Side<'a, T> {
-    fn new(sheet: &'a Sheet, text: T) -> Self {
-        let mut start = 0;
-        let columns = sheet.names.iter().zip(&sheet.widths).map(|(name, &width)| {
-            let column = Column {
-                name: name.clone(),
-                start,
-                width: width as u32,
-                kind: Kind::Decoded,
-            };
-            start += column.width;
-            column
-        });
-        Self {
-            sheet,
-            lines: Lines::new(text, sheet.size, sheet.table_id),
-            columns: columns.collect(),
-            next: (u64::MAX, 0),
-            held: None,
-            row: Vec::new(),
-            fields: Vec::new(),
-            notes: Vec::new(),
-        }
-    }
-    /// Stand before a row.
-    fn seek(&mut self, row: u64) -> Result<()> {
-        let far = row.checked_sub(self.next.0).is_none_or(|n| n > STEP);
-        if far {
-            let step = row / STEP;
-            let place = self.sheet.places.get(step as usize);
-            let &(at, line) = place.ok_or_else(|| bad("there is no such row"))?;
-            self.lines.seek(at);
-            self.next = (step * STEP, line)
-        }
-        while self.next.0 < row {
-            self.take()?;
-        }
-        Ok(())
-    }
-    /// The next row and its line.
-    fn take(&mut self) -> Result<(Range<usize>, u64)> {
-        loop {
-            let Ok(Some(row)) = self.lines.next()? else {
-                return Err(bad("a row cannot be read again"));
-            };
-            let bytes = &self.lines.buffer[row.clone()];
-            let line = self.next.1;
-            self.next.1 += memchr::memchr_iter(b'\n', bytes).count() as u64;
-            if self.columns.len() == 1 || !content(bytes).is_empty() {
-                self.next.0 += 1;
-                return Ok((row, line));
-            }
-        }
-    }
-    /// Hold a row, and tell its line.
-    fn hold(&mut self, row: u64) -> Result<u64> {
-        if let Some((held, line)) = self.held
-            && held == row
-        {
-            return Ok(line);
-        }
-        self.seek(row)?;
-        let (range, line) = self.take()?;
-        self.row.clear();
-        self.row
-            .extend_from_slice(content(&self.lines.buffer[range]));
-        let mut start = 0;
-        let all = fields(&self.row, self.sheet.comma).map(|field| {
-            let place = start..start + field.len();
-            start = place.end + 1;
-            place
-        });
-        self.fields = all.collect();
-        self.held = Some((row, line));
-        Ok(line)
-    }
-    /// A value as it is in the file, with its quotes. Those of a sheet of a workbook are
-    /// not in the workbook, and are left out.
-    fn field(&mut self, row: u64, column: usize) -> Result<Cow<'_, [u8]>> {
-        self.hold(row)?;
-        let place = self.fields.get(column).cloned();
-        let field = place.map(|place| &self.row[place]);
-        let field = field.ok_or_else(|| bad("a row cannot be read again"))?;
-        Ok(match self.sheet.book {
-            Some(_) => unquoted(field),
-            None => Cow::Borrowed(field),
-        })
-    }
-}
-impl<T: Text> Rows for Side<'_, T> {
-    fn columns(&self) -> &[Column] {
-        &self.columns
-    }
-    fn width(&self) -> usize {
-        self.columns
-            .last()
-            .map_or(0, |c| (c.start + c.width) as usize)
-            + usize::from(self.sheet.verbatim)
-    }
-    fn line_breaks(&self) -> bool {
-        self.sheet.verbatim
-    }
-    fn count(&self) -> u64 {
-        self.sheet.count
-    }
-    fn coding(&self) -> (Format, bool) {
-        match (self.sheet.book, self.sheet.comma) {
-            (Some(format), _) => (format, false),
-            (None, b'\t') => (Format::Tsv, false),
-            (None, _) => (Format::Csv, false),
-        }
-    }
-    fn read(&mut self, rows: Range<u64>, into: &mut Vec<u8>) -> Result<bool> {
-        into.clear();
-        if rows.is_empty() {
-            return Ok(true);
-        }
-        self.seek(rows.start)?;
-        for _ in rows {
-            let (row, _) = self.take()?;
-            let from = into.len();
-            let row = &self.lines.buffer[row];
-            let body = content(row);
-            for (i, field) in fields(body, self.sheet.comma).enumerate() {
-                if self.sheet.verbatim {
-                    cell(field, CELL, into)
-                } else {
-                    let width = self
-                        .sheet
-                        .widths
-                        .get(i)
-                        .ok_or_else(|| bad("a row cannot be read again"))?;
-                    cell(&unquoted(field), *width, into)
-                }
-            }
-            if self.sheet.verbatim {
-                let end = &row[body.len()..];
-                let index = ENDINGS.iter().position(|&e| e == end);
-                into.push(index.ok_or_else(|| bad("a line break cannot be read again"))? as u8)
-            }
-            if into.len() - from != self.width() {
-                return Err(bad("a row cannot be read again"));
-            }
-        }
-        Ok(true)
-    }
-    fn value(&self, _: usize, cell: &[u8]) -> Vec<u8> {
-        cell[..CELL].into()
-    }
-    fn decimal<'a>(&self, cell: &'a [u8]) -> Option<&'a [u8]> {
-        match cell[0] {
-            FAR => number(cell[17..].split(|&b| b == 0).next()?),
-            n => number(&cell[1..=usize::from(n)]),
-        }
-    }
-    fn show(&mut self, row: u64, column: usize, _: &[u8]) -> Result<String> {
-        Ok(rows::show(&self.field(row, column)?, usize::MAX))
-    }
-    fn exact(&mut self, row: u64, column: usize, _: &[u8]) -> Result<String> {
-        Ok(rows::spelled(&self.field(row, column)?))
-    }
-    fn full(&mut self, row: u64, column: usize, _: &[u8]) -> Result<Value> {
-        Ok(Value::Text(self.field(row, column)?.into_owned()))
-    }
-    /// Without its quotes. A short value is in the cell, and a long one is read again.
-    fn written(&mut self, row: u64, column: usize, cell: &[u8]) -> Result<Option<Vec<u8>>> {
-        Ok(Some(match cell {
-            [n, rest @ ..] if *n != FAR && !self.sheet.verbatim => rest[..usize::from(*n)].to_vec(),
-            _ => unquoted(&self.field(row, column)?).into_owned(),
-        }))
-    }
-    fn named(&self) -> bool {
-        self.sheet.named
-    }
-    /// Text has no types.
-    fn holds(&self, _: usize) -> &'static str {
-        ""
-    }
-    fn offset(&mut self, _: u64) -> Result<Option<u64>> {
-        Ok(None)
-    }
-    fn line(&mut self, row: u64) -> Result<Option<u64>> {
-        self.hold(row).map(Some)
-    }
-    fn notes(&self, rows: u64) -> Option<Vec<String>> {
-        let mut notes = self.notes.clone();
-        if rows != 0 {
-            notes.truncate(notes.len().saturating_sub(1))
-        }
-        Some(notes)
-    }
-}
 
 /// What is said besides the rows of a sheet of a workbook.
 pub(crate) struct Workbook<'a> {
@@ -520,61 +321,7 @@ pub(crate) struct Workbook<'a> {
     /// Said only if no row differs.
     pub same: &'a str,
 }
-/// Read a workbook sheet or, without a workbook format, the input to a t1 table ID.
-pub(crate) enum Job<'a, 'q> {
-    Rows(&'a mut dyn FnMut(&mut dyn Rows) -> Result<()>),
-    Lookup(&'a mut super::lookup::Query<'q>),
-}
-pub(crate) fn single<T: Text>(
-    (size, format): (u64, Option<Format>),
-    open: &dyn Fn() -> Result<T>,
-    wanted: &[String],
-    job: Job<'_, '_>,
-) -> Step<()> {
-    let mut lines = Lines::new(open()?, size, format.is_none());
-    let start = match Start::read(&mut lines)? {
-        Ok(start) => start,
-        Err(why) => return Ok(Err(why)),
-    };
-    let named = start.names || names_among(wanted.iter(), &start.first);
-    let mut sheet = Sheet::new(&lines, start, named);
-    sheet.book = format;
-    match job {
-        Job::Rows(visit) => {
-            let sheet = match sheet.scan(&mut lines, false, |_, _| Ok(()))? {
-                Ok(sheet) => sheet,
-                Err(why) => return Ok(Err(why)),
-            };
-            drop(lines);
-            visit(&mut Side::new(&sheet, open()?)).map(Ok)
-        }
-        Job::Lookup(query) => {
-            let comma = sheet.comma;
-            let (mut key, selected) = query.resolve(&sheet.names)?;
-            let read = sheet.scan(&mut lines, false, |at, row| {
-                let mut parts = fields(row, comma);
-                let mut next = 0;
-                for field in &key.fields {
-                    let value = parts
-                        .nth(field.column - next)
-                        .ok_or_else(|| bad("a cell cannot be read"))?;
-                    if unquoted(value) != field.text {
-                        return Ok(());
-                    }
-                    next = field.column + 1;
-                }
-                key.found(at)?;
-                let all: Vec<_> = fields(row, comma).collect();
-                let values = selected
-                    .iter()
-                    .map(|(name, &n)| (name.clone(), Value::Text(unquoted(all[n]).into_owned())));
-                query.found = Some(values.collect());
-                Ok(())
-            })?;
-            Ok(read.map(|_| ()))
-        }
-    }
-}
+
 /// Report what changed between two files of these sizes, as `super::diff::describe` does.
 /// Returns why their rows cannot be compared if that is so, and then nothing was written.
 pub(crate) fn describe<T: Text + Send>(

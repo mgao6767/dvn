@@ -10,7 +10,9 @@ use super::{
     parquet::{Footer, Path},
     parquet_rows::{Cells, LIMIT, NESTED, NULL, READER, Rows, SMALL, WINDOW},
 };
+use crate::table::reader::{Coverage, Decode, Schema};
 use crate::{Result, diff::Span, report::Report, rows::Text};
+use std::borrow::Cow;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
@@ -198,16 +200,7 @@ impl<'a, 'f, T: Text + Send> Side<'a, 'f, T> {
         })
     }
 }
-impl<T: Text + Send> diff::Rows for Side<'_, '_, T> {
-    fn locate(&mut self, key: &mut super::lookup::Key<'_>) -> Result<()> {
-        if let [field] = key.fields.as_slice()
-            && let Some(place) = self.places[field.column]
-        {
-            let name = &self.columns[field.column].name;
-            return self.rows.locate(place, name, *field, key);
-        }
-        key.scan(self)
-    }
+impl<T: Text + Send> Schema for Side<'_, '_, T> {
     fn columns(&self) -> &[Column] {
         &self.columns
     }
@@ -220,16 +213,17 @@ impl<T: Text + Send> diff::Rows for Side<'_, '_, T> {
     fn coding(&self) -> (Format, bool) {
         (Format::Parquet, false)
     }
-    fn read(&mut self, rows: Range<u64>, into: &mut Vec<u8>) -> Result<bool> {
-        if self.ahead.read(&rows, self.width, into)? {
-            return Ok(true);
-        }
-        let read = self.rows.read(rows, into)?;
-        self.why = read.err();
-        Ok(read.is_ok())
+    fn holds(&self, column: usize) -> &'static str {
+        self.cells[column].as_ref().map_or("nested", Cells::holds)
     }
+    fn narrow(&self, column: usize) -> bool {
+        self.cells[column].as_ref().is_some_and(Cells::narrow)
+    }
+}
+
+impl<T: Text + Send> Decode for Side<'_, '_, T> {
     /// Cells of both versions are equal for equal values, whatever their types.
-    fn value(&self, _: usize, cell: &[u8]) -> Vec<u8> {
+    fn value<'a>(&self, _: usize, cell: &'a [u8]) -> Cow<'a, [u8]> {
         cell.into()
     }
     fn amount(&self, column: usize, cell: &[u8]) -> Option<Number> {
@@ -251,22 +245,41 @@ impl<T: Text + Send> diff::Rows for Side<'_, '_, T> {
             Err(why) => Value::NotRead(why),
         })
     }
-    fn holds(&self, column: usize) -> &'static str {
-        self.cells[column].as_ref().map_or("nested", Cells::holds)
-    }
-    fn narrow(&self, column: usize) -> bool {
-        self.cells[column].as_ref().is_some_and(Cells::narrow)
-    }
-    /// Rows are not in one place of the file. They have numbers instead.
-    fn offset(&mut self, _: u64) -> Result<Option<u64>> {
-        Ok(None)
-    }
+}
+
+impl<T: Text + Send> Coverage for Side<'_, '_, T> {
     fn notes(&self, rows: u64) -> Option<Vec<String>> {
         Some(self.notes.map_or(Vec::new(), |notes| notes(rows)))
     }
     fn unread(&self) -> Vec<(String, &'static str)> {
         let name = |&(column, why): &(usize, _)| (self.columns[column].name.clone(), why);
         self.unread.iter().map(name).collect()
+    }
+}
+
+impl<T: Text + Send> diff::Rows for Side<'_, '_, T> {
+    fn locate(
+        &mut self,
+        key: &mut super::lookup::Key<'_>,
+        blocks: &mut super::lookup::Blocks,
+    ) -> Result<()> {
+        self.rows.locate(key, blocks, |i, row| {
+            let name = &self.columns[i].name;
+            let column = self.places[i].ok_or_else(|| super::lookup::unread(name, row, NESTED))?;
+            Ok((column, name))
+        })
+    }
+    fn read(&mut self, rows: Range<u64>, into: &mut Vec<u8>) -> Result<bool> {
+        if self.ahead.read(&rows, self.width, into)? {
+            return Ok(true);
+        }
+        let read = self.rows.read(rows, into)?;
+        self.why = read.err();
+        Ok(read.is_ok())
+    }
+    /// Rows are not in one place of the file. They have numbers instead.
+    fn offset(&mut self, _: u64) -> Result<Option<u64>> {
+        Ok(None)
     }
 }
 /// The name of a column in the table.

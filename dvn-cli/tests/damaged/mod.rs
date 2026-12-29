@@ -59,6 +59,7 @@ fn formats() -> Vec<(&'static str, Vec<u8>)> {
         ("t.zsav", include_bytes!("../spss/new.zsav").to_vec()),
         ("t.parquet", Trades::new(900).file(300, true)),
         ("d.parquet", Trades::new(900).file(900, false)),
+        ("lists.parquet", super::lists(3)),
     ];
     files.extend(arrays::samples());
     files

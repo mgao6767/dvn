@@ -1,0 +1,682 @@
+# Engineering roadmap
+
+These are proposed investigations in priority order. Start with one
+question and check what has already landed. A reproduced risk to data or
+history takes precedence over performance work. See the
+[engineering guide](docs/engineering.md) for how to judge a change.
+
+## 1. Check overlapping restores on macOS
+
+**2026-12-29.** The controlled restore case below passes on Windows
+and Linux. Repeat it on APFS. Check locks, replacement and recovery
+before and after publication with an independent edit present.
+
+## 2. Distinguish fixed-width IPAC tables from delimited text
+
+**2026-12-29.** A four-line IPAC header supplies column positions,
+types, units and per-column missing values. The [text reader](dvn-core/src/table/csv.rs)
+showed 12 generated files as six-column CSV. The same 12 with a
+leading comment appeared as one column and already had `t1` IDs.
+One of each restored byte for byte.
+
+A local prototype requiring aligned headers and blank separators
+accepted all 24 files. It rejected 168 variants with misplaced bars,
+unknown types, missing headers, short rows, ambiguous boundaries or
+pipe-delimited records. It also rejected all 74 small ASCII files
+checked in the installed Astropy package, including one ambiguous
+IPAC file and one without rows.
+
+A local decoder agreed with Astropy across all 10,632 two-piece
+splits of the 24 files, including CRLF and absent final newlines.
+But two valid IPAC tables can share a [delimited ID](FORMAT.md#table-ids)
+while holding different values. Swapping the units and missing-value
+lines turned a missing caption into the text `null`. With a leading
+comment these lines were ordinary rows of one column, so their order
+did not affect `t1`. Without a comment, three bars inside each caption
+made a two-column example a valid delimited table too. Swapping the
+same two lines changed a missing ID to `001004`. Astropy agreed on
+each change under all three boundary rules.
+
+Keep ambiguous files as text. In 160 unquoted examples without
+comments, the [delimiter check](dvn-core/src/rows/records.rs) chose
+the bars in the header. All 120 files with a different number of
+bars on at least one data line had no table ID. The 40 with the
+same count on every line already had IDs. Astropy read all 160.
+
+In a two-column file, changing a caption from `one|two|3|4` to
+`alpha` and back to `one|two|3|5` took the file from a `t1` ID to
+no table ID and back. Astropy kept the same row ID throughout.
+In both directions `diff` reported one addition and one removal,
+`diff --key id` fell back to bytes and `log --key id=001004` refused
+the padded column name. Next, confine a prototype to files without
+an existing ID. Test that crossing this boundary cannot silently
+drop a change. Keep previews bounded above the 1 GiB line-count limit.
+
+## 3. Check the first two fields of a three-column Parquet key
+
+**2026-12-29.** Every group had the firm but only one had the
+requested year. For the same three-field query, a [local trial](benchmarks/history.md#when-two-fields-rule-out-a-group)
+reused a checked absence when the first two columns were unchanged.
+Median time fell from 172 to 151 ms and reads from 69.12 to
+60.59 MiB. Both builds caught a duplicate created by changing only
+the third field.
+
+With 16 fields needed in every group, the two timing ranges
+overlapped. The trial kept a digest for every field while checking
+a group. Next, bound that scratch space for wide keys. Check cache
+expiry, moved groups, failures and duplicates before adopting the
+change.
+
+## Completed investigations
+
+### Isolate writes and share readers
+
+**2026-12-29.** [Retry tests](dvn-core/src/tests/intent.rs) reproduce a
+lost parent, a stale reflog message and limits left by a callback. After
+an injected sync error the next commit kept the published amendment.
+Row history now checks one exact historical file. The [probe](dvn-core/src/table/probe.rs)
+agreed on disk and in both storage profiles for eight HDF5 cases.
+The [reader contracts](dvn-core/src/table/reader.rs) separate schema,
+decoding, coverage and row access. The [tree walk](dvn-core/src/model/changes.rs)
+matched direct counts on 6,561 tree pairs and cut the median for
+100,000 files from 29.9 to 1.0 ms on Windows.
+
+The first probe read 4.75 MiB for one sparse CSV edit. Reusing an
+unchanged prefix and the delimiter sample passed the original
+[4 MiB read limit](dvn-core/src/tests.rs) on Windows and Linux.
+No public declaration changed. Independent readers agreed on all
+3,168,341 cells across 263 files and detected 6,715 injected changes.
+The paired checks found 498 changed rows across 112 pairs, with
+224 exact restores and 16 damaged files restored.
+
+The Windows workspace passed 756 tests with nine ignored. After
+adding the temporary-file diagnostic and its regression test,
+the affected Windows suites passed all 411 enabled tests. Linux
+passed 263 library tests and all three keyed comparison tests for
+large files. Clippy, formatting and rustdoc passed. APFS remains
+untested here.
+
+### Compare rows by position or by key
+
+**2026-12-29.** [Sorted runs](dvn-core/src/table/diff/keyed/runs.rs)
+keep key fingerprints and paired positions within separate allowances.
+On two CSVs with a million rows each, `diff --key id` at 32 MiB took
+0.77 s instead of 1.83 s. At 512 MiB it took 0.67 s instead of 0.68 s
+and used 7.3 MiB more peak memory. [Measurements and trade-offs](benchmarks/keys.md)
+include ten million rows per side and the earlier in-memory comparison.
+Stopping a sort during both the fingerprint and position passes
+left no temporary files. A retry found the same change. Next, test
+a volume that fills during a write and measure temporary space for
+wide composite keys and mostly disjoint files.
+
+### Reuse a Parquet lookup when the first field rules out a group
+
+**2026-12-29.** The [column search](dvn-core/src/table/lookup/columns.rs)
+reports how many fields it needed across all windows. When the first
+alone sufficed, the [group lookup](dvn-core/src/table/parquet_rows/groups.rs)
+can reuse the answer even if later columns changed. If the whole
+first chunk lies in the piece needed for the first page header,
+check the encoded bytes before decoding. Both lookups use the
+existing cache and memory limit.
+
+When the firm was absent and only the year changed, the
+[reader test](dvn-core/src/table/parquet_rows/tests/groups.rs)
+went from nine requests for page bytes to zero.
+In [ten histories](benchmarks/history.md#when-the-first-field-rules-out-a-group)
+both builds matched all 50 changes checked with PyArrow. A rewrite
+next to the keys fell from 406 to 282 ms. Changing the years too
+took 277 instead of 393 ms. The wide second key still read 69.18 MiB.
+The 36 three-column queries matched all 75 transitions. A repeated
+key at either end still identified the offending commit.
+
+The [benchmark](scripts/observation-bench.py) now checks that each
+commit creates a revision. With 74,917 rows a local edit had been
+overwritten by the value under observation, producing one revision
+instead of two. The edit now always targets a different row. All
+benchmark modes passed.
+
+A standalone Windows unit test binary still referred to the earlier
+source copy used for comparison. Rebuilding that target restored
+the current list of 264 tests in place of 235. All six group tests
+passed there. The workspace had used the current sources throughout.
+
+On Windows, 750 workspace tests passed, including all 746 that
+passed before. Nine remained ignored. On Ubuntu 26.04 under WSL2,
+144 table and command tests passed with two ignored. Formatting,
+Clippy and documentation checks passed. All 2,205 public declarations
+matched. The ordinary build checked 112 pairs, 224 restores and 16
+restores of damaged files. All 3,168,341 reference cells agreed.
+
+### Check a literal quote before a separator
+
+**2026-12-29.** With the header `id,width,item`, changing
+`1,6",desk` to `1,6",chair` gave zero matches for
+`diff --changed-in item`. The keyed diff fell back to bytes and
+history rejected the file. The [field splitter](dvn-core/src/rows/delimited.rs)
+now shares the record reader's rule for opening quotes. Retry only
+if the original fields have the wrong count and a quote is left open.
+Accept the second split only if the width matches and the quotes
+close. The [table ID test](dvn-cli/tests/ident/mod.rs) fixes the
+existing ID for paired quotes in `1,a"b,c"d,first`.
+
+Across four separators and two line endings, the [command test](dvn-cli/tests/reproduce/mod.rs)
+and a generated check covered plain, escaped, paired and incomplete
+fields. The latter corrected 16 displays, left the other 64 intact,
+and preserved 32 table IDs and 48 refusals. All 72 diffs, 24 histories,
+eight duplicate reports and 40 byte-for-byte restores matched the
+expected results. On a [300,000-row history](benchmarks/history.md#a-quote-inside-a-measurement)
+the old and new timing ranges overlapped on previously accepted inputs.
+
+A byte-by-byte reference agreed on 600,000 width checks across
+200,000 generated records. These included 44,138 cases that used
+the second split. All 26 focused tests passed on Ubuntu 26.04
+under WSL2.
+
+On Windows, all 742 previously passing tests and four new tests
+passed. Nine remained ignored. Formatting, Clippy and documentation
+checks passed. All 2,205 public declarations matched.
+The ordinary build checked 112 pairs, 224 restores and 16 restores
+of damaged files. It agreed with the reference readers on all
+3,168,341 cells and detected all 6,715 deliberately altered cells.
+
+### Count lines and check the final IPAC record
+
+**2026-12-29.** Two 64.85 MiB files had 2,000,000 records after
+four header lines. One had a digit under a separator in the last
+record. A standalone check of the declared positions in 34-byte
+records accepted the first file and rejected the second. It made
+one pass before returning any answer. Checking positions while
+counting lines took 15.8 and 15.7 ms versus 10.6 and 11.0 ms for
+counting alone over 11 alternating runs. This tested the cost of
+checking positions with one known layout. IPAC recognition stays off.
+
+The [line counter](dvn-core/src/peek/lines.rs) now uses the same
+byte counter as the CSV reader. For `show --json --limit 2` on the
+two files and an equally sized CSV, median times fell from 37, 37
+and 39 ms to 21 ms each over nine alternating runs after warm-up.
+Both builds gave identical output and read 65.10 MiB per file.
+For a file just over 1 GiB, the same preview read only 256 KiB
+and omitted the line count. Replacing the last separator with a
+digit gave the same preview. A header alone cannot prove that
+every record has unambiguous boundaries.
+
+### Check encoded Parquet pages after a piece changes
+
+**2026-12-29.** A [local experiment](benchmarks/history.md#checking-the-encoded-pages-after-a-miss)
+checked the encoded key columns after a miss in the manifest cache.
+The two builds agreed with PyArrow on all 30 changes. When a
+neighbouring column was rewritten, the second check cut the lookup
+from 398 to 274 ms. With a wide second key, reads rose from
+69.18 to 90.98 MiB. The extra check would also make a search
+depend on pages it can skip today. The reader keeps the original
+piece check.
+
+### Keep record boundaries separate from table identity
+
+**2026-12-29.** In a file containing `1,6"` followed by `2,8 mm`,
+`show` displayed both rows. A search for `id=2` reported
+`not-a-table`. The [single-file reader](dvn-core/src/table/csv/single.rs)
+had applied the legacy quote rules for `t1` to every lookup in a
+text file. It now uses the record reader for history. The
+[table walker](dvn-core/src/table/csv/side.rs) handles seeking and
+presenting the validated rows. The [scanner](dvn-core/src/table/csv.rs)
+went from 679 lines to 409.
+
+The [regression test](dvn-cli/tests/reproduce/mod.rs) follows a
+correction, rejects a duplicate and checks the original refusal to
+give this file a table ID. On Ubuntu 26.04 under WSL2 this test
+passed along with the multiline and composite key tests.
+
+On Windows, eight histories varied the separator (comma, tab,
+semicolon or pipe) and line ending (LF or CRLF). All contained a
+quoted field spanning two lines. The previous build rejected 24 of
+32 lookups. The new one returned the 24 expected histories and
+identified all eight duplicates. Both builds gave the same display,
+eight table IDs and 24 refusals. All eight restores matched the
+original bytes. In 24 separate files with a quote before a separator,
+both builds agreed on the outcomes described above.
+
+Across both changes the Windows workspace passed 742 tests with
+nine ignored. All 738 previously passing tests and all ignored cases
+were accounted for. Formatting, Clippy, documentation and all 2,205
+public declarations checked out. The ordinary build agreed on
+3,168,341 cells in 263 files and passed 112 paired comparisons,
+224 restores and 16 restores of damaged files.
+
+### Reuse unchanged Parquet key columns across revisions
+
+**2026-12-29.** During one `log --key`, the [reader](dvn-core/src/table/parquet_rows/groups.rs)
+identifies complete key columns from their paths, types, codecs,
+dictionaries and pages. The [shared cache](dvn-core/src/table/lookup/blocks.rs)
+holds only a relative row or a checked absence. It uses the same
+allowance and expiry as fixed rows. Display values always come from
+the version being examined.
+
+The [moved and repeated group test](dvn-core/src/table/parquet_rows/tests/groups.rs)
+went from 108 page reads after the first lookup to zero. The second
+copy still reported a duplicate and the next clean version found the
+right row. Other tests cover a changed key, different interpretations
+of identical integers, equal-length chunks in one piece, limited space
+and a damaged page on two successive searches.
+
+In the [16-revision benchmark](benchmarks/history.md#unchanged-key-columns-in-parquet)
+with 524,288 rows per version, both builds returned all seven changes.
+For local edits, median time fell from 400 to 94 ms with default
+pieces and from 510 to 219 ms with fixed pieces. Whole-column rewrites
+had overlapping times and identical median reads. The 36 three-column
+queries below still returned 75 changes. Eight more queries for the
+last row and an absent key matched all 34 expected changes across
+the four benchmark histories. On Ubuntu 26.04 under WSL2,
+129 table tests and 11 command tests passed, with two ignored.
+
+### Identify columns in fixed-width text
+
+**2026-12-29.** For the same record `0010042020-999`, pandas read
+the first field as `001004` with widths 6, 4, 4 and `0010` with
+widths 4, 6, 4. The last field could be a value or a missing code.
+Keep plain text as lines without a schema.
+
+With four aligned IPAC header lines, Astropy 8.0.3 agreed on all
+24 generated files under all three separator conventions. These
+varied widths, comments, line endings and the final newline. They
+preserved leading zeros, an internal space and literal `null` while
+recognising two missing codes. With a `7` below a header separator,
+Astropy assigned it to the left field, the right field or neither
+depending on the convention. One of its own sample rows had this
+ambiguity.
+
+### Search key columns in Feather
+
+**2026-12-29.** The [column matcher](dvn-core/src/table/lookup/columns.rs)
+intersects rows in key order for both Feather and Parquet. The
+[Feather reader](dvn-core/src/table/feather/key.rs) searches the
+key fields directly. The [command tests](dvn-cli/tests/feather/mod.rs)
+cover the last batch, dictionary values, missing and literal
+`null`, large integers, long strings and a duplicate key.
+
+On a [19-column history](benchmarks/history.md#follow-two-columns-in-feather)
+with eight revisions of 200,000 rows, the median fell from 485 to
+345 ms for one output column and from 849 to 349 ms for all 17.
+Both builds read 15.14 MiB and agreed on the values and commits.
+
+Changing the selected columns after a match in the last batch
+made the first implementation read that batch twice. The reader now
+requests the display columns for the [last batch](benchmarks/history.md#a-match-in-the-last-feather-batch)
+if no earlier row matched. For a file of one batch, reads fell
+from 27.14 to 15.16 MiB, back to the original amount. The
+[test source](dvn-core/src/table/test_data.rs) counts bytes for
+both fixed rows and Feather batches.
+
+The same three-column queries used for Parquet below returned all
+75 expected changes from Feather. These five files varied the order
+of the columns and rows, batch sizes, dictionary encoding and LZ4
+and Zstandard compression. The [observation benchmark](scripts/observation-bench.py)
+checked both builds in all six modes. On Ubuntu 26.04 under WSL2,
+126 table tests and 11 Feather and Parquet command tests passed,
+with two ignored table tests.
+
+The Windows workspace passed 738 tests with nine ignored. All
+728 previously passing cases and all ignored cases were accounted
+for. The ten additions cover cache pressure, composite keys,
+nested values and reading the final batch once. Formatting, Clippy
+and documentation checks passed. All 2,205 public declarations
+matched. The ordinary CLI passed the independent reader and restore
+checks below.
+
+### Follow a composite key in Parquet
+
+**2026-12-29.** A single-file Parquet reader looks up display values
+by row number. Its comparison rows occupy zero bytes, so the general
+scan rejected a valid file as damaged. The [column search](dvn-core/src/table/parquet_rows/key.rs)
+now handles single and composite keys and leaves the other columns
+compressed until a unique row is known. The [tests](dvn-core/src/table/parquet_rows/tests/keys.rs)
+cover leading zeros, missing fields, nested keys, unrelated damaged
+pages and duplicates across row groups.
+
+On a 24,000-row history, a row-by-row reference and the column
+search agreed with PyArrow on all five changes across six versions.
+Both caught a duplicate at either end even after a later commit
+removed it. On the [wider benchmark](benchmarks/history.md#follow-two-columns-in-parquet)
+with 200,000 rows and eight revisions, the median fell from 405 ms
+for the working reference to 164 ms for the column search. The
+previous build could not complete the query.
+
+### Follow a key after the cache fills
+
+**2026-12-29.** In the [pressure benchmark](benchmarks/history.md#when-recent-rewrites-fill-the-cache),
+40 recent rewrites of a Stata table left no space for the following
+40 revisions of local edits. At 32 MiB, all 128 million older rows
+were scanned. The [cache](dvn-core/src/table/lookup/blocks/cache.rs)
+now reclaims entries between tables when a lookup ran out of room.
+It keeps the entries used in the previous two tables so alternating
+layouts can still share results. A retired layout or block number is
+never reused.
+
+The new lookup skipped 124,051,156 of those older rows. The median
+fell from 6.97 to 4.90 seconds on Windows. With local edits alone both
+builds took about 1.44 seconds. Full scans and both builds returned
+the expected 21 changes. The [reader tests](dvn-core/src/table/diff/tests/keys.rs)
+use tiny budgets to force repeated sweeps and check duplicate keys.
+
+### Follow a key when the layout changes
+
+**2026-12-29.** The [query](dvn-core/src/table/lookup.rs) resolves
+names and reads the selected values in each revision. The
+[key scan](dvn-core/src/table/lookup/key.rs) checks spelling and
+uniqueness. The [block cache](dvn-core/src/table/lookup/blocks.rs)
+keeps matches and misses for each layout within one search. A row
+that crosses a boundary can have several known continuations. A row
+spanning three pieces requires a scan of just that row.
+
+The [reader tests](dvn-core/src/table/diff/tests/keys.rs) compare 288
+lookups with full scans across rotations, changed offsets, reordered
+columns, missing keys and duplicates. They also check byte order and
+count reads when an earlier layout or neighbouring piece returns.
+The [Stata benchmark](scripts/observation-bench.py) checks which
+commit introduced each duplicate, at either end of the table.
+
+At 32 MiB on Windows, alternating the column order across 100 revisions
+of three million rows gave the same 26 changes as full scans. The
+median fell from 8.73 to 1.47 seconds, with 10,527 of 11,165 blocks
+reused. With stable columns both builds read 37.43 MiB and took
+about 0.82 seconds. A separate eight-revision check at 100 million
+rows skipped 598.9 million of 800 million row comparisons and found
+all five changes. See the [measurements](benchmarks/history.md#moving-rows-and-changing-column-order).
+
+In a clone of the larger table, full scans and cached lookups both
+identified the commit with a duplicate at row 1 or 100,000,000 even
+after the next commit removed it. The Windows workspace passed 728
+tests, including four new ones, with nine ignored. All 2,205 public
+declarations matched.
+The independent checks agreed on 3,168,141 cells and detected all
+6,675 changes to reference values. Clippy and formatting passed.
+
+### Separate reference updates from object transfer
+
+**2026-12-29.** [Push](dvn-core/src/remote/push.rs) decides which names
+need sending from the advertised branches and tags. The
+[receiver](dvn-core/src/remote/accept.rs) checks those names again under
+its lock and checks ancestry once it has the commits.
+[Fetch](dvn-core/src/remote/fetch.rs) selects tracking updates and prunes
+only the requested remote. Both directions share [object discovery](dvn-core/src/remote/receive/plan.rs),
+[chunk verification](dvn-core/src/remote/receive/chunks.rs) and the
+[order of writes](dvn-core/src/remote/receive.rs). The main push, fetch
+and receive functions went from 195, 146 and 184 lines to 64, 51 and
+49 respectively, including documentation.
+
+The [loopback HTTP tests](dvn-cli/tests/remote/web/transfer.rs) count
+requests to the built server. An unchanged push with `-u` went from
+three requests to one and still set the upstream. A forced push with
+a tag named `Review` and a remote branch named `review` went from
+seven requests to one. Both stopped after reading the advertisement.
+A new tag still travelled when the branch was already up to date.
+
+In the [Git merge tests](dvn-cli/tests/reproduce/transfers.rs) a local
+transfer stopped on either side of publication. Over HTTP, the server
+published the merge and dropped the reply. A second clone fetched all
+seven commits and pushed an eighth. The original client's retry failed
+with `not-fast-forward`. All three intermediate corrections could be
+exported byte for byte. The eighth commit remained on the server and
+the first clone kept its Git index and working data.
+
+On Windows the workspace passed 722 tests with nine ignored. The four
+new tests passed and all earlier tests were accounted for. The builds
+agreed on 42 comparisons of command results and exported files from
+the same starting repositories. All 2,205 public declarations and 25
+interruption points matched.
+
+### Share the work of comparing two versions
+
+**2026-12-29.** The [diff walk](dvn-core/src/diff/repository.rs)
+now delegates [path selection](dvn-core/src/diff/select.rs),
+[working file reads](dvn-core/src/diff/working.rs) and
+[reporting a pair](dvn-core/src/diff/pair.rs). The CPU and CUDA
+scanners share the [test for reusing an old cut](dvn-core/src/reuse/prior.rs).
+The [table summary](dvn-core/src/table/diff/summary.rs) and
+[row listing](dvn-core/src/table/diff/listing.rs) share one column
+selection. SPSS separates [dictionary records](dvn-core/src/table/spss/dictionary.rs)
+from [row layout](dvn-core/src/table/spss/dictionary/layout.rs).
+
+The [stash](dvn-core/src/stash.rs) uses the exact paths and trees
+prepared by [add](dvn-core/src/index/add.rs). Before this change a
+quoted pattern failed even when Git stashed the matching files. The
+[regression test](dvn-cli/tests/later/stash.rs) restores the staged
+and working copies separately while leaving other edits alone.
+[Merge tests](dvn-cli/tests/merge/history.rs) cover a folder, overlapping
+patterns and an edited conflict. The latter used to count two files
+with only one compared.
+
+On Windows, a [single walk of two trees](dvn-core/src/model/changes.rs)
+replaced repeated sets of path names in merge, replay, stash, checkout,
+index comparisons and changed-path filters. It agreed with direct
+lookups for all 6,561 pairs of four-path trees with two possible IDs
+or no file per path. With 100 changes in 100,000 paths the median
+time to collect their names fell from 25.06 to 0.94 ms over 11 runs.
+This measures just the in-memory walk.
+
+For [working diffs](dvn-core/src/diff/tests.rs), the probe committed
+128 identical 72 KiB CSV files and changed one byte in each affected
+file. `Watch` counts bytes processed by dvn, including reads to
+interpret a changed file. It cannot measure physical disk traffic.
+
+| Operation | Bytes before | Bytes after |
+|---|---:|---:|
+| `diff --stat`, all 128 changed | 18,874,368 | 9,437,184 |
+| `diff_items`, stop at the first file, only that file changed | 10,027,008 | 589,824 |
+| Either operation, clean working tree | 9,437,184 | 9,437,184 |
+
+The median of nine runs fell from 116.6 to 69.1 ms for the first
+case and from 49.5 to 1.4 ms for the second. The callback reads one
+file at a time so cancellation leaves later files untouched. A clean
+tree pays for this in lost parallelism. The callback took 59.1 ms
+instead of 49.0 ms. Written summaries still scan small files together.
+
+The four longest production functions handled repository diffs,
+chunk scanning, table reports and SPSS input. After the split their
+entry points measure 44, 138, 83 and 36 lines respectively, including
+documentation. The longest remaining workspace function outside tests
+is 195 lines. No Rust file exceeds 690 lines.
+
+The workspace passed 718 tests with nine ignored. The CUDA build
+passed 236 core tests, including device failure and CPU agreement.
+All 2,205 public declarations matched. The two executables agreed
+on 228 CLI comparisons outside the corrected cases, 117 SPSS inputs
+including damaged dictionaries, and 76 byte-for-byte exports across
+both write orders. The independent checks again read 3,168,141 cells
+in 263 files, with none unread and all 6,675 injected changes found.
+Four rounds of paired checks covered 104 pairs and 442 changed rows.
+The ordinary CLI restored 208 versions and eight damaged files.
+
+### Split the large modules by operation
+
+**2026-12-29.** At the start of the review, 46 Rust files and one
+Python script reached 700 lines. Of those, 28 exceeded 1,000 lines.
+After formatting, the largest Rust file has 690 lines and the largest
+Python file has 447. The split added 150 Rust files and 12 Python
+files. Across both languages the total grew by 2,667 lines. See the
+[map of responsibilities](docs/engineering.md#where-to-make-a-change).
+
+| Work | Evidence from the Windows checkout |
+|---|---|
+| Share the [status scan](dvn-core/src/repo/status.rs) between standalone and Git-linked repositories. | Quick and exact checks agreed. In 11 repository states, 132 comparisons matched the previous build, including unmerged paths and files changed back after staging. |
+| Separate pack lookup, encoding, writes and repair. Split transport and Git operations. | Both builds took turns writing the same repositories. All 70 output checks and 76 byte comparisons passed. All 648 log comparisons matched. |
+| Separate row matching, comparison, display and format readers. Split the [independent checks](scripts/reader_checks) by format. | Both reader reports agreed on 3,168,141 cells in 263 files, none unread. All 6,675 artificial changes were detected. Four rounds of paired checks restored 208 versions and eight damaged files. |
+| Group tests by operation under the same test binaries. | All 722 test names and outcomes matched after accounting for module paths and repeated names. The workspace passed 713 tests and ignored nine. The 100 public Rust documentation pages retained the same declarations. |
+
+### Follow a change through a merge
+
+**2026-12-29.** [History simplification](dvn-core/src/history/simplify.rs)
+chooses which parents to follow. The [log](dvn-core/src/history/log.rs)
+keeps the recorded parents and counts changes against the first one.
+In the [history tests](dvn-core/src/history/tests.rs) a merge takes one
+row from each parent and changes a third. Only the third row credits
+the merge, with or without a commit graph.
+
+Passing the root path from `Repo::pathspec` to `Repo::log` returned
+only one of 44 commits after indexing. The root has no entry in the
+changed-path filter. Comparing its trees now finds all 44 in both
+cases. On Windows, 12 path and range selections agreed with Git.
+Across 648 CLI runs before and after indexing, exit codes and both
+output streams matched the previous build.
+
+### Select paths before preparing the index
+
+**2026-12-29.** [Selection for add and stash](dvn-core/src/index/add.rs)
+applies the same ignore rules to files, folders and patterns. Two of
+five staging comparisons with Git differed when forcing a folder.
+All five now agree. The [folder test](dvn-cli/tests/index/mod.rs)
+checks that repeating `dvn add -f -- data` includes ignored files
+under `data` and leaves an ignored file outside it alone. Eight extra
+[mixed runs](dvn-cli/tests/mixed/mod.rs) of 90 Git and dvn actions
+each passed on Windows with `DVN_MIXED=1008-1015`.
+
+### Separate preparation from publication
+
+**2026-12-29.** [Commit](dvn-core/src/repo/commit.rs) and
+[staging](dvn-core/src/index/add.rs) share [snapshot storage](dvn-core/src/repo/snapshot.rs).
+Staging now prepares the next index without replacing the live one.
+In the [callback test](dvn-core/src/tests.rs) the old code retained a
+second tracked path in memory when the caller caught a panic during
+`add`. The new code left the entire state unchanged and the same
+handle committed only the original file. The
+[path commit test](dvn-cli/tests/index/mod.rs) stops just
+before and after publishing `HEAD` with another file staged and edited.
+
+[Checkout preflight](dvn-core/src/checkout/preflight.rs) checks every
+path before [installation](dvn-core/src/checkout.rs) opens a transaction.
+A conflict on the last path leaves both working files and the staged
+bytes intact. The [recovery tests](dvn-cli/tests/workflow/recovery.rs) stop a
+two-file restore at nine points and run recovery twice.
+
+On Windows, builds from before and after the refactor alternated writes
+to the same repository, once with each build going first. All 70 output
+comparisons agreed and 76 exports matched the expected bytes, including
+an empty file and an edited binary file just over 4 MiB. Eight
+extra [mixed Git and dvn runs](dvn-cli/tests/mixed/mod.rs) passed with
+`DVN_MIXED=1000-1007`. See [where a write takes effect](docs/engineering.md#where-a-write-takes-effect).
+
+### Separate command dispatch from repository access
+
+**2026-12-29.** The 1,515-line `execute` in the CLI made lock and Git
+history decisions separately from the code that used them. The
+[dispatcher](dvn-cli/src/command/mod.rs) now routes all 36 variants
+to [handlers grouped by operation](docs/engineering.md#where-a-command-belongs).
+In local comparisons, exit codes and both output streams matched in 329
+argument and help cases and 150 repository cases. The
+[shared-lock regression](dvn-cli/tests/workflow/recovery.rs) exercises 13
+operations with another reader present.
+
+### Follow one value through a long history
+
+**2026-12-29.** The [benchmark](benchmarks/history.md) checks eight
+changes to `gvkey=001004,fyear=2020` in a Stata table, in the original
+and a fresh clone. With sparse edits to three million rows over 24
+revisions, reusing [key lookups](dvn-core/src/table/lookup/blocks.rs) cut the
+median from 1,041 to 106 ms. The longest history in that run had 100,000
+rows and 100 revisions. Rewrites still require a scan. The
+[reader tests](dvn-core/src/table/diff/tests/keys.rs) count bytes and exercise
+repeated pieces, split rows and changed layouts. The
+[CLI test](dvn-cli/tests/tables/stata.rs) requires `duplicate-key` with
+either the first or last piece unchanged. A separate correctness run
+on 300,000 rows and 24 revisions moved rows, reversed column order
+and removed and reinserted the key. Both builds returned the eight
+expected changes and rejected a duplicate in the original and clone.
+The [layout tests](#follow-a-key-when-the-layout-changes) extend
+these measurements to scattered edits.
+
+### Recover a merge in a fresh clone
+
+**2026-12-29.** The [Git reproduction test](dvn-cli/tests/reproduce/transfers.rs)
+stops local push and fetch on either side of publishing the new HEAD.
+After recovery and retry the clone has all seven commits and their
+parent links. It restores the three intermediate saves, including the
+reversal, and the exact files named by `dvn.lock`. Fetch leaves the
+Git index, unstaged code and an independent data edit alone. A final
+fetch transfers zero bytes. The [HTTP case](#separate-reference-updates-from-object-transfer)
+also checks for another writer between publication and retry.
+
+### Read or write while a restore is in progress
+
+**2026-12-29.** On Windows build 26300 and local NTFS the
+[overlap test](dvn-cli/tests/workflow/recovery.rs) pauses a two-file revert
+after the first replacement and on each side of publishing HEAD.
+Both a reader and a second writer with zero wait get `repository-busy`.
+Recovery preserves an intervening edit, stopping for it to be moved
+aside if rollback needs that path. Repeating recovery leaves the same
+files.
+
+Under Ubuntu 26.04 on WSL2, all 13 recovery tests passed three
+times each on ext4 and tmpfs. Set `TMPDIR` to a directory on the
+filesystem under test and run
+`cargo test --locked --workspace --test workflow recovery::`.
+The nine focused key lookup tests also passed on Linux.
+
+### Fixed-length Parquet columns
+
+**2026-12-29.** The existing reader compares fixed-length byte arrays.
+A missing value is null. At the tested widths of 2, 7 and 16 bytes,
+zero bytes, spaces and non-UTF-8 bytes are values. The
+[paired checks](scripts/check-diff.py) compare PyArrow values with dvn,
+damage a page and confirm that dvn leaves the change count unknown. They
+check file IDs and restore the damaged bytes with `--memory 32MiB`.
+Plain text without a schema is a separate question above.
+
+### Lists within Parquet lists
+
+**2026-12-29.** The [reader](dvn-core/src/table/parquet_rows/nested.rs)
+now distinguishes a missing list, `[]`, `[null]`, `[[]]` and `[[null]]`.
+[PyArrow comparisons](scripts/reader_checks/arrow.py) checked both page versions,
+up to three list levels, small pages and fixed-size pairs. The
+[paired checks](scripts/check-diff.py) verify row and column counts,
+values, damaged pages, IDs and restoration as for fixed-length bytes.
+The [regression test](dvn-cli/tests/tables/parquet.rs) changes one value after
+an empty inner list. The [damage tests](dvn-cli/tests/damaged/mod.rs)
+included this fixture in 2,000 cases per input (`DVN_DAMAGED=1000-3000`).
+Lists of records are covered below.
+
+### Read Parquet lists of records
+
+**2026-12-29.** The [schema](dvn-core/src/table/parquet_rows/shape.rs)
+identifies the level at which each list exists and the level at which
+the record is present. [Row assembly](dvn-core/src/table/parquet_rows/nested.rs)
+preserves the difference between a missing list, `[]`, `[null]` and
+`[{"n":null}]`. The [regression tests](dvn-core/src/table/parquet_rows/tests/records.rs)
+check both page versions and reject inconsistent counts.
+
+PyArrow 21.0.0 sometimes leaves empty and missing lists out of the
+version two null count for a numeric member. On 2,000 generated
+pages, the count always matched either all positions or the positions
+that represented list elements. A separate check compared 168 files
+with PyArrow across one to three list levels, two page versions and
+plain, dictionary, delta and byte-stream split encodings.
+
+### Read records that contain lists
+
+**2026-12-29.** With a stable ID and six different records,
+`diff` warned about a nested column but reported zero changed
+rows. The [schema](dvn-core/src/table/parquet_rows/shape.rs)
+now records each list and member in order. A repetition keeps
+the enclosing record open. A missing record, `{"n":null}`,
+`{"n":[]}` and `{"n":[null]}` remain distinct. The
+[paired check](scripts/check-diff.py) now reports all six changes.
+The [reader tests](dvn-core/src/table/parquet_rows/tests/records.rs)
+also reject attempts to continue an empty list.
+
+Across 12 nesting patterns, two page versions, two scalar types
+and plain and dictionary encodings, all 107,232 rows in 96 files
+agreed with PyArrow. A separate three-column key check compared
+36 queries with direct selection from five shuffled versions of
+33,519 rows. All 75 changes matched, including changes to the list
+inside a record.
+
+The [independent readers](scripts/reader_checks/arrow.py) agreed on
+3,168,341 cells across 263 files, with none unread and all 6,715
+injected changes detected. Four paired rounds covered 112 pairs,
+498 changed rows, 224 exact restores and 16 damaged files restored.
+
+## Continuing the work
+
+When an item advances, add a short note under it with the date, what was
+tested, a link to the evidence and the next unresolved question. Move
+finished work out of the queue once its tests and results have a permanent
+home. Keep release notes in [CHANGELOG.md](CHANGELOG.md).

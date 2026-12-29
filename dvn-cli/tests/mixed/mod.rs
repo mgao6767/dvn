@@ -13,13 +13,16 @@
 //! The actions are drawn from a seed, so every run does the same. A failure names the seed
 //! and lists what was done. To try other seeds: `DVN_MIXED=1000-1100 cargo test --release
 //! -p dvn-cli --test git more_mixed -- --ignored`.
+
+mod setup;
+
 use super::{A1, Answer, Folder, World, error_of};
 use serde_json::Value;
 use std::{env, fs, thread, time::Duration};
 
 const FILES: [&str; 3] = ["data/a.csv", "data/b.csv", "data/more/c d.csv"];
-
 struct Random(u64);
+
 impl Random {
     fn next(&mut self, below: u64) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -32,6 +35,7 @@ impl Random {
         self.next(n) == 0
     }
 }
+
 /// Whether Git takes `.dvn` for a repository of its own, which it leaves alone.
 fn marked(p: &Folder) -> bool {
     let db = p.dir.join(".dvn");
@@ -68,6 +72,7 @@ struct Story<'a> {
     branches: Vec<String>,
     count: usize,
 }
+
 impl<'a> Story<'a> {
     fn new(w: &'a World, seed: u64) -> Self {
         Self {
@@ -183,13 +188,19 @@ impl<'a> Story<'a> {
         let log = lines(&log);
         let ids = log.iter().filter(|line| line["type"] == "commit");
         let ids: Vec<&str> = ids.filter_map(|line| line["id"].as_str()).collect();
-        // Git can switch to an older or empty branch. Its lock identifies
-        // the tip, while the byte checks below still cover every branch.
-        let lock = self.p.exists("dvn.lock").then(|| self.p.read("dvn.lock"));
-        let tip = lock.as_deref().and_then(|s| {
-            s.lines()
-                .find_map(|line| line.strip_prefix("# dvn commit "))
-        });
+        // Only a whole lock names the tip. A stash conflict can leave
+        // the commit comment of either side inside the markers.
+        let tip = self
+            .p
+            .exists("dvn.lock")
+            .then(|| self.p.read("dvn.lock"))
+            .and_then(|text| match dvn_core::Lock::parse(&text) {
+                Ok(lock) => lock.commit,
+                Err(_) => {
+                    self.p.refused(&["status", "--lock"], "bad-lock");
+                    None
+                }
+            });
         // A Git merge can introduce a data merge before another dvn
         // command has run. Both sides must already be known, and Git
         // must actually have made the merge that the log credits.
@@ -213,7 +224,7 @@ impl<'a> Story<'a> {
             self.commits.push(id);
         }
         self.sure(
-            tip.is_none_or(|id| {
+            tip.as_deref().is_none_or(|id| {
                 ids.first().copied() == Some(id)
                     || log
                         .first()
@@ -223,7 +234,7 @@ impl<'a> Story<'a> {
                 .all(|id| self.commits.iter().any(|known| known == id)),
             || {
                 format!(
-                    "the log {ids:?} is not that of the commits {:?}",
+                    "the log {ids:?} is not that of the commits {:?} with lock {tip:?}",
                     self.commits
                 )
             },
@@ -469,6 +480,7 @@ impl<'a> Story<'a> {
         !self.has_dvn() || marked(&self.p)
     }
 }
+
 /// Do this many things in a new folder, and return how many commits dvn made.
 fn story(seed: u64, steps: usize) -> usize {
     let w = World::new();
@@ -569,6 +581,7 @@ fn story(seed: u64, steps: usize) -> usize {
     );
     story.commits.len()
 }
+
 /// A path as dvn writes it in a command.
 fn quoted(path: &str) -> String {
     match path.contains(' ') {
@@ -596,6 +609,23 @@ stories! {
     mixed_actions_break_nothing_7: 13..=14,
     mixed_actions_break_nothing_8: 15..=16,
 }
+// Longer runs from the weekly checks. Two Git branches can have just
+// one line of data, even after a reset or a move of the working folder.
+#[test]
+fn merge_after_a_reset() {
+    story(2653, 90);
+}
+
+#[test]
+fn stash_after_disconnect() {
+    story(2525, 90);
+}
+
+#[test]
+fn merge_after_a_move() {
+    story(2426, 90);
+}
+
 /// Other seeds, as many as wanted: `DVN_MIXED=1000-1100`.
 #[test]
 #[ignore = "takes as long as it is asked to"]
@@ -603,128 +633,27 @@ fn more_mixed_actions_break_nothing() {
     let range = env::var("DVN_MIXED").unwrap_or_else(|_| "1000-1016".into());
     let (from, to) = range.split_once('-').expect("DVN_MIXED=FROM-TO");
     let (from, to): (u64, u64) = (from.parse().unwrap(), to.parse().unwrap());
+    assert!(from <= to, "empty seed range {range}");
     let seeds: Vec<u64> = (from..=to).collect();
     let workers = thread::available_parallelism()
         .map_or(4, usize::from)
         .min(8);
+    // Each story owns a new folder. Finish the rest of the range even
+    // after a failure, then report every seed that needs another run.
+    let failures = std::sync::Mutex::new(Vec::new());
     thread::scope(|scope| {
         for part in seeds.chunks(seeds.len().div_ceil(workers).max(1)) {
+            let failures = &failures;
             scope.spawn(move || {
-                for seed in part {
-                    story(*seed, 90);
+                for &seed in part {
+                    if std::panic::catch_unwind(|| story(seed, 90)).is_err() {
+                        failures.lock().unwrap().push(seed);
+                    }
                 }
             });
         }
-    })
-}
-
-// ---- Every order in which a project can be set up ----
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Step {
-    GitInit,
-    DvnInit,
-    Data,
-    GitOn,
-    Record,
-}
-/// Every order of the steps in which each has what it needs.
-fn orders() -> Vec<Vec<Step>> {
-    use Step::*;
-    fn grow(done: &mut Vec<Step>, all: &mut Vec<Vec<Step>>) {
-        let left = [GitInit, DvnInit, Data, GitOn, Record];
-        let left: Vec<Step> = left.into_iter().filter(|s| !done.contains(s)).collect();
-        if left.is_empty() {
-            all.push(done.clone())
-        }
-        for step in left {
-            let has = |s| done.contains(&s);
-            let possible = match step {
-                GitInit | DvnInit => true,
-                Data => has(DvnInit),
-                GitOn => has(DvnInit) && has(GitInit),
-                Record => has(GitInit),
-            };
-            if possible {
-                done.push(step);
-                grow(done, all);
-                done.pop();
-            }
-        }
-    }
-    let mut all = Vec::new();
-    grow(&mut Vec::new(), &mut all);
-    all
-}
-fn set_up(w: &World, n: usize, order: &[Step]) {
-    let p = w.folder(&format!("order {n}"));
-    for step in order {
-        match step {
-            Step::GitInit => drop(p.git(&["init", "-q", "-b", "main"])),
-            Step::DvnInit => drop(p.ok(&["init"])),
-            Step::Data => {
-                p.write("data/a.csv", A1);
-                p.ok(&["add", "data"]);
-                p.ok(&["commit", "-a", "-m", "first"]);
-            }
-            Step::GitOn => drop(p.ok(&["git", "on"])),
-            Step::Record => {
-                p.write("code.py", "print(1)\n");
-                p.record("first")
-            }
-        }
-    }
-    let whole = |when: &str| {
-        let said = format!("{order:?}, {when}");
-        assert!(p.exists(".dvn/FORMAT"), "{said}");
-        p.ok(&["verify"]);
-        let got = p.ok(&["checkout", "HEAD", "--output", "-", "--", "data/a.csv"]);
-        assert_eq!(got.out, A1, "{said}");
-        assert_eq!(p.commits(), 1, "{said}");
-        // Git takes all else, and nothing of the history.
-        p.git(&["add", "-A", "."]);
-        let tracked = p.git(&["ls-files"]).out;
-        assert!(!tracked.contains(".dvn"), "{said}: {tracked}");
-        assert!(
-            !p.git(&["status", "--porcelain"]).out.contains(".dvn"),
-            "{said}"
-        );
-    };
-    whole("at first");
-    // Any command of dvn, and Git cleans around the history.
-    p.ok(&["status"]);
-    assert!(marked(&p), "{order:?}");
-    whole("with the mark");
-    p.git(&["clean", "-fdxq"]);
-    whole("after git clean -x");
-    p.write("code.py", "print(2)\n");
-    p.git(&["stash", "--all", "-q"]);
-    whole("after git stash --all");
-    let popped = p.run_git(&["stash", "pop", "-q"]);
-    assert_eq!(popped.code, Some(0), "{order:?}: {}", popped.all);
-    whole("after git stash pop");
-    p.git(&["commit", "-q", "--allow-empty", "-m", "second"]);
-    p.git(&["switch", "-q", "-c", "side"]);
-    p.git(&["switch", "-q", "main"]);
-    whole("after two switches");
-    // Git anew.
-    fs::remove_dir_all(p.dir.join(".git")).unwrap();
-    p.git(&["init", "-q", "-b", "main"]);
-    whole("in a new Git repository");
-    p.ok(&["log"]);
-    p.git(&["clean", "-fdxq"]);
-    whole("after git clean -x in the new one");
-}
-#[test]
-fn every_order_of_setting_up_works() {
-    let all = orders();
-    // Each of the five steps comes first, last and between in some of them.
-    assert_eq!(all.len(), 16, "{all:?}");
-    let w = World::new();
-    thread::scope(|scope| {
-        for (n, order) in all.iter().enumerate() {
-            let w = &w;
-            scope.spawn(move || set_up(w, n, order));
-        }
-    })
+    });
+    let mut failures = failures.into_inner().unwrap();
+    failures.sort_unstable();
+    assert!(failures.is_empty(), "failed seeds: {failures:?}");
 }

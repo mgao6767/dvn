@@ -1,4 +1,4 @@
-use crate::{Error, Result, bad};
+use crate::{Error, Limits, Result, bad};
 use std::{
     cell::RefCell,
     collections::BTreeSet,
@@ -38,18 +38,27 @@ pub fn parse(s: &str) -> Result<Id> {
         .map(|h| *h.as_bytes())
         .map_err(|_| bad("invalid object ID"))
 }
-pub fn frame(kind: u8, data: &[u8]) -> Result<Vec<u8>> {
+/// The header and the ID at the end of every record.
+const OVERHEAD: usize = 16 + size_of::<Id>();
+fn record_id(kind: u8, data: &[u8]) -> Result<Id> {
     if data.len() > LIMIT {
         return Err(Error::unsupported(
             "metadata exceeds experimental 64 MiB record limit",
         ));
     }
-    let mut out = MAGIC.to_vec();
+    Ok(id(kind, data))
+}
+pub fn frame(kind: u8, data: &[u8]) -> Result<Vec<u8>> {
+    Ok(framed(kind, data, record_id(kind, data)?))
+}
+fn framed(kind: u8, data: &[u8], key: Id) -> Vec<u8> {
+    let mut out = Vec::with_capacity(OVERHEAD + data.len());
+    out.extend(MAGIC);
     out.extend([kind, 0, 0]);
     out.extend((data.len() as u64).to_le_bytes());
     out.extend(data);
-    out.extend(id(kind, data));
-    Ok(out)
+    out.extend(key);
+    out
 }
 pub fn unframe(raw: &[u8], kind: u8, expected: Option<Id>) -> Result<&[u8]> {
     let mut r = Reader(raw);
@@ -325,12 +334,12 @@ pub fn publish(path: &Path, data: &[u8]) -> Result<()> {
     result
 }
 pub fn put(dir: &Path, kind: u8, data: &[u8]) -> Result<Id> {
-    let key = id(kind, data);
+    let key = record_id(kind, data)?;
     let p = dir.join(hex(&key));
     if p.try_exists()? {
         unframe(&read_small(&p)?, kind, Some(key))?;
     } else {
-        publish(&p, &frame(kind, data)?)?;
+        publish(&p, &framed(kind, data, key))?;
     }
     Ok(key)
 }
@@ -367,6 +376,7 @@ fn create(dir: &Path, record: &Waiting) -> Result<Option<Unsynced>> {
 }
 #[derive(Default)]
 struct Queue {
+    bytes: usize,
     ids: BTreeSet<Id>,
     waiting: Vec<Waiting>,
 }
@@ -375,24 +385,35 @@ struct Queue {
 /// bytes. Call `flush` before publishing anything that refers to the records.
 pub struct Records {
     dir: PathBuf,
+    room: usize,
     queue: RefCell<Queue>,
 }
 impl Records {
-    pub fn new(dir: &Path) -> Self {
+    pub fn new(dir: &Path, limits: Limits) -> Self {
         Self {
             dir: dir.to_owned(),
+            room: limits.ahead(),
             queue: RefCell::default(),
         }
     }
     pub fn put(&self, kind: u8, data: &[u8]) -> Result<Id> {
-        let key = id(kind, data);
+        let key = record_id(kind, data)?;
         let mut queue = self.queue.borrow_mut();
-        if !queue.ids.insert(key) {
+        if queue.ids.contains(&key) {
             return Ok(key);
         }
-        let framed = frame(kind, data)?;
+        // A single large tree may need more than the record budget. Give
+        // it a batch of its own instead of queuing hundreds of such trees.
+        if queue.bytes != 0 && queue.bytes + data.len() + OVERHEAD > self.room {
+            drop(queue);
+            self.flush()?;
+            queue = self.queue.borrow_mut();
+        }
+        let framed = framed(kind, data, key);
+        queue.bytes += framed.len();
+        queue.ids.insert(key);
         queue.waiting.push(Waiting { kind, key, framed });
-        let full = queue.waiting.len() == BATCH;
+        let full = queue.waiting.len() == BATCH || queue.bytes >= self.room;
         drop(queue);
         if full {
             self.flush()?;
@@ -450,6 +471,11 @@ pub fn get(dir: &Path, kind: u8, key: Id) -> Result<Vec<u8>> {
 pub fn stop(point: &str) {
     // Only opt-in instrumented test builds interrupt processes.
     if cfg!(feature = "fault-injection") && std::env::var("DVN_TEST_STOP").as_deref() == Ok(point) {
+        // A competing process can try the lock at this exact boundary.
+        if std::env::var_os("DVN_TEST_WAIT").is_some() {
+            eprintln!("{point}");
+            let _ = std::io::stdin().read_exact(&mut [0]);
+        }
         std::process::exit(86)
     }
 }

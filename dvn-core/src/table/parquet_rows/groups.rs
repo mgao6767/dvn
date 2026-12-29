@@ -1,0 +1,170 @@
+//! Reuse a row group when its key columns, including dictionaries, are
+//! unchanged. The first column alone can rule out a whole group.
+use super::{
+    super::lookup::{Blocks, Key},
+    Footer, Rows,
+};
+use crate::{Result, format::Id, rows::Text};
+use blake3::Hasher;
+
+/// The same bytes can have different meanings under different schemas.
+/// Include the whole path for nested values and the exact spelling sought.
+fn schema(footer: &Footer<'_>, key: &Key<'_>) -> Id {
+    fn bytes(hash: &mut Hasher, value: &[u8]) {
+        hash.update(&value.len().to_le_bytes());
+        hash.update(value);
+    }
+    let mut hash = Hasher::new();
+    for field in &key.fields {
+        bytes(&mut hash, field.text);
+        let path = &footer.columns[field.column];
+        hash.update(&path.len().to_le_bytes());
+        for node in path {
+            bytes(&mut hash, node.name);
+            bytes(&mut hash, node.logical);
+            for number in node.says {
+                hash.update(&[u8::from(number.is_some())]);
+                if let Some(n) = number {
+                    hash.update(&n.to_le_bytes());
+                }
+            }
+        }
+    }
+    hash.finalize().into()
+}
+
+/// The manifest can identify the first key column or all of them.
+/// A shared piece may also give us the first column's exact bytes.
+struct Group {
+    first: Id,
+    all: Id,
+    encoded: Option<Id>,
+}
+
+impl<T: Text> Rows<'_, '_, T> {
+    /// The first page header must be read anyway. If the piece holding
+    /// it has the whole column, a change to an adjacent column need
+    /// not make us decode these same pages again.
+    fn encoded(&mut self, schema: &Id, group: usize, column: usize) -> Result<Option<Id>> {
+        let chunk = self.footer.chunk(group, column);
+        let len = chunk.at.end - chunk.at.start;
+        if len == 0 || self.text.piece(chunk.at.start).2 < len {
+            return Ok(None);
+        }
+        let part = self.text.after(chunk.at.start, chunk.at.end)?;
+        if part.len() as u64 != len {
+            return Ok(None);
+        }
+        let mut hash = Hasher::new();
+        hash.update(b"column");
+        hash.update(schema);
+        hash.update(&self.footer.groups[group].to_le_bytes());
+        hash.update(&chunk.codec.to_le_bytes());
+        hash.update(part);
+        Ok(Some(hash.finalize().into()))
+    }
+
+    /// Boundaries within each piece matter. The position in the file
+    /// does not, so a group moved as a unit can keep its answer.
+    fn column_id(&self, hash: &mut Hasher, group: usize, column: usize) -> Result<()> {
+        let chunk = self.footer.chunk(group, column);
+        hash.update(&chunk.codec.to_le_bytes());
+        hash.update(&(chunk.at.end - chunk.at.start).to_le_bytes());
+        let mut at = chunk.at.start;
+        while at < chunk.at.end {
+            crate::watch::check()?;
+            let (piece, offset, left) = self.text.piece(at);
+            if left == 0 {
+                return Err(crate::bad("empty piece in a Parquet column"));
+            }
+            hash.update(&piece);
+            hash.update(&offset.to_le_bytes());
+            hash.update(&left.to_le_bytes());
+            at += left.min(chunk.at.end - at);
+        }
+        Ok(())
+    }
+
+    /// Apply a known answer immediately. On a miss return the names
+    /// under which the completed search can be remembered.
+    fn check_group(
+        &mut self,
+        group: usize,
+        schema: &Id,
+        key: &mut Key<'_>,
+        blocks: &mut Blocks,
+    ) -> Result<Option<Group>> {
+        let start = self.starts[group];
+        let column = key.fields[0].column;
+        let mut hash = Hasher::new();
+        hash.update(b"pieces");
+        hash.update(schema);
+        hash.update(&self.footer.groups[group].to_le_bytes());
+        self.column_id(&mut hash, group, column)?;
+        let first = hash.finalize().into();
+        if blocks.reuse_group(&first, start, key)? {
+            return Ok(None);
+        }
+        let mut all = first;
+        if key.fields.len() > 1 {
+            for field in &key.fields[1..] {
+                self.column_id(&mut hash, group, field.column)?;
+            }
+            all = hash.finalize().into();
+            if blocks.reuse_group(&all, start, key)? {
+                return Ok(None);
+            }
+        }
+        let encoded = self.encoded(schema, group, column)?;
+        if let Some(bytes) = encoded
+            && blocks.reuse_group(&bytes, start, key)?
+        {
+            blocks.remember_group(first, start, key);
+            return Ok(None);
+        }
+        Ok(Some(Group {
+            first,
+            all,
+            encoded,
+        }))
+    }
+
+    pub fn locate<'a>(
+        &mut self,
+        key: &mut Key<'_>,
+        blocks: &mut Blocks,
+        column: impl Fn(usize, u64) -> Result<(usize, &'a str)>,
+    ) -> Result<()> {
+        let search = |table: &mut Self, key: &mut Key<'_>, rows| {
+            key.columns(rows, |_, field, rows, found| {
+                let place = column(field.column, rows.start)?;
+                table.matching(place, field, rows, found)
+            })
+        };
+        if key.fields.is_empty() || !blocks.begin_groups() {
+            return search(self, key, 0..self.footer.rows).map(|_| ());
+        }
+        let schema = schema(self.footer, key);
+        for group in 0..self.footer.groups.len() {
+            let rows = self.starts[group]..self.starts[group + 1];
+            if rows.is_empty() {
+                continue;
+            }
+            let Some(ids) = self.check_group(group, &schema, key, blocks)? else {
+                continue;
+            };
+            // If even one window needed a later field, a change to it
+            // could introduce a match or a duplicate.
+            let start = rows.start;
+            if search(self, key, rows)? == 1 {
+                blocks.remember_group(ids.first, start, key);
+                if let Some(bytes) = ids.encoded {
+                    blocks.remember_group(bytes, start, key);
+                }
+            } else {
+                blocks.remember_group(ids.all, start, key);
+            }
+        }
+        Ok(())
+    }
+}

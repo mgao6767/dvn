@@ -52,6 +52,26 @@ pub(crate) struct Update {
     pub new: Id,
 }
 
+/// Branches and tags share one case-insensitive namespace. Check the
+/// proposed batch before transfer and again against the state we publish.
+pub(crate) fn check_names<'a, 'b>(
+    branches: impl Iterator<Item = &'a str>,
+    tags: impl Iterator<Item = &'b str>,
+) -> Result<()> {
+    let mut tags = tags.peekable();
+    if tags.peek().is_none() {
+        return Ok(());
+    }
+    let mut taken: BTreeSet<_> = branches.map(str::to_ascii_lowercase).collect();
+    for name in tags {
+        check(name)?;
+        if !taken.insert(name.to_ascii_lowercase()) {
+            return Err(Error::conflict(format!("{name} is already taken")).named("name-taken"));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn by_name(tags: &[(String, Id)]) -> Result<BTreeMap<String, &(String, Id)>> {
     let mut names = BTreeMap::new();
     for tag in tags {
@@ -328,26 +348,17 @@ impl Repo {
         self.finish_tags(&tags)
     }
     fn check_tags(&self, tags: &[Update], state: &crate::model::State) -> Result<()> {
+        check_names(
+            state.branch_names(),
+            tags.iter().map(|tag| tag.name.as_str()),
+        )?;
         let names: BTreeMap<_, _> = self
             .tag_names()?
             .into_iter()
             .map(|name| (name.to_ascii_lowercase(), name))
             .collect();
-        let mut taken: BTreeSet<_> = state
-            .refs
-            .keys()
-            .filter_map(|name| name.strip_prefix(crate::model::HEADS))
-            .chain(state.head.as_deref())
-            .map(str::to_ascii_lowercase)
-            .collect();
         for tag in tags {
-            check(&tag.name)?;
             let lower = tag.name.to_ascii_lowercase();
-            if !taken.insert(lower.clone()) {
-                return Err(
-                    Error::conflict(format!("{} is already taken", tag.name)).named("name-taken")
-                );
-            }
             let here = names.get(&lower);
             let have = here.map(|name| self.read_tag(name)).transpose()?;
             if here.is_some_and(|name| name != &tag.name)

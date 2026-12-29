@@ -25,6 +25,8 @@ cargo fmt --all -- --check
 
 Continuous integration runs the same commands on Windows, Linux and macOS.
 
+Let the tests finish before building the CLI in the same profile and target directory. The integration tests run a copy of dvn with simulated failures enabled. A normal build can replace it while the tests are running. For a concurrent build, use a separate target directory such as `cargo build --release --target-dir target/bench`.
+
 | Directory | Contents |
 |---|---|
 | `dvn-core` | The engine: chunking, packs, transactions, diff, garbage collection |
@@ -46,7 +48,7 @@ Continuous integration runs the same commands on Windows, Linux and macOS.
 
 For a larger change, please open an issue first. Keep a pull request to one topic, and add an entry to [CHANGELOG.md](CHANGELOG.md) if users will notice it.
 
-The workflow `Deep checks` runs both with new cases every week, on Linux and Windows, and the comparison of rows under Miri. It can also be started by hand on GitHub. The same workflow [fuzzes the readers](fuzz/README.md) of `show` and `diff` for half an hour.
+The workflow `Deep checks` runs both with new cases every week, on Linux and Windows, and the comparison of rows under Miri. Each system runs the same 600 mixed Git and dvn cases. The test reports all failing seeds. To repeat one, set both ends of `DVN_MIXED` to that seed, for example `2653-2653`. It can also be started by hand on GitHub. The same workflow [fuzzes the readers](fuzz/README.md) of `show` and `diff` for half an hour.
 
 ## Releases
 

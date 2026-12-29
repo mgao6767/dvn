@@ -147,66 +147,88 @@ impl crate::Repo {
 /// and a wildcard can match a slash. Keep other valid filename bytes literal.
 pub(crate) struct Pathspec<'a> {
     pub name: &'a str,
-    folder: String,
-    glob: Option<globset::GlobMatcher>,
+    scope: Scope,
+}
+enum Scope {
+    File,
+    Subtree(String),
+    Pattern(globset::GlobMatcher),
 }
 impl<'a> Pathspec<'a> {
+    /// A row belongs to one historical file. A directory of the same
+    /// name at a different revision cannot stand in for it.
+    pub fn file(name: &'a str) -> Result<Self> {
+        if name.is_empty() || name.contains(['*', '?']) {
+            return Err(Error::invalid("with --key give one file after --"));
+        }
+        key(name)?;
+        Ok(Self {
+            name,
+            scope: Scope::File,
+        })
+    }
     pub fn new(name: &'a str) -> Result<Self> {
-        let glob = if name.contains(['*', '?']) {
+        let scope = if name.contains(['*', '?']) {
             let pattern = globset::escape(name)
                 .replace("[*]", "*")
                 .replace("[?]", "?");
-            Some(
+            Scope::Pattern(
                 globset::Glob::new(&pattern)
                     .map_err(|_| Error::invalid(format!("invalid pathspec {name}")))?
                     .compile_matcher(),
             )
         } else {
-            None
+            Scope::Subtree(format!("{name}/"))
         };
-        Ok(Self {
-            name,
-            folder: format!("{name}/"),
-            glob,
-        })
+        Ok(Self { name, scope })
     }
     pub fn pattern(&self) -> bool {
-        self.glob.is_some()
+        matches!(self.scope, Scope::Pattern(_))
     }
     pub fn matches(&self, path: &str) -> bool {
-        match &self.glob {
-            Some(glob) => glob.is_match(path),
-            None => self.name.is_empty() || self.name == path || path.starts_with(&self.folder),
+        match &self.scope {
+            Scope::File => self.name == path,
+            Scope::Pattern(glob) => glob.is_match(path),
+            Scope::Subtree(folder) => {
+                self.name.is_empty() || self.name == path || path.starts_with(folder)
+            }
         }
     }
     pub fn in_tree(&self, tree: &crate::model::Tree) -> bool {
-        if self.pattern() {
-            return tree.keys().any(|p| self.matches(p));
+        match &self.scope {
+            Scope::File => tree.contains_key(self.name),
+            Scope::Pattern(glob) => tree.keys().any(|p| glob.is_match(p)),
+            Scope::Subtree(folder) => {
+                self.name.is_empty()
+                    || tree.contains_key(self.name)
+                    || tree
+                        .range(folder.clone()..)
+                        .next()
+                        .is_some_and(|(p, _)| p.starts_with(folder))
+            }
         }
-        self.name.is_empty()
-            || tree.contains_key(self.name)
-            || tree
-                .range(self.folder.clone()..)
-                .next()
-                .is_some_and(|(p, _)| p.starts_with(&self.folder))
     }
     pub fn same(&self, a: &crate::model::Tree, b: &crate::model::Tree) -> bool {
         if self.name.is_empty() {
             return a == b;
         }
-        if self.pattern() {
-            return a
-                .iter()
-                .filter(|(p, _)| self.matches(p))
-                .eq(b.iter().filter(|(p, _)| self.matches(p)));
-        }
+        let folder = match &self.scope {
+            Scope::File => return a.get(self.name) == b.get(self.name),
+            Scope::Subtree(folder) => folder,
+            Scope::Pattern(_) => {
+                return a
+                    .iter()
+                    .filter(|(p, _)| self.matches(p))
+                    .eq(b.iter().filter(|(p, _)| self.matches(p)));
+            }
+        };
         if a.contains_key(self.name) || b.contains_key(self.name) {
             return a.get(self.name) == b.get(self.name);
         }
-        let below = |(path, _): &(&String, &crate::format::Id)| path.starts_with(&self.folder);
-        a.range(self.folder.clone()..)
+        let below = |(path, _): &(&String, &crate::format::Id)| path.starts_with(folder);
+        a.range(folder.clone()..)
             .take_while(below)
-            .eq(b.range(self.folder.clone()..).take_while(below))
+            .eq(b.range(folder.clone()..).take_while(below))
     }
 }
 pub fn link(m: &fs::Metadata) -> bool {

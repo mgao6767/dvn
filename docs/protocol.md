@@ -95,8 +95,12 @@ to this one.
 
 ## Asking for records
 
-One side has the commits and the other one wants them. The one that wants them asks,
-and gets what it asks for:
+On a fetch the client compares the advertised branches with its remote-tracking
+names. It asks for history only from new or changed tips. If all tips match, the
+advertisement alone is enough. The client still uses the full branch list to
+follow tags, check `dvn.lock` and prune deleted branches when asked.
+
+Either side can ask for records. The client asks on a fetch and the server on a push.
 
 | kind | body | answer |
 |---|---|---|
@@ -143,7 +147,8 @@ with `x` (no body). The server only reads its repository.
 
 ## Push
 
-After `i`, the client sends `p`. From then on the server asks and the client answers,
+If the branch and all requested tags already match the advertisement `i`,
+the client can end with `x`. Otherwise it sends `p`. From then on the server asks and the client answers,
 with the same `h`, `t`, `f` and `k`, until the server sends `w` or `e`.
 
 | kind | body |
@@ -301,8 +306,10 @@ changed between the two requests. A chunk that `D` does not name counts as not t
 
 ### Push
 
-All requests of a push go to `POST REPOSITORY/dvn-receive-pack`, and the first message says which
-of three it is.
+If the advertised branch and all requested tags already match, the client
+can stop after `GET REPOSITORY/info/refs?service=dvn-receive-pack`. Otherwise
+it sends requests to `POST REPOSITORY/dvn-receive-pack`. The first message
+identifies one of three requests.
 
 **The push itself** starts with `P`. After it come the questions that the server asked
 in its earlier answers, each exactly as it was asked and each followed by its answer:
@@ -345,8 +352,10 @@ the order in which each builds on those before it.
 
 Chunks that arrive and that no commit names yet are in the repository as what a
 removed branch leaves: `dvn gc` takes them away, and a push that is run again sends
-again only what is not there. A push that ends early at any request has moved no
-branch and no tag.
+again only what is not there. A stop before publication leaves branches and
+tags unchanged. If the last reply is lost, the update may already have taken
+effect. On retry the client reads the current advertisement again. A later
+push by someone else can make that retry a non-fast-forward.
 
 ### Who may come in
 

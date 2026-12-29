@@ -1,9 +1,18 @@
 //! What the commands about locks, tags and Git answer, as text and as JSON.
-use dvn_core::{Branch, Head, Lock, LockState, LockedFile, Paint, Tag, Tone, json, json::Object};
+
+mod refs;
+
+use dvn_core::{Lock, LockState, LockedFile, Paint, Tone, json, json::Object};
 use std::fmt::Write;
+
+pub use refs::{
+    branched, branched_json, branches, branches_json, removed, status_branch, tagged, tagged_json,
+    tags, tags_json,
+};
 
 /// Files in a list for a person, if nothing else is asked for.
 const LISTED: u64 = 100;
+
 /// Files that are named within a sentence.
 const NAMED: usize = 5;
 
@@ -23,6 +32,7 @@ pub fn files(count: u64) -> String {
     let s = if count == 1 { "" } else { "s" };
     format!("{} file{s}", group(count))
 }
+
 /// What can be done, as errors say it.
 fn steps(out: &mut String, next: &[(&'static str, String)], paint: Paint) {
     let width = next.iter().map(|(what, _)| what.len() + 1).max();
@@ -41,12 +51,12 @@ fn steps_json(next: &[(&'static str, String)]) -> String {
 fn quoted(all: &[String]) -> String {
     json::list(all.iter().map(|text| json::quote(text)))
 }
+
 /// Lines before the last one, which says that the answer is whole.
 fn whole(mut out: String, end: &Object) -> String {
     let _ = writeln!(out, "{}", end.line());
     out
 }
-
 // ---- Locks ----
 
 /// How the files on the disk compare with the lock.
@@ -56,14 +66,17 @@ pub struct LockStatus {
     /// What the repository tracks, if there is one.
     pub tracked: Option<Vec<String>>,
 }
+
 /// Files that one suggested command names.
 pub const WORDS: usize = 20;
+
 /// The end of a command that is about these files.
 fn words(files: &[&LockedFile]) -> String {
     let all = files.iter().take(WORDS);
     let all: Vec<String> = all.map(|f| dvn_core::word(&f.path)).collect();
     format!("-- {}", all.join(" "))
 }
+
 impl LockStatus {
     pub fn different(&self) -> u64 {
         let all = self.files.iter();
@@ -221,7 +234,6 @@ impl LockStatus {
         whole(out, &end)
     }
 }
-
 // ---- .gitignore ----
 
 /// Files of `add` that Git tracks as well.
@@ -233,6 +245,7 @@ pub struct Shared {
     pub both: Vec<String>,
     pub next: Vec<(&'static str, String)>,
 }
+
 impl Shared {
     pub fn text(&self, paint: Paint) -> String {
         let mut out = String::new();
@@ -283,6 +296,7 @@ pub fn ignored(files: &[String], paint: Paint) -> String {
         }
     }
 }
+
 /// The same as lines that come before those of the command.
 pub fn ignored_json(files: &[String]) -> String {
     let mut out = String::new();
@@ -292,6 +306,7 @@ pub fn ignored_json(files: &[String]) -> String {
     }
     out
 }
+
 /// What a command added to the index of Git, for the end of a text.
 pub fn staged(files: &[String], paint: Paint) -> String {
     match files {
@@ -302,6 +317,7 @@ pub fn staged(files: &[String], paint: Paint) -> String {
         }
     }
 }
+
 /// The same as lines among those of the command, before the one that ends them.
 pub fn staged_json(files: &[String], lines: String) -> String {
     let end = lines.trim_end().rfind('\n').map_or(0, |at| at + 1);
@@ -312,6 +328,7 @@ pub fn staged_json(files: &[String], lines: String) -> String {
     }
     out + &lines[end..]
 }
+
 /// The first of some names, and how many more there are.
 pub fn some(all: &[String]) -> String {
     let first = all.iter().take(NAMED);
@@ -324,7 +341,6 @@ pub fn some(all: &[String]) -> String {
     }
     out
 }
-
 // ---- Git ----
 
 /// What became of a file or a setting.
@@ -335,6 +351,7 @@ pub enum Mark {
     /// It is not dvn's. This is what dvn would write into it, or take out of it.
     Kept(String),
 }
+
 impl Mark {
     fn name(&self) -> &'static str {
         match self {
@@ -356,6 +373,7 @@ impl Mark {
         matches!(self, Self::Written | Self::Removed)
     }
 }
+
 /// What `git on` or `git off` did.
 pub struct Connected {
     on: bool,
@@ -376,6 +394,7 @@ pub struct Connected {
     pub taken: Vec<String>,
     pub next: Vec<(&'static str, String)>,
 }
+
 impl Connected {
     pub fn new(on: bool) -> Self {
         Self {
@@ -527,179 +546,4 @@ impl Connected {
         }
         whole(out, &end)
     }
-}
-
-// ---- Tags ----
-
-fn tag_line(tag: &Tag) -> Object {
-    let mut line = Object::new("tag");
-    line.text("name", &tag.name)
-        .text("commit", &tag.commit)
-        .text("time", &tag.time)
-        .text("message", &tag.message);
-    line
-}
-pub fn tags(all: &[Tag], paint: Paint) -> String {
-    if all.is_empty() {
-        let command = paint.strong("dvn tag NAME");
-        return format!("no tags yet. To name the latest commit: {command}\n");
-    }
-    let width = all.iter().map(|tag| tag.name.len()).max().unwrap_or(0);
-    let mut out = String::new();
-    for tag in all {
-        let first = dvn_core::visible(tag.message.lines().next().unwrap_or_default());
-        let line = format!(
-            "{}  {}  {}  {first}",
-            paint.strong(&format!("{:width$}", tag.name)),
-            paint.id(&tag.commit),
-            paint.soft(&tag.time)
-        );
-        let _ = writeln!(out, "{}", line.trim_end());
-    }
-    out
-}
-pub fn tags_json(all: &[Tag]) -> String {
-    let mut out = String::new();
-    for tag in all {
-        let _ = writeln!(out, "{}", tag_line(tag).line());
-    }
-    let mut end = json::end();
-    end.number("tags", all.len() as u64);
-    whole(out, &end)
-}
-/// What was done to one tag.
-pub fn tagged(tag: &Tag, there: bool, paint: Paint) -> String {
-    let (id, name) = (paint.id(&tag.commit), paint.strong(&tag.name));
-    match there {
-        true => format!("{} {id} as {name}\n", paint.head(Tone::Good, "tagged")),
-        false => format!("{} the tag {name} of {id}\n", paint.strong("deleted")),
-    }
-}
-pub fn tagged_json(tag: &Tag, there: bool) -> String {
-    let mut end = json::end();
-    end.flag("deleted", !there);
-    whole(tag_line(tag).line() + "\n", &end)
-}
-
-// ---- Branches ----
-
-fn branch_line(branch: &Branch) -> Object {
-    let mut line = Object::new("branch");
-    line.text("name", &branch.name);
-    match branch.commit.is_empty() {
-        true => line.raw("commit", "null"),
-        false => line
-            .text("commit", &branch.commit)
-            .text("time", &branch.time)
-            .text("message", &branch.message),
-    };
-    line.flag("current", branch.current);
-    line
-}
-/// The first line of `status -sb`, as Git writes it.
-pub fn status_branch(status: &dvn_core::Status) -> String {
-    let Some(head) = &status.head else {
-        return String::new();
-    };
-    let mut line = match (&head.branch, &head.commit) {
-        (Some(branch), Some(_)) => format!("## {branch}"),
-        (Some(branch), None) => format!("## No commits yet on {branch}"),
-        (None, _) => "## HEAD (no branch)".to_string(),
-    };
-    if let Some(up) = &status.upstream {
-        line += &format!("...{}", up.name);
-        match (up.ahead, up.behind) {
-            (0, 0) => {}
-            (ahead, 0) => line += &format!(" [ahead {ahead}]"),
-            (0, behind) => line += &format!(" [behind {behind}]"),
-            (ahead, behind) => line += &format!(" [ahead {ahead}, behind {behind}]"),
-        }
-    }
-    line + "\n"
-}
-pub fn branches(all: &[Branch], head: &Head, paint: Paint) -> String {
-    let mut out = String::new();
-    match (&head.branch, &head.commit) {
-        (None, Some(id)) => {
-            let _ = writeln!(out, "* {} at {}", paint.strong("no branch"), paint.id(id));
-        }
-        (Some(name), None) => {
-            let _ = writeln!(out, "* {}  no commits yet", paint.strong(name));
-        }
-        _ => {}
-    }
-    let width = all
-        .iter()
-        .map(|branch| branch.name.len())
-        .max()
-        .unwrap_or(0);
-    for branch in all {
-        let first = dvn_core::visible(branch.message.lines().next().unwrap_or_default());
-        let mark = if branch.current { '*' } else { ' ' };
-        let line = format!(
-            "{mark} {}  {}  {}  {first}",
-            paint.strong(&format!("{:width$}", branch.name)),
-            paint.id(&branch.commit),
-            paint.soft(&branch.time)
-        );
-        let _ = writeln!(out, "{}", line.trim_end());
-    }
-    out
-}
-pub fn branches_json(all: &[Branch], head: &Head) -> String {
-    let mut out = String::new();
-    for branch in all {
-        let _ = writeln!(out, "{}", branch_line(branch).line());
-    }
-    let mut end = json::end();
-    end.number("branches", all.len() as u64);
-    match &head.branch {
-        Some(name) => end.text("head", name),
-        None => end.raw("head", "null"),
-    };
-    match &head.commit {
-        Some(id) => end.text("commit", id),
-        None => end.raw("commit", "null"),
-    };
-    whole(out, &end)
-}
-/// What was done to one branch: `created`, `deleted` or `renamed`.
-/// What `rm` did without a lock.
-pub fn removed(done: &dvn_core::Tracked, cached: bool, paint: Paint) -> String {
-    if cached {
-        return done.painted(false, paint);
-    }
-    let count = done.changed.len() as u64;
-    let mut out = format!("{} {}\n", paint.strong("deleted"), files(count));
-    for path in done.changed.iter().take(LISTED as usize) {
-        let _ = writeln!(out, "  {path}");
-    }
-    if count > LISTED {
-        let line = format!("and {} more", files(count - LISTED));
-        let _ = writeln!(out, "  {}", paint.soft(&line));
-    }
-    out
-}
-pub fn branched(branch: &Branch, done: &str, paint: Paint) -> String {
-    let name = paint.strong(&branch.name);
-    let at = match branch.commit.is_empty() {
-        true => String::new(),
-        false => format!(" at {}", paint.id(&branch.commit)),
-    };
-    match done {
-        "created" => format!("{} the branch {name}{at}\n", paint.head(Tone::Good, "made")),
-        "deleted" => format!(
-            "{} the branch {name}, which was{at}\n",
-            paint.strong("deleted")
-        ),
-        _ => format!(
-            "{} the branch to {name}\n",
-            paint.head(Tone::Good, "renamed")
-        ),
-    }
-}
-pub fn branched_json(branch: &Branch, done: &str) -> String {
-    let mut end = json::end();
-    end.text("done", done);
-    whole(branch_line(branch).line() + "\n", &end)
 }

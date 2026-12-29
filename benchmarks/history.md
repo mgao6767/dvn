@@ -1,0 +1,534 @@
+# Looking up one value in a shared history
+
+These measurements compare local release builds based on `v0.8.0`
+(`c1632ec5`). They ran on 29 December 2026 on a Core i5-13600K,
+Windows build 26300 and local NTFS.
+The measurements include process startup. The operating system cache
+was left alone. All files were generated.
+
+## Which revisions changed total assets?
+
+```sh
+dvn log --key gvkey=001004,fyear=2020 --columns at -- funda.dta
+```
+
+[The benchmark](../scripts/observation-bench.py) records the expected
+changes as it writes the table. It checks commit IDs and order, old and
+new values, JSON counts and text output in both the original repository
+and a fresh clone. The eight changes include a correction followed by a
+reversal, removal and reinsertion, a change inherited from a second parent
+and a value set by the merge itself. The last value equals the first.
+Moving rows and changing another year add no entries. A duplicate at the
+end of the file must give `duplicate-key`. The clone also has to restore
+the same bytes.
+
+The timed histories have three columns and ten fiscal years per firm.
+Sparse edits change one other row at each revision. Rewrites change the
+assets of all other rows. Both occasionally correct the selected value
+and reverse the correction.
+
+### Rejecting different prefixes
+
+For these row queries the two builds differ only in [text matching](../dvn-core/src/table/lookup/key.rs).
+Before, each comparison looked for the end of the padded text. After,
+a different prefix rules out the row immediately. A matching prefix
+still needs the full comparison. The scan continues after a match to
+rule out a duplicate. There is no persistent index.
+
+The script times JSON output for each build after the final commit, with
+the earlier build first. It checks text output separately with `-n` so a
+history with over 20 changes is checked in full. The next five runs alternate which build starts. All times
+are milliseconds. The ranges cover the five repeated queries.
+
+| Rows | Commits | Edits | First, before / after | Median before (range) | Median after (range) |
+|---:|---:|---|---:|---:|---:|
+| 100,000 | 16 | Sparse | 71 / 63 | 69.1 (68.7–69.2) | 64.0 (63.2–64.1) |
+| 100,000 | 16 | Rewrite | 96 / 103 | 100.5 (99.1–107.0) | 96.9 (92.1–98.3) |
+| 100,000 | 32 | Sparse | 135 / 126 | 135.7 (129.1–137.7) | 124.2 (119.2–128.0) |
+| 100,000 | 32 | Rewrite | 187 / 183 | 181.3 (179.4–182.2) | 172.0 (169.1–173.7) |
+| 100,000 | 100 | Sparse | 391 / 356 | 386.5 (381.9–388.5) | 355.7 (354.7–359.4) |
+| 100,000 | 100 | Rewrite | 537 / 499 | 542.6 (538.7–558.1) | 509.9 (502.6–534.8) |
+| 1,000,000 | 16 | Sparse | 319 / 260 | 317.7 (310.7–320.1) | 264.6 (260.0–267.9) |
+| 1,000,000 | 16 | Rewrite | 577 / 534 | 607.6 (601.7–615.5) | 551.0 (544.6–554.6) |
+
+The script samples the process every two milliseconds. On Windows
+the read count in bytes includes cached reads. Peak memory is the
+process working set. Both are medians for the five repeated queries
+with the later build. Saving includes `add` and `commit`, excluding
+generation of the Stata file. Repository size sums file lengths under
+`.dvn` before cleanup.
+
+| Rows | Commits | Edits | Read, MiB | Peak, MiB | Median save, ms | Repository, MiB |
+|---:|---:|---|---:|---:|---:|---:|
+| 100,000 | 16 | Sparse | 1.70 | 13.8 | 117 | 0.08 |
+| 100,000 | 16 | Rewrite | 1.18 | 18.5 | 137 | 0.17 |
+| 100,000 | 32 | Sparse | 3.40 | 13.9 | 117 | 0.10 |
+| 100,000 | 32 | Rewrite | 2.36 | 18.8 | 138 | 0.30 |
+| 100,000 | 100 | Sparse | 10.63 | 14.2 | 88 | 0.18 |
+| 100,000 | 100 | Rewrite | 7.85 | 19.9 | 111 | 1.19 |
+| 1,000,000 | 16 | Sparse | 11.69 | 16.4 | 124 | 0.73 |
+| 1,000,000 | 16 | Rewrite | 13.03 | 33.2 | 191 | 1.97 |
+
+At 100,000 rows, doubling history depth roughly doubled the bytes read.
+Rejecting different identifiers saves work within a scan. It leaves the
+number of scans unchanged.
+
+Run from the repository root with numpy, pandas and psutil installed.
+Supply the same executable twice to check one build. For the comparison,
+build with `cargo build --release --locked -p dvn-cli` before and after
+the text comparison change in `Field::fixed`. Keep both executables.
+
+```sh
+python scripts/observation-bench.py BEFORE AFTER 100000 16 5
+python scripts/observation-bench.py BEFORE AFTER 100000 32 5
+python scripts/observation-bench.py BEFORE AFTER 100000 100 5
+python scripts/observation-bench.py BEFORE AFTER 1000000 16 5
+```
+
+### Reusing unchanged blocks
+
+Both builds in this comparison reject different prefixes. The baseline
+scans every row of each changed file. The later build remembers which
+blocks contained the key, including confirmed misses, for this invocation
+only. To reproduce the baseline with the current source, use the default
+`Rows::locate` implementation for `Version` in
+[version.rs](../dvn-core/src/table/diff/version.rs) and build in release mode.
+Restore the specialised method and build again for the second executable.
+
+```sh
+python scripts/observation-bench.py BEFORE AFTER 100000 100 5
+python scripts/observation-bench.py BEFORE AFTER 1000000 16 5
+python scripts/observation-bench.py BEFORE AFTER 3000000 24 5
+```
+
+The [lookup](../dvn-core/src/table/lookup/blocks.rs) groups complete rows
+by stored chunk ID, length, row offset and count. A row across a boundary
+depends on both chunks. In this first implementation, a change of layout
+cleared the saved answers. Each occurrence of a match counts, even
+if the same chunk occurs twice in one file. The requested values come
+from the current revision. The cache stops growing at its budget. It
+adds no files or writes to recover.
+
+In the [reader tests](../dvn-core/src/table/diff/tests/keys.rs), changing one
+aligned chunk rereads 100 of 1,000 bytes. With the rows offset by five
+bytes, changing one interior chunk rereads 110 bytes including the two
+boundary rows. Repeating a chunk containing the key gives `duplicate-key`
+without another row scan.
+
+Times in milliseconds use the same first run and five repeats as above.
+
+| Rows | Commits | Edits | First, before / after | Median before (range) | Median after (range) |
+|---:|---:|---|---:|---:|---:|
+| 100,000 | 100 | Sparse | 352 / 230 | 347.1 (343.2–356.6) | 232.8 (225.7–238.8) |
+| 100,000 | 100 | Rewrite | 488 / 474 | 481.2 (475.9–500.6) | 476.3 (464.0–486.6) |
+| 1,000,000 | 16 | Sparse | 263 / 61 | 259.0 (258.6–261.9) | 59.2 (58.9–61.5) |
+| 1,000,000 | 16 | Rewrite | 525 / 524 | 525.9 (524.1–531.1) | 527.1 (524.9–571.3) |
+| 3,000,000 | 24 | Sparse | 1038 / 106 | 1040.5 (1036.0–1042.0) | 106.4 (104.3–108.4) |
+| 3,000,000 | 24 | Rewrite | 2164 / 2212 | 2345.9 (2177.1–2396.3) | 2324.0 (2182.9–2390.0) |
+
+Reads and peak working set are medians of the five repeats. Save times
+and repository sizes are for the later build, which wrote both histories.
+
+| Rows | Commits | Edits | Read, MiB before / after | Peak, MiB before / after | Median save, ms | Repository, MiB |
+|---:|---:|---|---:|---:|---:|---:|
+| 100,000 | 100 | Sparse | 10.63 / 6.49 | 14.17 / 13.53 | 129.3 | 0.18 |
+| 100,000 | 100 | Rewrite | 7.85 / 7.85 | 20.18 / 20.18 | 144.8 | 1.19 |
+| 1,000,000 | 16 | Sparse | 11.69 / 1.59 | 16.42 / 15.80 | 132.3 | 0.73 |
+| 1,000,000 | 16 | Rewrite | 13.03 / 13.03 | 33.20 / 33.38 | 190.0 | 1.97 |
+| 3,000,000 | 24 | Sparse | 55.32 / 3.88 | 16.66 / 16.13 | 140.3 | 2.38 |
+| 3,000,000 | 24 | Rewrite | 56.99 / 56.96 | 38.93 / 39.87 | 267.0 | 9.19 |
+
+The sparse case edits the first two rows. At three million rows the
+median lookup took about a tenth as long. Rewrites left little to reuse
+and their time ranges overlap. These measurements cover Stata files
+with contiguous rows.
+
+### Moving rows and changing column order
+
+In `mixed`, each revision edits a different row. Every four revisions
+the script inserts a row, rotates the table and deletes the inserted
+row. In `layout` it also moves `at` between the first and last columns
+at every revision. Queries use `--memory 32MiB`. The expected values
+follow the key through every move. After timing, the script adds a
+duplicate at each end in separate commits. It restores a unique key
+after each one. Even with `-n 1`, the lookup must identify the commit
+that contained the duplicate.
+
+```sh
+python scripts/observation-bench.py BEFORE AFTER 1000000 24 5 mixed
+python scripts/observation-bench.py BEFORE AFTER 1000000 24 5 layout
+python scripts/observation-bench.py BEFORE AFTER 3000000 100 3 mixed
+python scripts/observation-bench.py BEFORE AFTER 3000000 100 3 layout
+```
+
+The previous build kept one layout. The current build can remember
+several within the same budget. A short number identifies the layout
+of the key columns. Another identifies the block in which a crossing
+row starts, so several continuations can share its description.
+The full scan uses the default `Rows::locate` as above.
+
+For this comparison all three builds took turns querying the same
+stored histories. The times below are medians after one warm-up per
+build, with five repeats at one million rows and three at three
+million. All three returned the same seven and 26 changes respectively,
+including the commit IDs and old and new values.
+
+| Rows | Commits | Edits | Full scan, ms | Previous, ms | Current, ms | Read, MiB previous / current | Peak, MiB previous / current |
+|---:|---:|---|---:|---:|---:|---:|---:|
+| 1,000,000 | 24 | Mixed | 526.0 | 210.0 | 210.5 | 7.54 / 7.54 | 22.60 / 22.61 |
+| 1,000,000 | 24 | Layout | 735.7 | 747.5 | 367.0 | 23.00 / 11.33 | 23.09 / 23.11 |
+| 3,000,000 | 100 | Mixed | 6,091.9 | 822.5 | 816.4 | 37.43 / 37.43 | 23.34 / 23.51 |
+| 3,000,000 | 100 | Layout | 8,590.1 | 8,728.2 | 1,470.4 | 350.59 / 60.50 | 28.42 / 24.69 |
+
+With stable columns the times overlap and both caches read the same
+amount. With alternating columns the previous build scanned the whole
+table each time. Retaining both layouts saved more work as the history
+grew. For three million rows the repeated times were 8.68 to 8.73
+seconds before and 1.46 to 1.49 seconds after.
+
+In a separate run, counters in the reader measured how often a block
+of complete rows avoided a scan. The row count also includes rows
+that cross a boundary. The last two columns split the time spent in
+the key scan between reading row bytes (including decompression) and
+testing the keys. They exclude the history walk, reading headers and
+retrieving the selected values. Times are medians of three runs.
+
+| Rows | Commits | Edits | Blocks reused | Rows reused | Read, ms | Match, ms |
+|---:|---:|---|---:|---:|---:|---:|
+| 1,000,000 | 24 | Mixed | 713 / 804 | 86.38% | 71 | 15 |
+| 1,000,000 | 24 | Layout | 619 / 781 | 76.25% | 211 | 26 |
+| 3,000,000 | 100 | Mixed | 10,934 / 11,264 | 96.63% | 306 | 45 |
+| 3,000,000 | 100 | Layout | 10,527 / 11,165 | 93.50% | 892 | 87 |
+
+A separate scale check used eight Stata revisions of 100 million
+rows each, with a numeric firm ID, year and assets. Each revision
+rotated the rows by 1,337,111 positions and changed the column order.
+The lookup found the five expected changes and skipped 598,908,013
+of 800 million row comparisons. Three runs took 4.05 to 4.08 seconds
+with a median peak working set of 25.15 MiB. In a fresh clone both
+the full scan and the current build identified the right commit for
+duplicates at rows 1 and 100,000,000, each followed by a clean version.
+The table generator for this check wrote batches of one million rows.
+The script above builds the entire table in memory and uses text firm IDs.
+
+### When recent rewrites fill the cache
+
+Each of these two Stata histories has 3.2 million rows, 80 revisions
+and 21 changes to the selected value. Both use fixed 256 KiB chunks.
+The local edits change one other row per revision, moving the edit
+by 104,729 positions. In the second history the newest 40 revisions
+rewrite the assets column. A log walks those rewrites first.
+
+```sh
+python scripts/observation-bench.py BEFORE AFTER 3200000 80 3 pressure
+```
+
+At 32 MiB the previous cache filled during the 36th rewrite it saw.
+The remaining space could never hold another block. All 128 million
+rows of the older half were scanned again. The [current cache](../dvn-core/src/table/lookup/blocks/cache.rs)
+can reclaim space before the next revision. It reused 6,629 of the
+6,840 blocks in the older half, skipping 124,051,156 row comparisons.
+The local edits alone gave both builds the same 13,429 block hits.
+These counts come from separate runs with counters in the reader.
+
+All three release builds took turns querying the same two histories
+under `--memory 32MiB`. After one warm-up, the times are medians and
+ranges of three runs in milliseconds. Read bytes and peak working set
+are medians for the previous and current builds. All three agreed with
+the expected commit IDs and values in JSON and text.
+
+| Newest 40 revisions | Full scan, ms | Previous, ms | Current, ms | Read, MiB previous / current | Peak, MiB previous / current |
+|---|---:|---:|---:|---:|---:|
+| Local edits | 5,329 | 1,436 (1,414–1,458) | 1,435 (1,416–1,455) | 83.61 / 83.61 | 12.98 / 12.91 |
+| Rewrites | 6,965 | 6,968 (6,846–6,978) | 4,895 (4,861–4,958) | 359.89 / 231.75 | 21.21 / 21.07 |
+
+Tracking recent use takes space. In the rewrite case the new cache
+filled at revision 33 of the walk. The next revision reclaimed entries
+unused in the previous two tables. The rewrites themselves still
+required full scans. The savings came when the walk reached local edits.
+
+### Follow two columns in Parquet
+
+The [observation benchmark](../scripts/observation-bench.py) also
+writes a 19-column Parquet table. In alternating revisions it reverses
+the column order, changes row groups from 8,191 to 32,771 rows and
+switches from dictionary encoding and version one pages to plain
+values and version two pages. The key is a six-digit text ID and a
+year. Neither field is unique on its own.
+
+```sh
+python scripts/observation-bench.py REFERENCE CURRENT 200000 8 5 parquet
+```
+
+The previous build rejected this query. For a working reference,
+a local build used the general key comparison on every row, reading
+each field by row number. The [column search](../dvn-core/src/table/parquet_rows/key.rs)
+reads the first field in windows of 16,384 rows and checks subsequent
+fields between the first and last remaining matches. Both builds
+agreed on the commits and values in text and JSON. Both identified
+the revision with a duplicate at either end of the file.
+
+These are medians of five alternating runs after one warm-up per
+build on Windows with `--memory 32MiB`. A Linux test build was
+running on the same machine. The speedup came with little change in
+reported reads or peak working set. Use the current build for both
+arguments to repeat the correctness checks and time a single build.
+
+| Search | Median ms | Range ms | Read MiB | Peak MiB |
+|---|---:|---:|---:|---:|
+| Row by row | 405 | 389–436 | 8.79 | 20.46 |
+| By column | 164 | 158–185 | 8.81 | 20.73 |
+
+### Unchanged key columns in Parquet
+
+Can a history walk recognise unchanged keys without unpacking their
+pages? In a local check, PyArrow wrote seven versions of a Snappy
+file with 524,288 rows in 16 groups of 32,768. Each group held a
+dictionary-encoded firm ID and year, a changing integer column and
+four other integer columns. Each version was added to a temporary
+repository. The six comparisons covered 96 pairs of row groups.
+
+Both key columns, including the dictionaries, were byte-identical
+in every pair. A separate check compared the IDs and lengths of the
+stored pieces spanning each key column, with the exact start and end
+offsets within those pieces. A change elsewhere in a shared piece
+prevents this check from proving that the column stayed the same.
+
+| Edit to the adjacent column | Equal key groups by bytes | By default pieces | By fixed pieces |
+|---|---:|---:|---:|
+| Change one row and undo the previous edit | 96 | 88 | 88 |
+| Add one to every value | 96 | 0 | 0 |
+
+To measure the saving, the [history benchmark](../scripts/observation-bench.py)
+writes 16 versions with the same layout. The selected value changes
+between 500 and 505, giving seven entries including the first commit.
+Each build has 32 MiB. The table gives medians and ranges in milliseconds
+for five alternating runs after one warm-up per build. Reads are median
+process reads in MiB.
+
+```sh
+python scripts/observation-bench.py BEFORE AFTER 524288 16 5 groups
+```
+
+| Pieces | Edit | Column search | With group reuse | Reads before | Reads after |
+|---|---|---:|---:|---:|---:|
+| Default | Local | 400 (391–415) | 94 (92–100) | 87.23 | 23.15 |
+| Fixed | Local | 510 (495–513) | 219 (215–235) | 107.94 | 62.52 |
+| Default | Rewrite | 602 (598–611) | 599 (592–630) | 131.84 | 131.84 |
+| Fixed | Rewrite | 615 (613–629) | 620 (615–646) | 120.06 | 120.06 |
+
+For a rewrite the ranges overlap and reads stayed the same. In a
+separate check with 512 groups of 128 rows, six revisions and default
+pieces, the medians over seven runs were 74 and 60 ms for local edits,
+81 and 81 ms for rewrites. The [reader tests](../dvn-core/src/table/parquet_rows/tests/groups.rs)
+also count page reads when a group moves or appears twice.
+
+### Checking the encoded pages after a miss
+
+A separate local build checked a second cache when the stored
+pieces differed. It read the dictionary and data pages of every
+key column, hashed their encoded bytes with the schema, codec and
+row count, and looked up the relative row or absence. Both caches
+shared the same allowance. This experiment used the default chunk
+profile, a 32 MiB limit and ten revisions per history. PyArrow checked
+the unique match in every file. Both builds returned all five changes
+in each history. The table shows medians over five alternating runs
+after one warm-up per build.
+
+| Edit | Rows per group | Pieces only, ms | Two checks, ms | Reads before, MiB | Reads after, MiB |
+|---|---:|---:|---:|---:|---:|
+| Local | 32,768 | 88 | 81 | 15.88 | 15.88 |
+| Rewrite the adjacent column | 32,768 | 398 | 274 | 79.83 | 79.83 |
+| Change the years too | 32,768 | 382 | 380 | 78.79 | 78.79 |
+| Rewrite the adjacent column | 128 | 119 | 102 | 13.56 | 13.56 |
+| Change the years too | 128 | 120 | 125 | 13.38 | 13.38 |
+| Wide second key | 32,768 | 213 | 224 | 69.18 | 90.98 |
+
+The first three histories held 524,288 rows each and the next two
+held 65,536. The last history held 262,144 rows. Only the first group
+contained the requested firm. The years of other firms were replaced
+by random 64-bit integers. The column search could leave
+those chunks unopened. The second check read them all, adding
+21.80 MiB and taking 219–224 ms against 197–217 ms. The reader
+does not probe every encoded column.
+
+### When the first field rules out a group
+
+The [reader](../dvn-core/src/table/parquet_rows/groups.rs) now remembers
+which groups the first field alone ruled out. On a manifest miss,
+it needs the piece holding the first page header. If that piece
+contains the whole first column chunk, dvn checks its encoded bytes
+before decoding the pages. Both kinds of entry use the original
+memory allowance.
+
+The same six histories above gave the same 30 changes as PyArrow.
+These are medians and ranges in milliseconds from seven alternating
+runs after one warm-up, with 32 MiB per process. Both builds read
+the same number of MiB to two decimal places.
+
+| Edit | Rows per group | Whole key by pieces | With first field reuse | MiB read |
+|---|---:|---:|---:|---:|
+| Local | 32,768 | 92 (88–113) | 84 (82–101) | 15.88 |
+| Rewrite the adjacent column | 32,768 | 406 (378–413) | 282 (276–311) | 79.83 |
+| Change the years too | 32,768 | 393 (372–418) | 277 (269–303) | 78.79 |
+| Rewrite the adjacent column | 128 | 121 (115–150) | 102 (98–138) | 13.56 |
+| Change the years too | 128 | 124 (120–162) | 108 (102–122) | 13.38 |
+| Wide second key | 32,768 | 199 (192–215) | 156 (149–178) | 69.18 |
+
+The [benchmark](../scripts/observation-bench.py) checks the unique
+match with PyArrow in every revision. The `years` case changes the
+year on every row except the first. In `wide-years` those values are
+random 64-bit integers. Run with 524,288 rows for the first three
+large cases and 262,144 for the wide second key.
+
+```sh
+python scripts/observation-bench.py BEFORE AFTER 524288 10 7 groups
+```
+
+Four further histories had 262,144 rows each. With unchanged columns
+on either side of the firm, median time fell from 243 to 201 ms and
+reads from 43.28 to 42.52 MiB. When the firm appeared in every group
+or the first key column changed on each revision, ranges overlapped.
+Both builds agreed with PyArrow on all 20 changes.
+
+With 1,280 groups of 64 rows, the selected row moved every four
+revisions. Over 16 revisions both builds found all seven changes.
+Median time fell from 155 ms (152–174) to 103 ms (99–118) over
+seven alternating runs. Both read 3.83 MiB. Adding a second match
+at either end and committing the unique version again still gave
+`duplicate-key` at the correct earlier revision.
+
+### When two fields rule out a group
+
+In a separate trial, a group could keep its answer under the first
+two fields of a three-field key. Each of eight groups of 32,768 rows
+contained firm `001004`. Only the first group had that firm in 2020.
+The third field, venue, changed for every row except the one sought.
+Stable integer columns separated the first two key columns from
+other edits. The repository used fixed pieces and ten revisions.
+
+Both builds found the five changes checked with PyArrow. With
+32 MiB and seven alternating runs after warm-up, the median fell
+from 172 ms (169–192) to 151 ms (143–162). Reads fell from 69.12 to
+60.59 MiB. Giving the same firm and year a second venue in the last
+group left the result unchanged. Changing just that venue to the
+one sought and then undoing the edit gave `duplicate-key` in both
+builds at the same commit.
+
+For a control, all 65,536 rows matched the first 15 fields. Only
+the last field of 16 could rule out a row. With 64 groups and
+eight revisions, both builds returned the same three changes.
+The medians were 95 ms (94–102) and 97 ms (95–119). Reusing longer
+prefixes remains an experiment.
+
+### Follow two columns in Feather
+
+The same [benchmark](../scripts/observation-bench.py) can alternate
+Feather batch sizes and dictionary encoding. This checks a moved row,
+reordered columns and a duplicate at either end of the file.
+
+```sh
+python scripts/observation-bench.py BEFORE AFTER 200000 8 5 feather
+```
+
+A separate test measured the cost of showing one or all 17 other
+columns. It rotated 200,000 rows by 104,729 positions per revision
+and reversed the column order every other revision. The eight files
+used LZ4 and batches of 8,191 or 16,383 rows. The text ID was
+dictionary encoded in three revisions. Each build had to return all
+eight changes, including the exact commit IDs and values checked
+against PyArrow.
+
+These Windows medians and ranges cover five alternating runs per
+build after one warm-up under `--memory 32MiB`. Both builds read
+15.14 MiB in each case. Arrow still needs the stored batch. The
+[new search](../dvn-core/src/table/feather/key.rs) avoids copying
+the other fields into every row. If the last batch may contain the
+match, it also decodes the requested fields there.
+
+| Values shown | Previous ms | Current ms | Peak MiB previous / current |
+|---|---:|---:|---:|
+| One | 485 (464–488) | 345 (331–361) | 24.57 / 23.70 |
+| All 17 | 849 (833–853) | 349 (342–365) | 25.64 / 24.93 |
+
+### A match in the last Feather batch
+
+In a separate eight-revision history, a single integer key selected
+the last row. Each batch held 16,383 rows with that key and 18
+integer values. Changing the projection after the search discarded
+the last batch. In the first implementation this raised reads for
+one batch from 15.16 to 27.14 MiB and for four from 59.11 to 73.08
+MiB. The [reader test](../dvn-core/src/table/feather/key.rs) counts
+the bytes requested when showing the matching row.
+
+With that batch kept, both builds read 15.16 MiB for one batch
+and 59.11 MiB for four. These are medians and ranges for matches
+in five alternating runs. The ranges overlap for a single output
+column. For a missing key both builds also read the same amount.
+
+| Batches | Values shown | Previous ms | Current ms |
+|---:|---|---:|---:|
+| 1 | One | 69 (67–97) | 70 (69–74) |
+| 1 | All 18 | 81 (77–87) | 79 (77–95) |
+| 4 | One | 156 (153–167) | 163 (152–169) |
+| 4 | All 18 | 203 (198–219) | 173 (164–182) |
+
+### A quote inside a measurement
+
+Five revisions of 300,000 rows held `id,width,item,yr,amount`. The
+amount changed in the last row. Each query selected that row by ID
+and checked the commit and amount in every entry. These are median
+times and ranges in milliseconds over nine alternating runs after
+one warm-up per build, with a 32 MiB limit.
+
+| Width as stored | Previous | Current |
+|---|---:|---:|
+| `6 mm` | 143 (139–165) | 147 (143–176) |
+| `"6"", wide"` | 201 (198–209) | 202 (191–223) |
+| `a"b,c"d` | 171 (168–184) | 167 (164–182) |
+| `6"` | Rejected | 182 (175–210) |
+
+The ranges overlap on all three inputs the old reader accepted.
+Counting quotes separately on every quoted row first took 218 ms
+against 199 ms on the escaped value. The [splitter](../dvn-core/src/rows/delimited.rs)
+now uses the quote state from counting fields and retries only a
+row with an unmatched quote and the wrong width.
+
+## Fetch and reflog expiry
+
+The [history benchmark](../scripts/history-bench.py) creates 320 commits,
+each with a topic branch. A clone already has all the advertised tips.
+Each branch log is 45 days old, between the two default expiry limits.
+All entries should survive. The script compares output and diagnostics
+between builds and checks every retained log byte for byte.
+
+```sh
+python scripts/history-bench.py BEFORE AFTER 10000 320 7
+```
+
+Comparing the local build before the changes to fetch and expiry with
+the build after both changes, an unchanged local fetch went from 213 to
+32 ms and `reflog expire --all` from 6.32 s to 113 ms. These are medians
+of seven alternating runs after one warm-up per build. Other tests were
+running on the same drive. An earlier run with one changing file and no
+fixed file measured 112 to 30 ms for fetch and 3.05 s to 68 ms for
+expiry. The HTTP regression test independently checks that an unchanged
+fetch needs only the request for the list of refs.
+
+## Initial clones
+
+A separate 10,001-commit history with distinct trees spent most of
+its clone time writing small
+records. Creating those files concurrently produced overlapping times
+with the existing writer, so the order of writes and syncs stays the same.
+
+A separate generated history held 130 commits and one file version.
+Of the snapshots, 128 named that version at 8,193 paths each. With
+`clone --memory 32MiB` the two earlier runs peaked at 68.7 and 69.4 MiB.
+Limiting the queue of pending records by bytes as well as count brought
+those peaks to 27.8 and 13.2 MiB. All four runs took 2.86–3.16 seconds,
+restored identical files and passed `fsck`. These are Windows working
+sets from a local stress test. A single record may exceed the queue
+budget, and the process also holds other data. The regression test
+`a_record_batch_is_limited_by_bytes_as_well_as_count` checks when the
+writer flushes and verifies the bytes of a record larger than the budget.

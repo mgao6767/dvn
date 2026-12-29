@@ -24,6 +24,16 @@ fn mixed(table: &Numbers) -> Numbers {
 }
 
 #[test]
+fn paired_quotes_inside_a_field_keep_the_original_table_id() {
+    let s = Sandbox::new();
+    let text = "id,width,item\n1,a\"b,c\"d,first\n2,7 mm,second\n";
+    assert_eq!(
+        of(&s, text),
+        "t1:87d6d82579493cb02a5a07d7f73d30a6fdc75363a1239fb6f0ecba35c8edc750"
+    );
+}
+
+#[test]
 fn the_id_of_a_table_is_of_its_names_and_values_alone() {
     let s = Sandbox::new();
     let first = of(&s, "id,name,v\n1,a,2.5\n2,\"b, c\",\n3,d,7\n");

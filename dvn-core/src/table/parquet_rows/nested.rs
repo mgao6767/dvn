@@ -1,37 +1,8 @@
-//! Put the values of a leaf back into their rows. A list or a map has one
-//! repetition level. A missing list, an empty list and a list with a missing
-//! element have three different definition levels.
-use super::{Answer, Cells, DAMAGED, Kind, LARGE, NESTED, Node, Place, Raw, Values, guarded};
-use crate::json::{push_bytes, push_quoted, quote};
-
-#[derive(Clone, PartialEq)]
-pub(super) enum Shape {
-    Member(i16, String),
-    List(i16),
-}
-
-impl Shape {
-    pub(super) fn of(path: &[Node<'_>]) -> Answer<Option<Self>> {
-        let repeated = |n: &Node<'_>| n.says[2] == Some(2);
-        let single = |n: &Node<'_>| matches!(n.says[2], None | Some(0 | 1));
-        let level = |n: &Node<'_>| i16::from(n.says[2] == Some(1));
-        match path {
-            [leaf] if single(leaf) => Ok(None),
-            [leaf] if repeated(leaf) => Ok(Some(Self::List(0))),
-            [parent, leaf] if single(parent) && repeated(leaf) => {
-                Ok(Some(Self::List(level(parent))))
-            }
-            [parent, group, leaf] if single(parent) && repeated(group) && single(leaf) => {
-                Ok(Some(Self::List(level(parent))))
-            }
-            [parent, leaf] if single(parent) && single(leaf) => {
-                let name = std::str::from_utf8(leaf.name).map_err(|_| DAMAGED)?;
-                Ok(Some(Self::Member(level(parent), quote(name))))
-            }
-            _ => Err(NESTED),
-        }
-    }
-}
+//! Put the values of a leaf back into their rows. Each list adds a repetition
+//! level. A missing list, an empty list and a list with a missing element
+//! have three different definition levels.
+use super::{Answer, Cells, DAMAGED, Kind, LARGE, Place, Raw, Values, guarded};
+use crate::json::{push_bytes, push_quoted};
 
 /// The complete rows of a page. In version one the last list may go on in
 /// the next page. Hold it back until its end is known.
@@ -40,7 +11,7 @@ pub(super) struct Batch {
     // Empty slices are missing. Even an empty list has two bytes.
     text: String,
     ends: Vec<u32>,
-    pending: Option<String>,
+    pending: Option<(String, usize)>,
 }
 
 impl Batch {
@@ -52,7 +23,7 @@ impl Batch {
     pub(super) fn size(&self) -> usize {
         self.text.capacity()
             + self.ends.capacity() * size_of::<u32>()
-            + self.pending.as_ref().map_or(0, String::capacity)
+            + self.pending.as_ref().map_or(0, |(text, _)| text.capacity())
     }
 }
 
@@ -72,84 +43,66 @@ impl Place {
         let (_, n) =
             guarded(|| values.read(&mut open.reader, count, &mut defined, Some(&mut repeated)))?;
         let max = c.say.max_def_level();
-        let list = matches!(shape, Shape::List(_));
-        let parent = match *shape {
-            Shape::List(level) | Shape::Member(level, _) => level,
-        };
+        let list = c.say.max_rep_level() > 0;
         if !values.bytes(c.length).1
             || open.count.is_some_and(|count| count != n)
             || defined.len() != if max == 0 { 0 } else { count }
             || repeated.len() != if list { count } else { 0 }
             || head
                 .second
-                .is_some_and(|(nulls, _, _)| n as u64 + nulls != head.values)
+                .is_some_and(|(nulls, _, _)| !shape.counts(&defined, n as u64 + nulls, head.values))
         {
             return Err(DAMAGED);
         }
         let mut ends = Vec::with_capacity(count + 2);
         ends.push(0);
-        let mut text = String::new();
-        if let Some(pending) = self.batch.take().and_then(|b| b.pending) {
-            text = pending;
-            ends.push(text.len() as u32)
-        }
-        let before = ends.len();
+        let pending = self.batch.take().and_then(|b| b.pending);
+        let mut started = pending.is_some();
+        let (mut text, mut depth) = pending.unwrap_or_default();
+        // A row carried over from the previous page started there.
+        let mut rows = 0;
         let mut at = 0;
         for i in 0..count {
             let level = defined.get(i).copied().unwrap_or(0);
-            let again = repeated.get(i).copied().unwrap_or(0);
-            if !(0..=max).contains(&level) || !(0..=1).contains(&again) {
+            let again = repeated.get(i).copied().unwrap_or(0) as usize;
+            if !(0..=max).contains(&level) {
                 return Err(DAMAGED);
             }
-            if again == 0 && level < parent {
-                ends.push(text.len() as u32);
-                continue;
-            }
-            match shape {
-                Shape::List(_) if again == 1 => {
-                    ends.pop();
-                    let start = *ends.last().ok_or(DAMAGED)? as usize;
-                    if level <= parent || text.len() - start <= 2 || text.pop() != Some(']') {
-                        return Err(DAMAGED);
-                    }
-                    text.push(',')
+            shape.close(&mut text, &mut depth, again, level)?;
+            if again == 0 {
+                rows += 1;
+                if started {
+                    ends.push(text.len() as u32);
                 }
-                Shape::List(_) => text.push('['),
-                Shape::Member(_, name) => {
-                    text.push('{');
-                    text.push_str(name);
-                    text.push(':')
-                }
+                started = true;
+            } else {
+                text.push(',');
             }
+            shape.open(&mut text, &mut depth, level, level == max);
             if level == max {
                 if at >= n {
                     return Err(DAMAGED);
                 }
                 values.at(at).append(c.kind, &mut text);
-                at += 1
-            } else if !list || level > parent {
-                text.push_str("null")
+                at += 1;
             }
-            text.push(if list { ']' } else { '}' });
-            ends.push(text.len() as u32);
-            if text.len() > limit {
+            if text.len() + depth > limit {
                 return Err(LARGE);
             }
         }
-        if at != n
-            || head
-                .rows
-                .is_some_and(|rows| rows != (ends.len() - before) as u64)
-        {
-            return Err(DAMAGED);
-        }
         let last = self.at == self.end;
-        let pending = if list && head.second.is_none() && !last && ends.len() > 1 {
-            ends.pop();
-            Some(text.split_off(*ends.last().ok_or(DAMAGED)? as usize))
+        let pending = if list && head.second.is_none() && !last && started {
+            Some((text.split_off(*ends.last().ok_or(DAMAGED)? as usize), depth))
         } else {
+            if started {
+                shape.close(&mut text, &mut depth, 0, 0)?;
+                ends.push(text.len() as u32);
+            }
             None
         };
+        if at != n || head.rows.is_some_and(|count| count != rows) {
+            return Err(DAMAGED);
+        }
         let first = self.rows.end;
         self.rows = first..first + (ends.len() - 1) as u64;
         if self.rows.end > end || last && self.rows.end != end {

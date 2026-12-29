@@ -92,6 +92,21 @@ fn a_very_long_text_of_spss_is_whole() {
 }
 
 #[test]
+fn a_text_key_keeps_its_leading_zeros_and_ignores_padding() {
+    let s = sandbox();
+    s.ok(&["init"]);
+    s.ok(&["add", "plain.sav", "old.sav", "new.zsav"]);
+    s.ok(&["commit", "-m", "firms"]);
+    for file in ["plain.sav", "old.sav", "new.zsav"] {
+        let log = |key: &str| s.ok(&["log", "--key", key, "--columns", "firm", "--", file]);
+        assert!(log("name=007").contains("firm: (absent) -> 102"));
+        for other in ["name=7", "name=00", "name=0070"] {
+            assert_eq!(log(other), "no changes for this key\n");
+        }
+    }
+}
+
+#[test]
 fn two_spss_files_are_compared_by_rows_and_by_a_key() {
     let s = sandbox();
     let told = s.ok(&["diff", "--files", "old.sav", "new.sav", "--width", "300"]);

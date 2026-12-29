@@ -195,7 +195,7 @@ impl Repo {
             return Ok(false);
         }
         let key = self.stage_state(&mut state)?;
-        self.switch_refs(key, state, rename)?;
+        self.switch_refs(key, state, rename, None)?;
         Ok(true)
     }
     // Check the final set of names. A rename can free a prefix in the same
@@ -246,14 +246,9 @@ impl Repo {
                 .named("branch-exists")
                 .next("list the branches", "dvn branch")
         };
-        let unborn = self
+        if let Some(old) = self
             .state
-            .head
-            .as_deref()
-            .filter(|_| self.state.tip.is_none());
-        let heads = self.state.refs.keys().filter_map(|k| k.strip_prefix(HEADS));
-        if let Some(old) = heads
-            .chain(unborn)
+            .branch_names()
             .find(|old| old.eq_ignore_ascii_case(name))
         {
             return Err(taken("branch", old));
@@ -443,7 +438,7 @@ impl Repo {
             Start::Detached(rev) => (None, Some(self.resolve(rev)?), false),
         };
         let was = self.state.tip.filter(|_| self.state.head.is_none());
-        let files = self.switch_head(head, tip, force, follows)?;
+        let files = self.switch_head(head, tip, force, follows, None)?;
         let left = match was {
             Some(was) if !self.reached()?.contains(&was) => Some(hex(&was)),
             _ => None,

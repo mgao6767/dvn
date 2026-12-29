@@ -3,6 +3,10 @@
 //! page of a log, or be omitted altogether in a revision range.
 mod bloom;
 mod cache;
+mod log;
+mod simplify;
+#[cfg(test)]
+mod tests;
 use crate::{
     Repo, Result,
     format::Id,
@@ -58,6 +62,68 @@ impl Trees {
     }
 }
 
+/// Check a set of candidates against one or more tips. Expiry asks
+/// separately for every branch. Share verified parent lists between
+/// those walks, never the marks that decide which entries survive.
+#[derive(Default)]
+pub(crate) struct Ancestry {
+    parents: HashMap<Id, Box<[Id]>>,
+    room: usize,
+}
+
+impl Ancestry {
+    pub fn shared(repo: &Repo) -> Self {
+        Self {
+            room: repo.limits.ahead() / 8,
+            ..Self::default()
+        }
+    }
+
+    /// Visit the newest layer first and stop once every candidate has
+    /// been found. A writer needs the original commits, even on a cache hit
+    /// in the on-disk graph.
+    pub fn unreachable(
+        &mut self,
+        repo: &Repo,
+        tips: &[Id],
+        candidates: impl IntoIterator<Item = Id>,
+    ) -> Result<HashSet<Id>> {
+        let mut missing: HashSet<_> = candidates.into_iter().collect();
+        if missing.is_empty() {
+            return Ok(missing);
+        }
+        let mut open = VecDeque::from(tips.to_vec());
+        let mut seen = HashSet::new();
+        while let Some(id) = open.pop_front() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if seen.len().is_multiple_of(PAGE) {
+                crate::watch::check()?;
+            }
+            if let Some(parents) = self.parents.get(&id) {
+                open.extend(parents.iter().copied());
+            } else {
+                let commit = repo.commit_obj(id)?;
+                let cost = 128 + commit.merged.len() * size_of::<Id>();
+                let parents = commit.parent.into_iter().chain(commit.merged);
+                if cost <= self.room {
+                    self.room -= cost;
+                    let parents: Box<[_]> = parents.collect();
+                    open.extend(parents.iter().copied());
+                    self.parents.insert(id, parents);
+                } else {
+                    open.extend(parents);
+                }
+            }
+            if missing.remove(&id) && missing.is_empty() {
+                break;
+            }
+        }
+        Ok(missing)
+    }
+}
+
 type Details = (String, BTreeMap<String, String>);
 
 pub(crate) struct Revision {
@@ -75,19 +141,19 @@ impl Revision {
 #[derive(Default)]
 pub(crate) struct History {
     pub commits: HashMap<Id, Revision>,
-    pub tips: BTreeSet<Id>,
-    pub short: bool,
+    tips: BTreeSet<Id>,
+    short: bool,
     ids: VecDeque<Id>,
     next: Option<Id>,
     // What was excluded at the bottom of a range.
     common: Option<Id>,
-    pub details: HashMap<Id, Details>,
+    details: HashMap<Id, Details>,
     room: usize,
-    pub cache: Option<Cache>,
+    cache: Option<Cache>,
 }
 
 impl History {
-    pub fn one(repo: &Repo, id: Id) -> Result<Self> {
+    fn one(repo: &Repo, id: Id) -> Result<Self> {
         let mut history = Self {
             room: repo.limits.ahead() / 4,
             ..Self::default()
@@ -116,7 +182,7 @@ impl History {
         Ok(history)
     }
     /// A parent just beyond this page or a message no longer in memory.
-    pub fn lookup(&self, repo: &Repo, id: Id) -> Result<Commit> {
+    fn lookup(&self, repo: &Repo, id: Id) -> Result<Commit> {
         match self.cache.as_ref().and_then(|cache| cache.get(repo, id)) {
             Some(c) => Ok(c),
             None => repo.commit_obj(id),
@@ -129,11 +195,11 @@ impl History {
         }
     }
     /// A path missing from a range may exist before its common base.
-    pub fn resume(&mut self) {
+    fn resume(&mut self) {
         self.next = self.common.take();
         self.short = false;
     }
-    pub fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.ids.is_empty() && self.next.is_none()
     }
     fn read(&mut self, repo: &Repo, id: Id) -> Result<&Revision> {
@@ -235,7 +301,7 @@ impl History {
         }
         ids
     }
-    pub fn next(&mut self, repo: &Repo, graph: bool, wanted: u64) -> Result<Option<Id>> {
+    fn next(&mut self, repo: &Repo, graph: bool, wanted: u64) -> Result<Option<Id>> {
         if self.ids.is_empty()
             && let Some(tip) = self.next.take()
         {
@@ -352,12 +418,6 @@ impl History {
             .into_iter()
             .filter(|id| !below.contains(id))
             .collect())
-    }
-    pub fn tree(&self, repo: &Repo, id: Option<Id>) -> Result<Tree> {
-        match id {
-            Some(id) if let Some(c) = self.commits.get(&id) => repo.tree_of(id, c.tree),
-            _ => repo.tree(id),
-        }
     }
     pub fn by_time(repo: &Repo, ids: Vec<Id>) -> Result<Vec<Id>> {
         let mut history = Self::default();

@@ -10,6 +10,7 @@ through history. Then recover both versions.
 Needs the Python libraries of crosscheck.py, including pyreadstat >= 1.3.9.
 """
 
+import base64
 import json
 import subprocess
 import sys
@@ -116,6 +117,53 @@ def nested(path, values, case):
     return result
 
 
+def parquet_columns(path, values, case):
+    """Null, padding and zero bytes are distinct. Lists can be null or empty at each depth."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    old = path.parent.name == "old"
+    if "fixed" in path.name:
+        width = (2, 7, 16)[case % 3]
+        kind = pa.binary(width)
+        cells = [b"a ".ljust(width), b" a".ljust(width), None, bytes(width),
+                 b"\xff".ljust(width, b"\0"), b"ab".ljust(width), b"ab".ljust(width)]
+    elif "profiles" in path.name:
+        kind = pa.struct([("n", pa.list_(pa.int32()))])
+        cells = [None, {"n": None}, {"n": []}, {"n": [None]}, {"n": [1, None]}, {"n": [2, 3]}]
+        if case % 2:
+            kind = pa.list_(kind)
+            cells = [[None, v, {"n": []}] for v in cells]
+    elif "records" in path.name:
+        kind = pa.list_(pa.struct([("n", pa.int32())]))
+        cells = [None, [], [None], [{"n": None}], [{"n": 1}], [None, {"n": None}],
+                 [{"n": 2}, None], [{"n": None}, {"n": 2}]]
+        if case % 2:
+            kind = pa.list_(kind)
+            cells = [[v] for v in cells]
+    else:
+        kind = pa.list_(pa.list_(pa.int32()))
+        cells = [[[1, 2], [3]], [[1], [2, 3]], None, [], [None], [[]], [[None]], [[None]]]
+        if case % 2:
+            kind = pa.list_(kind)
+            cells = [[v] for v in cells]
+    if not old:
+        cells = cells[1:] + cells[:1]
+    table = pa.table({"id": range(len(cells)), "value": pa.array(cells, kind)})
+    pq.write_table(table, path, row_group_size=3 if old else 5, use_dictionary=old,
+                   data_page_version="1.0" if old else "2.0")
+
+    def text(v):
+        if isinstance(v, bytes):
+            try:
+                return v.decode()
+            except UnicodeDecodeError:
+                return {"base64": base64.b64encode(v).decode()}
+        return None if v is None else json.dumps(v, separators=(",", ":"))
+
+    return [[row["id"], text(row["value"])] for row in pq.read_table(path).to_pylist()]
+
+
 def grid(path, values, case):
     """The first axis varies fastest in NIfTI, the last one in a C-order NumPy file."""
     if path.suffix == ".npy":
@@ -190,6 +238,7 @@ def arrays(path, values, case):
 WRITERS = [
     (table, "csv tsv dta sas7bdat xpt sav zsav rds parquet feather xls xlsx"),
     (nested, "nested.parquet nested.feather"),
+    (parquet_columns, "fixed.parquet lists.parquet records.parquet profiles.parquet"),
     (grid, "npy fits nii nii.gz mrc"),
     (arrays, "npz mat h5 nc nc4"),
 ]
@@ -203,7 +252,7 @@ def changes(before, after):
 def values(row, sample):
     # The JSON interface spells numbers as text. Names, indices and R row
     # names are text even when they happen to look like numbers.
-    return [Decimal(x) if x is not None and not isinstance(v, str) else x
+    return [Decimal(x) if x is not None and not isinstance(v, (str, dict)) else x
             for x, v in zip(row, sample, strict=True)]
 
 
@@ -224,11 +273,15 @@ def check(lines, expected):
                       for i in range(len(expected[path][0][0]))]
             if [c["changed"] for c in line["columns"]] != totals:
                 raise ValueError(f"{path}: expected column counts {totals}, got {line}")
+            # A changed column may start with a missing list or record.
+            # Take its type from the first present value on either side.
+            rows = (row for old, new, _ in expected[path] for row in (old, new))
+            sample = [next((v for v in column if v is not None), None)
+                      for column in zip(*rows, strict=True)]
             found[path] = []
         elif line["type"] == "row":
             if line["change"] != "changed" or line["n"] != len(found[path]) + 1:
                 raise ValueError(f"{path}: unexpected change {line}")
-            sample = expected[path][0][0]
             found[path].append((values(line["old"], sample), values(line["new"], sample), line["differs"]))
         elif line["type"] == "end":
             if not line["complete"] or not line["different"] or line["files"] != len(expected):
@@ -262,6 +315,7 @@ def run(dvn, root, case):
     after[n - 1, 3] = -2
     command("init")
     expected = {}
+    damaged = {}
     for folder in ("old", "new"):
         (root / folder).mkdir()
     for write, types in WRITERS:
@@ -277,6 +331,22 @@ def run(dvn, root, case):
             lines = command("diff", "--files", "old/" + name, "new/" + name,
                             "--json", "--exit-code", status=1)
             check(lines, {name: want})
+            if write == parquet_columns:
+                check(command("diff", "--files", "old/" + name, "new/" + name,
+                              "--json", "--memory", "32MiB"), {name: want})
+                # Damage only the value page, leaving the schema and id column readable.
+                import pyarrow.parquet as pq
+                path = root / "new" / name
+                offset = pq.ParquetFile(path).metadata.row_group(0).column(1).data_page_offset
+                bad = bytearray(path.read_bytes())
+                bad[offset:offset + 8] = b"\xff" * 8
+                (root / name).write_bytes(bad)
+                file, end = command("diff", "--files", "new/" + name, name, "--json", "--memory", "32MiB")
+                if (file["compared"] != "columns" or file["changed"] is not None
+                        or not any("damaged" in note for note in file["notes"])
+                        or file["old_id"] != lines[0]["new_id"] or not end["different"]):
+                    raise ValueError(file)
+                damaged[name] = (file["new_id"], bad)
 
     for folder in ("old", "new"):
         for name in expected:
@@ -290,18 +360,34 @@ def run(dvn, root, case):
         for name in expected:
             if (root / name).read_bytes() != (root / folder / name).read_bytes():
                 raise ValueError(f"{name}: {rev} was not restored exactly")
-    return len(expected), sum(map(len, expected.values()))
+    for name, (_, data) in damaged.items():
+        (root / name).write_bytes(data)
+    command("add", "--", *damaged)
+    command("commit", "-m", "damaged")
+    lines = command("diff", "--json", "--memory", "32MiB", "HEAD~1", "HEAD")
+    found = {Path(line["path"]).name: line["new_id"] for line in lines if line["type"] == "file"}
+    if found != {name: file_id for name, (file_id, _) in damaged.items()}:
+        raise ValueError(found)
+    command("fsck")
+    for name in damaged:
+        (root / name).unlink()
+    command("checkout", "--force", "--memory", "32MiB", "HEAD", "--", *damaged)
+    for name, (_, data) in damaged.items():
+        if (root / name).read_bytes() != data:
+            raise ValueError(f"{name}: damaged file was not restored exactly")
+    return len(expected), sum(map(len, expected.values())), len(damaged)
 
 
 if __name__ == "__main__":
     dvn = Path(sys.argv[1]).resolve()
     rounds = int(sys.argv[2]) if len(sys.argv) > 2 else 1
     first = int(sys.argv[3]) if len(sys.argv) > 3 else 0
-    pairs = changed = 0
+    pairs = changed = damaged = 0
     for case in range(first, first + rounds):
         print(f"Round {case}", flush=True)
         with tempfile.TemporaryDirectory(prefix="dvn-pairs-") as folder:
-            count, rows = run(dvn, Path(folder), case)
+            count, rows, broken = run(dvn, Path(folder), case)
         pairs += count
         changed += rows
-    print(f"{pairs} pairs, {changed} changed rows, {2 * pairs} diffs and {2 * pairs} restores")
+        damaged += broken
+    print(f"{pairs} pairs, {changed} changed rows, {2 * pairs} restores, plus {damaged} damaged files restored")

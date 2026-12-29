@@ -27,8 +27,8 @@ jobs:
       - name: Git and dvn in random order
         shell: bash
         run: |
-          from=$((GITHUB_RUN_NUMBER * 300))
-          DVN_MIXED="$from-$((from + 300))" cargo +stable test --release --locked -p dvn-cli --test git more_mixed -- --ignored
+          from=$((GITHUB_RUN_NUMBER * 600))
+          DVN_MIXED="$from-$((from + 599))" cargo +stable test --release --locked -p dvn-cli --test git more_mixed -- --ignored
 
   # A fuzzer grows new files from one of every format and watches what the readers do.
   fuzz:

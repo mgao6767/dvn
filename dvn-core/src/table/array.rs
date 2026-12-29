@@ -6,12 +6,14 @@ use super::{
     layout::{COLUMNS, Column, Format, HEADER, Kind, plain, uint},
     r_stream::{Step, Stop, answer},
 };
+use crate::table::reader::{Coverage, Decode, Schema};
 use crate::{
     Result,
     report::Report,
     rows::{self, Text},
 };
 use scale::Scale;
+use std::borrow::Cow;
 use std::ops::Range;
 
 mod container;
@@ -28,6 +30,8 @@ const BAD: &str = "the array header cannot be read";
 const TYPE: &str = "the array is not of a supported numeric type";
 const LARGE: &str = "the arrays exceed the memory available to the reader";
 
+pub(super) const HDF5: &[u8] = b"\x89HDF\r\n\x1a\n";
+
 pub(crate) fn starts(head: &[u8]) -> Option<Format> {
     if head.starts_with(b"\x93NUMPY") {
         Some(Format::Npy)
@@ -37,7 +41,7 @@ pub(crate) fn starts(head: &[u8]) -> Option<Format> {
         && head.get(10..30).is_some_and(|v| v.trim_ascii() == b"T")
     {
         Some(Format::Fits)
-    } else if head.starts_with(b"\x89HDF\r\n\x1a\n") {
+    } else if head.starts_with(HDF5) {
         Some(Format::Hdf5)
     } else if matches!(head, [b'C', b'D', b'F', 1 | 2 | 5, ..]) {
         Some(Format::Netcdf)
@@ -47,12 +51,6 @@ pub(crate) fn starts(head: &[u8]) -> Option<Format> {
         Some(Format::Nifti)
     } else if mrc::starts(head) {
         Some(Format::Mrc)
-    } else if (9..usize::BITS)
-        .map(|n| 1usize << n)
-        .take_while(|&n| n < head.len())
-        .any(|n| head[n..].starts_with(b"\x89HDF\r\n\x1a\n"))
-    {
-        Some(Format::Hdf5)
     } else {
         gzip::format(head)
     }
@@ -403,7 +401,7 @@ impl<T> Array<T> {
     }
 }
 
-impl<T: Text> Rows for Array<T> {
+impl<T: Text> Schema for Array<T> {
     fn columns(&self) -> &[Column] {
         &self.columns
     }
@@ -413,18 +411,6 @@ impl<T: Text> Rows for Array<T> {
     }
     fn count(&self) -> u64 {
         self.parts.last().unwrap().rows.end
-    }
-    fn sparse(&self, row: u64) -> Option<(&'static str, u64)> {
-        self.zeros(row)
-    }
-    fn groups(&self, column: usize, visit: &mut dyn FnMut(&str, Range<u64>)) {
-        if self.long && column == 0 {
-            for part in &self.parts {
-                if !part.rows.is_empty() {
-                    visit(&part.name, part.rows.clone())
-                }
-            }
-        }
     }
     fn coding(&self) -> (Format, bool) {
         (self.format, self.parts[0].grid.big)
@@ -441,12 +427,6 @@ impl<T: Text> Rows for Array<T> {
                 .iter()
                 .any(|part| part.grid.scale.by_value(part.grid.kind))
     }
-    fn named(&self) -> bool {
-        self.long
-    }
-    fn complete(&self) -> bool {
-        self.complete
-    }
     fn holds(&self, column: usize) -> &'static str {
         if self.long && column < 2 {
             "text"
@@ -460,43 +440,36 @@ impl<T: Text> Rows for Array<T> {
             "number"
         }
     }
-    fn read(&mut self, rows: Range<u64>, into: &mut Vec<u8>) -> Result<bool> {
-        if rows.start > rows.end || rows.end > self.count() {
-            return Ok(false);
-        }
-        if self.long {
-            return self.lines(rows, into);
-        }
-        if let Packing::Bits(bits) = self.parts[0].grid.packing {
-            let w = self.width() as u64;
-            self.data.bits(
-                bits,
-                self.parts[0].offset,
-                rows.start * w..rows.end * w,
-                into,
-            )?;
-            return Ok(true);
-        }
-        let at = |i| self.parts[0].offset + i * self.width() as u64;
-        let range = at(rows.start)..at(rows.end);
-        self.data.read(range, into)?;
-        Ok(true)
+    fn named(&self) -> bool {
+        self.long
     }
-    fn value(&self, column: usize, cell: &[u8]) -> Vec<u8> {
+}
+
+impl<T: Text> Decode for Array<T> {
+    fn value<'a>(&self, column: usize, cell: &'a [u8]) -> Cow<'a, [u8]> {
         if self.long && column == 2 && self.sample(cell).0.grid.kind == Type::Object {
-            return self.literal(cell).unwrap_or_default().as_bytes().to_vec();
+            return self
+                .literal(cell)
+                .unwrap_or_default()
+                .as_bytes()
+                .to_vec()
+                .into();
         }
         if self.long && column == 2 && self.sample(cell).0.grid.kind == Type::Text {
             // Distinguish empty text from a missing value and "1" from 1.
-            return self.field(column, cell).map_or_else(Vec::new, |s| {
-                let mut value = vec![0];
-                value.extend(s.as_bytes());
-                value
-            });
+            return self
+                .field(column, cell)
+                .map_or_else(Vec::new, |s| {
+                    let mut value = vec![0];
+                    value.extend(s.as_bytes());
+                    value
+                })
+                .into();
         }
         self.written_value(column, cell)
             .unwrap_or_default()
             .into_bytes()
+            .into()
     }
     fn amount(&self, column: usize, cell: &[u8]) -> Option<Number> {
         if self.long {
@@ -543,11 +516,54 @@ impl<T: Text> Rows for Array<T> {
             None => Value::Missing,
         })
     }
-    fn offset(&mut self, _: u64) -> Result<Option<u64>> {
-        Ok(None)
+}
+
+impl<T: Text> Coverage for Array<T> {
+    fn complete(&self) -> bool {
+        self.complete
     }
     fn notes(&self, _: u64) -> Option<Vec<String>> {
         Some(self.notes.clone())
+    }
+}
+
+impl<T: Text> Rows for Array<T> {
+    fn sparse(&self, row: u64) -> Option<(&'static str, u64)> {
+        self.zeros(row)
+    }
+    fn groups(&self, column: usize, visit: &mut dyn FnMut(&str, Range<u64>)) {
+        if self.long && column == 0 {
+            for part in &self.parts {
+                if !part.rows.is_empty() {
+                    visit(&part.name, part.rows.clone())
+                }
+            }
+        }
+    }
+    fn read(&mut self, rows: Range<u64>, into: &mut Vec<u8>) -> Result<bool> {
+        if rows.start > rows.end || rows.end > self.count() {
+            return Ok(false);
+        }
+        if self.long {
+            return self.lines(rows, into);
+        }
+        if let Packing::Bits(bits) = self.parts[0].grid.packing {
+            let w = self.width() as u64;
+            self.data.bits(
+                bits,
+                self.parts[0].offset,
+                rows.start * w..rows.end * w,
+                into,
+            )?;
+            return Ok(true);
+        }
+        let at = |i| self.parts[0].offset + i * self.width() as u64;
+        let range = at(rows.start)..at(rows.end);
+        self.data.read(range, into)?;
+        Ok(true)
+    }
+    fn offset(&mut self, _: u64) -> Result<Option<u64>> {
+        Ok(None)
     }
 }
 

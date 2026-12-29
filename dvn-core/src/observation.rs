@@ -4,6 +4,7 @@ use crate::{
     Error, Paint, Repo, Result, ShowOptions, Tone, Value,
     format::{Id, hex},
     json,
+    model::Tree,
     pack::Store,
     rows,
     table::lookup,
@@ -88,22 +89,18 @@ impl Observation {
     }
 }
 
-pub(crate) enum Change {
-    Changed(Observation),
-    Inherited(Option<Id>),
-}
-
 pub(crate) struct Search {
-    pub path: String,
+    path: String,
     key: BTreeMap<String, String>,
     columns: Vec<String>,
     opts: ShowOptions,
     store: Option<Store>,
+    blocks: lookup::Blocks,
     // In a linear history the parent just read is the next commit.
     last: Option<(Id, Option<Values>)>,
 }
 impl Search {
-    pub fn new(path: &str, options: ShowOptions, pairs: &[String]) -> Result<Self> {
+    pub fn new(path: &str, options: ShowOptions, pairs: &[String], room: usize) -> Result<Self> {
         let mut key = BTreeMap::new();
         let columns = options.columns;
         for pair in pairs {
@@ -133,37 +130,44 @@ impl Search {
             columns,
             opts,
             store: None,
+            blocks: lookup::Blocks::new(room),
             last: None,
         })
     }
+    /// Compare the selected values with the first parent. The history
+    /// walk owns the order in which other parents are considered.
     pub fn change(
         &mut self,
         repo: &Repo,
         commit: Id,
-        history: &crate::history::History,
-        old: Option<Id>,
-        new: Option<Id>,
-    ) -> Result<Change> {
-        let parents = &history.commits[&commit];
-        let after = self.read(repo, commit, new)?;
-        let before = self.read(repo, parents.parent.unwrap_or(commit), old)?;
+        parent: Option<Id>,
+        old: &Tree,
+        new: &Tree,
+    ) -> Result<Option<Observation>> {
+        let after = self.read(repo, commit, new.get(&self.path).copied())?;
+        let before = self.read(repo, parent.unwrap_or(commit), old.get(&self.path).copied())?;
         if before == after {
-            return Ok(Change::Inherited(parents.parent));
+            return Ok(None);
         }
-        // An ordinary merge often takes the whole file. Otherwise,
-        // compare just the selected values, as for the first parent.
-        for &side in &parents.merged {
-            let file = history.tree(repo, Some(side))?.get(&self.path).copied();
-            if file == new || self.read(repo, side, file)? == after {
-                return Ok(Change::Inherited(Some(side)));
-            }
-        }
-        Ok(Change::Changed(Observation {
+        Ok(Some(Observation {
             path: self.path.clone(),
             key: self.key.clone(),
             old: before,
             new: after,
         }))
+    }
+    /// A merge often takes the whole file. Otherwise compare just the
+    /// requested values in the two versions.
+    pub fn inherited(
+        &mut self,
+        repo: &Repo,
+        parent: Id,
+        files: &Tree,
+        new: &Tree,
+        change: &Observation,
+    ) -> Result<bool> {
+        let file = files.get(&self.path).copied();
+        Ok(file == new.get(&self.path).copied() || self.read(repo, parent, file)? == change.new)
     }
     fn read(&mut self, repo: &Repo, commit: Id, file: Option<Id>) -> Result<Option<Values>> {
         let Some(file) = file else { return Ok(None) };
@@ -181,6 +185,7 @@ impl Search {
             None => self.store.insert(repo.store()?),
         };
         let mut query = lookup::Query {
+            blocks: &mut self.blocks,
             path: &self.path,
             key: &self.key,
             columns: &self.columns,

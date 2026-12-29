@@ -1,3 +1,6 @@
+mod merges;
+mod transfers;
+
 use super::*;
 
 fn share(w: &World) -> Folder {
@@ -6,7 +9,6 @@ fn share(w: &World) -> Folder {
     p.ok(&["remote", "add", "origin", "../data.dvn"]);
     p
 }
-
 fn reader(w: &World) -> Folder {
     w.folder(".").git(&["clone", "-q", "paper", "reader"]);
     let r = w.folder("reader");
@@ -14,7 +16,6 @@ fn reader(w: &World) -> Folder {
     r.ok(&["remote", "add", "origin", "../data.dvn"]);
     r
 }
-
 // For these histories every Git commit has a corresponding data commit.
 // Compare the drawing with Git, including lines between commits.
 fn same_graph(p: &Folder) {
@@ -60,11 +61,18 @@ fn one_fetch_serves_an_old_tag_and_the_current_branch() {
     r.ok(&["checkout", "--lock"]);
     assert_eq!(r.read("data/a.csv"), A1);
     assert_eq!(r.read("data/b.csv"), B1);
-    assert_eq!(r.json(&["fetch"]).pop().unwrap()["bytes"], 0);
+    let fetched = r.json(&["fetch"]).pop().unwrap();
+    assert_eq!(fetched["bytes"], 0);
+    assert_eq!(
+        fetched["data"],
+        r.json(&["log", "git:submitted"])[0]["data"]
+    );
     r.git(&["switch", "main"]);
     assert!(r.held("data/a.csv"));
     r.write("data/a.csv", A3);
-    assert_eq!(r.json(&["fetch"]).pop().unwrap()["chunks"], 0);
+    let fetched = r.json(&["fetch"]).pop().unwrap();
+    assert_eq!(fetched["chunks"], 0);
+    assert_eq!(fetched["data"], p.json(&["log"])[0]["data"]);
     r.refused(&["checkout", "--lock"], "pending-changes");
     assert_eq!(r.read("data/a.csv"), A3);
     r.remove("data/a.csv");
@@ -216,7 +224,6 @@ fn equal_data_does_not_join_histories_and_a_push_cannot_drop_a_coauthors_work() 
     r.git(&["switch", "--detach", "HEAD~1"]);
     r.refused(&["push"], "follows-git");
 }
-
 fn record_old_lock(p: &Folder) {
     let old = p.read("dvn.lock");
     let lock = old
@@ -269,166 +276,6 @@ fn a_legacy_lock_starts_a_shareable_line_without_publishing_other_branches() {
     );
     p.ok(&["gc"]);
     p.ok(&["verify"]);
-}
-
-#[test]
-fn a_conflict_resolved_with_ours_keeps_the_other_history() {
-    let w = World::new();
-    let p = share(&w);
-    p.git(&["switch", "-c", "side"]);
-    p.write("data/a.csv", A2);
-    p.save("theirs");
-    p.git(&["switch", "main"]);
-    p.write("data/a.csv", A3);
-    p.save("ours");
-    p.git(&["tag", "before"]);
-    assert_eq!(p.run_git(&["merge", "side"]).code, Some(1));
-    p.git(&["checkout", "--ours", "--", "dvn.lock"]);
-    p.record("keep ours");
-    p.git(&["tag", "-a", "after", "-m", "merged"]);
-    p.write("code.py", "print(2)\n");
-    p.record("only code");
-    p.ok(&["push"]);
-    let r = reader(&w);
-    r.ok(&["fetch"]);
-    r.ok(&["checkout", "--lock"]);
-    assert_eq!(r.read("data/a.csv"), A3);
-    let log = r.json(&["log"]);
-    assert_eq!(log[0]["message"], "keep ours");
-    assert_eq!(
-        log[0]["git"],
-        serde_json::json!(["after", "main", "origin/main"])
-    );
-    assert_eq!(
-        r.json(&["show", "HEAD^"])[0]["git"],
-        serde_json::json!(["before"])
-    );
-    // A Git tag can still name the merge after Git has moved on to code edits.
-    assert_eq!(r.json(&["show", "git:after"])[0]["id"], log[0]["id"]);
-    assert_eq!(r.json(&["log", "git:before..git:after"])[2]["commits"], 2);
-    assert_eq!(r.json(&["log", "git:after^2"])[0]["message"], "theirs");
-    assert_eq!(r.json(&["log", "git:origin/side"])[0]["message"], "theirs");
-    assert_eq!(
-        r.json(&["diff", "git:before...git:origin/side"]),
-        r.json(&["diff", "HEAD^1...HEAD^2"])
-    );
-    assert!(
-        r.ok(&["log", "--oneline"])
-            .out
-            .lines()
-            .next()
-            .unwrap()
-            .contains("git:main")
-    );
-    assert_eq!(r.json(&["log", "HEAD^1"])[0]["message"], "ours");
-    assert_eq!(r.json(&["log", "HEAD^2"])[0]["message"], "theirs");
-}
-
-#[test]
-fn the_same_correction_on_two_branches_keeps_each_message() {
-    let w = World::new();
-    let p = share(&w);
-    p.git(&["switch", "-c", "private"]);
-    p.write("data/a.csv", A2);
-    p.save("private investigation");
-    p.git(&["switch", "main"]);
-    p.write("data/a.csv", A2);
-    p.save("published correction");
-    p.ok(&["push"]);
-    let r = reader(&w);
-    r.ok(&["fetch"]);
-    assert_eq!(r.json(&["log"])[0]["message"], "published correction");
-    assert!(!r.ok(&["log"]).out.contains("private investigation"));
-}
-
-#[test]
-fn a_lock_copied_from_another_branch_cannot_send_its_history_by_accident() {
-    let w = World::new();
-    let p = share(&w);
-    p.git(&["switch", "-c", "private"]);
-    p.write("data/a.csv", PRECIOUS);
-    p.save("not for main");
-    p.git(&["switch", "main"]);
-    p.git(&["restore", "--source=private", "dvn.lock"]);
-    p.refused(&["push"], "pending-changes");
-    assert_eq!(
-        w.folder("data.dvn").json(&["verify"]).pop().unwrap()["commits"],
-        0
-    );
-}
-
-#[test]
-fn after_a_fast_forward_a_coauthor_can_commit_on_the_new_tip() {
-    let w = World::new();
-    let p = share(&w);
-    p.git(&["switch", "-c", "edit"]);
-    p.write("data/a.csv", A2);
-    p.save("first correction");
-    p.write("data/a.csv", A3);
-    p.save("second correction");
-    p.git(&["switch", "main"]);
-    p.git(&["merge", "--ff-only", "edit"]);
-    p.ok(&["push"]);
-    let r = reader(&w);
-    r.ok(&["fetch"]);
-    r.ok(&["checkout", "--lock"]);
-    let log = r.json(&["log"]);
-    assert_eq!(log[3]["commits"], 3);
-    assert_eq!(log[0]["message"], "second correction");
-    assert_eq!(log[1]["message"], "first correction");
-    r.write("data/b.csv", B3);
-    r.save("add funds");
-    assert_eq!(r.json(&["log"])[0]["parent"], log[0]["id"]);
-    r.ok(&["push"]);
-}
-
-#[test]
-fn a_nested_merge_can_be_shared_in_one_push() {
-    let w = World::new();
-    let p = share(&w);
-    p.git(&["switch", "-c", "rates"]);
-    p.write("data/a.csv", A2);
-    p.save("rates");
-    p.git(&["switch", "main"]);
-    p.write("data/b.csv", B2);
-    p.save("funds");
-    p.git(&["merge", "--no-edit", "rates"]);
-    p.git(&["switch", "-c", "extra", "rates"]);
-    p.write("data/c.csv", C);
-    p.ok(&["add", "data/c.csv"]);
-    p.save("extra");
-    p.git(&["switch", "main"]);
-    p.git(&["merge", "--no-edit", "extra"]);
-    p.ok(&["push"]);
-    let r = reader(&w);
-    r.refused(&["log"], "not-held");
-    r.refused(&["log", "git:HEAD"], "not-held");
-    r.ok(&["fetch"]);
-    r.ok(&["checkout", "--lock"]);
-    assert_eq!(r.json(&["log", "HEAD^1^2"])[0]["message"], "rates");
-    same_graph(&r);
-    assert_eq!(r.json(&["log", "HEAD^2"])[0]["message"], "extra");
-    assert_eq!(r.json(&["log"])[6]["commits"], 6);
-    r.settled();
-    r.ok(&["verify"]);
-}
-
-#[test]
-fn a_stopped_transfer_keeps_the_previous_state() {
-    let w = World::new();
-    let p = share(&w);
-    p.ok(&["push"]);
-    let r = reader(&w);
-    for point in ["receive-chunks", "receive-records", "fetch-lock"] {
-        let stopped = r.with("DVN_TEST_STOP", point).run(&["fetch"]);
-        assert_eq!(stopped.code, Some(86), "{}", stopped.all);
-        r.ok(&["recover"]);
-        assert!(!r.held("data/a.csv"));
-        assert!(!r.exists("data/a.csv"));
-    }
-    r.ok(&["fetch"]);
-    r.ok(&["checkout", "--lock"]);
-    assert_eq!(r.read("data/a.csv"), A1);
 }
 
 #[test]
@@ -497,6 +344,103 @@ fn the_log_follows_a_key_through_reordering_and_deletion() {
     p.write("data/a.csv", "loan,rate\n2,7\n2,8\n");
     p.save("ambiguous");
     p.refused(&log, "duplicate-key");
+}
+
+#[test]
+fn a_quote_in_a_measurement_does_not_hide_the_next_key() {
+    let w = World::new();
+    let p = w.folder("data");
+    p.ok(&["init"]);
+    p.write("sizes.csv", "id,width\n1,6\"\n2,8 mm\n");
+    p.ok(&["add", "sizes.csv"]);
+    p.ok(&["commit", "-m", "first"]);
+    p.write("sizes.csv", "id,width\n1,6\"\n2,9 mm\n");
+    p.ok(&["commit", "-am", "corrected"]);
+
+    let args = [
+        "log",
+        "--key",
+        "id=2",
+        "--columns",
+        "width",
+        "--",
+        "sizes.csv",
+    ];
+    let lines = p.json(&args);
+    assert_eq!(lines[0]["observation"]["old"]["width"], "8 mm");
+    assert_eq!(lines[0]["observation"]["new"]["width"], "9 mm");
+    assert_eq!(lines[2]["commits"], 2);
+    // The t1 definition still treats every quote as a delimiter.
+    p.refused(&["show", "--table-id", "sizes.csv"], "no-table-id");
+    p.write("sizes.csv", "id,width\n1,6\"\n2,9 mm\n2,12 mm\n");
+    p.ok(&["commit", "-am", "twice"]);
+    p.refused(&args, "duplicate-key");
+}
+
+#[test]
+fn a_measurement_before_a_separator_keeps_the_following_column() {
+    let w = World::new();
+    let p = w.folder("data");
+    p.ok(&["init"]);
+    let name = "sizes.csv";
+    p.write(name, "id,width,item\n1,6\",desk\n2,8 mm,table\n");
+    p.ok(&["add", name]);
+    p.ok(&["commit", "-m", "first"]);
+    p.write(name, "id,width,item\n1,6\",chair\n2,8 mm,table\n");
+    let shown = p.json(&["show", name]);
+    assert_eq!(shown[0]["columns"][2]["name"], "item");
+    assert_eq!(shown[1]["values"][1], "6\"");
+    assert_eq!(shown[1]["values"][2], "chair");
+    p.refused(&["show", "--table-id", name], "no-table-id");
+    for args in [
+        &["diff"][..],
+        &["diff", "--key", "id"],
+        &["diff", "--changed-in", "item"],
+    ] {
+        let lines = p.json(args);
+        assert_eq!(lines[0]["changed"], 1);
+        assert_eq!(lines[0]["columns"][2]["changed"], 1);
+        assert_eq!(lines[1]["old"][2], "desk");
+        assert_eq!(lines[1]["new"][2], "chair");
+    }
+    p.ok(&["commit", "-am", "changed"]);
+    let args = ["log", "--key", "id=1", "--", name];
+    let lines = p.json(&args);
+    assert_eq!(lines[0]["observation"]["old"]["item"], "desk");
+    assert_eq!(lines[0]["observation"]["new"]["item"], "chair");
+    assert_eq!(lines[0]["observation"]["new"]["width"], "6\"");
+    p.write(name, "id,width,item\n1,6\",chair\n1,8 mm,table\n");
+    p.ok(&["commit", "-am", "twice"]);
+    p.refused(&args, "duplicate-key");
+}
+
+#[test]
+fn row_history_names_one_file_even_after_deletion() {
+    let w = World::new();
+    let p = w.folder("history");
+    p.ok(&["init"]);
+    let file = "data/panel.csv";
+    p.write(file, "id,rate\n1,3\n");
+    p.ok(&["add", file]);
+    p.ok(&["commit", "-m", "one"]);
+    for count in 1..=2 {
+        if count == 2 {
+            p.remove(file);
+            p.ok(&["commit", "-am", "remove"]);
+        }
+        for (spec, error) in [
+            ("data", "unknown-path"),
+            ("data/", "unknown-path"),
+            ("data/*.csv", "usage"),
+            (".", "usage"),
+        ] {
+            assert_eq!(p.json(&["log", "--", spec])[count]["commits"], count);
+            p.refused(&["log", "--key", "id=1", "--", spec], error);
+        }
+        let log = p.json(&["log", "--graph", "--key", "id=1", "--", file]);
+        assert_eq!(log[count]["commits"], count);
+        assert_eq!(log[count - 1]["observation"]["new"]["rate"], "3");
+    }
 }
 
 #[test]

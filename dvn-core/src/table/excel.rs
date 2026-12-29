@@ -9,7 +9,10 @@
 //! date as a date, and of a formula its last result. A text that reads like something else,
 //! such as a number, starts with an apostrophe, which is how Excel marks it too. So two
 //! cells are the same text only if they hold the same value of the same kind.
+
+mod cells;
 mod spaces;
+
 use super::diff::Answer;
 use super::layout::Format;
 use crate::{
@@ -18,9 +21,9 @@ use crate::{
     rows::Text,
 };
 use calamine::{
-    Data, DataRef, ExcelDateTime, Reader, SheetType, SheetVisible, Xls, XlsError, XlsOptions, Xlsb,
-    Xlsx,
+    Data, DataRef, Reader, SheetType, SheetVisible, Xls, XlsError, XlsOptions, Xlsb, Xlsx,
 };
+use cells::{field, write};
 use std::{
     collections::BTreeMap,
     io::{self, Read, Seek, SeekFrom},
@@ -32,6 +35,7 @@ use std::{
 pub(crate) fn zipped(head: &[u8]) -> bool {
     head.starts_with(b"PK\x03\x04") && !super::array::archive(head)
 }
+
 /// Whether a file starts as a workbook before Excel 2007 does. So do documents of Word,
 /// and a workbook of today that has a password.
 pub(crate) fn old(head: &[u8]) -> bool {
@@ -45,12 +49,13 @@ const NO_CELLS: &str = "the sheet has no cells";
 
 /// Parts that no workbook has more of.
 const PARTS: usize = 1 << 16;
+
 /// Bytes that a workbook may take in memory, given what a command may hold on its way.
 pub(crate) fn room(memory: usize) -> usize {
     (memory / 4).clamp(64 << 20, 1 << 30)
 }
-
 type Failed = Arc<Mutex<Option<Error>>>;
+
 /// A file for a crate that reads and seeks. Why it could not be read is kept, because the
 /// crate only passes on that something went wrong.
 struct Bytes<T> {
@@ -59,6 +64,7 @@ struct Bytes<T> {
     at: u64,
     failed: Failed,
 }
+
 impl<T: Text> Read for Bytes<T> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
         if self.at >= self.size || into.is_empty() {
@@ -78,6 +84,7 @@ impl<T: Text> Read for Bytes<T> {
         }
     }
 }
+
 impl<T> Seek for Bytes<T> {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
         let at = match to {
@@ -95,12 +102,14 @@ impl<T> Seek for Bytes<T> {
 #[derive(Clone, Copy)]
 pub(crate) struct Held<'a>(pub &'a [u8]);
 const PIECE: u64 = 1 << 16;
+
 impl Held<'_> {
     fn part(&self, range: Range<u64>) -> &[u8] {
         let stop = range.end.min(self.0.len() as u64) as usize;
         self.0.get(range.start as usize..stop).unwrap_or(&[])
     }
 }
+
 impl Text for Held<'_> {
     fn after(&mut self, at: u64, end: u64) -> Result<&[u8]> {
         Ok(self.part(at..(at - at % PIECE + PIECE).min(end)))
@@ -133,6 +142,7 @@ pub(crate) struct Book {
     /// What every other sheet holds, by its name. None if it cannot be read.
     pub others: BTreeMap<String, Option<Id>>,
 }
+
 impl Book {
     pub fn name(&self) -> &str {
         &self.sheets[self.chosen]
@@ -177,6 +187,7 @@ pub(crate) fn read<T: Text>(
     }
     opened.unwrap_or(Ok(Opened::Refused(DAMAGED)))
 }
+
 /// Read a workbook as Excel writes it since 2007.
 fn packed<T: Text>(
     bytes: Bytes<T>,
@@ -254,6 +265,7 @@ fn packed<T: Text>(
         true => cells!(Xlsb::new(bytes), Format::Xlsb),
     }
 }
+
 /// The same for a workbook of Excel before 2007.
 fn binary<T: Text>(
     bytes: Bytes<T>,
@@ -306,6 +318,7 @@ fn borrowed(value: &Data) -> DataRef<'_> {
         Data::Empty => DataRef::Empty,
     }
 }
+
 /// The sheets of cells with their names, and whether they are not hidden.
 fn sheets(all: &[calamine::Sheet]) -> Vec<(String, bool)> {
     let sheets = all.iter().filter(|sheet| sheet.typ == SheetType::WorkSheet);
@@ -313,6 +326,7 @@ fn sheets(all: &[calamine::Sheet]) -> Vec<(String, bool)> {
         .map(|sheet| (sheet.name.clone(), sheet.visible == SheetVisible::Visible))
         .collect()
 }
+
 /// Read the sheet that was asked for, and the others if they are wanted. `cells` gives a
 /// sheet as text.
 fn chosen(
@@ -380,6 +394,7 @@ struct Found {
     sorted: bool,
     room: usize,
 }
+
 impl Found {
     fn new(room: usize) -> Self {
         Self {
@@ -484,233 +499,6 @@ impl Found {
         Ok(Ok(out))
     }
 }
-/// Write a value as a field of delimited text.
-fn field(text: &[u8], out: &mut Vec<u8>) {
-    let quoted = text.starts_with(b"\xef\xbb\xbf")
-        || text
-            .iter()
-            .any(|b| matches!(b, b',' | b';' | b'|' | b'\t' | b'"'));
-    if !quoted {
-        return out.extend_from_slice(text);
-    }
-    out.push(b'"');
-    for &b in text {
-        if b == b'"' {
-            out.push(b'"')
-        }
-        out.push(b)
-    }
-    out.push(b'"')
-}
-
-/// Write what a cell holds, in one line. Nothing for a cell that holds nothing.
-fn write(value: &DataRef<'_>, into: &mut Vec<u8>) {
-    match value {
-        DataRef::Empty => {}
-        DataRef::Int(n) => into.extend_from_slice(n.to_string().as_bytes()),
-        DataRef::Float(v) => number(*v, into),
-        DataRef::Bool(true) => into.extend_from_slice(b"TRUE"),
-        DataRef::Bool(false) => into.extend_from_slice(b"FALSE"),
-        DataRef::Error(error) => line(&error.to_string(), into),
-        DataRef::String(s) => text(s, into),
-        DataRef::SharedString(s) => text(s, into),
-        DataRef::DateTime(when) => date(when, into),
-        // A workbook may say that anything is a date. What a text is never written as is
-        // kept, and the rest is written so that no text reads the same.
-        DataRef::DateTimeIso(s) | DataRef::DurationIso(s) => match other(s) {
-            true if !s.starts_with('\'') => line(s, into),
-            _ => {
-                into.extend_from_slice(b"#DATE:");
-                for b in s.bytes() {
-                    into.extend_from_slice(format!("{b:02X}").as_bytes())
-                }
-            }
-        },
-    }
-}
-/// A number with all of its digits and no more.
-fn number(v: f64, into: &mut Vec<u8>) {
-    // Not -0.
-    let v = if v == 0.0 { 0.0 } else { v };
-    let digits = format!("{v:?}");
-    into.extend_from_slice(digits.strip_suffix(".0").unwrap_or(&digits).as_bytes())
-}
-/// A day, a time of day, both, or a length of time.
-fn date(when: &ExcelDateTime, into: &mut Vec<u8>) {
-    const DAY: f64 = 86_400_000.0;
-    let v = when.as_f64();
-    let clock = |sign: &str, hours: u64, rest: u64| {
-        let (minutes, seconds, parts) = (rest / 60_000, rest / 1000 % 60, rest % 1000);
-        let mut text = format!("{sign}{hours:02}:{minutes:02}:{seconds:02}");
-        if parts != 0 {
-            text.push_str(&format!(".{parts:03}"))
-        }
-        text
-    };
-    if when.is_duration() {
-        let all = (v * DAY).round();
-        if !all.is_finite() || all.abs() >= 9e15 {
-            return number(v, into);
-        }
-        let sign = if all < 0.0 { "-" } else { "" };
-        let all = all.abs() as u64;
-        into.extend_from_slice(clock(sign, all / 3_600_000, all % 3_600_000).as_bytes())
-    } else if (0.0..2_958_466.0).contains(&v) {
-        let (year, month, day, hour, minute, second, parts) = when.to_ymd_hms_milli();
-        let rest = u64::from(minute) * 60_000 + u64::from(second) * 1000 + u64::from(parts);
-        match (v >= 1.0, hour != 0 || rest != 0) {
-            (false, _) => into.extend_from_slice(clock("", hour.into(), rest).as_bytes()),
-            (true, time) => {
-                let day = format!("{year:04}-{month:02}-{day:02}");
-                into.extend_from_slice(day.as_bytes());
-                if time {
-                    into.push(b' ');
-                    into.extend_from_slice(clock("", hour.into(), rest).as_bytes())
-                }
-            }
-        }
-    } else {
-        number(v, into)
-    }
-}
-/// A text. One that reads like a value of another kind is marked.
-fn text(text: &str, into: &mut Vec<u8>) {
-    if other(text) {
-        into.push(b'\'')
-    }
-    line(text, into)
-}
-/// Whether a number, a date, a truth value or an error may be written like this, or a text
-/// with a mark. Too many texts are harmless, and too few would make two values one.
-fn other(text: &str) -> bool {
-    let Some(first) = text.bytes().next() else {
-        return false;
-    };
-    let within = |all: &[u8]| text.bytes().all(|b| all.contains(&b));
-    match first {
-        b'\'' => true,
-        b'#' => !text.bytes().any(|b| b == b' ' || b.is_ascii_lowercase()),
-        b'0'..=b'9' | b'-' | b'+' | b'.' if within(b"0123456789-+:., TZPYMWDHSeE") => true,
-        b'P' => within(b"0123456789-+:.,TZPYMWDHS") && text.bytes().any(|b| b.is_ascii_digit()),
-        _ => matches!(text, "TRUE" | "FALSE") || text.parse::<f64>().is_ok(),
-    }
-}
-/// Text in one line, without bytes that a file of text does not have.
-fn line(text: &str, into: &mut Vec<u8>) {
-    for b in text.bytes() {
-        match b {
-            b'\\' => into.extend_from_slice(b"\\\\"),
-            b'\n' => into.extend_from_slice(b"\\n"),
-            b'\r' => into.extend_from_slice(b"\\r"),
-            0 => into.extend_from_slice(b"\\0"),
-            _ => into.push(b),
-        }
-    }
-}
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use calamine::{CellErrorType, ExcelDateTimeType};
-
-    fn written(value: DataRef<'_>) -> String {
-        let mut out = Vec::new();
-        write(&value, &mut out);
-        String::from_utf8(out).unwrap()
-    }
-    fn when(v: f64, kind: ExcelDateTimeType) -> DataRef<'static> {
-        DataRef::DateTime(ExcelDateTime::new(v, kind, false))
-    }
-
-    #[test]
-    fn a_value_is_written_as_it_is_stored() {
-        assert_eq!(written(DataRef::Empty), "");
-        assert_eq!(written(DataRef::Int(-7)), "-7");
-        for (v, text) in [
-            (5.0, "5"),
-            (-0.0, "0"),
-            (0.1 + 0.2, "0.30000000000000004"),
-            (1e21, "1e21"),
-            (-2.5e-9, "-2.5e-9"),
-        ] {
-            assert_eq!(written(DataRef::Float(v)), text)
-        }
-        assert_eq!(written(DataRef::Bool(true)), "TRUE");
-        assert_eq!(written(DataRef::Error(CellErrorType::Div0)), "#DIV/0!");
-        assert_eq!(written(DataRef::String("a\nb\\c".into())), "a\\nb\\\\c");
-        assert_eq!(written(DataRef::SharedString("")), "");
-    }
-    #[test]
-    fn days_and_times_read_as_such() {
-        let day = ExcelDateTimeType::DateTime;
-        assert_eq!(written(when(45943.0, day)), "2025-10-13");
-        assert_eq!(written(when(45943.541, day)), "2025-10-13 12:59:02.400");
-        assert_eq!(written(when(0.5, day)), "12:00:00");
-        assert_eq!(written(when(-3.0, day)), "-3");
-        assert_eq!(written(when(1.5, ExcelDateTimeType::TimeDelta)), "36:00:00");
-        assert_eq!(
-            written(when(-0.25, ExcelDateTimeType::TimeDelta)),
-            "-06:00:00"
-        );
-    }
-    /// Whatever a cell of another kind is written as, a text that reads the same is marked.
-    #[test]
-    fn a_text_is_never_taken_for_another_kind() {
-        let day = ExcelDateTimeType::DateTime;
-        let others = [
-            DataRef::Int(12),
-            DataRef::Float(-0.5),
-            DataRef::Float(1e21),
-            DataRef::Float(f64::NAN),
-            DataRef::Float(f64::INFINITY),
-            DataRef::Bool(false),
-            DataRef::Error(CellErrorType::NA),
-            DataRef::Error(CellErrorType::Name),
-            when(45943.541, day),
-            when(0.25, day),
-            when(-9.0, ExcelDateTimeType::TimeDelta),
-            DataRef::DateTimeIso("2024-01-05T10:00:00Z".into()),
-            DataRef::DurationIso("PT1H30M".into()),
-            DataRef::DateTimeIso("no date".into()),
-            DataRef::DateTimeIso("'12".into()),
-            DataRef::String("'quoted".into()),
-        ];
-        for value in others {
-            let shown = written(value);
-            let text = written(DataRef::SharedString(&shown));
-            assert_eq!(text, format!("'{shown}"), "{shown}")
-        }
-        for plain in ["Sydney", "3M Company", "N/A", "PhD", "#1 seller", "true"] {
-            assert_eq!(written(DataRef::SharedString(plain)), plain)
-        }
-    }
-    #[test]
-    fn a_field_with_a_separator_is_quoted() {
-        let mut out = Vec::new();
-        for text in ["plain", "a,b", "say \"x\"", "1|2"] {
-            field(text.as_bytes(), &mut out);
-            out.push(b'\n')
-        }
-        assert_eq!(
-            String::from_utf8(out).unwrap(),
-            "plain\n\"a,b\"\n\"say \"\"x\"\"\"\n\"1|2\"\n"
-        )
-    }
-    #[test]
-    fn text_in_memory_is_read_piece_by_piece() {
-        let bytes: Vec<u8> = (0..PIECE as usize * 2 + 10)
-            .map(|n| (n % 251) as u8)
-            .collect();
-        let mut held = Held(&bytes);
-        let size = bytes.len() as u64;
-        assert_eq!(held.after(5, size).unwrap(), &bytes[5..PIECE as usize]);
-        assert_eq!(held.after(PIECE * 2, size).unwrap().len(), 10);
-        assert_eq!(held.after(size, size).unwrap(), &[] as &[u8]);
-        assert_eq!(held.before(PIECE, 0).unwrap(), &bytes[..PIECE as usize]);
-        assert_eq!(held.before(PIECE + 3, PIECE + 1).unwrap().len(), 2);
-        let (name, into, left) = held.piece(PIECE + 3);
-        assert_eq!((into, left), (3, PIECE - 3));
-        assert_eq!(name, held.piece(PIECE * 2 - 1).0);
-        assert_ne!(name, held.piece(0).0)
-    }
-}
+mod tests;

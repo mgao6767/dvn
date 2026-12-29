@@ -1,7 +1,10 @@
 //! What `diff` says about one file: a line that names it with all counts, then the rows
 //! that were asked for, then what was left out and how to see it.
+
+mod names;
+
 use crate::{
-    DiffOptions, Error, FileState, Profile, Result,
+    DiffOptions, FileState, Profile, Result,
     diff::Change,
     format::{Id, hex},
     found::{ColumnDiff, DiffItem, FileDiff, RowCounts, RowDiff, Sink, give},
@@ -11,10 +14,10 @@ use crate::{
     rows::group,
     table::show::{self, Column, Left, Look, Table},
 };
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
-};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub use names::split_names;
+pub(crate) use names::{find, hint, join, named, names_among, renames, several, unknown};
 
 /// Two versions of a file, or two files.
 pub(crate) struct Head {
@@ -27,6 +30,7 @@ pub(crate) struct Head {
     /// Which side is not held here: `old`, `new` or `both`.
     pub not_held: Option<&'static str>,
 }
+
 impl Head {
     fn bytes(&self) -> String {
         let (old, new) = self.sizes;
@@ -37,6 +41,7 @@ impl Head {
         }
     }
 }
+
 /// What a column is, for a program.
 #[derive(Default)]
 pub(crate) struct About {
@@ -53,6 +58,7 @@ pub(crate) struct About {
     pub within: Option<u64>,
     pub largest: Option<f64>,
 }
+
 impl About {
     fn called(&self) -> Called {
         Called {
@@ -61,6 +67,7 @@ impl About {
         }
     }
 }
+
 /// What a column is called.
 pub(crate) struct Called {
     pub name: Option<String>,
@@ -72,6 +79,7 @@ pub(crate) struct Counts {
     pub removed: u64,
     pub changed: u64,
 }
+
 /// What is known before the first row is shown.
 #[derive(Default)]
 pub(crate) struct Summary {
@@ -89,6 +97,7 @@ pub(crate) struct Summary {
     pub changed_in: Option<String>,
     pub notes: Vec<String>,
 }
+
 /// Which columns were found under the names that were asked for.
 #[derive(Default)]
 pub(crate) struct Names {
@@ -98,232 +107,6 @@ pub(crate) struct Names {
     /// For each pair of `DiffOptions::rename` whether a file had the old name, the new one,
     /// and both.
     renamed: BTreeMap<usize, [bool; 3]>,
-}
-impl Names {
-    /// Note the columns of the old and of the new version of a file, by their places.
-    fn see(&mut self, opts: &DiffOptions, file: &str, (old, new): (&[String], &[String])) {
-        if old.is_empty() && new.is_empty() {
-            return;
-        }
-        self.file.get_or_insert_with(|| {
-            let gone = old.iter().filter(|name| !new.contains(name));
-            (file.into(), new.iter().chain(gone).cloned().collect())
-        });
-        for (n, (was, now)) in opts.rename.iter().enumerate() {
-            let has = [!named(was, old).is_empty(), !named(now, new).is_empty()];
-            let found = self.renamed.entry(n).or_default();
-            found[0] |= has[0];
-            found[1] |= has[1];
-            found[2] |= has[0] && has[1]
-        }
-    }
-    /// Say if a name was not found in any of the files.
-    pub fn check(&self, opts: &DiffOptions) -> Result<()> {
-        let Some((file, all)) = &self.file else {
-            return Ok(());
-        };
-        let mut wanted = opts.changed_in.iter().chain(&opts.columns).chain(&opts.key);
-        if let Some(name) = wanted.find(|name| !self.found.contains(*name)) {
-            return Err(unknown(name, file, all));
-        }
-        for (n, (was, now)) in opts.rename.iter().enumerate() {
-            match self.renamed.get(&n).copied().unwrap_or_default() {
-                [_, _, true] => {}
-                [false, ..] => return Err(unknown(was, file, all)),
-                [_, false, _] => return Err(unknown(now, file, all)),
-                _ => {
-                    return Err(Error::invalid(format!(
-                        "no file has the column {was:?} in its old version and {now:?} in the new one"
-                    ))
-                    .named("unknown-column"));
-                }
-            }
-        }
-        Ok(())
-    }
-}
-/// That no table has such a column. `all` are the columns of `file`.
-pub(crate) fn unknown(name: &str, file: &str, all: &[String]) -> Error {
-    let mut text = format!("no table has a column {name:?}");
-    let near = all.iter().find(|other| plain(other) == plain(name));
-    // A name with a comma that was taken for several.
-    let within = all.iter().find(|other| resembles(name, other));
-    if let Some(near) = near {
-        text.push_str(&format!(". There is {:?}", bare(near)))
-    } else if let Some(name) = within {
-        text.push_str(&format!(
-            ". A name with a comma goes between double quotes: {}",
-            join(&[bare(name).into_owned()])
-        ))
-    }
-    Error::invalid(text).named("unknown-column").next(
-        "list the columns",
-        format!("dvn show --limit 0 --full -- {}", crate::word(file)),
-    )
-}
-fn plain(name: &str) -> String {
-    bare(name).trim().to_lowercase()
-}
-/// Whether someone who asks for a column most likely means this one: they look the same, or
-/// one is part of the other, which has a comma.
-fn resembles(wanted: &str, name: &str) -> bool {
-    let (wanted, name) = (plain(wanted), plain(name));
-    wanted == name || name.contains(',') && name.split(',').any(|part| part.trim() == wanted)
-}
-/// Whether these values of a first line are names, because one that is asked for is among
-/// them. A number stands for a column and is no name, unless there are not that many.
-pub(crate) fn names_among<'a>(
-    mut wanted: impl Iterator<Item = &'a String>,
-    line: &[Vec<u8>],
-) -> bool {
-    let line = line.iter().map(|value| String::from_utf8_lossy(value));
-    let line: Vec<_> = line.collect();
-    wanted.any(|name| {
-        !name.parse().is_ok_and(|n: usize| n <= line.len())
-            && line.iter().any(|value| resembles(name, value))
-    })
-}
-/// A name without the quotes that a file of text may have around it.
-pub(crate) fn bare(name: &str) -> Cow<'_, str> {
-    let inner = name.strip_prefix('"').and_then(|n| n.strip_suffix('"'));
-    match inner {
-        Some(inner) if inner.contains("\"\"") => inner.replace("\"\"", "\"").into(),
-        Some(inner) => inner.into(),
-        None => name.into(),
-    }
-}
-/// The names in a list as an option takes it: a comma is between two of them, and one that
-/// holds a comma or starts with a quote is between double quotes, as in a CSV file.
-#[doc(hidden)]
-pub fn split_names(text: &str) -> std::result::Result<Vec<String>, String> {
-    let mut names = Vec::new();
-    let mut rest = text;
-    loop {
-        let name = match rest.strip_prefix('"') {
-            None => {
-                let name = rest.split(',').next().unwrap_or_default();
-                rest = &rest[name.len()..];
-                if name.is_empty() {
-                    return Err("a name is missing beside a comma".into());
-                }
-                name.to_string()
-            }
-            Some(quoted) => {
-                let mut name = String::new();
-                rest = quoted;
-                loop {
-                    let Some((part, after)) = rest.split_once('"') else {
-                        return Err("a double quote is not closed".into());
-                    };
-                    name.push_str(part);
-                    rest = after;
-                    match after.strip_prefix('"') {
-                        Some(after) => {
-                            name.push('"');
-                            rest = after
-                        }
-                        None => break,
-                    }
-                }
-                name
-            }
-        };
-        names.push(name);
-        match rest.strip_prefix(',') {
-            Some(after) => rest = after,
-            None if rest.is_empty() => return Ok(names),
-            None => return Err("a comma is missing after a double quote".into()),
-        }
-    }
-}
-/// The same list as one text.
-pub(crate) fn join(names: &[String]) -> String {
-    let quoted =
-        |name: &String| match name.contains(',') || name.starts_with('"') || name.is_empty() {
-            true => format!("\"{}\"", name.replace('"', "\"\"")),
-            false => name.clone(),
-        };
-    names.iter().map(quoted).collect::<Vec<_>>().join(",")
-}
-fn exact<S: AsRef<str>>(wanted: &str, names: &[S]) -> Vec<usize> {
-    let is = |name: &str| name == wanted || bare(name) == wanted;
-    (0..names.len())
-        .filter(|&n| is(names[n].as_ref()))
-        .collect()
-}
-fn numbered(wanted: &str, count: usize) -> Vec<usize> {
-    let n = wanted.parse().ok().filter(|n| (1..=count).contains(n));
-    n.map(|n| n - 1).into_iter().collect()
-}
-/// The places of the columns with this name or, where it is no name, this number.
-pub(crate) fn named<S: AsRef<str>>(wanted: &str, names: &[S]) -> Vec<usize> {
-    match exact(wanted, names) {
-        found if found.is_empty() => numbered(wanted, names.len()),
-        found => found,
-    }
-}
-/// The same among the columns of two versions, where a column also goes by its old name.
-pub(crate) fn find(wanted: &str, columns: &[Called]) -> Vec<usize> {
-    for old in [false, true] {
-        let name = |c: &Called| if old { &c.old } else { &c.name }.clone();
-        let (places, names): (Vec<usize>, Vec<String>) = columns
-            .iter()
-            .enumerate()
-            .filter_map(|(n, c)| Some((n, name(c)?)))
-            .unzip();
-        let found = exact(wanted, &names);
-        if !found.is_empty() {
-            return found.into_iter().map(|n| places[n]).collect();
-        }
-    }
-    numbered(wanted, columns.len())
-}
-/// The columns that `DiffOptions::rename` pairs, by their places in the old and in the new
-/// version, or why it cannot.
-pub(crate) fn renames(
-    opts: &DiffOptions,
-    old: &[String],
-    new: &[String],
-) -> std::result::Result<Vec<(usize, usize)>, String> {
-    let mut pairs: Vec<(usize, usize)> = Vec::new();
-    for (was, now) in &opts.rename {
-        let (i, j) = (named(was, old), named(now, new));
-        for (name, found) in [(was, &i), (now, &j)] {
-            if found.len() > 1 {
-                return Err(several(name));
-            }
-        }
-        let (&[i], &[j]) = (&i[..], &j[..]) else {
-            continue;
-        };
-        if let Some(pair) = pairs.iter().find(|pair| pair.0 == i || pair.1 == j) {
-            let name = if pair.0 == i { was } else { now };
-            return Err(format!("--rename takes the column {name:?} twice"));
-        }
-        pairs.push((i, j))
-    }
-    Ok(pairs)
-}
-/// Why a name does not do.
-pub(crate) fn several(name: &str) -> String {
-    format!("several columns are called {name:?}, so give the number of one")
-}
-/// How to compare a column that came with one that went, given their names, as they are
-/// shown, and numbers. The number stands for a name that is hard to type or was escaped.
-pub(crate) fn hint(old: (&str, usize), new: (&str, usize)) -> String {
-    let word = |(name, n): (&str, usize)| {
-        let name = bare(name);
-        let hard = ['\\', '"', char::REPLACEMENT_CHARACTER];
-        match name.is_empty() || name.starts_with('-') || name.contains(hard) {
-            true => (n + 1).to_string(),
-            false => crate::word(&name),
-        }
-    };
-    format!(
-        "to compare them as one column: --rename {} {}",
-        word(old),
-        word(new)
-    )
 }
 
 /// One file of a comparison, and where to write what is found.
@@ -340,6 +123,7 @@ pub(crate) struct Report<'a> {
     /// Memory that may be used.
     pub room: usize,
 }
+
 impl Report<'_> {
     /// The columns of which one has to differ. None if any change will do.
     pub fn within(opts: &DiffOptions, columns: &[Called]) -> Option<Vec<usize>> {
@@ -623,11 +407,13 @@ impl Report<'_> {
         Ok(())
     }
 }
+
 /// A number of files.
 pub(crate) fn files(count: u64) -> String {
     let s = if count == 1 { "" } else { "s" };
     format!("{} file{s}", group(count))
 }
+
 /// A range as an option takes it.
 pub(crate) fn range(first: u64, last: u64) -> String {
     match first == last {
@@ -635,6 +421,7 @@ pub(crate) fn range(first: u64, last: u64) -> String {
         false => format!("{first}:{last}"),
     }
 }
+
 /// A range for a person.
 pub(crate) fn span(what: &str, first: u64, last: u64) -> String {
     match first == last {
@@ -642,10 +429,13 @@ pub(crate) fn span(what: &str, first: u64, last: u64) -> String {
         false => format!("{what}s {} to {}", group(first), group(last)),
     }
 }
+
 /// Changes on a page, if nothing else is asked for.
 pub(crate) const PAGE: u64 = 100;
+
 /// So many changes are not read page by page.
 const MANY: u64 = 10_000;
+
 /// How much of the changes of a file was listed.
 pub(crate) struct Listed {
     pub shown: u64,
@@ -656,6 +446,7 @@ pub(crate) struct Listed {
     pub silent: u64,
     pub condensed: bool,
 }
+
 impl Listed {
     pub fn new(kept: &Kept, silent: u64) -> Self {
         Self {
@@ -675,11 +466,14 @@ impl Listed {
         }
     }
 }
+
 /// Changes that are read and shown at a time, and those that one worker writes in full.
 pub(crate) const BATCH: usize = 1 << 16;
 const JOB: usize = 1024;
+
 /// Bytes of rows that one worker writes at a time.
 const BYTES: u64 = 1 << 20;
+
 /// Parts of a batch for the workers. `bytes` tells how long the rows of a change are.
 pub(crate) fn jobs(count: usize, bytes: impl Fn(usize) -> u64) -> Vec<std::ops::Range<usize>> {
     let mut jobs = Vec::new();
@@ -693,6 +487,7 @@ pub(crate) fn jobs(count: usize, bytes: impl Fn(usize) -> u64) -> Vec<std::ops::
     }
     jobs
 }
+
 /// Write rows in full, or for a program.
 pub(crate) fn write(
     table: &mut impl Table,
@@ -707,12 +502,14 @@ pub(crate) fn write(
     }
     Ok(Made::Text(out))
 }
+
 #[derive(Clone, Copy)]
 pub(crate) enum Form {
     Full,
     Json,
     Items,
 }
+
 /// Some rows on their way out.
 pub(crate) enum Made {
     Text(Vec<u8>),
@@ -727,6 +524,7 @@ pub(crate) fn put(out: &mut dyn Sink<DiffItem>, made: Made) -> Result<()> {
         (Made::Text(text), _) => Ok(out.write_all(&text)?),
     }
 }
+
 impl Change {
     pub fn name(self) -> &'static str {
         match self {
@@ -738,101 +536,4 @@ impl Change {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    /// What is said about a file, for tests of what the rows and the notes are: the line
-    /// that names it without its name and sizes, and then the table without the numbers of
-    /// the changes, followed by the notes. Which columns changed is only said where changes
-    /// were left out. That all of it is printed as it should be is tested by the command.
-    pub fn told<R>(
-        limit: u64,
-        width: usize,
-        job: impl FnOnce(&mut Report<'_>) -> R,
-    ) -> (R, String, String) {
-        let opts = DiffOptions {
-            limit: (limit != PAGE).then_some(limit),
-            width,
-            ..DiffOptions::default()
-        };
-        let mut out = Vec::new();
-        let done = job(&mut Report {
-            out: &mut crate::found::Written(&mut out),
-            opts: &opts,
-            look: Look {
-                width,
-                color: false,
-            },
-            head: Head {
-                kind: "modified",
-                names: (None, "t".into()),
-                ids: (None, None),
-                profiles: (Profile::Gear, Profile::Gear),
-                sizes: (0, 0),
-                not_held: None,
-            },
-            names: &mut Names::default(),
-            partial: false,
-            refused: None,
-            room: 0,
-        });
-        let out = String::from_utf8(out).unwrap();
-        let mut lines: Vec<&str> = out.lines().collect();
-        if lines.is_empty() {
-            return (done, String::new(), String::new());
-        }
-        let line = lines.remove(0).strip_prefix("modified  t  ").unwrap();
-        let line = line.strip_suffix(" (0 -> 0 bytes)").unwrap().to_string();
-        if !out.contains("Next:") {
-            lines.retain(|line| !line.starts_with("  changed in: "))
-        }
-        let mut below = String::new();
-        let head = lines
-            .iter()
-            .position(|line| line.trim_start().starts_with("#  "));
-        let mut notes = Vec::new();
-        if let Some(head) = head {
-            let cut = lines[head].find('#').unwrap() + 1;
-            let marked = head > 0 && lines[head - 1].trim_start().starts_with("!  ");
-            let start = head - usize::from(marked);
-            let row = |line: &&&str| {
-                let number = line.get(..cut).unwrap_or("x").trim();
-                line.is_char_boundary(cut)
-                    && number.replace(',', "").parse::<u64>().is_ok()
-                    && line[cut..].starts_with("  ")
-            };
-            let end = head + 1 + lines[head + 1..].iter().take_while(row).count();
-            for line in &lines[start..end] {
-                below.push_str(&format!("{}\n", &line[cut..]))
-            }
-            notes.extend_from_slice(&lines[..start]);
-            notes.extend_from_slice(&lines[end..])
-        } else {
-            notes = lines
-        }
-        notes
-            .iter()
-            .for_each(|note| below.push_str(&format!("{note}\n")));
-        (done, line, below)
-    }
-    #[test]
-    fn lists_of_names_come_back_as_they_were() {
-        let names = [
-            "a", " b ", "x, y", "\"", "\"q\"", "5\" pipe", "", "a=b", "é,", "-1",
-        ];
-        let names = names.map(String::from).to_vec();
-        assert_eq!(split_names(&join(&names)).unwrap(), names);
-        assert_eq!(split_names("a, b").unwrap(), ["a", " b"]);
-        for wrong in ["", ",", "a,", "\"a", "\"a\"b,c"] {
-            assert!(split_names(wrong).is_err(), "{wrong}")
-        }
-    }
-    #[test]
-    fn a_name_wins_over_a_number() {
-        let names = ["3", "\"b, \"\"c\"\"\"", "2", "x"];
-        assert_eq!(named("3", &names), [0]);
-        assert_eq!(named("2", &names), [2]);
-        assert_eq!(named("4", &names), [3]);
-        assert_eq!(named("b, \"c\"", &names), [1]);
-        assert!(named("5", &names).is_empty() && named("0", &names).is_empty())
-    }
-}
+pub(crate) mod tests;

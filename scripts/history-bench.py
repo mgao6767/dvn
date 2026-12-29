@@ -4,10 +4,12 @@
 
 Needs numpy, pandas and pyarrow. Times include process startup. Warm each
 build once, then alternate which goes first and report median milliseconds.
-The two builds must give identical answers, including diagnostics.
+The two builds must give identical answers, including diagnostics. The fetch
+and expiry cases use a separate repository with up to 320 topic branches.
 """
 
 import os
+import re
 import statistics
 import subprocess
 import sys
@@ -41,7 +43,7 @@ def measure(repo, *args):
     print(f"| {' '.join(args)} | {before:.1f} | {after:.1f} |", flush=True)
 
 
-def history(repo, commits):
+def rates(repo, commits, topics=False):
     repo.mkdir()
     run(BUILDS[0], repo, ["init"])
     (repo / "fixed.csv").write_bytes(b"id,n\n1,1\n")
@@ -50,6 +52,12 @@ def history(repo, commits):
         if i == 0:
             run(BUILDS[0], repo, ["add", "rates.csv", "fixed.csv"])
         run(BUILDS[0], repo, ["commit", "-am", f"rate {i}"])
+        if topics:
+            run(BUILDS[0], repo, ["branch", f"topic-{i}"])
+
+
+def history(repo, commits):
+    rates(repo, commits)
     # Give the new build a chance to index this history before timing it.
     run(BUILDS[1], repo, ["gc"])
     measure(repo, "log", "--oneline", "-n", "1")
@@ -68,6 +76,26 @@ def history(repo, commits):
     (local / "rates.csv").write_bytes(f"id,n\n1,{commits}\n".encode())
     run(BUILDS[1], local, ["commit", "-am", "next rate"])
     measure(local, "status")
+
+
+def branches(repo, commits):
+    rates(repo, commits, topics=True)
+    reader = repo.parent / "reader"
+    run(BUILDS[0], repo.parent, ["clone", str(repo), reader.name])
+    measure(reader, "fetch")
+    # At 45 days only reachable entries survive. All of these should stay,
+    # so each run gets exactly the same reflogs as the first.
+    stamp = str(time.time_ns() - 45 * 86400 * 10**9).encode()
+    logs = {}
+    for path in (repo / ".dvn/logs/heads").iterdir():
+        data, count = re.subn(rb" [0-9]+\t", b" " + stamp + b"\t", path.read_bytes())
+        if not count:
+            raise ValueError(f"no timestamps in {path}")
+        path.write_bytes(data)
+        logs[path] = data
+    measure(repo, "reflog", "expire", "--all")
+    if any(path.read_bytes() != data for path, data in logs.items()):
+        raise ValueError("a reachable reflog entry changed")
 
 
 def tables(repo, rows):
@@ -107,4 +135,5 @@ if __name__ == "__main__":
         print(f"{COMMITS} commits, {ROWS:,} rows by 32 columns, {RUNS} timed runs\n")
         print("| Command | Before, ms | After, ms |\n|---|---:|---:|", flush=True)
         history(Path(folder) / "history", COMMITS)
+        branches(Path(folder) / "branches", min(COMMITS, 320))
         tables(Path(folder) / "data", ROWS)

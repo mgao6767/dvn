@@ -4,9 +4,7 @@
 //! [`crate::reuse`], applied to batches. While the device hashes one batch the workers
 //! encode the previous one. IDs are content hashes, so a batch that fails on the device
 //! can be hashed again on the CPU before anything is published.
-use crate::{
-    Error, Result, buffer::Buffer, format::*, gear::Gear, parallel, repo::Device, reuse::*,
-};
+use crate::{Error, Result, buffer::Buffer, format::*, parallel, repo::Device, reuse::*};
 use dvn_cuda::{Hasher, padded};
 use std::{
     cell::{Cell, RefCell},
@@ -78,7 +76,7 @@ struct Span {
     offset: u64,
     len: usize,
     base: Option<Id>,
-    guess: Option<(Id, bool)>,
+    guess: Option<Guess>,
     unread: bool,
 }
 /// Spans with their messages, laid out as the device expects them.
@@ -143,6 +141,7 @@ pub(crate) fn scan<R: Send>(
     mut emit: impl FnMut(Id, R, Buffer) -> Result<()>,
 ) -> Result<u64> {
     let mut prior = Prior::new(old)?;
+    let gear = cuts.gear();
     let mut ahead = Ahead::default();
     let mut flying: VecDeque<Batch> = VecDeque::new();
     let (mut at, mut shift) = (0u64, 0i64);
@@ -168,9 +167,7 @@ pub(crate) fn scan<R: Send>(
                 let old = if wait > 0 || matches!(cuts, Cuts::Fixed(_)) {
                     None
                 } else {
-                    prior
-                        .at(at.checked_add_signed(-shift), None)?
-                        .filter(|o| o.len as usize <= left && (!o.last || o.len as usize == left))
+                    prior.guess(at.checked_add_signed(-shift), None, size - at)?
                 };
                 let longest = match cuts {
                     Cuts::Fixed(block) => block,
@@ -183,12 +180,12 @@ pub(crate) fn scan<R: Send>(
                 let span = match (old, cuts) {
                     (Some(old), _) => {
                         unproven = true;
-                        let len = old.len as usize;
+                        let len = old.len;
                         Span {
                             offset: at,
                             len,
                             base: None,
-                            guess: Some((old.id, len == left)),
+                            guess: Some(old),
                             unread: true,
                         }
                     }
@@ -199,10 +196,14 @@ pub(crate) fn scan<R: Send>(
                         guess: None,
                         unread: true,
                     },
-                    (None, Cuts::Gear(target)) => {
+                    (None, Cuts::Gear(_)) => {
                         wait = wait.saturating_sub(1);
                         let bytes = ahead.at(at, longest, left, |buf, at| read(0, buf, at))?;
-                        let len = Gear::new(target).first_cut(bytes).unwrap_or(bytes.len());
+                        let len = gear
+                            .as_ref()
+                            .unwrap()
+                            .first_cut(bytes)
+                            .unwrap_or(bytes.len());
                         buffer[start..start + len].copy_from_slice(&bytes[..len]);
                         Span {
                             offset: at,
@@ -263,16 +264,15 @@ pub(crate) fn scan<R: Send>(
                 Some(digests) => digests[n],
                 None => *blake3::hash(message).as_bytes(),
             };
-            let base = match (span.guess, cuts) {
-                (Some((old, _)), _) if old == key => None,
-                (Some((_, eof)), Cuts::Gear(target)) => match Gear::new(target).first_cut(bytes) {
-                    Some(n) if n == bytes.len() => span.base,
-                    None if eof => span.base,
-                    _ => return Ok(Outcome::Moved),
-                },
-                _ => span.base,
-            };
-            Ok(Outcome::Chunk(key, work(key, base, span.offset, bytes)?))
+            if let Some(guess) = span.guess
+                && !guess.holds(gear.as_ref().unwrap(), key, bytes)
+            {
+                return Ok(Outcome::Moved);
+            }
+            Ok(Outcome::Chunk(
+                key,
+                work(key, span.base, span.offset, bytes)?,
+            ))
         });
         let mut settled = true;
         for (n, outcome) in outcomes.into_iter().enumerate() {

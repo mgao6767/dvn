@@ -1,5 +1,8 @@
 //! Merging: every row of the table by which files are merged, the same commands in Git
 //! and in dvn, and a merge that is interrupted at each point where it can be.
+
+mod history;
+
 use super::{
     Sandbox, crash,
     index::{Both, Each, Step, Write, failed, json, parity, short},
@@ -110,7 +113,6 @@ fn a_merge_does_what_a_merge_of_git_does() {
     ];
     parity(&script, false)
 }
-
 fn commit(s: &Sandbox, message: &str) -> String {
     let done = json(s, &["commit", "-a", "-m", message]);
     done[0]["id"].as_str().unwrap().to_string()
@@ -118,6 +120,7 @@ fn commit(s: &Sandbox, message: &str) -> String {
 fn end(lines: &[Value]) -> &Value {
     lines.last().unwrap()
 }
+
 /// The files of the working folder with their content, without those of dvn.
 fn files(s: &Sandbox) -> Vec<(String, String)> {
     let mut all = Vec::new();
@@ -131,6 +134,7 @@ fn files(s: &Sandbox) -> Vec<(String, String)> {
     all.sort();
     all
 }
+
 /// A base, a branch `theirs` and `main`, each with these files. None is no file. Each
 /// commit also adds a file of its own, named after it.
 fn three(rows: &[(&str, [Option<&str>; 3])]) -> Sandbox {
@@ -156,6 +160,7 @@ fn three(rows: &[(&str, [Option<&str>; 3])]) -> Sandbox {
     side(1, "ours");
     s
 }
+
 #[test]
 fn restoring_a_folder_of_unmerged_files_leaves_every_file_alone() {
     let s = Sandbox::new();
@@ -310,6 +315,7 @@ fn every_row_of_the_table_merges_as_it_says() {
     s.ok(&["fsck"]);
     assert_eq!(json(&s, &["log"]).len(), 5);
 }
+
 /// With the sides swapped, the same files are unmerged and the result is the mirror.
 #[test]
 fn a_merge_without_conflicts_is_one_commit_with_two_parents() {
@@ -362,164 +368,7 @@ fn a_merge_without_conflicts_is_one_commit_with_two_parents() {
     assert_eq!(end(&json(&s, &["merge", "main"]))["merge"], "up-to-date");
     s.ok(&["fsck"]);
 }
-#[test]
-fn a_file_discarded_at_a_merge_has_an_empty_path_history() {
-    let s = three(&[("a.csv", [Some("1"), Some("2"), Some("3")])]);
-    assert_eq!(s.run(&["merge", "theirs"]).status.code(), Some(1));
-    s.ok(&["restore", "--ours", "a.csv"]);
-    s.ok(&["add", "a.csv"]);
-    s.ok(&["rm", "-f", "theirs.csv"]);
-    commit(&s, "keep only our files");
-    assert_eq!(end(&json(&s, &["log", "--", "theirs.csv"]))["commits"], 0);
-    assert_eq!(
-        end(&json(&s, &["log", "HEAD^2", "--", "theirs.csv"]))["commits"],
-        1
-    );
-    assert_eq!(failed(&s, &["log", "--", "typo.csv"]).0, "unknown-path");
-}
 
-#[test]
-fn oneline_keeps_the_whole_subject_and_omits_the_body() {
-    let s = three(&[]);
-    s.ok(&[
-        "merge",
-        "theirs",
-        "-m",
-        "Read the corrected\nvalues\n\nA longer explanation",
-    ]);
-    let short = s.ok(&["log", "--oneline", "--graph", "-n", "1"]);
-    assert!(short.contains("Read the corrected values\n"), "{short}");
-    assert!(!short.contains("explanation"));
-    assert!(s.ok(&["log", "-n", "1"]).contains("A longer explanation"));
-}
-
-#[test]
-fn a_path_follows_the_parent_that_supplied_it() {
-    let s = three(&[
-        (
-            "rate.csv",
-            [
-                Some("id,n\n1,1\n"),
-                Some("id,n\n1,2\n"),
-                Some("id,n\n1,3\n"),
-            ],
-        ),
-        ("cost.csv", [Some("v\n1\n"), Some("v\n2\n"), Some("v\n1\n")]),
-    ]);
-    assert_eq!(s.run(&["merge", "theirs"]).status.code(), Some(1));
-    s.ok(&["restore", "--theirs", "rate.csv"]);
-    s.ok(&["add", "rate.csv"]);
-    commit(&s, "both");
-    let messages = |args: &[&str]| {
-        json(&s, &[&["log"][..], args].concat())
-            .into_iter()
-            .filter_map(|line| line["message"].as_str().map(String::from))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(messages(&["--", "rate.csv"]), ["theirs", "base"]);
-    assert_eq!(
-        messages(&["--key", "id=1", "--", "rate.csv"]),
-        ["theirs", "base"]
-    );
-    assert_eq!(messages(&["--", "cost.csv"]), ["ours", "base"]);
-    assert_eq!(messages(&["HEAD^..", "--", "rate.csv"]), ["theirs"]);
-    assert!(messages(&["theirs..", "--", "rate.csv"]).is_empty());
-    assert_eq!(
-        messages(&["--", "cost.csv", "rate.csv"]),
-        ["both", "ours", "theirs", "base"]
-    );
-    let graph = s.ok(&["log", "--graph", "--oneline", "--", "rate.csv"]);
-    assert_eq!(graph.lines().count(), 2);
-    assert!(graph.lines().all(|line| line.starts_with("* ")));
-}
-
-#[test]
-fn the_graph_keeps_each_branch_together_and_joins_it_at_the_base() {
-    let s = three(&[]);
-    s.ok(&["merge", "theirs", "-m", "both"]);
-    let log = json(&s, &["log"]);
-    let id = |msg: &str| {
-        let commit = log.iter().find(|c| c["message"] == msg).unwrap();
-        &commit["id"].as_str().unwrap()[..12]
-    };
-    let (merge, theirs, ours, base) = (id("both"), id("theirs"), id("ours"), id("base"));
-    let graph = s.ok(&["log", "--graph", "--oneline"]);
-    assert_eq!(
-        graph,
-        format!(
-            "*   {merge} (HEAD, main) both\n|\\\n| * {theirs} (theirs) theirs\n* | {ours} ours\n|/\n* {base} base\n"
-        )
-    );
-    assert_eq!(s.ok(&["log", "--oneline", "--graph"]), graph);
-    assert_eq!(json(&s, &["log", "--graph", "--oneline"]), log);
-    assert_eq!(
-        s.ok(&["log", "--graph", "--oneline", "-n", "2"]),
-        graph.lines().take(3).collect::<Vec<_>>().join("\n") + "\n"
-    );
-    assert_eq!(
-        s.ok(&["log", "--graph", "--oneline", "theirs..HEAD"]),
-        format!("* {merge} (HEAD, main) both\n* {ours} ours\n")
-    );
-    let full = s.ok(&["log", "--graph"]);
-    assert!(full.starts_with(&format!("*   commit {merge} ")), "{full}");
-    let notes = full.lines().nth(1).unwrap();
-    assert!(
-        notes.starts_with("|\\    ") && notes.contains("data:"),
-        "{full}"
-    );
-    assert!(full.contains("| |   merge of:"), "{full}");
-    assert!(full.contains(&format!("\n| * commit {theirs} ")), "{full}");
-    assert!(full.contains(&format!("\n* | commit {ours} ")), "{full}");
-    assert!(full.contains(&format!("\n* commit {base} ")), "{full}");
-    assert!(!full.contains('\x1b'));
-    let colour = s.ok(&["log", "--graph", "--oneline", "--color=always"]);
-    assert!(colour.contains("\x1b[31m|\x1b[0m"), "{colour}");
-    assert!(colour.contains("\x1b[32m\\\x1b[0m"), "{colour}");
-}
-
-#[test]
-fn a_graph_follows_selected_files_across_skipped_commits() {
-    let s = Sandbox::new();
-    s.ok(&["init"]);
-    assert_eq!(s.ok(&["log", "--graph"]), "no commits yet\n");
-    s.write("a.csv", b"x\n1\n");
-    s.write("b.csv", b"x\n2\n");
-    s.ok(&["add", "."]);
-    commit(&s, "first");
-    s.write("b.csv", b"x\n3\n");
-    commit(&s, "other file");
-    s.write("a.csv", b"x\n4\n");
-    commit(&s, "last");
-    let graph = s.ok(&["log", "--graph", "--", "a.csv"]);
-    assert!(graph.contains("last") && graph.contains("first"));
-    assert!(!graph.contains("other file"));
-    assert_eq!(graph.matches("* commit ").count(), 2);
-    assert!(
-        graph.lines().any(|line| line.starts_with("|     last")),
-        "{graph}"
-    );
-    assert!(s.ok(&["log", "--graph", "--oneline", "-n", "0"]).is_empty());
-}
-
-/// Each side merged the other's first change before seeing the other merge.
-#[test]
-fn a_criss_cross_has_two_bases_and_two_commits_since_them() {
-    let s = three(&[]);
-    s.ok(&["branch", "ours"]);
-    s.ok(&["merge", "theirs"]);
-    s.ok(&["switch", "theirs"]);
-    s.ok(&["merge", "ours"]);
-    let log = json(&s, &["log", "main...theirs"]);
-    assert_eq!(end(&log)["commits"], 2);
-    assert!(log[..2].iter().all(|line| line["merged"].is_array()));
-    let diff = s.run(&["diff", "--json", "main...theirs"]);
-    assert!(diff.status.success());
-    assert!(String::from_utf8_lossy(&diff.stderr).contains("multiple-merge-bases"));
-    assert_eq!(
-        end(&json(&s, &["diff", "main..theirs"]))["different"],
-        false
-    );
-}
 /// A merge that is stopped is, once the repository is opened again, either not begun or
 /// done: the files, the index and the history never disagree.
 #[test]
@@ -627,6 +476,7 @@ fn a_merge_that_is_interrupted_is_whole_or_not_begun() {
         }
     }
 }
+
 /// Stop a command at a point. None if it never comes by that point, and then it is done.
 fn crash_or_skip(s: &Sandbox, args: &[&str], point: &str) -> Option<()> {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_dvn"))
@@ -642,6 +492,7 @@ fn crash_or_skip(s: &Sandbox, args: &[&str], point: &str) -> Option<()> {
         code => panic!("{point}: {code:?} {}", String::from_utf8_lossy(&out.stderr)),
     }
 }
+
 /// What a merge refuses, and what is refused while one is open.
 #[test]
 fn a_merge_is_refused_where_it_would_lose_or_hide_something() {
@@ -767,103 +618,4 @@ fn a_merge_is_refused_where_it_would_lose_or_hide_something() {
     assert!(out.status.success());
     s.ok(&["git", "on"]);
     assert_eq!(failed(&s, &["merge", "theirs"]), ("follows-git".into(), 2));
-}
-/// Both lines edited the same file after the two bases were combined.
-#[test]
-fn a_conflict_after_a_criss_cross_has_the_combined_base() {
-    let s = Sandbox::new();
-    s.ok(&["init"]);
-    for name in ["f.csv", "g.csv", "h.csv"] {
-        s.write(name, b"0\n")
-    }
-    s.ok(&["add", "."]);
-    s.ok(&["commit", "-m", "base"]);
-    s.ok(&["switch", "-c", "y"]);
-    s.write("g.csv", b"y\n");
-    let y1 = commit(&s, "y one");
-    s.ok(&["switch", "main"]);
-    s.write("f.csv", b"x\n");
-    let x1 = commit(&s, "x one");
-    // Each takes the first commit of the other.
-    s.ok(&["merge", &y1]);
-    s.ok(&["switch", "y"]);
-    s.ok(&["merge", &x1]);
-    s.write("h.csv", b"y\n");
-    s.write("f.csv", b"y again\n");
-    commit(&s, "y two");
-    s.ok(&["switch", "main"]);
-    s.write("f.csv", b"x again\n");
-    commit(&s, "x two");
-    let out = s.run(&["--json", "merge", "y"]);
-    assert_eq!(
-        out.status.code(),
-        Some(1),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    // Only y changed h.csv. Both sides changed f.csv after it became x.
-    assert_eq!(s.read("h.csv"), b"y\n");
-    assert_eq!(s.read("f.csv"), b"x again\n");
-    assert_eq!(short(&s), ["M  h.csv", "UU f.csv"]);
-    assert!(s.ok(&["diff", "--base", "--", "f.csv"]).contains("f.csv"));
-    s.ok(&["add", "f.csv"]);
-    s.ok(&["merge", "--continue"]);
-    assert_eq!(s.read("f.csv"), b"x again\n");
-    s.ok(&["fsck"]);
-}
-
-#[test]
-fn an_exact_move_carries_the_other_sides_edit() {
-    let (a, b) = (Some("key,value\n1,old\n"), Some("key,value\n1,new\n"));
-    for (old, new) in [
-        ([a, b, None], [None, None, a]),
-        ([a, None, b], [None, a, None]),
-    ] {
-        let s = three(&[("old.csv", old), ("new.csv", new)]);
-        s.ok(&["merge", "theirs"]);
-        assert_eq!(s.read("new.csv"), b.unwrap().as_bytes());
-        assert!(!s.0.join("old.csv").exists());
-        s.ok(&["fsck"]);
-    }
-    for rows in [
-        vec![("old.csv", [a, None, None]), ("new.csv", [None, a, None])],
-        vec![
-            ("old.csv", [a, None, None]),
-            ("new.csv", [None, a, None]),
-            ("other.csv", [None, None, a]),
-        ],
-        vec![("old.csv", [a, None, b]), ("new.csv", [None, a, b])],
-        vec![
-            ("old.csv", [a, None, b]),
-            ("new.csv", [None, a, None]),
-            ("copy.csv", [None, a, None]),
-        ],
-    ] {
-        let s = three(&rows);
-        let before = files(&s);
-        assert_eq!(s.run(&["merge", "theirs"]).status.code(), Some(1));
-        s.ok(&["merge", "--abort"]);
-        assert_eq!(files(&s), before);
-        s.ok(&["fsck"]);
-    }
-}
-
-#[test]
-fn a_criss_cross_combines_independent_edits_in_the_virtual_base() {
-    let s = three(&[
-        ("a.csv", [Some("1\n"), Some("2\n"), Some("1\n")]),
-        ("b.csv", [Some("1\n"), Some("1\n"), Some("2\n")]),
-    ]);
-    s.ok(&["branch", "ours"]);
-    s.ok(&["merge", "theirs"]);
-    s.write("b.csv", b"3\n");
-    s.ok(&["commit", "-am", "later on main"]);
-    s.ok(&["switch", "theirs"]);
-    s.ok(&["merge", "ours"]);
-    s.write("a.csv", b"4\n");
-    s.ok(&["commit", "-am", "later on theirs"]);
-    s.ok(&["merge", "main"]);
-    assert_eq!(s.read("a.csv"), b"4\n");
-    assert_eq!(s.read("b.csv"), b"3\n");
-    s.ok(&["fsck"]);
 }

@@ -1,24 +1,21 @@
 //! `show`: the columns and some rows of one file, from the disk or from history.
+
+mod lines;
+mod read;
+
 use crate::{
-    DiffOptions, Error, Limits, Repo, Result, bad,
-    diff::{Known, Source, known},
+    DiffOptions, Error, Limits, Repo, Result,
+    diff::Source,
     format::Id,
-    found::{FileInfo, Items, ShowItem, Sink, Written, give},
+    found::{Items, ShowItem, Sink, Written, give},
     json,
-    list::Entry,
     pack::Store,
-    paint::BOLD,
-    report::{self, named, unknown},
-    rows::{self, Form, Text, group},
+    rows::{self, Text},
     scan,
     table::{
-        csv,
         diff::{Rows, Sheet, ident, not_readable},
-        excel::{self, Opened},
         lookup::Query,
-        packed::{self, Laid},
-        parquet, r_table,
-        show::{self, Column, Left, Look, Mark, Table},
+        show::{self, Left, Look, Table},
     },
 };
 use std::{
@@ -55,6 +52,7 @@ pub struct ShowOptions {
     /// Whether to use the codes for colours that terminals know.
     pub color: bool,
 }
+
 impl Default for ShowOptions {
     fn default() -> Self {
         Self {
@@ -70,12 +68,16 @@ impl Default for ShowOptions {
         }
     }
 }
+
 /// Rows on a page, if nothing else is asked for.
 const PAGE: u64 = 20;
+
 /// Columns that are named for a person.
 const NAMED: usize = 100;
+
 /// The lines of a file are counted if it has no more bytes than this.
 const COUNTED: u64 = 1 << 30;
+
 impl ShowOptions {
     /// The same for a program that gets the rows one by one.
     fn items(&self) -> Self {
@@ -133,8 +135,10 @@ struct Disk {
     held: Option<u64>,
     bytes: Vec<u8>,
 }
+
 /// Bytes of a block.
 const BLOCK: u64 = 256 << 10;
+
 impl Disk {
     fn load(&mut self, block: u64) -> Result<()> {
         if self.held != Some(block) {
@@ -150,6 +154,7 @@ impl Disk {
         Ok(())
     }
 }
+
 impl Text for Disk {
     fn after(&mut self, at: u64, end: u64) -> Result<&[u8]> {
         let block = at / BLOCK;
@@ -178,6 +183,7 @@ impl Text for Disk {
 pub fn show_file(path: &Path, limits: Limits, opts: &ShowOptions, out: impl Write) -> Result<()> {
     show_disk(path, limits, opts, &mut Written(out))
 }
+
 /// The same as data: what the file is, and then one row after another. The options for how
 /// it is written are left aside, and without a limit all rows come. Break ends the work
 /// with an error of the kind `Cancelled`.
@@ -228,6 +234,7 @@ fn show_disk(
     }
     shown
 }
+
 /// The ID of the table that a page gives, and nothing if it says that there is none.
 fn table_of(print: impl FnOnce(&mut dyn Sink<ShowItem>) -> Result<()>) -> Result<Option<String>> {
     let mut found = None;
@@ -250,10 +257,12 @@ fn for_table() -> ShowOptions {
     }
     .items()
 }
+
 /// The ID of the table in a file on the disk. None if it holds none that dvn reads.
 pub(crate) fn table_of_file(path: &Path, limits: Limits) -> Result<Option<String>> {
     table_of(|out| show_disk(path, limits, &for_table(), out))
 }
+
 impl Repo {
     /// The ID of the table in a content that a commit holds.
     pub(crate) fn table_of(&self, id: Id) -> Result<Option<String>> {
@@ -352,290 +361,6 @@ enum Reading<'a, 'q> {
     Table(&'a mut Query<'q>),
 }
 impl Page<'_> {
-    fn read<T: Text + Send>(
-        &self,
-        open: &Opens<'_, T>,
-        limits: (usize, usize),
-        mut read: Reading<'_, '_>,
-    ) -> Result<()> {
-        let table = matches!(read, Reading::Table(_)) || self.opts.table_id;
-        let mut text = open(true)?;
-        let head = match self.size {
-            0 => Vec::new(),
-            size => text.after(0, size)?.to_vec(),
-        };
-        let mut why = None;
-        let workbook = match excel::old(&head) {
-            true => "xls",
-            false => "xlsx",
-        };
-        let book = match excel::zipped(&head) || excel::old(&head) {
-            true => {
-                let file = (self.size, open(true)?);
-                let room = excel::room(limits.1);
-                excel::read(file, self.opts.sheet.as_deref(), false, room)?
-            }
-            false => Opened::Not,
-        };
-        match book {
-            Opened::Book(book) => match self.workbook(&book, &mut read)? {
-                Some(reason) => why = Some((workbook, reason)),
-                None => return Ok(()),
-            },
-            Opened::Refused(reason) => why = Some((workbook, reason)),
-            Opened::Not if self.opts.sheet.is_some() => return Err(crate::diff::no_workbook()),
-            Opened::Not => {}
-        }
-        let mut sheet = |rows: &mut dyn Rows, note| match &mut read {
-            Reading::Show(out) => self.sheet(rows, note, *out),
-            Reading::Table(query) => query.find(rows),
-        };
-        match known(&head).filter(|_| why.is_none()) {
-            Some(Known::Parquet) => {
-                let mut job = |rows: &mut dyn Rows| sheet(rows, None);
-                match parquet::single(self.size, open, limits, &mut job)? {
-                    Ok(()) => return Ok(()),
-                    Err(reason) => why = Some(("parquet", reason)),
-                }
-            }
-            Some(Known::Array(format)) => {
-                match crate::table::array::open(format, self.size, open(true)?, limits.1)? {
-                    Ok(mut array) => {
-                        let note = array.note();
-                        return sheet(&mut array, Some(note));
-                    }
-                    Err(reason) => why = Some((format.name(), reason)),
-                }
-            }
-            Some(Known::Feather) => {
-                let mut job = |rows: &mut dyn Rows| sheet(rows, None);
-                match crate::table::feather::single(self.size, open, limits.1, &mut job)? {
-                    Ok(()) => return Ok(()),
-                    Err(reason) => why = Some(("feather", reason)),
-                }
-            }
-            Some(Known::Spss) => {
-                let mut job = |rows: &mut dyn Rows| sheet(rows, None);
-                match crate::table::spss::single(self.size, open, &mut job)? {
-                    Ok(()) => return Ok(()),
-                    Err(reason) => why = Some(("spss", reason)),
-                }
-            }
-            Some(Known::Rds) => {
-                let mut job = |rows: &mut dyn Rows| sheet(rows, None);
-                match r_table::single(self.size, open, &mut job)? {
-                    Ok(()) => return Ok(()),
-                    Err(reason) => why = Some(("rds", reason)),
-                }
-            }
-            Some(format) => {
-                let mut failed = None;
-                let laid = Laid::open(self.size, |into, at| {
-                    let read = fill(&mut text, into, at, self.size);
-                    read.map_err(|e| {
-                        failed = Some(e);
-                        bad("the table cannot be read")
-                    })
-                });
-                if let Some(e) = failed {
-                    return Err(e);
-                }
-                let format = match format {
-                    Known::Sas => "sas",
-                    Known::Xpt => "xpt",
-                    _ => "stata",
-                };
-                match laid {
-                    Err(reason) => why = Some((format, reason)),
-                    Ok(laid) => {
-                        let (_, last) = self.opts.range(1);
-                        let mut other = open(true)?;
-                        match packed::single(&laid, &mut text, &mut other, last)? {
-                            Ok(mut rows) => return sheet(&mut *rows, None),
-                            Err(reason) => why = Some((format, reason)),
-                        }
-                    }
-                }
-            }
-            // A table ID and a row history both need the whole table.
-            None if why.is_none() && table => {
-                match self.delimited((self.size, None), &|| open(false), None, &mut read)? {
-                    Ok(()) => return Ok(()),
-                    Err(_) => why = Some(("text", "the text is no table of delimited values")),
-                }
-            }
-            None => {}
-        }
-        let Reading::Show(out) = read else {
-            let why = why.map_or("no table that dvn can read", |(_, why)| why);
-            return Err(Error::invalid(format!("{}: {why}", self.name)).named("not-a-table"));
-        };
-        if why.is_none() && !head[..head.len().min(64 << 10)].contains(&0) {
-            return self.lines(&mut text, &mut open(false)?, out);
-        }
-        if self.opts.table_id {
-            let name = self.name;
-            let why = why.map_or("this is no table that dvn can read", |(_, why)| why);
-            return Err(Error::invalid(format!("{name} has no table ID: {why}"))
-                .named("no-table-id")
-                .about(name.to_string()));
-        }
-        let facts = Facts {
-            format: why.map(|(format, _)| format),
-            unit: "row",
-            rows: None,
-            columns: Vec::new(),
-            note: Some(match why {
-                Some((_, why)) => format!("rows cannot be shown: {why}"),
-                None => {
-                    "rows cannot be shown: this is no table that dvn can read, and no text".into()
-                }
-            }),
-            marked: false,
-        };
-        self.start(&facts, &[], out)?;
-        self.finish(&facts, None, Left::default(), None, out)
-    }
-    /// The columns that were asked for.
-    fn choose(&self, columns: &[(Option<String>, Option<&str>)]) -> Result<Vec<usize>> {
-        let wanted = &self.opts.columns;
-        if wanted.is_empty() {
-            return Ok((0..columns.len()).collect());
-        }
-        let names = columns.iter().map(|(name, _)| name.clone());
-        let all: Vec<_> = names.map(Option::unwrap_or_default).collect();
-        let mut chosen = Vec::new();
-        for name in wanted {
-            match named(name, &all) {
-                found if found.is_empty() => return Err(unknown(name, self.name, &all)),
-                found => chosen.extend(found),
-            }
-        }
-        chosen.sort_unstable();
-        chosen.dedup();
-        Ok(chosen)
-    }
-    fn start(&self, facts: &Facts, chosen: &[usize], out: &mut dyn Sink<ShowItem>) -> Result<()> {
-        let columns = chosen.iter().map(|&c| (c, &facts.columns[c]));
-        if self.opts.json {
-            // A line that is no row of a table is one value, as it is for `diff`.
-            let lines = facts.unit == "line";
-            let columns = match lines && facts.columns.is_empty() {
-                true => vec![(None, None)],
-                false => columns.map(|(_, column)| column.clone()).collect(),
-            };
-            let file = FileInfo {
-                path: self.name.to_string(),
-                format: facts.format,
-                bytes: self.size,
-                rows: facts.rows,
-                lines,
-                columns,
-                notes: (facts.note.iter().cloned())
-                    .chain(facts.marked.then(|| MARKED.to_string()))
-                    .collect(),
-            };
-            if let Some(each) = out.each() {
-                return give(each, ShowItem::File(file));
-            }
-            return Ok(writeln!(out, "{}", file.json())?);
-        }
-        let look = self.opts.look();
-        let mut parts = Vec::new();
-        if let Some(rows) = facts.rows {
-            let s = if rows == 1 { "" } else { "s" };
-            parts.push(format!("{} {}{s}", group(rows), facts.unit))
-        }
-        let count = facts.columns.len() as u64;
-        if count != 0 {
-            let s = if count == 1 { "" } else { "s" };
-            parts.push(format!("{} column{s}", group(count)))
-        }
-        parts.push(format!("{} bytes", group(self.size)));
-        let title = format!(
-            "{}  {}  {}",
-            rows::show(self.name.as_bytes(), usize::MAX),
-            facts.format.unwrap_or("unknown format"),
-            parts.join(", ")
-        );
-        writeln!(out, "{}", look.paint(BOLD, &title))?;
-        if !chosen.is_empty() {
-            let most = if self.opts.full { usize::MAX } else { NAMED };
-            let columns = columns.take(most).map(|(n, (name, kind))| {
-                let name = name.clone().unwrap_or_else(|| (n + 1).to_string());
-                match kind {
-                    Some(kind) => format!("{name} ({kind})"),
-                    None => name,
-                }
-            });
-            let mut text = columns.collect::<Vec<_>>().join(", ");
-            if chosen.len() > most {
-                let more = group((chosen.len() - most) as u64);
-                text.push_str(&format!(" and {more} more: --full"))
-            }
-            look.note(out, &format!("columns: {text}"))?
-        }
-        if let Some(note) = &facts.note {
-            look.note(out, note)?
-        }
-        Ok(())
-    }
-    /// Say which rows were shown, from the first to the last number, and how to go on.
-    fn finish(
-        &self,
-        facts: &Facts,
-        shown: Option<(u64, u64, u64)>,
-        left: Left,
-        first: Option<u64>,
-        out: &mut dyn Sink<ShowItem>,
-    ) -> Result<()> {
-        let count = shown.map_or(0, |(_, _, count)| count);
-        let whole = match (shown, facts.rows) {
-            (Some((a, b, _)), Some(rows)) => Some(a) <= first && b >= rows,
-            (None, Some(rows)) => first.is_some_and(|first| rows < first),
-            _ => false,
-        };
-        if self.opts.json {
-            let mut end = json::end();
-            end.number("shown", count).flag("complete", whole);
-            return Ok(writeln!(out, "{}", end.line())?);
-        }
-        let look = self.opts.look();
-        let unit = facts.unit;
-        let of = facts
-            .rows
-            .map_or(String::new(), |n| format!(" of {}", group(n)));
-        match shown {
-            _ if whole || first.is_none() => {}
-            Some((a, b, _)) => {
-                let more = facts.rows.is_none_or(|rows| b < rows);
-                let to = b.saturating_add(count);
-                let to = facts.rows.map_or(to, |rows| to.min(rows));
-                let next = match more {
-                    true => format!(". Next: --rows {}", report::range(b + 1, to)),
-                    false => String::new(),
-                };
-                look.note(out, &format!("{}{of}{next}", report::span(unit, a, b)))?
-            }
-            None => look.note(out, &format!("no {unit}s shown{of}"))?,
-        }
-        let mut parts = Vec::new();
-        if left.values != 0 {
-            let s = if left.values == 1 { "" } else { "s" };
-            parts.push(format!("{} value{s} shortened", group(left.values)))
-        }
-        if left.columns.0 != 0 {
-            let s = if left.columns.0 == 1 { "" } else { "s" };
-            parts.push(format!(
-                "{} column{s} left out",
-                group(left.columns.0 as u64)
-            ))
-        }
-        if !parts.is_empty() {
-            look.note(out, &format!("{}: --full", parts.join(", ")))?
-        }
-        Ok(())
-    }
     /// Print the rows in the form that was asked for.
     fn table(
         &self,
@@ -652,53 +377,6 @@ impl Page<'_> {
             _ => return show::print(table, unit, &self.opts.look(), out),
         }
         Ok(Left::default())
-    }
-    fn delimited<T: Text>(
-        &self,
-        size: (u64, Option<crate::table::layout::Format>),
-        open: &dyn Fn() -> Result<T>,
-        note: Option<String>,
-        read: &mut Reading<'_, '_>,
-    ) -> csv::Step<()> {
-        let wanted = &self.opts.columns;
-        match read {
-            Reading::Table(query) => csv::single(size, open, wanted, csv::Job::Lookup(query)),
-            Reading::Show(out) => csv::single(
-                size,
-                open,
-                wanted,
-                csv::Job::Rows(&mut |rows| self.sheet(rows, note.clone(), *out)),
-            ),
-        }
-    }
-    /// Show a sheet of a workbook. Returns why if it cannot be shown.
-    fn workbook(
-        &self,
-        book: &excel::Book,
-        read: &mut Reading<'_, '_>,
-    ) -> Result<Option<&'static str>> {
-        const MOST: usize = 10;
-        let note = (book.sheets.len() > 1).then(|| {
-            let names = book.sheets.iter().enumerate().take(MOST);
-            let mut names: Vec<_> = names
-                .map(|(n, name)| {
-                    let name = rows::show(name.as_bytes(), usize::MAX);
-                    match n == book.chosen {
-                        true => format!("{name} (shown)"),
-                        false => name,
-                    }
-                })
-                .collect();
-            if book.sheets.len() > MOST {
-                names.push(format!("and {} more", book.sheets.len() - MOST))
-            }
-            format!("sheets: {}; for another: --sheet NAME", names.join(", "))
-        });
-        let held = excel::Held(&book.text);
-        let size = (book.text.len() as u64, book.format);
-        let size = (size.0, Some(size.1));
-        let shown = self.delimited(size, &|| Ok(held), note, read)?;
-        Ok(shown.err().map(|_| "the sheet cannot be read"))
     }
     fn sheet(
         &self,
@@ -788,139 +466,4 @@ impl Page<'_> {
         }
         self.finish(&facts, shown, left, told.then_some(1), out)
     }
-    /// A file of lines.
-    fn lines<T: Text>(
-        &self,
-        text: &mut T,
-        other: &mut T,
-        out: &mut dyn Sink<ShowItem>,
-    ) -> Result<()> {
-        let size = self.size;
-        let most = size.min(rows::FRAME.most as u64);
-        let (head, lines) = record(text, 0, most, true)?;
-        let (end, _) = record(text, head, most, true)?;
-        let mut start = vec![0; end as usize];
-        fill(text, &mut start, 0, size)?;
-        let form = Form::read(
-            &start,
-            &start,
-            &self.opts.columns.iter().collect::<Vec<_>>(),
-        );
-        let all = form.columns();
-        let quoted = !all.is_empty();
-        let first = if form.has_names() { 1 + lines } else { 1 };
-        let (from, to) = self.opts.rows.unwrap_or((first, u64::MAX));
-        let limit = self.opts.most();
-        let count = match size {
-            0 => Some(0),
-            _ if size <= COUNTED => Some(count(text, size)?),
-            _ => None,
-        };
-        let name = |c| form.name(c).map(|name| rows::show(name, usize::MAX));
-        let columns = all.iter().map(|c| (name(c), None));
-        let facts = Facts {
-            format: Some(form.format()),
-            unit: "line",
-            rows: count,
-            columns: columns.collect(),
-            note: None,
-            marked: false,
-        };
-        let chosen = self.choose(&facts.columns)?;
-        self.start(&facts, &chosen, out)?;
-        let columns: Vec<Column> = chosen.iter().map(|&c| all[c]).collect();
-        let mut left = Left::default();
-        let mut shown = None;
-        let mut total = 0;
-        // The line that comes next, and where it starts.
-        let (mut line, mut at) = (1, 0);
-        while at < size && line <= to && total < limit {
-            let mut entries = Vec::new();
-            let mut numbers = Vec::new();
-            let mut bytes = 0;
-            while at < size
-                && line <= to
-                && total < limit
-                && entries.len() < 1 << 16
-                && bytes < 16 << 20
-            {
-                let begin = at;
-                let (end, lines) = record(text, at, size, quoted)?;
-                at = end;
-                if line >= from {
-                    total += 1;
-                    bytes += at - begin;
-                    entries.push(Entry {
-                        n: line,
-                        mark: Mark::Added,
-                        old: 0..0,
-                        new: begin..at,
-                        net: 0,
-                    });
-                    numbers.push(line - 1)
-                }
-                line += lines
-            }
-            if entries.is_empty() {
-                continue;
-            }
-            let start = shown.map_or(entries[0].n, |(start, _, _)| start);
-            shown = Some((start, line - 1, total));
-            let mut table = rows::page((other, text), &form, &columns, (&entries, &numbers));
-            let some = self.table(&mut table, "line", out)?;
-            left.values += some.values;
-            left.columns = left.columns.max(some.columns)
-        }
-        self.finish(&facts, shown, left, Some(first), out)
-    }
-}
-/// Where a record ends and how many lines it takes. A broken quote must not swallow
-/// the rest of the file. In that case show the first line by itself.
-fn record<T: Text>(text: &mut T, from: u64, size: u64, quoted: bool) -> Result<(u64, u64)> {
-    let mut row = rows::Record::default();
-    let mut at = from;
-    let stop = size.min(from.saturating_add(rows::FRAME.most as u64));
-    while quoted && at < stop {
-        let part = text.after(at, stop)?;
-        if let Some(n) = row.end(part, false) {
-            return Ok((at + n as u64, row.breaks + 1));
-        }
-        at += part.len() as u64
-    }
-    if at == size && !row.quoted {
-        return Ok((size, row.breaks + 1));
-    }
-    at = from;
-    while at < size {
-        let part = text.after(at, size)?;
-        if let Some(n) = memchr::memchr(b'\n', part) {
-            return Ok((at + n as u64 + 1, 1));
-        }
-        at += part.len() as u64;
-    }
-    Ok((size, 1))
-}
-/// Lines of a file. The last one need not end.
-fn count<T: Text>(text: &mut T, size: u64) -> Result<u64> {
-    let (mut at, mut lines, mut open) = (0, 0, false);
-    while at < size {
-        let part = text.after(at, size)?;
-        lines += part.iter().filter(|&&b| b == b'\n').count() as u64;
-        open = part.last() != Some(&b'\n');
-        at += part.len() as u64
-    }
-    Ok(lines + u64::from(open))
-}
-fn fill<T: Text>(text: &mut T, into: &mut [u8], at: u64, size: u64) -> Result<()> {
-    let mut filled = 0;
-    while filled < into.len() {
-        let part = text.after(at + filled as u64, size)?;
-        if part.is_empty() {
-            return Err(bad("read outside a file"));
-        }
-        let n = part.len().min(into.len() - filled);
-        into[filled..filled + n].copy_from_slice(&part[..n]);
-        filled += n
-    }
-    Ok(())
 }

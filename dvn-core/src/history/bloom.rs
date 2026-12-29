@@ -35,11 +35,7 @@ impl Key {
 
 pub(super) fn changed(old: &Tree, new: &Tree) -> Box<[u8]> {
     let mut paths = HashSet::new();
-    let changed = new
-        .iter()
-        .filter_map(|(path, file)| (old.get(path) != Some(file)).then_some(path));
-    let removed = old.keys().filter(|path| !new.contains_key(*path));
-    for path in changed.chain(removed) {
+    for path in crate::model::changed_paths(old, new) {
         let mut name = path.as_str();
         while paths.insert(name) {
             if paths.len() > MAX {

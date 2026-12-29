@@ -6,12 +6,14 @@ use super::{
     r::{self, Active, Frame, Kind, ROWS},
     r_stream::{Step, Stop, answer},
 };
+use crate::table::reader::{Coverage, Decode, Schema};
 use crate::{
     Result,
     diff::Span,
     report::Report,
     rows::{self, Text, group},
 };
+use std::borrow::Cow;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
@@ -274,7 +276,7 @@ fn stamp(v: f64) -> Option<String> {
     let day = day_of(micros.div_euclid(DAY))?;
     Some(format!("{day} {}Z", clock(micros.rem_euclid(DAY) * 1000)))
 }
-impl<T: Text + Send> diff::Rows for Side<'_, T> {
+impl<T: Text + Send> Schema for Side<'_, T> {
     fn columns(&self) -> &[Column] {
         &self.columns
     }
@@ -287,22 +289,16 @@ impl<T: Text + Send> diff::Rows for Side<'_, T> {
     fn coding(&self) -> (Format, bool) {
         (Format::Rds, false)
     }
-    fn read(&mut self, rows: Range<u64>, into: &mut Vec<u8>) -> Result<bool> {
-        into.clear();
-        if let Err(why) = answer(self.hold(rows.clone()))? {
-            self.why = Some(why);
-            return Ok(false);
-        }
-        if self.width != 0 {
-            let place = |row: u64| (row - self.held.start) as usize * self.width;
-            into.extend_from_slice(&self.bytes[place(rows.start)..place(rows.end)])
-        }
-        Ok(true)
+    fn holds(&self, column: usize) -> &'static str {
+        self.frame.columns[column].holds()
     }
+}
+
+impl<T: Text + Send> Decode for Side<'_, T> {
     /// Only a missing value looks another way among texts than among numbers.
-    fn value(&self, _: usize, cell: &[u8]) -> Vec<u8> {
+    fn value<'a>(&self, _: usize, cell: &'a [u8]) -> Cow<'a, [u8]> {
         match r::value(cell) {
-            r::Value::Missing => Vec::new(),
+            r::Value::Missing => Cow::Borrowed(&[]),
             _ => cell.into(),
         }
     }
@@ -332,19 +328,34 @@ impl<T: Text + Send> diff::Rows for Side<'_, T> {
         })?;
         Ok(value.unwrap_or_else(Value::NotRead))
     }
-    fn holds(&self, column: usize) -> &'static str {
-        self.frame.columns[column].holds()
-    }
-    /// A row is in as many places as there are columns.
-    fn offset(&mut self, _: u64) -> Result<Option<u64>> {
-        Ok(None)
-    }
+}
+
+impl<T: Text + Send> Coverage for Side<'_, T> {
     fn notes(&self, rows: u64) -> Option<Vec<String>> {
         Some(self.notes.map_or(Vec::new(), |notes| notes(rows)))
     }
     fn unread(&self) -> Vec<(String, &'static str)> {
         let name = |&(column, why): &(usize, _)| (self.columns[column].name.clone(), why);
         self.unread.iter().map(name).collect()
+    }
+}
+
+impl<T: Text + Send> diff::Rows for Side<'_, T> {
+    fn read(&mut self, rows: Range<u64>, into: &mut Vec<u8>) -> Result<bool> {
+        into.clear();
+        if let Err(why) = answer(self.hold(rows.clone()))? {
+            self.why = Some(why);
+            return Ok(false);
+        }
+        if self.width != 0 {
+            let place = |row: u64| (row - self.held.start) as usize * self.width;
+            into.extend_from_slice(&self.bytes[place(rows.start)..place(rows.end)])
+        }
+        Ok(true)
+    }
+    /// A row is in as many places as there are columns.
+    fn offset(&mut self, _: u64) -> Result<Option<u64>> {
+        Ok(None)
     }
 }
 

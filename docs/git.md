@@ -108,6 +108,18 @@ To send the result, run `dvn push` and then `git push`. A push that would discar
 
 A data remote can also use SSH or a dvn HTTP backend. The address stays in the local dvn configuration. Removing a file from Git or forgetting it locally leaves any copy on the remote intact.
 
+### Corrections saved during a Git merge
+
+A Git merge can join a code change to a data change. If you save two corrections with `dvn commit` before finishing the merge in Git, your co-author can follow both in `dvn log`. When only one side has data changes, the data history stays on one line. A clone that has the final bytes can still lack the commits. Run `dvn fetch` to bring them in.
+
+In 0.8.0 a push could send the final files without the intermediate corrections. An upgrade keeps the ID of an already shared merge. To look for a missing correction, work in the clone where you saved it.
+
+1. Run `git show MERGE:dvn.lock` with the Git commit ID of the merge in place of `MERGE`.
+2. Copy the ID after `# dvn commit`, if present. Use it in place of `ID` in `dvn log --oneline ID`.
+3. If that history contains the correction, keep it locally with `dvn tag saved-corrections ID`. Use the ID of the correction itself with `dvn checkout CORRECTION --output earlier.csv -- loans.csv` to write a separate copy.
+
+A clone cannot recover a version from a remote that never received it. Check the original clone or a backup before running cleanup.
+
 ### Projects started before 0.8
 
 Older locks still work for checking and restoring files. They identify the data without saying which commit produced it. Earlier versions could put work from several Git branches into one local history.

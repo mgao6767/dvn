@@ -5,7 +5,7 @@ use crate::{
     model::{Commit, HEADS, Settings},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, HashSet},
     fs,
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -95,14 +95,6 @@ pub enum Expire {
     Now,
 }
 impl Repo {
-    /// Say what moves `HEAD` next, for the reflog. The first to say it stands.
-    pub(crate) fn doing(&self, what: impl FnOnce() -> String) {
-        if let Ok(mut doing) = self.doing.lock()
-            && doing.is_none()
-        {
-            *doing = Some(what())
-        }
-    }
     /// Git's reflog has no record of data commits between Git commits.
     fn reflogs(&self) -> bool {
         !self.bare()
@@ -173,8 +165,8 @@ impl Repo {
         was: (Option<Id>, Option<String>),
         names: &BTreeMap<String, Id>,
         rename: Option<(&str, &str)>,
+        doing: Option<String>,
     ) {
-        let doing = self.doing.lock().ok().and_then(|mut doing| doing.take());
         if !self.reflogs() {
             return;
         }
@@ -454,21 +446,25 @@ impl Repo {
     /// kept are then unused, and `gc` removes them.
     pub fn reflog_expire(&mut self, which: Expire) -> Result<u64> {
         self.mutation()?;
-        let mut files = vec![(self.db.join(FILE), self.state.tip)];
-        for path in self.branch_logs()? {
-            // The branch whose reflog it is, for what leads to its commit.
-            let own = self.state.refs.iter().find(|(name, _)| {
-                let branch = name.strip_prefix(HEADS);
-                branch
-                    .and_then(|branch| self.log_path(Some(branch)))
-                    .as_ref()
-                    == Some(&path)
-            });
-            files.push((path, own.map(|(_, id)| *id)))
+        let mut tips = BTreeMap::new();
+        if which == Expire::Usual {
+            for (name, id) in &self.state.refs {
+                if let Some(branch) = name.strip_prefix(HEADS)
+                    && let Some(path) = self.log_path(Some(branch))
+                {
+                    tips.insert(path, *id);
+                }
+            }
         }
+        let head = (self.db.join(FILE), self.state.tip);
+        let branches = self.branch_logs()?.into_iter().map(|path| {
+            let tip = tips.remove(&path);
+            (path, tip)
+        });
+        let mut ancestry = crate::history::Ancestry::shared(self);
         let now = crate::repo::now()?;
         let mut gone = 0;
-        for (path, tip) in files {
+        for (path, tip) in std::iter::once(head).chain(branches) {
             if which == Expire::Now {
                 // Also a file that cannot be read.
                 let lines = fs::read(&path).map_or(0, |raw| raw.split(|b| *b == b'\n').count() - 1);
@@ -482,17 +478,17 @@ impl Repo {
                 continue;
             }
             let entries = self.entries_in(&path, true)?;
-            let line: BTreeSet<Id> = match (which, tip) {
-                // Reachability only matters between the two age limits.
-                (Expire::Usual, Some(tip))
-                    if entries.iter().any(|entry| {
-                        let age = now.saturating_sub(entry.time);
-                        age > DAY * DAYS_ASIDE && age <= DAY * DAYS && entry.new.is_some()
-                    }) =>
-                {
-                    self.before(&[tip])?.into_iter().collect()
-                }
-                _ => BTreeSet::new(),
+            // Only the middle age band needs a reachability decision.
+            let unreachable = if which == Expire::Usual {
+                let candidates = entries.iter().filter_map(|entry| {
+                    let age = now.saturating_sub(entry.time);
+                    entry
+                        .new
+                        .filter(|_| age > DAY * DAYS_ASIDE && age <= DAY * DAYS)
+                });
+                ancestry.unreachable(self, tip.as_slice(), candidates)?
+            } else {
+                HashSet::new()
             };
             let stays = |entry: &Entry| {
                 let age = now.saturating_sub(entry.time);
@@ -501,7 +497,7 @@ impl Repo {
                         age <= i64::try_from(days).unwrap_or(i64::MAX).saturating_mul(DAY)
                     }
                     _ => {
-                        let aside = entry.new.is_some_and(|id| !line.contains(&id));
+                        let aside = entry.new.is_some_and(|id| unreachable.contains(&id));
                         age <= DAY * if aside { DAYS_ASIDE } else { DAYS }
                     }
                 }

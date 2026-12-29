@@ -8,6 +8,7 @@ on:
     paths: &readers
       - 'dvn-core/src/table/**'
       - 'scripts/crosscheck.py'
+      - 'scripts/reader_checks/**'
       - 'scripts/check-diff.py'
       - '.github/workflows/readers.yml'
       - 'fuzz/**'

@@ -27,7 +27,7 @@ const ZEROS: i64 = 4096;
 /// plus, no power of ten, no zeros that say nothing, and 0 for both zeros. Nothing for
 /// text that is no number, or one of more zeros than anybody writes.
 fn decimal(text: &[u8]) -> Option<Vec<u8>> {
-    let (minus, digits, power) = keyed::parts(text)?;
+    let (minus, digits, power) = values::parts(text)?;
     if digits.is_empty() {
         return Some(b"0".to_vec());
     }

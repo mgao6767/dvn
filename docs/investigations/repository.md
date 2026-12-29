@@ -287,8 +287,9 @@ output streams matched the previous build.
 
 **2026-12-30.** Moving incoming records under the writer lock made
 them recoverable after a crash. It also moved the cost of syncing
-those records under the lock. In the 512-file case the branch, files
-and total time to push barely changed, but other writers waited longer.
+those records under the lock. In the 512-file case the tip and files
+were identical. Total push time barely changed, but the repository
+stayed locked for longer.
 
 | Files | Revision | Temporary bytes | Allocated bytes | Total writer lock, ms | Longest hold, ms | Push, ms |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: |
@@ -340,9 +341,65 @@ tests gave these results. Temporary space was unchanged.
 | Files | Staging | Total writer lock, ms | Longest hold, ms | Push, ms |
 | ---: | --- | ---: | ---: | ---: |
 | 1 | `8eb549d` | 113 (106–127) | 49 | 126 |
-| 1 | Direct | 67 (65–70) | 37 | 83 |
+| 1 | `75878da` | 67 (65–70) | 37 | 83 |
 | 512 | `8eb549d` | 639 (630–701) | 382 | 657 |
-| 512 | Direct | 261 (254–278) | 218 | 280 |
+| 512 | `75878da` | 261 (254–278) | 218 | 280 |
+
+#### Use the record budget for the HTTP request
+
+Direct writes freed the memory previously used to queue incoming
+records. The [request buffer](../../dvn-core/src/wire.rs) now uses
+half that allowance, leaving the other half for growth. The
+[server](../../dvn-core/src/http/backend.rs) releases the buffer
+before copying records into the repository. At `DVN_MEMORY=32MiB`
+the request spills above 1 MiB. The [boundary test](../../dvn-core/src/wire/tests.rs)
+checks the bytes after rewind at the limit and one byte beyond it.
+
+Repeat the space measurement above with four threads and a 32 MiB
+limit on the client and server. The previous version is `75878da`.
+Both runs per version gave the same sizes. Temporary bytes include
+the live request file when the buffer spills.
+
+| Files | Previous temporary bytes | New temporary bytes | New allocated bytes |
+| ---: | ---: | ---: | ---: |
+| 1 | 442 | 442 | 16,384 |
+| 512 | 222,110 | 124,104 | 4,227,072 |
+| 5,600 | 2,425,214 | 2,425,214 | 47,235,072 |
+
+At 512 files this saved 98,304 allocated bytes. At 5,600 files both
+versions spilled 1,069,814 bytes alongside 1,355,400 bytes of records.
+The cost of allocating a separate file for each record dominates here.
+All cases reproduced the full tip and every file in a fresh clone.
+At the measurement points, Linux reported peak resident sizes of
+9,380–10,028 KiB for the new server processes. These samples end
+before the subsequent verification and reference update.
+
+On Windows, stop `dvn http-backend` at `http-push-buffered` and
+`incoming-record` with a tree payload of 131,072 or 1,048,642 bytes.
+All four exits left the system temporary directory empty. The
+second stop left one empty record. After `gc`, retrying the same
+request asked for the missing history. HEAD stayed unchanged and
+`fsck` passed.
+
+#### Count distinct incoming records on NTFS
+
+**2026-12-30.** With the Windows test build, clone an empty bare
+repository twice, commit the CSV files above in one clone and push.
+Pause the second clone at `receive-chunks` during a simulated SSH
+fetch. Count the files in `.dvn/tmp/incoming-*` and sum their lengths
+and the allocation sizes reported by `FileStandardInfo`. This excludes
+filesystem metadata and uses no HTTP request file.
+
+| Paths | Distinct files | Records | Length, bytes | Reported allocation, bytes |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 4 | 494 | 512 |
+| 512 | 512 | 1,026 | 124,156 | 131,272 |
+| 512 | 1 | 4 | 26,044 | 29,072 |
+
+Repeating the first file's bytes at each path leaves a single commit,
+tree, file record and page. Resuming the fetch removed the temporary
+directory. After `pull`, all three cases matched the original tip,
+restored every byte and passed `fsck`.
 
 ### Keep a forgotten file notice with its answer
 

@@ -484,7 +484,7 @@ fn a_buffered_push_checks_for_an_overlapping_update_under_the_lock() {
     // Force against an empty branch. Send enough to spill to disk.
     let mut body = push_request(&[0x11; 32], None, 1);
     body.extend(b"t\0\0\0\0r");
-    let size = 128 * 1024u32;
+    let size = 1u32 << 20;
     body.extend((size + 1).to_le_bytes());
     body.push(b'T');
     body.resize(body.len() + size as usize, 0);
@@ -497,6 +497,7 @@ fn a_buffered_push_checks_for_an_overlapping_update_under_the_lock() {
         .env("REMOTE_USER", USER)
         .env("CONTENT_TYPE", "application/x-dvn-receive-pack-request")
         .env("CONTENT_LENGTH", body.len().to_string())
+        .env("DVN_MEMORY", "32MiB")
         .env("DVN_TEST_STOP", "http-push-buffered")
         .env("DVN_TEST_WAIT", "1")
         // A stale push should be refused before trying to store its records.

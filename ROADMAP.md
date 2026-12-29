@@ -14,14 +14,29 @@ with `TMPDIR` on APFS. Confirm that both competing opens report
 `repository-busy` and that independent edits survive recovery on
 both sides of publication.
 
-## 2. Avoid a second temporary copy of HTTP push records
+## 2. Check the cost of one temporary file per incoming record
 
-**2026-12-30.** In the [512-file run](docs/investigations/repository.md#measure-the-cost-of-staging-an-http-push)
-the request file added 98,006 bytes to 124,104 bytes of staged records.
-Try using the existing record memory budget for the request. Check
-small requests and ones that spill to disk at the minimum memory limit.
+**2026-12-30.** In the [5,600-file push](docs/investigations/repository.md#use-the-record-budget-for-the-http-request),
+2,425,214 bytes of temporary metadata occupied 47,235,072 bytes on
+ext4. On [NTFS](docs/investigations/repository.md#count-distinct-incoming-records-on-ntfs),
+512 paths produced 1,026 temporary records with distinct contents
+and just four with identical contents.
+
+Measure time spent opening and removing these records in release
+builds on both filesystems. Keep the path count fixed and vary the
+number of distinct files. Check whether sharing storage for small
+records would justify changing how the [receiver](dvn-core/src/remote/receive.rs)
+checks each ID. Keep the on-disk repository format unchanged.
 
 ## Recent results
+
+### Avoid a second temporary copy of HTTP push records
+
+**2026-12-30.** The server now [buffers each request](dvn-core/src/wire.rs)
+using space freed by the direct writes. At the 32 MiB memory limit,
+temporary file lengths for 512 files fell from 222,110 to 124,104
+bytes. The one-file request stayed in memory and the 5,600-file request
+still spilled to disk. All tip IDs and restored bytes matched.
 
 ### Reduce time spent staging incoming records
 

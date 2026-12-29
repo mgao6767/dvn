@@ -221,7 +221,7 @@ pub(super) fn receive(
         }
         PUSH_SEEN => {
             let (ask, seen) = PushAsk::decode_seen(&body)?;
-            pipe.buffer_request()?;
+            let request = pipe.buffer_request(limits)?;
             stop("http-push-buffered");
             let mut repo = open(place, true, limits)?;
             // Force and removal destroy only what the one who asks has seen. A branch
@@ -235,7 +235,11 @@ pub(super) fn receive(
                 .named("remote-changed")
                 .next("see what is there now", "dvn fetch"));
             }
-            let mut fed = Fed::read(pipe, &repo.db.join("tmp"))?;
+            // Release the request before the receiver needs its own record budget.
+            let mut fed = Fed::read(
+                &mut Pipe::new(request, std::io::sink()),
+                &repo.db.join("tmp"),
+            )?;
             if ask.tip.is_none() && now.is_none() && seen.is_some() {
                 return pipe.send(DONE, &Accepted::default().encode());
             }

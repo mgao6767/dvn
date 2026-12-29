@@ -383,6 +383,24 @@ fn an_address_names_a_folder_or_another_machine() {
 }
 
 #[test]
+fn a_buffered_request_rewinds_on_both_sides_of_the_memory_limit() {
+    let limits = Limits {
+        memory_mib: 32,
+        ..Limits::default()
+    };
+    let room = limits.ahead() / 2;
+    for len in [0, room, room + 1] {
+        let bytes: Vec<_> = (0..len).map(|i| (i % 251) as u8).collect();
+        let mut pipe = Pipe::new(std::io::Cursor::new(bytes.clone()), std::io::sink());
+        let mut body = pipe.buffer_request(limits).unwrap();
+        assert_eq!(body.is_rolled(), len > room);
+        let mut read = Vec::new();
+        body.read_to_end(&mut read).unwrap();
+        assert_eq!(read, bytes);
+    }
+}
+
+#[test]
 fn overlapping_transfers_have_private_folders() {
     // Keep them all live until the last has opened. Dropping one must
     // leave all later transfers intact.

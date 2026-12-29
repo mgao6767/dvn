@@ -110,15 +110,15 @@ impl Pipe {
     pub(crate) fn flush(&mut self) -> Result<()> {
         self.w.flush().map_err(broke)
     }
-    /// Finish reading the bounded HTTP request before taking the writer
-    /// lock. Larger replies spill to an anonymous file, closed even on exit.
-    pub(crate) fn buffer_request(&mut self) -> Result<()> {
+    /// Read the bounded HTTP request before taking the writer lock.
+    /// Leave half the record budget for buffer growth. Larger requests
+    /// spill to an anonymous file, closed even on exit.
+    pub(crate) fn buffer_request(&mut self, limits: Limits) -> Result<tempfile::SpooledTempFile> {
         use std::io::Seek;
-        let mut body = tempfile::spooled_tempfile(1 << 16);
+        let mut body = tempfile::spooled_tempfile(limits.ahead() / 2);
         std::io::copy(&mut self.r, &mut body)?;
         body.rewind()?;
-        self.r = Box::new(BufReader::new(body));
-        Ok(())
+        Ok(body)
     }
     /// Say what each side says first, without waiting for the same.
     pub(crate) fn say(&mut self) -> Result<()> {

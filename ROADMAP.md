@@ -10,12 +10,25 @@ history takes precedence over performance work. See the
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Check the cost of reading a second Parquet piece
+## 2. Bound temporary storage for multi-column keys
 
-**2026-12-29.** Measure how often a key spans pieces. Compare actual
-bytes read on sparse edits and wide keys. Keep first-field misses cheap.
+**2026-12-29.** [Parquet and Feather](dvn-core/src/table/lookup/columns.rs)
+allocate candidate rows and a second array of matches for each group
+or batch. Check whether intersecting ordered matches in place helps.
+Measure dense matches, sparse hits and early misses. Preserve the
+first and last rows requested, errors, duplicates across windows
+and the number of key columns needed to rule out a group.
 
 ## Completed investigations
+
+### Check the cost of reading a second Parquet piece
+
+**2026-12-29.** In [ten generated histories](benchmarks/history.md#when-a-parquet-key-spans-pieces),
+later key columns occupied additional pieces in 226 of 800 groups.
+Earlier fields ruled out 202 of those groups. With a wide year,
+the reader used 69.18 MiB under Gear and 43.91 MiB under fixed
+chunking. Keep the existing rule against reading ahead. All 50
+changes agreed with PyArrow in both text and JSON.
 
 ### Keep one plan during a live checkout
 

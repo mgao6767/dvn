@@ -450,6 +450,43 @@ is already in memory.
 | Firm only in row zero | 72 (72–74) | 67 (64–67) | 15.21 |
 | Same, with a wide changing year | 84 (84–97) | 84 (84–84) | 43.91 |
 
+### When a Parquet key spans pieces
+
+**2026-12-29.** With `9cc7bc8` on Windows, run the ten histories
+from [the group benchmark](../scripts/observation-bench.py) with
+262,144 rows and ten revisions. Each history has eight row groups
+per revision. For every file, take each key column from the start
+of its dictionary or first data page through its compressed length
+in the PyArrow footer. Count pieces using `dvn_core::boundaries`
+with the repository's storage profile.
+
+“Across pieces” counts groups where the key occupies more than one
+piece. “Beyond first” counts groups where a later key column needs
+a piece outside the first column. “Ruled out” counts those where
+PyArrow found no matching firm, or no matching firm and year before
+the venue column. Counts include groups that a cache could skip.
+
+| History | Across pieces | Beyond first | Ruled out | Process reads, MiB |
+|---|---:|---:|---:|---:|
+| local | 0 | 0 | 0 | 15.69 |
+| rewrite | 0 | 0 | 0 | 48.68 |
+| local-fixed | 10 | 0 | 0 | 26.36 |
+| rewrite-fixed | 10 | 0 | 0 | 41.24 |
+| years | 0 | 0 | 0 | 47.28 |
+| wide-years | 66 | 66 | 62 | 69.18 |
+| venues-fixed | 80 | 80 | 70 | 60.84 |
+| adjacent-fixed | 0 | 0 | 0 | 15.21 |
+| absent-fixed | 0 | 0 | 0 | 15.21 |
+| wide-fixed | 80 | 80 | 70 | 43.91 |
+
+Reads are the median of five JSON lookups after warm-up with one
+thread and 32 MiB, from Windows I/O counters at exit. They cover
+the whole command. Text and JSON matched the five expected changes
+in each history. These synthetic counts depend on column order,
+encoding and group size. The [earlier experiment](#checking-the-encoded-pages-after-a-miss)
+found that eagerly reading later columns added 21.80 MiB for a wide
+year. Keep the check within a piece the search already needs.
+
 ### Follow two columns in Feather
 
 The same [benchmark](../scripts/observation-bench.py) can alternate

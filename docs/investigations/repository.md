@@ -129,6 +129,66 @@ The nine focused key lookup tests also passed on Linux.
 
 ## Staging and publication
 
+### Save a single changed row
+
+**2026-12-30.** On Windows, NTFS, compare the installed 0.8.0 release
+with `cargo build --locked --release -p dvn-cli` at `5641f47`. Use
+[the small edit benchmark](../../scripts/small-edit-bench.py) with
+both binaries on the same drive. Each trial starts in a fresh directory
+on that drive. The files are cached from the initial commit. Four
+threads, alternating build and command order, no concurrent builds or
+test suites. Times include starting dvn. Read totals come from Windows
+`GetProcessIoCounters` and include cached reads and repository metadata.
+
+Generate 50,000 rows using the [table benchmark](../../scripts/table-bench.py).
+Change the rate in row 25,000 (zero-based) from 5.25 to 5.75 in the
+1,986,023-byte CSV, preserving file size and modification time. Leave
+the other files untouched. At 32 MiB the same random bytes are in
+one file or split across 128 files. First compare `commit -a` against
+`add -- loans.csv` followed by `commit`. Run five times per mode and
+build, timing an unchanged `commit -a` before each edit.
+
+| MiB | Other files | Build | Unchanged, ms | Full, ms (range) | Add, ms | Commit staged, ms | Both, ms (range) |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 4 | 1 | 0.8.0 | 52.6 | 96.0 (94–99) | 97.4 | 86.8 | 183.2 (167–218) |
+| 4 | 1 | Current | 54.7 | 105.6 (90–113) | 87.0 | 84.2 | 173.1 (162–184) |
+| 32 | 1 | 0.8.0 | 52.9 | 96.7 (95–108) | 83.4 | 90.1 | 173.7 (126–270) |
+| 32 | 1 | Current | 50.8 | 96.0 (93–106) | 77.8 | 85.2 | 163.0 (160–175) |
+| 32 | 128 | 0.8.0 | 135.9 | 173.1 (171–179) | 81.8 | 87.9 | 169.6 (162–188) |
+| 32 | 128 | Current | 128.9 | 170.8 (164–176) | 81.7 | 88.0 | 168.2 (160–182) |
+
+Times are medians. The last column takes the median of each pair's
+sum. Unchanged runs added zero bytes. The sum of file lengths in
+`.dvn` grew by 1,504 bytes for the full commit and 1,598 across the
+two staging commands. At 32 MiB and 128 files the current build read
+69,589,167 bytes for the full commit and 2,882,095 across the two
+commands. The [snapshot](../../dvn-core/src/repo/snapshot.rs) reads
+working files and checks stored bytes when reusing content. These
+runs do not isolate the individual costs of those checks.
+
+The second comparison adds a third command, `dvn commit -m edit -- loans.csv`.
+Repeat with `python scripts/small-edit-bench.py PREVIOUS CURRENT 3`.
+The three-run medians below are from this second comparison alone.
+
+| MiB | Other files | Build | Full, ms | Add and commit, ms | Named path, ms (range) | Named path, bytes read |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 4 | 1 | 0.8.0 | 104.2 | 173.3 | 96.0 (89–112) | 2,408,504 |
+| 4 | 1 | Current | 108.7 | 172.0 | 90.3 (89–91) | 2,408,504 |
+| 32 | 1 | 0.8.0 | 106.4 | 173.2 | 94.5 (93–102) | 2,424,200 |
+| 32 | 1 | Current | 104.6 | 172.6 | 101.6 (94–130) | 2,424,200 |
+| 32 | 128 | 0.8.0 | 190.4 | 170.5 | 99.1 (91–100) | 2,446,535 |
+| 32 | 128 | Current | 167.4 | 166.0 | 83.0 (82–97) | 2,446,535 |
+
+The named path added 1,504 bytes. Across 114 fresh repositories,
+the unchanged commit made no revision, both data IDs agreed across
+builds and modes for each input, all 228 tree exports matched the
+source files and `fsck` passed. The full scan and the named path had
+overlapping times with a single 32 MiB file. Splitting the same bytes
+over 128 files made the full scan slower on both builds. When only
+one known path should be committed, the existing path argument
+already avoids most of these reads. Profile the per-file work before
+changing the full scan. Size and timestamp were identical across the edit.
+
 ### Leave a temporary name alone after publication
 
 **2026-12-30.** In four [competing writer tests](../../dvn-cli/tests/workflow/concurrent.rs),

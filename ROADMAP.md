@@ -28,12 +28,16 @@ files or history takes priority over measurements.
 
 ## Measure the cost of saving a small change
 
-Start with the [table benchmark](benchmarks/README.md#tables). Hold a
-one-row edit fixed and vary the untouched bytes and file count separately.
-Compare `v0.8.0` with the current release build on the same drive.
-Record bytes read, storage growth and elapsed time for staging and commit.
-Include an unchanged run and an edit preserving size and timestamp.
-Compare IDs and exports with a full scan before considering any shortcut.
+**2026-12-30.** The [NTFS comparison](docs/investigations/repository.md#save-a-single-changed-row)
+covered 114 fresh repositories. At 32 MiB in 128 untouched files,
+committing the edited CSV by path took 83 ms versus 167 ms with
+`commit -a`. The ranges overlapped with one untouched file. All
+228 exports matched, including an edit preserving size and timestamp.
+
+Next, hold untouched bytes fixed and measure the cost per file on
+NTFS and ext4. Separate opening and inspecting working paths from
+verifying reused content. Keep the [same controls](scripts/small-edit-bench.py)
+and reject any shortcut that misses the edit or accepts damaged data.
 
 For transfers, [5,600 files on ext4](docs/investigations/repository.md#use-the-record-budget-for-the-http-request)
 occupied 47,235,072 bytes for 2,425,214 bytes of temporary metadata.

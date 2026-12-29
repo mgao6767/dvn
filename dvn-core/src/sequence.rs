@@ -163,22 +163,33 @@ impl Repo {
     /// Apply the commits that are left, each as a commit after `HEAD`, until one stops
     /// at files that both sides changed or none is left. Each commit is one new state, in
     /// which the commit is made and is no longer among those to come.
-    fn advance(
-        &mut self,
-        mut sequence: Sequence,
-        commits: &mut Vec<Applied>,
-    ) -> Result<SequenceEnd> {
+    fn advance(&mut self, sequence: &Sequence, commits: &mut Vec<Applied>) -> Result<SequenceEnd> {
         let rebase = sequence.rebase.is_some();
-        while let Some(&from) = sequence.todo.first() {
+        let mut unchanged = None;
+        for (i, &from) in sequence.todo.iter().enumerate() {
             let tip = self
                 .state
                 .tip
                 .ok_or_else(|| bad("a sequence without a commit"))?;
             let commit = self.commit_obj(from)?;
-            let head = self.tree(Some(tip))?;
+            let head = match unchanged.take() {
+                Some(head) => head,
+                None => self.tree(Some(tip))?,
+            };
             let (result, conflicts) = self.replay(&commit, &head, false)?;
             let about = subject(&commit.message);
-            let how = sequence.how.first().copied().unwrap_or(PICK);
+            let empty = conflicts.is_empty() && result == head;
+            if empty && rebase {
+                // Nothing is written. On a retry the same changes are passed over again.
+                unchanged = Some(head);
+                commits.push(Applied {
+                    from: hex(&from),
+                    commit: None,
+                    subject: about,
+                });
+                continue;
+            }
+            let how = sequence.how.get(i).copied().unwrap_or(PICK);
             // Only a commit that this rebase made is made one with the next.
             let made = sequence
                 .rebase
@@ -188,47 +199,21 @@ impl Repo {
                 SQUASH | FIXUP if made => how,
                 _ => PICK,
             };
-            let next = Sequence {
-                done: sequence.done + 1,
-                todo: sequence.todo[1..].to_vec(),
-                how: sequence.how.iter().skip(1).copied().collect(),
-                now: PICK,
-                ..sequence.clone()
-            }
-            .tidy();
-            let empty = conflicts.is_empty() && result == head;
-            if empty && rebase {
-                // What the commit does is here already. Nothing is written: a state that
-                // still names the commit passes over it again.
-                commits.push(Applied {
-                    from: hex(&from),
-                    commit: None,
-                    subject: about,
-                });
-                sequence = next;
-                continue;
-            }
             let selected = merge_paths(&head, &result, &conflicts);
             let open = empty || !conflicts.is_empty();
             let merging = Merging {
                 theirs: from,
-                message: commit.message.clone(),
+                message: commit.message,
                 conflicts,
             };
             let tree = match open {
                 true => None,
                 false => Some(save_tree(&self.db.join("manifests"), &result)?),
             };
-            // A cherry-pick that has applied its last commit is over with that commit.
-            let after = match open || rebase || !next.todo.is_empty() {
-                true if open => Some(Sequence {
-                    now: if how == EDIT { EDIT } else { meld },
-                    ..next.clone()
-                }),
-                true => Some(next.clone()),
-                false => None,
+            let stopped = open.then_some(if how == EDIT { EDIT } else { meld });
+            let set = |state: &mut State| {
+                state.sequence = sequence.remaining(i + 1, stopped);
             };
-            let set = |state: &mut State| state.sequence = after.clone();
             let done = match selected.is_empty() {
                 false => {
                     let target = self.committed(hex(&from), result);
@@ -267,7 +252,6 @@ impl Repo {
                 commit: self.state.tip.map(|tip| hex(&tip)),
                 subject: about,
             });
-            sequence = next;
             if how == EDIT {
                 return Ok(SequenceEnd::Paused);
             }
@@ -289,7 +273,7 @@ impl Repo {
     }
     fn ended(&mut self, sequence: Sequence, mut commits: Vec<Applied>) -> Result<Sequenced> {
         let rebase = sequence.rebase.is_some();
-        let end = self.advance(sequence, &mut commits)?;
+        let end = self.advance(&sequence, &mut commits)?;
         Ok(self.sequenced(rebase, end, commits))
     }
     /// The commits that revisions name, each with one parent: a revision, or `A..B` for
@@ -448,5 +432,27 @@ impl Repo {
             self.undo_open(Some(sequence.from), Some(action))?;
         }
         Ok(self.sequenced(rebase, SequenceEnd::Aborted, Vec::new()))
+    }
+}
+
+impl Sequence {
+    /// Save only the steps after this one. A rebase stays open until the branch
+    /// moves. A cherry-pick ends with its last commit unless that commit stopped.
+    fn remaining(&self, consumed: usize, stopped: Option<u8>) -> Option<Self> {
+        let todo = &self.todo[consumed..];
+        if todo.is_empty() && stopped.is_none() && self.rebase.is_none() {
+            return None;
+        }
+        Some(
+            Self {
+                from: self.from,
+                rebase: self.rebase.clone(),
+                done: self.done + consumed as u64,
+                todo: todo.to_vec(),
+                how: self.how.iter().skip(consumed).copied().collect(),
+                now: stopped.unwrap_or(PICK),
+            }
+            .tidy(),
+        )
     }
 }

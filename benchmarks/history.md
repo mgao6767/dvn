@@ -778,3 +778,34 @@ empty temporary directory.
 Changing only the first pick to an edit paused with 2,047 steps
 remaining. In both builds, abort restored the original working file,
 branch and history, and `fsck` passed.
+
+## Skip changes during a rebase
+
+On Windows, compare release builds of `8f18bf6`, the same build
+walking the plan by position and one that also keeps the current
+tree across consecutive skips. Start with the same `value.csv` as
+above. Alternate its value between 1 and 0 in 8,192 more commits.
+Keep only the even-numbered picks in the editor. Their effect is
+already present at the destination.
+
+```sh
+dvn --json rebase -i --onto HEAD HEAD~8
+dvn --json rebase -i --onto HEAD HEAD~8192
+```
+
+Rotate the order of the three builds for six runs after one warm-up
+each. Measure the entire command, including the editor. The system
+cache was left alone.
+
+| Skipped | Previous median ms | Walk by position ms | Also reuse tree ms |
+|---:|---:|---:|---:|
+| 4 | 54.5 | 53.6 | 54.6 |
+| 4,096 | 3,388 | 3,279 | 2,856 |
+
+For the long run the previous range was 3,372–3,397 ms and the
+final range was 2,844–2,894 ms. Process reads fell from 7.05 to
+6.14 MiB. Writes stayed at 0.85 MiB and peak working sets were
+about 12 MiB. All three gave identical output, including every
+skipped subject in order. The branch, tip, log and file bytes
+were unchanged. Status and the temporary directory were empty
+and `fsck` passed before and after the runs.

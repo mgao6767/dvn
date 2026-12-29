@@ -1,5 +1,5 @@
 //! Editing, starting and resuming an interactive rebase.
-use super::{POINTS, end, files, lines, lines_of_two, messages, tip};
+use super::{POINTS, commit, end, files, lines, lines_of_two, messages, tip};
 use crate::{Sandbox, index::json};
 use serde_json::Value;
 use std::{
@@ -135,6 +135,27 @@ fn a_rebase_does_with_each_commit_what_the_list_says() {
     assert_eq!(told.run(&s, &["rebase", "-i", "main"]), Some(0));
     s.ok(&["rebase", "--abort"]);
     assert_eq!(tip(&s), ids[2]);
+    clean_on_topic(&s);
+}
+
+#[test]
+fn a_rebase_counts_skipped_commits_and_keeps_the_instructions_after_an_edit() {
+    let (s, ids) = lines_of_two(None);
+    commit(&s, &[("a.csv", "B\n"), ("b.csv", "B\n")], "both");
+    s.ok(&["switch", "topic"]);
+    let mut ids = ids.to_vec();
+    ids.push(commit(&s, &[("d.csv", "D\n")], "t4"));
+    let told = Told::new(&s);
+    told.say(&ids, &[("pick", 0), ("pick", 1), ("edit", 2), ("fixup", 3)]);
+
+    // The first two changes are already on main. Stop after the third.
+    assert_eq!(told.run(&s, &["rebase", "-i", "main"]), Some(0));
+    assert_eq!(end(&json(&s, &["status"]))["applied"], 3);
+    assert_eq!(messages(&s), ["t3", "both", "ours", "base"]);
+    assert!(!s.0.join("d.csv").exists());
+    s.ok(&["rebase", "--continue"]);
+    assert_eq!(messages(&s), ["t3", "both", "ours", "base"]);
+    assert_eq!(s.read("d.csv"), b"D\n");
     clean_on_topic(&s);
 }
 

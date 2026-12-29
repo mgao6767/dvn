@@ -10,15 +10,27 @@ history takes precedence over performance work. See the
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Advance the sequencer without copying the remaining plan
+## 2. Publish merges and picks through one checkout path
 
-**2026-12-29.** [Replay](dvn-core/src/sequence.rs) clones the remaining
-steps even when a rebase skips an already applied change and writes
-nothing. Measure long runs of skipped steps and a short control.
-Only the persisted sequence needs its own copy. Keep the state
-format, action order, conflict handling and retry points intact.
+**2026-12-30.** [Merge and abort](dvn-core/src/merge.rs) and
+[replay](dvn-core/src/sequence.rs) repeat the checkout decision
+when no working files change. Share the state transition and
+keep the distinction between an empty change list and a request
+to restore the whole tree. Check local edits, parents, reflogs,
+skip, abort and recovery.
 
 ## Completed investigations
+
+### Advance the sequencer without copying the remaining plan
+
+**2026-12-30.** [Replay](dvn-core/src/sequence.rs) walks the plan
+by position, copies the remainder only when saving state and keeps
+the same tree across skips. [Skipping 4,096 changes](benchmarks/history.md#skip-changes-during-a-rebase)
+fell from 3,388 to 2,856 ms. Four skips still took 55 ms. The
+[interactive test](dvn-cli/tests/later/interactive.rs) skips two
+changes and pauses for an edit before a fixup. Files, status,
+branch and history after continue or abort matched Git 2.45.2
+with [`--empty=drop`](docs/git-compatibility.md#what-changed).
 
 ### Validate the number of steps in a saved sequence
 

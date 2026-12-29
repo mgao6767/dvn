@@ -1,0 +1,401 @@
+# Repository operations
+
+[Engineering roadmap](../../ROADMAP.md)
+
+## Checkout and recovery
+
+### Protect destinations without exclusive rename
+
+**2026-12-30.** Under a simulated `ENOSYS` on Linux, a file
+created after the old fallback's existence check was overwritten.
+[File publication](../../dvn-core/src/format/rename.rs) can now claim
+the new name with a hard link. [Checkout and recovery](../../docs/engineering.md#recovery-across-filesystems)
+refuse a move if the filesystem cannot rename exclusively.
+Across 1,600 competing creations on ext4 and tmpfs each winner
+kept its bytes. All 13 interruptions across volumes passed.
+[Tests](../../dvn-cli/tests/workflow/recovery.rs) interrupt pack publication
+and retry a refused checkout. Both chunk profiles rejected four
+forms of damage to an interrupted pack. After `gc` removed both
+names, each retry restored the original bytes.
+
+### Resolve the index once per working file restore
+
+**2026-12-30.** [Restore](../../dvn-core/src/checkout/restore.rs) borrows
+the index when it is already the source. [One unchanged file](../../benchmarks/checkout.md#reuse-the-index-as-the-restore-source)
+fell from 65 to 58 ms and 1.65 to 1.32 MiB read. Explicit sources
+were unchanged. A [named version](../../dvn-core/src/lock_tests/tags.rs)
+can still override `:index` without disturbing the staged bytes.
+Both builds agreed on all 128 commands including saved state IDs,
+and on 156 damage cases and their retries. Six conflict and abort
+checkpoints agreed with Git 2.45.2.
+
+### Avoid publishing an unchanged restore
+
+**2026-12-30.** [Checkout](../../dvn-core/src/checkout.rs) checks the
+entire proposed state before skipping publication. [Restoring one
+file](../../benchmarks/checkout.md#restore-unchanged-files) fell from 73
+to 64 ms and saved 0.34 MiB of writes. A replacement still took
+about 77 ms. Both builds agreed across 128 commands, including 76
+refusals. Eight skipped generations differed only in the counter
+and its checksum. Across 156 damaged index and manifest cases,
+both refused the same 18 and every retry succeeded after repair.
+Thirteen checkpoints agreed with Git 2.45.2, including conflict
+resolution and abort. Tests interrupt [an unchanged restore and
+an index update](../../dvn-cli/tests/workflow/recovery.rs)
+and check [a pending amendment](../../dvn-core/src/tests/intent.rs).
+
+### Resolve the trees for a path restore once
+
+**2026-12-30.** [Restore](../../dvn-core/src/checkout/restore.rs) shares
+the resolved target with path selection. [Checkout](../../dvn-core/src/checkout/preflight.rs)
+validates each name against its existing base tree. For [1,200
+staged deletions](../../benchmarks/checkout.md#restore-paths-already-staged-for-deletion),
+reads fell from 70.42 to 0.12 MiB and time from 1,352 to 230 ms.
+One path still took about 21 ms. Across 75 commands both builds
+agreed on output, saved state and working files, including 50
+refusals. A [retry test](../../dvn-cli/tests/index/restore.rs) checks the
+untracked replacement and both copies of an unrelated edit.
+The [Git comparison](../../docs/git-compatibility.md#what-changed) records
+when a path exists only in the current commit.
+
+### Keep one plan during a live checkout
+
+**2026-12-29.** [Checkout](../../dvn-core/src/checkout.rs) now frees
+its plan before recovery verifies the journal and returns its paths
+for the report. For [2,500 files](../../benchmarks/checkout.md#memory-during-checkout)
+the median peak fell from 15.00 to 14.08 MiB. Both builds read
+3.31 MiB and wrote 1.15 MiB. The reports and restored bytes agreed.
+Five files still took 32 ms. A test checks the order of additions,
+modifications and removals and an immediate second checkout.
+
+### Give the checkout journal one owner
+
+**2026-12-29.** [Journal tests](../../dvn-core/src/checkout/journal.rs)
+pin J and W bytes and protect backup names. Reusing the verified
+changes on open cut reads of a [100,000-path journal](../../benchmarks/checkout.md#reading-history-during-an-interrupted-checkout)
+from 9.54 to 4.77 MiB and time from 149 to 80 ms. Without a journal
+both builds took 9.5 ms. All 13 [two-volume interruptions](../../docs/engineering.md#recovery-across-filesystems)
+kept the expected files and cleaned up both stages.
+
+### Protect independently created files during recovery
+
+**2026-12-29.** An identical file disappeared after a stop at
+`plan`, between backup and installation, and on retry after a
+partial rollback. [Recovery](../../dvn-core/src/checkout/recover.rs) now
+checks preparation and reverses installation into staging. The
+[16 recovery tests](../../dvn-cli/tests/workflow/recovery.rs) passed on
+NTFS, ext4 and tmpfs, including crashes during withdrawal. Staged
+checkout restored the same bytes and index state as Git. Earlier
+journals lack evidence of unfinished preparation.
+
+### Read or write while a restore is in progress
+
+**2026-12-29.** On Windows build 26300 and local NTFS the
+[overlap test](../../dvn-cli/tests/workflow/recovery.rs) pauses a two-file revert
+after the first replacement and on each side of publishing HEAD.
+Both a reader and a second writer with zero wait get `repository-busy`.
+Recovery preserves an intervening edit, stopping for it to be moved
+aside if rollback needs that path. Repeating recovery leaves the same
+files.
+
+Under Ubuntu 26.04 on WSL2, all 13 recovery tests passed three
+times each on ext4 and tmpfs. Set `TMPDIR` to a directory on the
+filesystem under test and run
+`cargo test --locked --workspace --test workflow recovery::`.
+The nine focused key lookup tests also passed on Linux.
+
+## Staging and publication
+
+### Protect live objects when the filename changes case
+
+**2026-12-30.** In three Windows repositories, changing an ID in
+a filename to uppercase made `gc` remove the current state, pack
+or pack index. Each passed `verify` before cleanup and failed after.
+[Garbage collection](../../dvn-core/src/maintenance.rs) and [state
+pruning](../../dvn-core/src/repo/refs.rs) now compare decoded IDs.
+The [regression test](../../dvn-cli/tests/workflow/project.rs) also
+checks the preceding state survives publication and is collected
+later. Eight Windows cases across both chunk profiles and two
+spellings kept unrelated files, removed three stale objects each
+and restored all 24 versions exactly. Four cases also exercised the
+documented rename from `.rdv` to `.dvn`.
+
+### Share ordered path selection with working files
+
+**2026-12-30.** [Restore](../../dvn-core/src/checkout/restore.rs),
+[add and partial stash](../../dvn-core/src/index/add.rs) and [unmerged
+paths](../../dvn-core/src/merge.rs) share the ordered path lookup.
+For [2,048 names among 8,192 files](../../benchmarks/checkout.md#select-working-files-for-restore-and-add),
+restore fell from 996 to 930 ms and add from 1,566 to 1,462 ms.
+The timing ranges overlapped for one file and for a folder.
+Both builds agreed on output, staged changes, state IDs and working
+bytes across 120 commands including 67 refusals. Add used the same
+physical files to keep the index hints identical. Eight checkpoints
+agreed with Git 2.45.2, including a partial stash with a staged
+deletion. The [regression test](../../dvn-cli/tests/index/restore.rs)
+covers overlapping arguments, ignored files and missing paths.
+
+### Select staged paths without scanning every name per argument
+
+**2026-12-30.** [Pathspecs](../../dvn-core/src/paths.rs) look up exact
+names and use ordered ranges for folders. [Index operations](../../dvn-core/src/index.rs)
+share the lookup. Restoring [2,048 names among 8,192 files](../../benchmarks/checkout.md#restore-many-paths-in-the-index)
+fell from 403 to 50 ms. One name took 46 ms. Across 90 restores,
+resets and removals both builds agreed on state IDs, output and
+working bytes, including 40 refusals. A [full scan](../../dvn-core/src/tests.rs)
+agreed in 2,816 selections. Five staged restores agreed with Git
+2.45.2. The [restore tests](../../dvn-cli/tests/index/restore.rs) include
+overlapping arguments and a late refusal.
+
+### Isolate writes and share readers
+
+**2026-12-29.** [Retry tests](../../dvn-core/src/tests/intent.rs) reproduce a
+lost parent, a stale reflog message and limits left by a callback. After
+an injected sync error the next commit kept the published amendment.
+Row history now checks one exact historical file. The [probe](../../dvn-core/src/table/probe.rs)
+agreed on disk and in both storage profiles for eight HDF5 cases.
+The [reader contracts](../../dvn-core/src/table/reader.rs) separate schema,
+decoding, coverage and row access. The [tree walk](../../dvn-core/src/model/changes.rs)
+matched direct counts on 6,561 tree pairs and cut the median for
+100,000 files from 29.9 to 1.0 ms on Windows.
+
+The first probe read 4.75 MiB for one sparse CSV edit. Reusing an
+unchanged prefix and the delimiter sample passed the original
+[4 MiB read limit](../../dvn-core/src/tests.rs) on Windows and Linux.
+
+### Select paths before preparing the index
+
+**2026-12-29.** [Selection for add and stash](../../dvn-core/src/index/add.rs)
+applies the same ignore rules to files, folders and patterns. Two of
+five staging comparisons with Git differed when forcing a folder.
+All five now agree. The [folder test](../../dvn-cli/tests/index/mod.rs)
+checks that repeating `dvn add -f -- data` includes ignored files
+under `data` and leaves an ignored file outside it alone. Eight extra
+[mixed runs](../../dvn-cli/tests/mixed/mod.rs) of 90 Git and dvn actions
+each passed on Windows with `DVN_MIXED=1008-1015`.
+
+### Separate preparation from publication
+
+**2026-12-29.** [Commit](../../dvn-core/src/repo/commit.rs) and
+[staging](../../dvn-core/src/index/add.rs) share [snapshot storage](../../dvn-core/src/repo/snapshot.rs).
+Staging now prepares the next index without replacing the live one.
+In the [callback test](../../dvn-core/src/tests.rs) the old code retained a
+second tracked path in memory when the caller caught a panic during
+`add`. The new code left the entire state unchanged and the same
+handle committed only the original file. The
+[path commit test](../../dvn-cli/tests/index/mod.rs) stops just
+before and after publishing `HEAD` with another file staged and edited.
+
+[Checkout preflight](../../dvn-core/src/checkout/preflight.rs) checks every
+path before [installation](../../dvn-core/src/checkout.rs) opens a transaction.
+A conflict on the last path leaves both working files and the staged
+bytes intact. The [recovery tests](../../dvn-cli/tests/workflow/recovery.rs) stop a
+two-file restore at nine points and run recovery twice.
+
+On Windows, builds from before and after the refactor alternated writes
+to the same repository, once with each build going first. All 70 output
+comparisons agreed and 76 exports matched the expected bytes, including
+an empty file and an edited binary file just over 4 MiB. Eight
+extra [mixed Git and dvn runs](../../dvn-cli/tests/mixed/mod.rs) passed with
+`DVN_MIXED=1000-1007`. See [where a write takes effect](../../docs/engineering.md#where-a-write-takes-effect).
+
+## Merge and rebase
+
+### Compare each change once when planning a rebase
+
+**2026-12-30.** [Commit selection](../../dvn-core/src/sequence/rebase/order.rs)
+reuses verified revisions and the bounded tree cache. It indexes
+the smaller side and excludes every matching change. [Planning
+both ways](../../benchmarks/rebase.md#compare-changes-on-two-branches)
+fell from 1,468 to 460 ms and 1,151 to 367 ms. Peak memory rose
+about 0.6 MiB. Straight history fell from 507 to 390 ms.
+All 768 combinations of repeated changes and branch sizes agreed
+with a direct comparison. Git 2.45.2 agreed on four plans.
+Both builds rejected the same 23 of 40 damaged object cases
+before the editor and agreed on the final retry.
+
+### Publish merges and picks through one checkout path
+
+**2026-12-30.** [Checkout](../../dvn-core/src/checkout.rs) now takes
+the whole tree or a list of paths. An empty list touches no files.
+Merge, pick, abort and stash share the same state transition with
+or without working files to replace. A [merge of the same change](../../dvn-cli/tests/merge/history.rs)
+kept both parents. Skipping or aborting an [empty pick](../../dvn-cli/tests/later/replay.rs)
+left the unrelated edit intact. Git 2.45.2 and both dvn builds
+agreed on files, status, branch and history in all three cases.
+The two dvn builds recorded the same reflog actions.
+
+### Advance the sequencer without copying the remaining plan
+
+**2026-12-30.** [Replay](../../dvn-core/src/sequence.rs) walks the plan
+by position, copies the remainder only when saving state and keeps
+the same tree across skips. [Skipping 4,096 changes](../../benchmarks/rebase.md#skip-changes-during-a-rebase)
+fell from 3,388 to 2,856 ms. Four skips still took 55 ms. The
+[interactive test](../../dvn-cli/tests/later/interactive.rs) skips two
+changes and pauses for an edit before a fixup. Files, status,
+branch and history after continue or abort matched Git 2.45.2
+with [`--empty=drop`](../../docs/git-compatibility.md#what-changed).
+
+### Validate the number of steps in a saved sequence
+
+**2026-12-29.** The decoder accepted a sequence with two steps
+left and room to count only one. [State validation](../../dvn-core/src/model.rs)
+now checks the total on read and write. The [pinned state test](../../dvn-core/src/tests/state.rs)
+round-trips the largest valid count and rejects the next one.
+The decoder also normalizes the instructions once without copying
+the list of commit IDs.
+
+### Resolve an interactive rebase plan once
+
+**2026-12-29.** [Rebase planning](../../dvn-core/src/sequence/rebase.rs)
+now searches the offered commit names in sorted order. Rejecting
+a repeated pick after [2,048 steps](../../benchmarks/rebase.md#resolve-an-interactive-rebase-plan)
+fell from 829 to 501 ms. Eight steps still took 37 ms. A prefix
+must be unique within the plan. Tests check a rejected plan naming
+another branch. Git and dvn agreed on files, status, branch and
+commit order after continuing or aborting at the first edit.
+
+### Give the rebase editor a private working file
+
+**2026-12-29.** A malformed editor command left commit subjects in
+the temporary directory. [The editor](../../dvn-cli/src/todo.rs) now creates
+a unique file and closes it before editing. [Interactive tests](../../dvn-cli/tests/later/interactive.rs)
+cover cleanup and interruption. Five error paths left no temporary
+file and kept the branch, working file, status and reflog unchanged.
+Git 2.45.2 keeps a rejected plan for editing after checkout. dvn
+validates the plan before switching branches.
+
+### Follow a change through a merge
+
+**2026-12-29.** [History simplification](../../dvn-core/src/history/simplify.rs)
+chooses which parents to follow. The [log](../../dvn-core/src/history/log.rs)
+keeps the recorded parents and counts changes against the first one.
+In the [history tests](../../dvn-core/src/history/tests.rs) a merge takes one
+row from each parent and changes a third. Only the third row credits
+the merge, with or without a commit graph.
+
+Passing the root path from `Repo::pathspec` to `Repo::log` returned
+only one of 44 commits after indexing. The root has no entry in the
+changed-path filter. Comparing its trees now finds all 44 in both
+cases. On Windows, 12 path and range selections agreed with Git.
+Across 648 CLI runs before and after indexing, exit codes and both
+output streams matched the previous build.
+
+## Fetch and push
+
+### Keep a forgotten file notice with its answer
+
+**2026-12-30.** With a notice in a history or tree reply, a two-commit
+clone passed `fsck` but could not restore the first version. A stale
+file answer in an HTTP push had the same effect. The [receiver](../../dvn-core/src/wire/receive.rs)
+now takes notices only for files requested in that answer. [HTTP push](../../dvn-core/src/http/backend.rs)
+uses the exact question asked under lock. Conflicting answers left
+the server's `HEAD` unchanged. A clean retry restored both versions.
+
+Five malformed or interrupted fetches left the working file and
+tracking history unchanged and no temporary directory behind.
+All 15 restores after retry matched the source. In 16 mixed-build
+push and clone cases over stream and HTTP, `gc` and `fsck` succeeded,
+a genuinely forgotten version stayed unavailable and both retained
+versions were restored exactly.
+
+### Check chunk requests before looking in the store
+
+**2026-12-30.** At 65,537 IDs the stream handler used to look for
+missing chunks and report damage. Both [handlers](../../dvn-core/src/wire.rs)
+now reject that request before lookup. Both reached the empty store
+at 65,535 and 65,536. The limit applies only to chunk requests.
+
+Reading 65,536 IDs now borrows the 2 MiB message. Decoding and
+summing one byte per ID fell from 354 to 11 microseconds over
+seven paired Windows runs. Walking the bytes directly took 11 in both.
+For 32 full batches [HTTP push](../../dvn-core/src/http.rs) produced the
+same retry ID in 13 ms instead of 71, with peak working set down
+from 135 to 68 MiB over five pairs. These measure the two functions
+in isolation. All 16 local push, clone, pull and restore cases passed
+with the two builds trading roles across stream and HTTP, both
+chunk profiles and both storage modes.
+
+### Retry a failed pack transfer on the same store
+
+**2026-12-30.** After a bad final chunk, the open store still
+reported a chunk from the deleted pack as present. [Pack transfer](../../dvn-core/src/pack/transfer.rs)
+now tracks the packs added by each transfer and drops their entries
+and open files on failure. Tests retry local and streamed transfers on
+the same store in both pack formats. They read the previous and new
+bytes and check that a failed repair leaves the original readable
+even when the replacement has the same pack ID.
+
+### Separate reference updates from object transfer
+
+**2026-12-29.** [Push](../../dvn-core/src/remote/push.rs) decides which names
+need sending from the advertised branches and tags. The
+[receiver](../../dvn-core/src/remote/accept.rs) checks those names again under
+its lock and checks ancestry once it has the commits.
+[Fetch](../../dvn-core/src/remote/fetch.rs) selects tracking updates and prunes
+only the requested remote. Both directions share [object discovery](../../dvn-core/src/remote/receive/plan.rs),
+[chunk verification](../../dvn-core/src/remote/receive/chunks.rs) and the
+[order of writes](../../dvn-core/src/remote/receive.rs). The main push, fetch
+and receive functions went from 195, 146 and 184 lines to 64, 51 and
+49 respectively, including documentation.
+
+The [loopback HTTP tests](../../dvn-cli/tests/remote/web/transfer.rs) count
+requests to the built server. An unchanged push with `-u` went from
+three requests to one and still set the upstream. A forced push with
+a tag named `Review` and a remote branch named `review` went from
+seven requests to one. Both stopped after reading the advertisement.
+A new tag still travelled when the branch was already up to date.
+
+In the [Git merge tests](../../dvn-cli/tests/reproduce/transfers.rs) a local
+transfer stopped on either side of publication. Over HTTP, the server
+published the merge and dropped the reply. A second clone fetched all
+seven commits and pushed an eighth. The original client's retry failed
+with `not-fast-forward`. All three intermediate corrections could be
+exported byte for byte. The eighth commit remained on the server and
+the first clone kept its Git index and working data.
+
+On Windows the workspace passed 722 tests with nine ignored. The four
+new tests passed and all earlier tests were accounted for. The builds
+agreed on 42 comparisons of command results and exported files from
+the same starting repositories. All 2,205 public declarations and 25
+interruption points matched.
+
+### Recover a merge in a fresh clone
+
+**2026-12-29.** The [Git reproduction test](../../dvn-cli/tests/reproduce/transfers.rs)
+stops local push and fetch on either side of publishing the new HEAD.
+After recovery and retry the clone has all seven commits and their
+parent links. It restores the three intermediate saves, including the
+reversal, and the exact files named by `dvn.lock`. Fetch leaves the
+Git index, unstaged code and an independent data edit alone. A final
+fetch transfers zero bytes. The [HTTP case](#separate-reference-updates-from-object-transfer)
+also checks for another writer between publication and retry.
+
+## Command dispatch and module structure
+
+### Split the large modules by operation
+
+**2026-12-29.** At the start of the review, 46 Rust files and one
+Python script reached 700 lines. Of those, 28 exceeded 1,000 lines.
+After formatting, the largest Rust file has 690 lines and the largest
+Python file has 447. The split added 150 Rust files and 12 Python
+files. Across both languages the total grew by 2,667 lines. See the
+[map of responsibilities](../../docs/engineering.md#where-to-make-a-change).
+
+| Work | Evidence from the Windows checkout |
+|---|---|
+| Share the [status scan](../../dvn-core/src/repo/status.rs) between standalone and Git-linked repositories. | Quick and exact checks agreed. In 11 repository states, 132 comparisons matched the previous build, including unmerged paths and files changed back after staging. |
+| Separate pack lookup, encoding, writes and repair. Split transport and Git operations. | Both builds took turns writing the same repositories. All 70 output checks and 76 byte comparisons passed. All 648 log comparisons matched. |
+| Separate row matching, comparison, display and format readers. Split the [independent checks](../../scripts/reader_checks) by format. | Both reader reports agreed on 3,168,141 cells in 263 files, none unread. All 6,675 artificial changes were detected. Four rounds of paired checks restored 208 versions and eight damaged files. |
+| Group tests by operation under the same test binaries. | All 722 test names and outcomes matched after accounting for module paths and repeated names. The workspace passed 713 tests and ignored nine. The 100 public Rust documentation pages retained the same declarations. |
+
+### Separate command dispatch from repository access
+
+**2026-12-29.** The 1,515-line `execute` in the CLI made lock and Git
+history decisions separately from the code that used them. The
+[dispatcher](../../dvn-cli/src/command/mod.rs) now routes all 36 variants
+to [handlers grouped by operation](../../docs/engineering.md#where-a-command-belongs).
+In local comparisons, exit codes and both output streams matched in 329
+argument and help cases and 150 repository cases. The
+[shared-lock regression](../../dvn-cli/tests/workflow/recovery.rs) exercises 13
+operations with another reader present.

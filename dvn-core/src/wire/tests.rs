@@ -383,6 +383,27 @@ fn an_address_names_a_folder_or_another_machine() {
 }
 
 #[test]
+fn overlapping_transfers_have_private_folders() {
+    // Keep them all live until the last has opened. Dropping one must
+    // leave all later transfers intact.
+    let transfers = crate::parallel::map(16, &[(); 64], |_| Incoming::new(Limits::default()));
+    for transfer in transfers {
+        let transfer = transfer.unwrap();
+        let root = transfer.dir.commits.parent().unwrap().to_owned();
+        assert!(transfer.dir.commits.is_dir());
+        assert!(transfer.dir.manifests.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&root).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        drop(transfer);
+        assert!(!root.exists());
+    }
+}
+
+#[test]
 fn a_tree_answer_cannot_mark_a_file_forgotten() {
     let file = [1; 32];
     let reply = [message(FORGOTTEN, &file), message(END, &[])].concat();

@@ -230,27 +230,34 @@ pub fn unique() -> String {
         SEQ.fetch_add(1, Ordering::Relaxed)
     )
 }
-pub fn synced_new(path: &Path, data: &[u8]) -> Result<()> {
-    let mut f = File::create_new(path)?;
-    f.write_all(data)?;
-    f.sync_all()?;
-    Ok(())
+fn write_synced(mut file: File, data: &[u8]) -> std::io::Result<()> {
+    file.write_all(data)?;
+    file.sync_all()
 }
-pub fn publish(path: &Path, data: &[u8]) -> Result<()> {
-    let parent = path.parent().unwrap();
-    let tmp = parent.join(format!("tmp-{}", unique()));
-    let result = (|| {
-        synced_new(&tmp, data)?;
-        install_file(&tmp, path, true)?;
-        if path.file_name().is_some_and(|n| n == "HEAD") {
-            io_fault("head-sync")?;
-        }
-        sync_dir(parent)
-    })();
+
+pub fn synced_new(path: &Path, data: &[u8]) -> Result<()> {
+    Ok(write_synced(File::create_new(path)?, data)?)
+}
+
+/// The temporary name belongs to us only between successful creation
+/// and installation. The caller syncs the destination directory.
+pub(crate) fn install_bytes(tmp: &Path, path: &Path, data: &[u8], replace: bool) -> Result<()> {
+    let file = File::create_new(tmp)?;
+    let result = write_synced(file, data).and_then(|()| install_file(tmp, path, replace));
     if result.is_err() {
         let _ = fs::remove_file(tmp);
     }
-    result
+    Ok(result?)
+}
+
+pub fn publish(path: &Path, data: &[u8]) -> Result<()> {
+    let parent = path.parent().unwrap();
+    let tmp = parent.join(format!("tmp-{}", unique()));
+    install_bytes(&tmp, path, data, true)?;
+    if path.file_name().is_some_and(|n| n == "HEAD") {
+        io_fault("head-sync")?;
+    }
+    sync_dir(parent)
 }
 pub fn put(dir: &Path, kind: u8, data: &[u8]) -> Result<Id> {
     let key = record_id(kind, data)?;
@@ -407,4 +414,24 @@ pub fn io_fault(point: &str) -> Result<()> {
         .into());
     }
     Ok(())
+}
+
+#[test]
+fn installation_cleans_up_only_what_it_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let tmp = dir.path().join("tmp");
+    let path = dir.path().join("published");
+    fs::write(&path, b"before").unwrap();
+    fs::write(&tmp, b"keep").unwrap();
+    assert!(install_bytes(&tmp, &path, b"after", true).is_err());
+    assert_eq!(fs::read(&tmp).unwrap(), b"keep");
+    assert_eq!(fs::read(&path).unwrap(), b"before");
+
+    fs::remove_file(&tmp).unwrap();
+    assert!(install_bytes(&tmp, &path, b"after", false).is_err());
+    assert!(!tmp.exists());
+    assert_eq!(fs::read(&path).unwrap(), b"before");
+    install_bytes(&tmp, &path, b"after", true).unwrap();
+    assert!(!tmp.exists());
+    assert_eq!(fs::read(&path).unwrap(), b"after");
 }

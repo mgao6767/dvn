@@ -27,7 +27,7 @@ use backend::{below, open, receive, upload};
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    io::{Read, Write},
+    io::{Read, Seek, SeekFrom, Write},
     sync::{Arc, Mutex},
 };
 
@@ -241,9 +241,8 @@ fn requested(asked: &[(u8, Vec<u8>)]) -> Result<(Id, Vec<&[Id]>)> {
 pub(crate) fn push(client: &Client, info: &Info, repo: &Repo, ask: &PushAsk) -> Result<Accepted> {
     let mut sending = wire::Sending::locked(repo, ask)?;
     let seen = info.tip(&ask.branch);
-    let dir = wire::Scratch::new()?;
-    let path = dir.root.join("push");
-    let mut request = Pipe::new(std::io::empty(), Kept(File::create(&path)?));
+    let mut body = tempfile::tempfile()?;
+    let mut request = Pipe::new(std::io::empty(), Kept(body.try_clone()?));
     request.say()?;
     request.send(PUSH_SEEN, &ask.encode_seen(seen))?;
     request.flush()?;
@@ -252,7 +251,7 @@ pub(crate) fn push(client: &Client, info: &Info, repo: &Repo, ask: &PushAsk) -> 
     let mut sent = None;
     let (mut chunks, mut bytes) = (0, 0);
     for _ in 0..ROUNDS {
-        let mut pipe = Pipe::new(client.post(RECEIVE, Sent::File(&path))?, std::io::sink());
+        let mut pipe = Pipe::new(client.post(RECEIVE, Sent::File(&body))?, std::io::sink());
         pipe.hear()?;
         let mut asked: Vec<(u8, Vec<u8>)> = Vec::new();
         while let Some((tag, body)) = pipe.maybe_next()? {
@@ -292,6 +291,9 @@ pub(crate) fn push(client: &Client, info: &Info, repo: &Repo, ask: &PushAsk) -> 
             }
             Some(_) => {
                 sent = None;
+                // The writer shares the file position with the reader. Even
+                // if a server answered early, append after all prior answers.
+                body.seek(SeekFrom::End(0))?;
                 for (tag, body) in &asked {
                     if !told.insert(id(*tag, body)) {
                         return Err(confused());

@@ -38,28 +38,34 @@ pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>> {
 /// Replace a file as a whole, or make it. `program` says that it is to be run.
 pub(super) fn write(path: &Path, bytes: &[u8], program: bool) -> Result<()> {
     let folder = path.parent().unwrap_or(Path::new("."));
-    let new = folder.join(format!(".dvn-new-{}", std::process::id()));
     let done = (|| {
-        let mut file = fs::File::create_new(&new)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".dvn-new-");
         #[cfg(unix)]
-        {
+        let permissions = {
             use std::os::unix::fs::PermissionsExt;
             match fs::metadata(path) {
-                Ok(old) => fs::set_permissions(&new, old.permissions())?,
-                Err(_) if program => fs::set_permissions(&new, PermissionsExt::from_mode(0o755))?,
-                Err(_) => {}
+                Ok(old) => Some(old.permissions()),
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                Err(_) if program => Some(fs::Permissions::from_mode(0o755)),
+                Err(_) => {
+                    // A new ordinary file follows the user's umask.
+                    builder.permissions(fs::Permissions::from_mode(0o666));
+                    None
+                }
             }
-        }
+        };
         #[cfg(not(unix))]
         let _ = program;
-        fs::rename(&new, path)
+        let mut file = builder.tempfile_in(folder)?;
+        file.write_all(bytes)?;
+        file.as_file().sync_all()?;
+        #[cfg(unix)]
+        if let Some(mode) = permissions {
+            file.as_file().set_permissions(mode)?;
+        }
+        file.into_temp_path().persist(path).map_err(|e| e.error)
     })();
-    if done.is_err() {
-        let _ = fs::remove_file(&new);
-    }
     done.map_err(|e: io::Error| {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let mut e = Error::from(e);
@@ -380,4 +386,55 @@ pub(super) fn drop_attributes(root: &Path) -> Result<Mark> {
     }
     write(&path, &left, false)?;
     Ok(Mark::Written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacing_a_git_file_leaves_other_files_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".gitattributes");
+        let other = dir.path().join(format!(".dvn-new-{}", std::process::id()));
+        fs::write(&path, b"before").unwrap();
+        fs::write(&other, b"keep").unwrap();
+        let result = write(&path, b"after", false);
+        assert_eq!(fs::read(&other).unwrap(), b"keep");
+        result.unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"after");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_failed_rename_removes_only_the_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("post-checkout");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("keep"), b"mine").unwrap();
+        assert!(write(&path, b"after", true).is_err());
+        assert_eq!(fs::read(path.join("keep")).unwrap(), b"mine");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        let saved = dir.path().join("saved");
+        fs::rename(&path, &saved).unwrap();
+        write(&path, b"after", true).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"after");
+        assert_eq!(fs::read(saved.join("keep")).unwrap(), b"mine");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_hook_is_executable_and_an_existing_mode_is_preserved() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let hook = dir.path().join("post-checkout");
+        let mode = || fs::metadata(&hook).unwrap().permissions().mode() & 0o777;
+        write(&hook, b"before", true).unwrap();
+        assert_eq!(mode(), 0o755);
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+        write(&hook, b"after", true).unwrap();
+        assert_eq!(mode(), 0o700);
+    }
 }

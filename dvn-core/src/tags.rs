@@ -141,11 +141,7 @@ impl Repo {
         }
         // Whole under another name first, so that a reader finds the old list or the new.
         let tmp = self.db.join("tmp").join(unique());
-        let written = synced_new(&tmp, &want).and_then(|()| Ok(install_file(&tmp, &path, true)?));
-        if let Err(e) = written {
-            let _ = fs::remove_file(tmp);
-            return Err(e);
-        }
+        install_bytes(&tmp, &path, &want, true)?;
         sync_dir(&info)
     }
     /// What `dvn update-server-info` does, as in Git: write what a web server needs
@@ -284,12 +280,7 @@ impl Repo {
         }
         // An unfinished file must not be among the tags, where its name could be one.
         let tmp = self.db.join("tmp").join(unique());
-        let written = synced_new(&tmp, hex(&id).as_bytes())
-            .and_then(|()| Ok(install_file(&tmp, &dir.join(name), replace)?));
-        if let Err(e) = written {
-            let _ = fs::remove_file(tmp);
-            return Err(e);
-        }
+        install_bytes(&tmp, &dir.join(name), hex(&id).as_bytes(), replace)?;
         sync_dir(&dir)?;
         stop("tag-listed");
         Ok(())

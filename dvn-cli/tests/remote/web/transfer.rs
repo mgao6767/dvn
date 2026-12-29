@@ -1,5 +1,25 @@
 use super::*;
 
+/// Keep the client's system temporary files inside this test, even on exit(86).
+fn stop_client(desk: &Desk, args: &[&str], point: &str) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = desk
+        .command(args)
+        .env("TMP", tmp.path())
+        .env("TEMP", tmp.path())
+        .env("TMPDIR", tmp.path())
+        .env("DVN_TEST_STOP", point)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(86),
+        "{point}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    tmp
+}
+
 #[test]
 fn a_tag_that_names_a_remote_branch_is_refused_before_sending_data() {
     let s = Sandbox::new();
@@ -336,8 +356,15 @@ fn a_web_server_that_fails_harms_nothing() {
     assert_eq!(root.failed(&["clone", &url, "eve"]).1, 5);
     assert!(!s.0.join("eve").exists());
     server.set(&sw.cut, false);
+    // With no ranges, the complete pack is open when the process exits.
+    // Check the repository's temporary files before reopening it for the retry.
+    server.set(&sw.whole, true);
+    stop_client(&dan, &["fetch"], "http-whole-pack");
+    assert_eq!(fs::read_dir(dan.dir.join(".dvn/tmp")).unwrap().count(), 0);
+    assert_eq!(dan.ids(), before);
     assert_eq!(dan.end(&["pull"])["commits"], 1);
     assert_eq!(dan.read("big.csv"), second);
+    server.set(&sw.whole, false);
     dan.ok(&["gc"]);
     dan.ok(&["fsck"]);
     // A server that gives its files to nobody gives nothing.
@@ -465,7 +492,8 @@ fn a_push_over_a_web_server_that_is_interrupted_harms_nothing() {
         ann.ok(&["tag", "v2"]);
         let before = hub.ids();
         if here.iter().any(|(name, _)| *name == point) {
-            ann.crash(&["push", "--tags"], point)
+            let tmp = stop_client(&ann, &["push", "--tags"], point);
+            assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0, "{point}");
         } else {
             server.variables(&[open[0], ("DVN_TEST_STOP", point)]);
             if moved {

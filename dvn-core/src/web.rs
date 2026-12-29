@@ -25,9 +25,9 @@ use crate::{
 };
 use client::Found;
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
-    fs::{self, File},
-    path::{Path, PathBuf},
+    collections::{BTreeSet, HashMap, HashSet, hash_map::Entry},
+    fs::File,
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -109,10 +109,7 @@ struct Span {
 }
 
 /// Packs that the server gave whole, because it gives no parts.
-#[derive(Default)]
-struct Whole {
-    files: HashMap<u32, (PathBuf, Arc<File>)>,
-}
+type Whole = HashMap<u32, Arc<File>>;
 
 /// A repository at a web server, as the receiving side reads it: what it asks for is
 /// filed in a folder of its own under the IDs that this side computes.
@@ -374,28 +371,23 @@ impl Web {
         span: &Span,
     ) -> Result<Buffer> {
         let mut bytes = Buffer::new((span.to - span.from) as usize);
-        let local = |whole: &Whole| whole.files.get(&span.pack).map(|(_, file)| file.clone());
-        let mut file = local(&whole.lock().unwrap());
+        let local = whole.lock().unwrap().get(&span.pack).cloned();
         let path = format!("packs/{}.pack", hex(&pack));
-        if file.is_none() {
+        let file = if let Some(file) = local {
+            file
+        } else {
             if client.part(&path, span.from, &mut bytes)? {
                 return Ok(bytes);
             }
             // One at a time: whoever waited here finds the pack that another brought.
             let mut whole = whole.lock().unwrap();
-            file = local(&whole);
-            if file.is_none() {
-                let to = tmp.join(unique());
-                if let Err(e) = client.whole(&path, &to, length) {
-                    let _ = fs::remove_file(&to);
-                    return Err(e);
-                }
-                let opened = Arc::new(File::open(&to)?);
-                whole.files.insert(span.pack, (to, opened.clone()));
-                file = Some(opened)
+            match whole.entry(span.pack) {
+                Entry::Occupied(entry) => entry.get().clone(),
+                Entry::Vacant(entry) => entry
+                    .insert(Arc::new(client.whole(&path, tmp, length)?))
+                    .clone(),
             }
-        }
-        let file = file.expect("the pack was brought");
+        };
         read_at(&file, &mut bytes, span.from).map_err(|_| {
             bad(format!(
                 "the pack {} is shorter than its index says",
@@ -467,28 +459,6 @@ impl Web {
         let taken = store.adopt(&gathered, part, dir, tmp);
         gathered.discard();
         taken
-    }
-    /// Let go of the packs that were brought whole, but for those that `keep` names.
-    fn release(&self, keep: &HashSet<u32>) {
-        let mut whole = self.whole.lock().unwrap();
-        let gone: Vec<u32> = whole
-            .files
-            .keys()
-            .copied()
-            .filter(|pack| !keep.contains(pack))
-            .collect();
-        for pack in gone {
-            if let Some((path, file)) = whole.files.remove(&pack) {
-                drop(file);
-                let _ = fs::remove_file(path);
-            }
-        }
-    }
-}
-
-impl Drop for Web {
-    fn drop(&mut self) {
-        self.release(&HashSet::new());
     }
 }
 
@@ -594,7 +564,10 @@ impl Source for Web {
                 true => todo[at..].iter().map(|(place, _)| place.pack).collect(),
                 false => HashSet::new(),
             };
-            self.release(&later);
+            self.whole
+                .get_mut()
+                .unwrap()
+                .retain(|pack, _| later.contains(pack));
             let got = got?;
             packs.extend(got.0);
             chunks += got.1;

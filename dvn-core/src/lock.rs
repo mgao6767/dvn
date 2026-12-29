@@ -315,16 +315,11 @@ impl Repo {
         io_fault("lock-write")?;
         let raw = lock.to_string().into_bytes();
         let tmp = self.root.join(format!(".dvn-lock-{}", unique()));
-        let written = synced_new(&tmp, &raw).and_then(|()| {
-            let replace = self.current.raw.is_some();
-            Ok(install_file(&tmp, &self.root.join(Lock::NAME), replace)?)
-        });
-        if let Err(e) = written {
-            let _ = fs::remove_file(tmp);
-            return Err(e
-                .told(|message| format!("{}: {message}", Lock::NAME))
-                .about(Lock::NAME));
-        }
+        let replace = self.current.raw.is_some();
+        install_bytes(&tmp, &self.root.join(Lock::NAME), &raw, replace).map_err(|e| {
+            e.told(|message| format!("{}: {message}", Lock::NAME))
+                .about(Lock::NAME)
+        })?;
         self.current = Current {
             raw: Some(raw),
             lock: Some(lock),

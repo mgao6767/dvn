@@ -2,7 +2,7 @@ use super::{MOST, PATIENCE, TRIES, WORKERS, address};
 use crate::{Error, Result, bad};
 use std::{
     fs::File,
-    io::{Read, Write},
+    io::{Read, Seek, Write},
     path::Path,
     process::{Command, Stdio},
     sync::{Arc, Mutex},
@@ -59,7 +59,7 @@ pub(crate) enum Advert {
 #[derive(Clone, Copy)]
 pub(crate) enum Sent<'a> {
     Bytes(&'a [u8]),
-    File(&'a Path),
+    File(&'a File),
 }
 
 /// The login that the server asked for.
@@ -305,7 +305,11 @@ impl Client {
                     .build();
                 match body {
                     Sent::Bytes(bytes) => request.send(bytes),
-                    Sent::File(path) => request.send(File::open(path)?),
+                    Sent::File(mut file) => {
+                        // Each attempt, including a login retry, sends the full request.
+                        file.rewind()?;
+                        request.send(file)
+                    }
                 }
             })?;
             let status = answer.status().as_u16();
@@ -495,7 +499,7 @@ impl Client {
     }
     /// A whole file into a new file. `most` is the length that the repository gives for
     /// it, and nothing beyond that is taken: a server cannot fill the disk.
-    pub(super) fn whole(&self, path: &str, to: &Path, most: u64) -> Result<u64> {
+    pub(super) fn whole(&self, path: &str, tmp: &Path, most: u64) -> Result<File> {
         self.tried(|| {
             let answer = self.ask(path, None)?;
             let mut answer = self.here(path, answer)?;
@@ -510,7 +514,7 @@ impl Client {
             if expected.is_some_and(|expected| expected > most) {
                 return Err(longer());
             }
-            let mut file = File::create(to).map_err(local)?;
+            let mut file = tempfile::tempfile_in(tmp).map_err(local)?;
             let mut reader = answer.body_mut().as_reader();
             let mut buffer = vec![0; 1 << 20];
             let mut length = 0u64;
@@ -528,7 +532,8 @@ impl Client {
             if expected.is_some_and(|expected| expected != length) {
                 return Err(self.cut(path, "it is shorter than the server said"));
             }
-            Ok(length)
+            crate::format::stop("http-whole-pack");
+            Ok(file)
         })
     }
 }

@@ -6,6 +6,8 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 
 ## Unreleased
 
+- **Protect existing files during updates.** Git setup, metadata, tags and `dvn.lock` updates leave a pre-existing file alone if its name collides with a temporary file.
+- **Run transfers concurrently.** Transfers in the same process no longer compete for a directory name based on the clock. An interrupted HTTP push or whole-pack download releases its temporary file when the process exits.
 - **Keep rebase plans private.** Interactive rebase creates a fresh temporary file for each plan. An invalid editor command no longer leaves commit subjects behind.
 - **Keep independent files during checkout recovery.** An interrupted checkout could remove a file created before installation when its bytes matched the intended version. Recovery now checks how far checkout got and remembers a withdrawal across retries.
 - **Follow fixed-width IPAC observations.** `show`, `diff` and `log --key` read aligned IPAC headers, column-specific missing values and literal bars in captions. Existing [table IDs](FORMAT.md#table-ids) stay valid. `show --table-id` notes when the ID describes the original delimited interpretation.

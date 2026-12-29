@@ -22,40 +22,29 @@ use std::{
 /// Own the private folder as soon as it exists, even if creating
 /// one of its subfolders fails.
 pub(crate) struct Scratch {
-    pub(crate) root: PathBuf,
+    _root: tempfile::TempDir,
     pub(crate) commits: PathBuf,
     pub(crate) manifests: PathBuf,
 }
 
 impl Scratch {
     pub(crate) fn new() -> Result<Self> {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.subsec_nanos());
-        let dir = std::env::temp_dir().join(format!("dvn-far-{}-{nanos}", std::process::id()));
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("dvn-far-");
         #[cfg(unix)]
-        let builder = {
-            let mut builder = fs::DirBuilder::new();
-            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-            builder
-        };
-        #[cfg(not(unix))]
-        let builder = fs::DirBuilder::new();
-        builder.create(&dir)?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder.tempdir()?;
         let folder = Self {
-            commits: dir.join("commits"),
-            manifests: dir.join("manifests"),
-            root: dir,
+            commits: dir.path().join("commits"),
+            manifests: dir.path().join("manifests"),
+            _root: dir,
         };
         fs::create_dir(&folder.commits)?;
         fs::create_dir(&folder.manifests)?;
         Ok(folder)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 

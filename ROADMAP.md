@@ -10,19 +10,22 @@ history takes precedence over performance work. See the
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Keep one plan during a live checkout
-
-**2026-12-29.** [Installation](dvn-core/src/checkout.rs) still holds
-its plan while cleanup decodes the journal. Measure peak memory for
-many small files. Preserve verification of the durable journal,
-failure diagnostics and the order of moves.
-
-## 3. Check the cost of reading a second Parquet piece
+## 2. Check the cost of reading a second Parquet piece
 
 **2026-12-29.** Measure how often a key spans pieces. Compare actual
 bytes read on sparse edits and wide keys. Keep first-field misses cheap.
 
 ## Completed investigations
+
+### Keep one plan during a live checkout
+
+**2026-12-29.** [Checkout](dvn-core/src/checkout.rs) now frees
+its plan before recovery verifies the journal and returns its paths
+for the report. For [2,500 files](benchmarks/history.md#memory-during-checkout)
+the median peak fell from 15.00 to 14.08 MiB. Both builds read
+3.31 MiB and wrote 1.15 MiB. The reports and restored bytes agreed.
+Five files still took 32 ms. A test checks the order of additions,
+modifications and removals and an immediate second checkout.
 
 ### Give the checkout journal one owner
 

@@ -634,3 +634,33 @@ was left alone. Working set and process reads were sampled every 1 ms.
 |---|---:|---:|---:|---:|---:|---:|
 | 100,000 paths | 149.29 (148–153) | 80.08 (78–81) | 53.53 | 41.31 | 9.54 | 4.77 |
 | None | 9.55 (9–10) | 9.54 (9–11) | 7.58 | 7.65 | <0.01 | <0.01 |
+
+## Memory during checkout
+
+**2026-12-29.** During cleanup, checkout used to hold its plan
+while reading the journal back. It now releases the plan and uses
+the paths from the verified journal for the report. The journal
+still has to match the published state.
+
+Compare `2f3fb80` and the change on Windows with interruption points
+enabled in both release builds. Commit a directory named `data`.
+For each integer `i` starting at zero, name one file with six digits,
+a hyphen, 110 copies of `x` and `.csv`. Write `key,amount` and a row
+with `i` and its remainder modulo 1,000, both lines ending in LF.
+Move the directory aside before each run.
+
+```sh
+dvn --memory 32MiB --threads 1 --json checkout -f HEAD -- data
+```
+
+Check the names, contents, JSON and empty transaction directory
+after every run. Finish with `dvn verify`. Alternate the order after
+one warm-up per build. These are medians of five runs, including
+startup. Read the Windows peak working set and I/O counters from
+each process handle after exit. With 2,500 files both builds read
+3.31 MiB and wrote 1.15 MiB. There was no clear change in speed.
+
+| Files | Peak MiB before | Peak MiB after | Time before | Time after |
+|---:|---:|---:|---:|---:|
+| 2,500 | 15.00 | 14.08 | 5.13 s | 5.17 s |
+| 5 | 8.84 | 8.80 | 32 ms | 32 ms |

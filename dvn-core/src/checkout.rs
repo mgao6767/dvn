@@ -5,7 +5,7 @@ mod recover;
 mod restore;
 
 use crate::{
-    Error, FileState, Profile, Repo, Result,
+    Error, FileState, Profile, Recovery, Repo, Result, bad,
     format::*,
     lock::Version,
     model::*,
@@ -137,7 +137,10 @@ impl Repo {
             self.check_saved(&store, replaced)?;
         }
         let plan = self.begin_install(&mut state, changes)?;
-        if let Err(error) = self.stage(&store, &plan) {
+        let staged = self.stage(&store, &plan);
+        drop(store);
+        if let Err(error) = staged {
+            drop(plan);
             self.recover()?;
             return Err(error);
         }
@@ -165,18 +168,26 @@ impl Repo {
                 .told(|e| format!("{e}. The checkout is not finished"))
                 .next("undo or finish it", "dvn recover"));
         }
-        self.recover().map_err(|e| {
+        // Cleanup verifies the durable journal. Use those changes for
+        // the report instead of keeping a second copy of every path.
+        drop(plan);
+        let (Recovery::Finished, changes) = self.recover().map_err(|e| {
             e.told(|e| format!("the files are restored, but cleaning up failed: {e}"))
-        })?;
+        })?
+        else {
+            return Err(bad("missing checkout journal after publication"));
+        };
         if let Some(seen) = seen {
             seen.save(&self.db)
         }
-        let state = |c: &Change| match (c.old, c.new) {
-            (_, None) => FileState::Removed,
-            (None, _) => FileState::Added,
-            _ => FileState::Modified,
-        };
-        let files = plan.changes.iter().map(|c| (c.path.clone(), state(c)));
+        let files = changes.into_iter().map(|c| {
+            let state = match (c.old, c.new) {
+                (_, None) => FileState::Removed,
+                (None, _) => FileState::Added,
+                _ => FileState::Modified,
+            };
+            (c.path, state)
+        });
         Ok(files.collect())
     }
     /// Update the candidate state only after all working paths are safe.
@@ -323,8 +334,37 @@ pub(crate) mod tests {
     use super::journal::{FOLDER, text};
     use super::*;
     use crate::OpenOptions;
-    use crate::Recovery;
     use std::fs;
+
+    #[test]
+    fn checkout_reports_the_paths_it_replaced_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        Repo::init(root).unwrap();
+        let mut repo = Repo::open(root, true).unwrap();
+        for name in ["a", "b", "unchanged"] {
+            fs::write(root.join(name), name).unwrap();
+        }
+        repo.track(&["b".into(), "a".into(), "unchanged".into()], true)
+            .unwrap();
+        repo.commit("first").unwrap();
+        fs::remove_file(root.join("a")).unwrap();
+        fs::write(root.join("b"), "different").unwrap();
+        fs::write(root.join("c"), "extra").unwrap();
+        repo.track(&["c".into()], true).unwrap();
+
+        let restored = repo.checkout("HEAD", &[], true).unwrap();
+        assert_eq!(
+            restored.files,
+            [
+                ("a".into(), FileState::Added),
+                ("b".into(), FileState::Modified),
+                ("c".into(), FileState::Removed),
+            ]
+        );
+        assert!(repo.checkout("HEAD", &[], false).unwrap().files.is_empty());
+    }
+
     /// Leave the repository as a checkout does that ends after it moved this file away.
     pub fn interrupt(repo: &Repo, path: &str, new: &str) {
         let plan = Plan {

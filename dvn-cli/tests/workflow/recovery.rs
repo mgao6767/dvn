@@ -98,6 +98,77 @@ fn a_reader_and_a_second_writer_wait_for_a_restore_to_publish() {
     }
 }
 
+#[cfg(unix)]
+fn without_exclusive_rename(s: &Sandbox, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dvn"));
+    command
+        .current_dir(&s.0)
+        .args(args)
+        .env("DVN_TEST_IO", "exclusive-rename");
+    command
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checkout_without_exclusive_rename_leaves_both_names_alone() {
+    let s = two_versions();
+    let head = s.read(".dvn/HEAD");
+    for missing in [false, true] {
+        if missing {
+            fs::remove_file(s.0.join("a")).unwrap();
+        }
+        let args = ["restore", "--source", "HEAD~1", "--", "a"];
+        let out = without_exclusive_rename(&s, &args).output().unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("exclusive rename"));
+        if missing {
+            assert!(!s.0.join("a").exists());
+            s.write("a", b"independent");
+        }
+        for _ in 0..2 {
+            s.ok(&["recover"]);
+        }
+        assert_eq!(s.read(".dvn/HEAD"), head);
+        assert_eq!(s.read("b"), b"updated");
+        if missing {
+            assert_eq!(s.read("a"), b"independent");
+        } else {
+            assert_eq!(s.read("a"), b"updated");
+        }
+    }
+    s.ok(&["restore", "a"]);
+    assert_eq!(s.read("a"), b"updated");
+    s.ok(&["fsck"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn publishing_a_private_file_without_exclusive_rename_can_be_retried() {
+    let s = two_versions();
+    let head = s.read(".dvn/HEAD");
+    s.write("c", b"new data");
+    let add = ["add", "c"];
+    let stopped = without_exclusive_rename(&s, &add)
+        .env("DVN_TEST_STOP", "linked-file")
+        .output()
+        .unwrap();
+    assert_eq!(stopped.status.code(), Some(86));
+    assert_eq!(s.read(".dvn/HEAD"), head);
+    assert_eq!(s.read("c"), b"new data");
+    let out = without_exclusive_rename(&s, &add).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    s.ok(&["commit", "-m", "new"]);
+    let export = ["checkout", "HEAD", "--output", "copy", "--", "c"];
+    let out = without_exclusive_rename(&s, &export).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(s.read("copy"), b"new data");
+    s.write("copy", b"independent");
+    let out = without_exclusive_rename(&s, &export).output().unwrap();
+    assert!(!out.status.success());
+    assert_eq!(s.read("copy"), b"independent");
+    s.ok(&["fsck"]);
+}
+
 #[test]
 fn restoring_an_unchanged_file_keeps_the_published_state() {
     let s = two_versions();

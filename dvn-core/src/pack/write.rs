@@ -243,7 +243,7 @@ fn publish_pack(
     if path.try_exists()? {
         fs::remove_file(temporary)?
     } else {
-        rename_entry(temporary, &path, false)?
+        install_file(temporary, &path, false)?
     }
     publish(
         &dir.join(format!("{}.idx", hex(&key))),

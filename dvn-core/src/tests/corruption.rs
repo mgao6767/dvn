@@ -229,11 +229,11 @@ fn exclusive_rename_never_replaces() {
     let (a, b, c) = (dir.join("a"), dir.join("b"), dir.join("c"));
     std::fs::write(&a, b"new").unwrap();
     std::fs::write(&b, b"keep").unwrap();
-    let error = rename_entry(&a, &b, false).unwrap_err();
+    let error = install_file(&a, &b, false).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
     assert_eq!(std::fs::read(&b).unwrap(), b"keep");
-    rename_entry(&a, &c, false).unwrap();
-    rename_entry(&c, &b, true).unwrap();
+    install_file(&a, &c, false).unwrap();
+    install_file(&c, &b, true).unwrap();
     assert_eq!(std::fs::read(&b).unwrap(), b"new");
     std::fs::remove_dir_all(dir).unwrap();
 }

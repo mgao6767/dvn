@@ -1,4 +1,8 @@
+mod rename;
+
 use crate::{Error, Limits, Result, bad};
+use rename::rename_record;
+pub(crate) use rename::{install_file, move_exclusive};
 use std::{
     cell::RefCell,
     collections::BTreeSet,
@@ -208,91 +212,6 @@ pub fn string(v: &mut Vec<u8>, s: &str) -> Result<()> {
     v.extend(s.as_bytes());
     Ok(())
 }
-// All callers publish within one filesystem. Windows requests write-through and
-// chooses replacement explicitly; Unix syncs affected parent directories.
-/// Move a file within its volume. Both paths must be absolute and in verbatim form.
-#[cfg(windows)]
-fn move_file(from: &Path, to: &Path, replace: bool) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
-    }
-    let wide = |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().chain([0]).collect() };
-    let (a, b) = (wide(from), wide(to));
-    // SAFETY: source and destination remain NUL-terminated UTF-16 buffers throughout the call.
-    if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), 8 | u32::from(replace)) } == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
-}
-/// Give a finished record its final name and wait until the drive has the rename. Unix
-/// needs the directory synced after that. The paths must already be in verbatim form.
-fn rename_record(from: &Path, to: &Path) -> std::io::Result<()> {
-    #[cfg(windows)]
-    return move_file(from, to, true);
-    #[cfg(unix)]
-    rename_entry(from, to, true)
-}
-pub fn rename_entry(from: &Path, to: &Path, replace: bool) -> std::io::Result<()> {
-    #[cfg(windows)]
-    {
-        let verbatim = |path: &Path| -> std::io::Result<PathBuf> {
-            let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
-            let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
-            Ok(parent.canonicalize()?.join(name))
-        };
-        move_file(&verbatim(from)?, &verbatim(to)?, replace)
-    }
-    #[cfg(unix)]
-    {
-        if !replace {
-            match rename_exclusive(from, to) {
-                Err(e)
-                    if matches!(
-                        e.raw_os_error(),
-                        Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)
-                    ) => {}
-                other => return other,
-            }
-            // This filesystem has no exclusive rename. Check first and accept the window.
-            match fs::symlink_metadata(to) {
-                Ok(_) => return Err(std::io::ErrorKind::AlreadyExists.into()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
-            }
-        }
-        fs::rename(from, to)
-    }
-}
-#[cfg(unix)]
-fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
-    use std::{ffi::CString, os::unix::ffi::OsStrExt};
-    let from = CString::new(from.as_os_str().as_bytes())?;
-    let to = CString::new(to.as_os_str().as_bytes())?;
-    // SAFETY: both paths are NUL-terminated strings that outlive the call.
-    #[cfg(target_os = "linux")]
-    let status = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    // SAFETY: as above.
-    #[cfg(target_os = "macos")]
-    let status = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    return Err(std::io::Error::from_raw_os_error(libc::ENOSYS));
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
-}
 pub fn sync_dir(p: &Path) -> Result<()> {
     #[cfg(unix)]
     File::open(p)?.sync_all()?;
@@ -322,7 +241,7 @@ pub fn publish(path: &Path, data: &[u8]) -> Result<()> {
     let tmp = parent.join(format!("tmp-{}", unique()));
     let result = (|| {
         synced_new(&tmp, data)?;
-        rename_entry(&tmp, path, true)?;
+        install_file(&tmp, path, true)?;
         if path.file_name().is_some_and(|n| n == "HEAD") {
             io_fault("head-sync")?;
         }

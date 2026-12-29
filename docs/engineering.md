@@ -292,6 +292,21 @@ staged targets by the same names. It leaves backups and unknown files alone.
 
 ### Recovery across filesystems
 
+[File moves](../dvn-core/src/format/rename.rs) have two different
+requirements. Checkout and recovery must transfer a name atomically
+without replacing another file. The journal relies on which name
+exists. When a Unix filesystem lacks exclusive rename, refuse the
+move. Checking for an empty destination before an ordinary rename
+would allow a concurrent writer's file to be lost.
+
+A complete private file can be published by creating a hard link
+and then removing the private name, as in [Git's object publication](https://github.com/git/git/blob/v2.45.2/object-file.c#L1792).
+A crash between the two leaves the public file complete. A filesystem
+that supports neither method cannot safely publish a new name.
+The [recovery tests](../dvn-cli/tests/workflow/recovery.rs) simulate
+unavailable exclusive rename with `DVN_TEST_IO=exclusive-rename`
+and interrupt publication at `linked-file` in a test build.
+
 For a W journal on Linux, use an isolated mount namespace. Put a
 temporary repository on ext4 and mount a small tmpfs at its `m`
 directory. Commit `a`, `m/b` and `m/c`. Change the first two, remove

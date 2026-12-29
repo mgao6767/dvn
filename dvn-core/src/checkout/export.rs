@@ -5,17 +5,6 @@ use std::{
     path::{Component, Path},
 };
 
-// Publish the verified sibling without ever replacing a concurrently created name.
-#[cfg(windows)]
-fn install_export(tmp: &Path, destination: &Path) -> std::io::Result<()> {
-    rename_entry(tmp, destination, false)
-}
-
-#[cfg(not(windows))]
-fn install_export(tmp: &Path, destination: &Path) -> std::io::Result<()> {
-    fs::hard_link(tmp, destination)?;
-    fs::remove_file(tmp)
-}
 pub(super) fn prepare_parents(root: &Path, path: &str) -> Result<()> {
     paths::outside_git(path)?;
     paths::inspect(root, path)?;
@@ -143,7 +132,7 @@ impl Repo {
         let result = (|| {
             self.restore(&self.store()?, key, self.shares().both(), None, &mut f)?;
             f.finish()?.sync_all()?;
-            install_export(&tmp, &full).map_err(|e| {
+            install_file(&tmp, &full, false).map_err(|e| {
                 if e.kind() == std::io::ErrorKind::AlreadyExists {
                     exists(dest)
                 } else {

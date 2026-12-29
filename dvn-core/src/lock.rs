@@ -317,7 +317,7 @@ impl Repo {
         let tmp = self.root.join(format!(".dvn-lock-{}", unique()));
         let written = synced_new(&tmp, &raw).and_then(|()| {
             let replace = self.current.raw.is_some();
-            Ok(rename_entry(&tmp, &self.root.join(Lock::NAME), replace)?)
+            Ok(install_file(&tmp, &self.root.join(Lock::NAME), replace)?)
         });
         if let Err(e) = written {
             let _ = fs::remove_file(tmp);

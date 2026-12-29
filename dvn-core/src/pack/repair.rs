@@ -193,7 +193,7 @@ impl Repairs {
         // rollback and the remaining packs can be repaired on the next run.
         for (id, copy) in ready {
             let path = dir.join(format!("{}.pack", hex(&id)));
-            rename_entry(&copy.0, &path, true)?;
+            install_file(&copy.0, &path, true)?;
             stop("repair-renamed");
         }
         sync_dir(&dir)

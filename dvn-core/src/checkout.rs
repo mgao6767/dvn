@@ -68,7 +68,7 @@ pub(crate) enum Goal<'a> {
     With(&'a Goal<'a>, &'a dyn Fn(&mut crate::model::State)),
 }
 fn move_synced(from: &Path, to: &Path) -> Result<()> {
-    rename_entry(from, to, false)?;
+    move_exclusive(from, to)?;
     sync_dir(from.parent().unwrap())?;
     sync_dir(to.parent().unwrap())
 }

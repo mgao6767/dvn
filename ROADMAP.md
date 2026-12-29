@@ -5,14 +5,14 @@ question and check what has already landed. A reproduced risk to data or
 history takes precedence over performance work. See the
 [engineering guide](docs/engineering.md) for how to judge a change.
 
-## 1. Protect destinations without exclusive rename
+## 1. Protect live objects when the filename changes case
 
-**2026-12-30.** In a temporary Linux directory, force [exclusive
-rename](dvn-core/src/format.rs) to return `ENOSYS` and create the
-destination after the fallback observes a missing name. The move
-reports success and replaces the independent file. Separate publication
-of private temporary files from moves of working files. Verify that
-a competing creation survives, including through recovery and retry.
+**2026-12-30.** On Windows, change just the hexadecimal ID in
+one live filename to uppercase. Both `verify` and `fsck` pass.
+[Garbage collection](dvn-core/src/maintenance.rs) offers to remove
+the current state, pack or index and does so. In each case the
+next verification fails. Check other cleanup paths, stale objects
+and filesystems where two spellings can name different files.
 
 ## 2. Check overlapping restores on macOS
 
@@ -20,6 +20,20 @@ a competing creation survives, including through recovery and retry.
 Check locks and independent edits before and after publication.
 
 ## Completed investigations
+
+### Protect destinations without exclusive rename
+
+**2026-12-30.** Under a simulated `ENOSYS` on Linux, a file
+created after the old fallback's existence check was overwritten.
+[File publication](dvn-core/src/format/rename.rs) can now claim
+the new name with a hard link. [Checkout and recovery](docs/engineering.md#recovery-across-filesystems)
+refuse a move if the filesystem cannot rename exclusively.
+Across 1,600 competing creations on ext4 and tmpfs each winner
+kept its bytes. All 13 interruptions across volumes passed.
+[Tests](dvn-cli/tests/workflow/recovery.rs) interrupt pack publication
+and retry a refused checkout. Both chunk profiles rejected four
+forms of damage to an interrupted pack. After `gc` removed both
+names, each retry restored the original bytes.
 
 ### Select paths for diff without repeating the full scan
 

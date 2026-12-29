@@ -98,15 +98,14 @@ impl Repo {
     // HEAD is durable here. Keep one superseded generation and drop older ones. The
     // publication already succeeded, so leave any failure for gc to collect.
     fn prune_states(&self, previous: Id) {
-        let keep = [hex(&self.state_id), hex(&previous)];
+        let keep = [self.state_id, previous];
         let Ok(entries) = std::fs::read_dir(self.db.join("states")) else {
             return;
         };
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if parse(&name).is_ok()
-                && !keep.iter().any(|k| *k == name)
+            if parse(&name).is_ok_and(|id| !keep.contains(&id))
                 && entry.file_type().is_ok_and(|t| t.is_file())
             {
                 let _ = fs::remove_file(entry.path());

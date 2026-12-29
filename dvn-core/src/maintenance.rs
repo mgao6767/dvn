@@ -4,7 +4,7 @@ use crate::{
     history::{Cache, Trees},
 };
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     fs,
     path::PathBuf,
 };
@@ -16,10 +16,10 @@ fn generated_name(s: &str) -> bool {
             .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
     }) && pieces.next().is_none()
 }
-fn packed(s: &str) -> bool {
+fn pack_id(s: &str) -> Option<Id> {
     s.strip_suffix(".pack")
         .or_else(|| s.strip_suffix(".idx"))
-        .is_some_and(|v| parse(v).is_ok())
+        .and_then(|v| parse(v).ok())
 }
 /// The commits, trees, file records and pages reachable from the current
 /// state and its reflogs. The pack catalogue may change during gc, but
@@ -173,13 +173,9 @@ impl Repo {
         })
     }
     fn garbage(&self, objects: &Reachable) -> Result<(Vec<PathBuf>, Vec<PathBuf>, u64)> {
-        let mut live = BTreeSet::new();
-        live.insert(self.db.join("states").join(hex(&self.state_id)));
-        for i in &self.state.packs {
-            for ext in ["pack", "idx"] {
-                live.insert(self.db.join("packs").join(format!("{}.{ext}", hex(i))));
-            }
-        }
+        // The directory can report a different spelling of a live ID
+        // from the one used to open it on a case-insensitive filesystem.
+        let packs: HashSet<_> = self.state.packs.iter().copied().collect();
         let mut garbage: Vec<PathBuf> = Vec::new();
         let mut empty_dirs = Vec::new();
         let mut bytes = 0u64;
@@ -213,7 +209,8 @@ impl Repo {
                         let name = file.file_name();
                         let name = name.to_string_lossy();
                         let known = if repair {
-                            packed(&name) || name.strip_prefix("tmp-").is_some_and(generated_name)
+                            pack_id(&name).is_some()
+                                || name.strip_prefix("tmp-").is_some_and(generated_name)
                         } else {
                             crate::checkout::disposable(&name)
                         };
@@ -235,20 +232,17 @@ impl Repo {
                     }
                     continue;
                 }
-                let owned = s.strip_prefix("tmp-").is_some_and(generated_name)
+                let stale = s.strip_prefix("tmp-").is_some_and(generated_name)
                     || match dir {
-                        "packs" => packed(&s),
+                        "states" => parse(&s).is_ok_and(|id| id != self.state_id),
+                        "commits" => parse(&s).is_ok_and(|id| !objects.commits.contains(&id)),
+                        "manifests" => parse(&s).is_ok_and(|id| !objects.manifests.contains(&id)),
+                        "packs" => pack_id(&s).is_some_and(|id| !packs.contains(&id)),
                         // Also the packs that a fetch over HTTPS gathers there.
-                        "tmp" => generated_name(&s) || packed(&s),
-                        "" | "transactions" => false,
-                        _ => parse(&s).is_ok(),
+                        "tmp" => generated_name(&s) || pack_id(&s).is_some(),
+                        _ => false,
                     };
-                let kept = match dir {
-                    "commits" => parse(&s).is_ok_and(|id| objects.commits.contains(&id)),
-                    "manifests" => parse(&s).is_ok_and(|id| objects.manifests.contains(&id)),
-                    _ => live.contains(&path),
-                };
-                if owned && !kept && item.file_type()?.is_file() {
+                if stale && item.file_type()?.is_file() {
                     bytes += item.metadata()?.len();
                     garbage.push(path)
                 }

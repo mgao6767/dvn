@@ -5,21 +5,34 @@ question and check what has already landed. A reproduced risk to data or
 history takes precedence over performance work. See the
 [engineering guide](docs/engineering.md) for how to judge a change.
 
-## 1. Protect live objects when the filename changes case
-
-**2026-12-30.** On Windows, change just the hexadecimal ID in
-one live filename to uppercase. Both `verify` and `fsck` pass.
-[Garbage collection](dvn-core/src/maintenance.rs) offers to remove
-the current state, pack or index and does so. In each case the
-next verification fails. Check other cleanup paths, stale objects
-and filesystems where two spellings can name different files.
-
-## 2. Check overlapping restores on macOS
+## 1. Check overlapping restores on macOS
 
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
+## 2. Retry a failed pack transfer on the same store
+
+**2026-12-30.** [Transfer](dvn-core/src/pack/transfer.rs) has two
+copies of the cleanup after a failed seal. [Writing](dvn-core/src/pack/write.rs)
+adds the pack to the open store before verifying the chunks. Check
+what a retry on that handle can still see. Include a malformed
+last record and confirm earlier packs remain readable.
+
 ## Completed investigations
+
+### Protect live objects when the filename changes case
+
+**2026-12-30.** In three Windows repositories, changing an ID in
+a filename to uppercase made `gc` remove the current state, pack
+or pack index. Each passed `verify` before cleanup and failed after.
+[Garbage collection](dvn-core/src/maintenance.rs) and [state
+pruning](dvn-core/src/repo/refs.rs) now compare decoded IDs.
+The [regression test](dvn-cli/tests/workflow/project.rs) also
+checks the preceding state survives publication and is collected
+later. Eight Windows cases across both chunk profiles and two
+spellings kept unrelated files, removed three stale objects each
+and restored all 24 versions exactly. Four cases also exercised the
+documented rename from `.rdv` to `.dvn`.
 
 ### Protect destinations without exclusive rename
 

@@ -35,6 +35,49 @@ fn subdirectory_paths_revision_prefixes_and_format_rejection() {
 }
 
 #[test]
+fn cleanup_compares_live_state_and_pack_ids_by_value() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    s.write("data", b"original");
+    s.ok(&["add", "data"]);
+    s.ok(&["commit", "-m", "base"]);
+    s.ok(&["gc"]);
+    let db = s.0.join(".dvn");
+    let head = String::from_utf8(s.read(".dvn/HEAD")).unwrap();
+    let mut names = vec![db.join("states").join(&head)];
+    for entry in fs::read_dir(db.join("packs")).unwrap() {
+        names.push(entry.unwrap().path());
+    }
+    assert_eq!(names.len(), 3);
+    for path in &mut names {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let (id, suffix) = name.split_at(head.len());
+        let upper = path.with_file_name(format!("{}{suffix}", id.to_ascii_uppercase()));
+        fs::rename(&*path, &upper).unwrap();
+        // A case-sensitive filesystem needs the canonical name as well.
+        if !path.exists() {
+            fs::copy(&upper, &*path).unwrap();
+        }
+        *path = upper;
+    }
+    s.ok(&["verify"]);
+    assert_eq!(s.ok(&["gc", "--dry-run"]), "nothing to remove\n");
+    s.ok(&["gc"]);
+    for path in &names {
+        assert!(path.is_file(), "{}", path.display());
+    }
+    s.ok(&["verify"]);
+    s.write("data", b"edit");
+    s.ok(&["restore", "data"]);
+    assert_eq!(s.read("data"), b"original");
+    // Publication keeps the preceding state. A later sweep can collect it.
+    assert!(names[0].is_file());
+    s.ok(&["gc"]);
+    assert!(!names[0].exists());
+    s.ok(&["fsck"]);
+}
+
+#[test]
 fn diff_and_orphan_gc_contracts() {
     let s = Sandbox::new();
     s.ok(&["init"]);

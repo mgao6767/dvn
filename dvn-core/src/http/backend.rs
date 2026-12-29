@@ -225,7 +225,6 @@ pub(super) fn receive(
             pipe.buffer_request()?;
             stop("http-push-buffered");
             let mut repo = open(place, true, limits)?;
-            let mut fed = Fed::read(pipe, limits, &repo.db.join("tmp"))?;
             // Force and removal destroy only what the one who asks has seen. A branch
             // that is where the push wants it was moved by this push, sent twice.
             let now = repo.state.branch(&ask.branch);
@@ -237,6 +236,7 @@ pub(super) fn receive(
                 .named("remote-changed")
                 .next("see what is there now", "dvn fetch"));
             }
+            let mut fed = Fed::read(pipe, limits, &repo.db.join("tmp"))?;
             if ask.tip.is_none() && now.is_none() && seen.is_some() {
                 return pipe.send(DONE, &Accepted::default().encode());
             }

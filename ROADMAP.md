@@ -14,15 +14,26 @@ with `TMPDIR` on APFS. Confirm that both competing opens report
 `repository-busy` and that independent edits survive recovery on
 both sides of publication.
 
-## 2. Check the branch before storing records for a force push
+## 2. Measure temporary space for large HTTP pushes
+
+The [server](dvn-core/src/http/backend.rs) buffers a request before
+taking the writer lock. Above 64 KiB the [buffer](dvn-core/src/wire.rs)
+can share disk space with the records being staged. Compare peak
+temporary bytes and time holding the lock with `7da53f0` for a small
+push and a push with many file records. Check a concurrent update,
+tip IDs and restored bytes before changing how requests are buffered.
+
+## Recent results
+
+### Check the branch before storing records for a force push
 
 **2026-12-30.** On Windows a stale [HTTP force push](dvn-core/src/http/backend.rs)
 wrote a 131,120-byte record before rejecting the update. Injecting
 `first-record-sync` returned `no-space` instead of `remote-changed`.
-Test whether checking the branch immediately after taking the lock
-can preserve the conflict even when staging would fail.
-
-## Recent results
+The server now checks the branch immediately after taking the lock.
+The same request returned `remote-changed` with the fault enabled,
+left no incoming records and preserved the new tip. The [overlap test](dvn-cli/tests/remote/web/credentials.rs)
+exercises the failure after a second push and `gc`.
 
 ### Keep unknown files when a transfer finishes
 

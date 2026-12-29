@@ -34,10 +34,11 @@ committing the edited CSV by path took 83 ms versus 167 ms with
 `commit -a`. The ranges overlapped with one untouched file. All
 228 exports matched, including an edit preserving size and timestamp.
 
-Next, hold untouched bytes fixed and measure the cost per file on
-NTFS and ext4. Separate opening and inspecting working paths from
-verifying reused content. Keep the [same controls](scripts/small-edit-bench.py)
-and reject any shortcut that misses the edit or accepts damaged data.
+[Reusing lengths for scheduling](docs/investigations/repository.md#reuse-the-file-length-when-scheduling-a-scan)
+cut the median unchanged full commit from 312 to 258 ms on NTFS
+with 512 files. All 16 exports of the 128-file edit matched.
+Repeat on ext4 with the [same controls](scripts/small-edit-bench.py)
+before drawing conclusions about other filesystems.
 
 For transfers, [5,600 files on ext4](docs/investigations/repository.md#use-the-record-budget-for-the-http-request)
 occupied 47,235,072 bytes for 2,425,214 bytes of temporary metadata.

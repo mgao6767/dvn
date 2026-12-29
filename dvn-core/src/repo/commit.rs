@@ -39,7 +39,7 @@ impl Drop for TemporaryLimits<'_> {
 
 /// Files to read, and the tree that already holds the unselected files.
 struct Selection {
-    names: Vec<String>,
+    names: Vec<(String, u64)>,
     tree: Tree,
     /// The lock can name versions that are not held here.
     elsewhere: Tree,
@@ -314,12 +314,26 @@ impl Repo {
                 })?
             }
         }
-        // Inspect the selected files before changing the set of known paths.
+        // Keep the lengths for scheduling small files. The scan still checks
+        // each path and reads its bytes, even if the length has not changed.
+        let mut selected = Vec::with_capacity(names.len());
         let mut gone = Vec::new();
-        if linked.is_none() {
-            for p in &names {
-                if paths::inspect(&self.root, p)?.is_none() {
-                    gone.push(p.clone());
+        let mut pending = names.into_iter();
+        while pending.len() != 0 {
+            let batch: Vec<_> = pending.by_ref().take(crate::pages::AHEAD).collect();
+            let sizes = crate::parallel::map(self.limits.threads.min(4), &batch, |p| {
+                if linked.is_some() {
+                    // A missing linked file must still go through the scan.
+                    return Ok(Some(
+                        std::fs::symlink_metadata(self.root.join(p)).map_or(u64::MAX, |m| m.len()),
+                    ));
+                }
+                paths::inspect(&self.root, p).map(|m| m.map(|m| m.len()))
+            });
+            for (p, size) in batch.into_iter().zip(sizes) {
+                match size? {
+                    Some(len) => selected.push((p, len)),
+                    None => gone.push(p),
                 }
             }
         }
@@ -336,7 +350,6 @@ impl Repo {
             }
         }
         for p in gone {
-            names.remove(&p);
             state.tracked.remove(&p);
         }
         let mut tree = Tree::new();
@@ -344,7 +357,7 @@ impl Repo {
         if !files.is_empty() {
             tree = previous.clone();
             tree.retain(|p, _| !chosen.contains(p));
-            paths::names(tree.keys().chain(&names))?;
+            paths::names(tree.keys().chain(selected.iter().map(|(p, _)| p)))?;
             if let Some(link) = linked {
                 for (p, id) in previous {
                     if tree.contains_key(p) && base.lacks(Some(*id)) {
@@ -358,7 +371,7 @@ impl Repo {
             }
         }
         Ok(Selection {
-            names: names.into_iter().collect(),
+            names: selected,
             tree,
             elsewhere,
         })

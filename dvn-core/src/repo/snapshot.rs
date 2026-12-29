@@ -17,7 +17,7 @@ use crate::{
 };
 use std::{
     cell::Cell,
-    fs::{self, File},
+    fs::File,
     ops::ControlFlow,
     path::{Path, PathBuf},
     sync::OnceLock,
@@ -44,7 +44,7 @@ pub(super) struct Snapshot<'a> {
 impl Repo {
     pub(super) fn snapshot<'a>(
         &self,
-        names: &'a [String],
+        names: &'a [(String, u64)],
         old: &Tree,
         mut tree: Tree,
         check: Check,
@@ -77,12 +77,12 @@ impl Repo {
             let (group, tail) = rest.split_at(source.group_size(rest));
             rest = tail;
             let mut ready = if group.len() > 1 {
-                crate::parallel::map(workers, group, |p| source.small(p))
+                crate::parallel::map(workers, group, |(p, len)| source.small(p, *len))
             } else {
                 Vec::new()
             }
             .into_iter();
-            for p in group {
+            for (p, _) in group {
                 let small = ready.next().transpose()?;
                 let (id, size, stamp) = source.save(
                     p,
@@ -128,7 +128,7 @@ impl Repo {
         };
         drop(writer);
         if saved.reused != 0 && matches!(check, Check::Reused) {
-            let files = names.iter().map(|p| (p.as_str(), saved.tree[p]));
+            let files = names.iter().map(|(p, _)| (p.as_str(), saved.tree[p]));
             self.check_saved(&view, files)?;
         }
         crate::parallel::map(workers, &saved.stamps, |(p, stamp)| {
@@ -185,13 +185,12 @@ impl Source<'_> {
         )
     }
     /// Workers share a group of small files, or the chunks of one larger file.
-    fn group_size(&self, rest: &[String]) -> usize {
+    fn group_size(&self, rest: &[(String, u64)]) -> usize {
         if self.shares.workers == 1 {
             return 1;
         }
         let mut held = 0;
-        let mut small = |p: &&String| {
-            let len = fs::symlink_metadata(self.repo.root.join(p)).map_or(u64::MAX, |m| m.len());
+        let mut small = |&&(_, len): &&(String, u64)| {
             held += crate::buffer::footprint(len.min(scan::SMALL) as usize);
             // Each file waits with its chunks and their compressed forms.
             len < scan::SMALL && held <= self.shares.room / 3
@@ -220,9 +219,10 @@ impl Source<'_> {
             self.repo.delta_depth,
         )
     }
-    fn small(&self, p: &str) -> Result<SmallFile> {
+    fn small(&self, p: &str, limit: u64) -> Result<SmallFile> {
         let repo = self.repo;
         let mut parts = Vec::new();
+        let mut held = 0;
         let (size, stamp) = scan::scan_with(
             &repo.root,
             p,
@@ -233,6 +233,10 @@ impl Source<'_> {
             |_| Ok(None),
             |_, _, _, _| Ok(()),
             |key, (), bytes| {
+                held += bytes.len() as u64;
+                if held > limit {
+                    return Err(scan::changed(p));
+                }
                 parts.push((key, bytes));
                 Ok(())
             },

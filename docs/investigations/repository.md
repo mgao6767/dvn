@@ -189,6 +189,24 @@ one known path should be committed, the existing path argument
 already avoids most of these reads. Profile the per-file work before
 changing the full scan. Size and timestamp were identical across the edit.
 
+#### Reuse the file length when scheduling a scan
+
+**2026-12-30.** With 512 tracked files on NTFS, initial inspection
+took 49–56 ms before reading the contents. Checking paths concurrently
+alone left the median near 300 ms. Keep the length from inspection for
+grouping small files and stop if a growing file exceeds that allowance.
+The scan still checks the path, reads every byte, verifies reused
+content and rechecks the open file's identity against the final path.
+
+Compare release builds against `f159778` with four threads and
+256 MiB. Split 32 MiB of seeded random bytes evenly over 512 files
+in one directory. Alternate the order of six pairs of unchanged
+`commit -a` runs. Median elapsed time went from 312 to 258 ms.
+For the 32 MiB, 128-file full scan in the small edit benchmark,
+four alternating pairs took 141 and 132 ms at the median. The ranges
+overlapped (127–153 and 113–172 ms). All 16 exports and both data
+IDs agreed and all eight repositories passed `fsck`.
+
 ### Leave a temporary name alone after publication
 
 **2026-12-30.** In four [competing writer tests](../../dvn-cli/tests/workflow/concurrent.rs),

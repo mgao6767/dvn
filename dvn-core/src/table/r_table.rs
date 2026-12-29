@@ -1,8 +1,8 @@
 //! The rows of R data frames, for `diff` and `show`.
 use super::{
+    calendar::{day_of, timestamp},
     diff::{self, Answer, Number, Plan, Value},
     layout::{Column, Format, Kind as Shown, plain},
-    parquet_rows::{clock, day_of},
     r::{self, Active, Frame, Kind, ROWS},
     reader::{Coverage, Decode, Schema, Step, Stop, answer},
 };
@@ -266,14 +266,11 @@ fn written(kind: Kind, value: r::Value<'_>, exact: bool) -> Option<String> {
 }
 /// Seconds since 1970, if microseconds tell all about them.
 fn stamp(v: f64) -> Option<String> {
-    const DAY: i128 = 86_400_000_000;
     let micros = (v * 1e6).round();
     if micros.abs() >= 1e18 || micros / 1e6 != v {
         return None;
     }
-    let micros = micros as i128;
-    let day = day_of(micros.div_euclid(DAY))?;
-    Some(format!("{day} {}Z", clock(micros.rem_euclid(DAY) * 1000)))
+    timestamp(micros as i128 * 1000, true)
 }
 impl<T: Text + Send> Schema for Side<'_, T> {
     fn columns(&self) -> &[Column] {

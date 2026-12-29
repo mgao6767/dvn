@@ -10,22 +10,25 @@ history takes precedence over performance work. See the
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Keep dates and times independent of Parquet
+## 2. Remove only temporary files that this writer created
 
-**2026-12-30.** R and Feather import [date and time formatting](dvn-core/src/table/parquet_rows/values.rs)
-from Parquet. Separate shared rendering from each format's rules for
-units, rounding and time zones. Check pre-epoch dates and fractions
-of a second against the original libraries. NumPy also converts a
-day from 1970 by adding the offset to 1960. Keep the fixed fractional
-digits in NumPy. Preserve the distinction between null and the text
-`null` in both Arrow formats.
+**2026-12-30.** In a temporary Git repository, `dvn git on` failed
+to create `.dvn-new-<pid>` beside `.gitattributes`, then removed the
+pre-existing file. Fix [Git file updates](dvn-cli/src/git/files.rs)
+first. Preserve hook modes and check both failure and retry.
+[Metadata](dvn-core/src/format.rs), [tags](dvn-core/src/tags.rs) and
+[the lock](dvn-core/src/lock.rs) have similar error paths with different
+temporary names. Give installation one owner. Keep the ordering of
+syncs, replacement rules and recovery after interruption.
 
 ## 3. Reuse private temporary directories for transfers
 
 **2026-12-30.** [Transfer staging](dvn-core/src/wire/receive.rs)
 constructs a directory name from the process ID and clock, then
-removes it by hand. Check whether the existing `tempfile` dependency
-can own that lifetime. Keep Unix mode 0700 at creation. Check an
+removes it by hand. With 16 threads, 56 of 4,608 directory creations
+on Windows failed because another thread chose the same name.
+An isolated test with `tempfile` passed all 4,608. Check Unix mode
+0700 at creation and use the helper in real transfers. Check an
 interrupted request, retry, overlapping requests and cleanup on
 Windows. A push over HTTP needs only the outgoing request file.
 
@@ -37,6 +40,22 @@ current evidence here and group older results by operation. Verify
 every link and retain the controls, unsuccessful attempts and limits.
 
 ## Completed investigations
+
+### Render dates without importing another format
+
+**2026-12-30.** [Calendar dates](dvn-core/src/table/calendar.rs)
+are counted from 1970. Readers convert their own ticks and epochs.
+Feather, R and Parquet share nanosecond rendering. NumPy retains
+its fixed decimal places. [Text display](dvn-core/src/table/reader.rs)
+keeps `null` distinct from the literal text in Feather and Parquet.
+
+All 3,652,059 days in years 1 through 9999 matched Python's
+`datetime`. Both builds agreed on the JSON, text and table IDs
+of 13 files. Independent checks covered 912 R, Parquet and Feather
+cells plus 144 NumPy values from days to attoseconds. The full
+[reader check](scripts/crosscheck.py) matched 3,168,469 cells.
+[Rounds 7500 to 7507](scripts/check-diff.py) covered 224 pairs,
+1,241 changed rows, 448 restores and 32 damaged files restored.
 
 ### Read a signature across file pieces
 

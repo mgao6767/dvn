@@ -36,8 +36,6 @@ use std::{ops::Range, sync::Arc};
 use values::{Kind, Raw, logical};
 use zstd_safe::DCtx;
 
-pub(super) use values::{NULL, clock, day_of};
-
 /// Largest page that is read, stored and unpacked. A dictionary counts with what its values
 /// take in memory. Most writers aim at 1 MiB.
 pub(super) const LIMIT: u64 = 16 << 20;

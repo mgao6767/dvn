@@ -1,6 +1,6 @@
 use super::super::{
+    calendar::{clock, day_of, timestamp},
     layout::plain,
-    parquet_rows::{clock, day_of},
 };
 use arrow_array::cast::AsArray;
 use arrow_array::{Array, types};
@@ -471,19 +471,18 @@ pub(super) fn written(kind: Kind, item: Item<'_>, exact: bool, single: bool) -> 
         (_, Item::Long(v)) => v.to_string(),
         (_, Item::Big(v)) => v.to_string(),
         (Kind::Stamp(zone), Item::Stamp(seconds, part)) => {
-            let day = day_of(seconds.div_euclid(86_400).into());
-            let time = i128::from(seconds.rem_euclid(86_400)) * 1_000_000_000 + i128::from(part);
-            match (day, zone) {
-                (Some(day), true) if !exact => format!("{day} {}Z", clock(time)),
-                (Some(day), false) if !exact => format!("{day} {}", clock(time)),
-                // Seconds from 1970, for a year that has no four digits.
-                _ if part == 0 => seconds.to_string(),
-                // The seconds are rounded down, so before 1970 the rest counts back
-                // from the next one: -1.5 is held as -2 and half a second.
-                _ if seconds < 0 => {
-                    format!("-{}.{:09}", -(seconds + 1), 1_000_000_000 - part)
-                }
-                _ => format!("{seconds}.{part:09}"),
+            let time = i128::from(seconds) * 1_000_000_000 + i128::from(part);
+            if !exact && let Some(text) = timestamp(time, zone) {
+                return Some(text);
+            }
+            // Exact values and years outside the calendar use seconds.
+            // Before 1970 a fraction counts back from the next second.
+            if part == 0 {
+                seconds.to_string()
+            } else if seconds < 0 {
+                format!("-{}.{:09}", -(seconds + 1), 1_000_000_000 - part)
+            } else {
+                format!("{seconds}.{part:09}")
             }
         }
         (_, Item::Real(v)) if exact => number(v),

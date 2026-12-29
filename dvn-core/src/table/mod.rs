@@ -7,6 +7,7 @@
 //! columns. Nothing here decides what a chunk is or what it is called, and a chunk whose
 //! shape was guessed wrong only takes more space.
 pub(crate) mod array;
+mod calendar;
 pub(crate) mod csv;
 pub(crate) mod diff;
 pub(crate) mod excel;

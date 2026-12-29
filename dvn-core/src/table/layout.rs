@@ -10,12 +10,12 @@ use super::{
 use crate::{Result, rows};
 use std::sync::Arc;
 use values::{
-    SPSS_DAYS, Value, hex, moment, sas_value, spss_value, stata_value, text, time, trimmed,
+    SPSS_DAYS, Value, date, hex, moment, sas_value, spss_value, stata_value, text, time, trimmed,
     xpt_value,
 };
 
 pub(super) use super::reader::Answer;
-pub(super) use values::{date, named, plain, until_zero};
+pub(super) use values::{named, plain, until_zero};
 
 /// The most that is read of a file to learn its layout.
 pub(crate) const HEADER: u64 = 8 << 20;

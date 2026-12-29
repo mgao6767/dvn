@@ -3,8 +3,7 @@ use super::{
         contained,
         diff::{self, Answer},
         layout::{COLUMNS, Column, Kind as Shown},
-        parquet_rows::NULL,
-        reader::{Step, Stop, answer},
+        reader::{NULL, Step, Stop, answer, nullable_text},
     },
     CUT, DAMAGED, FOREIGN, Field, LARGE, LONG, MAGIC, MOST, Part, Side, place,
     values::{Item, Kind, Own, each, written},
@@ -342,13 +341,9 @@ impl<T: Text> Side<T> {
         }
         let single = self.fields[at.1].says == "Float32";
         let text = self.with(at, cell, |kind, item| match item {
-            Item::Text(text) if exact => format!("\"{}\"", rows::spelled(text)),
             // A number of fixed places is kept as its digits.
-            Item::Text(text) if kind == Kind::Decimal => rows::show(text, usize::MAX),
-            Item::Text(text) => match rows::show(text, usize::MAX) {
-                text if text == NULL => format!("\"{text}\""),
-                text => text,
-            },
+            Item::Text(text) if kind == Kind::Decimal && !exact => rows::show(text, usize::MAX),
+            Item::Text(text) => nullable_text(text, exact),
             item => written(kind, item, exact, single).unwrap_or_else(|| NULL.into()),
         })?;
         Ok(text.unwrap_or_else(|_| "(not readable)".into()))

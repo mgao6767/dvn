@@ -1,7 +1,7 @@
 //! Structured dtypes are lists of (name, dtype, optional shape). The
 //! empty name that NumPy inserts for alignment still occupies bytes.
 use super::{Answer, BAD, Contents, LARGE, SIZE, TYPE, quoted, scalar, uint};
-use crate::table::{array::Packing, layout::date};
+use crate::table::{array::Packing, calendar::day_of};
 
 pub(super) enum Dtype {
     Scalar(String),
@@ -252,7 +252,7 @@ fn time(n: i64, unit: &str, instant: bool) -> String {
         }
         _ => return raw(),
     };
-    let Some(day) = date(seconds.div_euclid(86400) as f64 + 3653.) else {
+    let Some(day) = day_of(seconds.div_euclid(86400)) else {
         return raw();
     };
     if matches!(unit, "D" | "W") {

@@ -36,6 +36,19 @@ pub(super) fn answer<T>(step: Step<T>) -> Result<Answer<T>> {
     }
 }
 
+/// Keep the literal text "null" distinct from a missing cell.
+pub(super) const NULL: &str = "null";
+
+pub(super) fn nullable_text(bytes: &[u8], exact: bool) -> String {
+    if exact {
+        return format!("\"{}\"", crate::rows::spelled(bytes));
+    }
+    match crate::rows::show(bytes, usize::MAX) {
+        text if text == NULL => format!("\"{text}\""),
+        text => text,
+    }
+}
+
 /// A number that is compared with a tolerance.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Number {

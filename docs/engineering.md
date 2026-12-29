@@ -93,6 +93,14 @@ only the schema. Decode comparable bytes once and borrow them when
 the stored cell already has the right representation. Check coverage
 before claiming an exact result.
 
+A [stream](../dvn-core/src/table/stream.rs) reads across pieces.
+Even the two bytes of a gzip signature may be in different pieces.
+Keep a short stream distinct from an error reading the next piece.
+Readers convert their own epochs and units before calling the
+[calendar](../dvn-core/src/table/calendar.rs). Test one tick
+before midnight as well as midnight itself. A date outside the
+calendar falls back to the reader's own numeric spelling.
+
 The [table comparison](../dvn-core/src/table/diff/compare.rs) resolves
 column names, renames and keys first. Without a key, the [row walk](../dvn-core/src/table/diff/walk.rs)
 compares the stretches that may differ. [Workers](../dvn-core/src/table/diff/partition.rs)

@@ -128,22 +128,12 @@ pub(in crate::table) fn plain(v: impl Display + LowerExp, size: f64) -> String {
 }
 
 /// A day counted from 1960. None for what is not a whole day of the years 1 to 9999.
-pub(in crate::table) fn date(v: f64) -> Option<String> {
+pub(super) fn date(v: f64) -> Option<String> {
     if v.fract() != 0.0 || v.abs() > 4e6 {
         return None;
     }
-    // Count from the first of March of year 0, so that a leap day ends its year.
-    let day = v as i64 + 715_815;
-    let era = day.div_euclid(146_097);
-    let day = day.rem_euclid(146_097);
-    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
-    let day = day - (365 * year + year / 4 - year / 100);
-    let month = (5 * day + 2) / 153;
-    let (day, month) = (day - (153 * month + 2) / 5 + 1, (month + 2) % 12 + 1);
-    let year = year + era * 400 + i64::from(month < 3);
-    (1..=9999)
-        .contains(&year)
-        .then(|| format!("{year:04}-{month:02}-{day:02}"))
+    // These formats count from 1960, ten years before the Unix epoch.
+    crate::table::calendar::day_of(v as i128 - 3653)
 }
 const DAY: i64 = 86_400_000;
 

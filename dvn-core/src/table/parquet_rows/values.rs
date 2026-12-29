@@ -1,8 +1,9 @@
 use super::super::{
-    layout::{date, plain},
+    calendar::{DAY, clock, day_of, timestamp},
+    layout::plain,
     parquet::{Fields, Node, STRUCT},
+    reader::nullable_text,
 };
-use crate::rows::{show, spelled};
 use num_bigint::BigInt;
 use parquet::data_type::Int96;
 
@@ -200,7 +201,7 @@ impl Raw<'_> {
                 let [low, high, day] = [v.data()[0], v.data()[1], v.data()[2]];
                 // The day is that of the Julian calendar.
                 let time = i64::from(high) << 32 | i64::from(low);
-                (i128::from(day as i32) - 2_440_588) * i128::from(DAY) + i128::from(time)
+                (i128::from(day as i32) - 2_440_588) * DAY + i128::from(time)
             }
             (_, Kind::Time(unit) | Kind::Stamp(unit, _)) => self.whole(kind) * i128::from(unit),
             _ => 0,
@@ -315,17 +316,8 @@ impl Raw<'_> {
             Kind::Time(_) => clock(self.time(kind)),
             Kind::Stamp(..) | Kind::OldStamp => {
                 let time = self.time(kind);
-                let zone = if matches!(kind, Kind::Stamp(_, true)) {
-                    "Z"
-                } else {
-                    ""
-                };
-                match day_of(time.div_euclid(DAY.into())) {
-                    Some(day) => {
-                        format!("{day} {}{zone}", clock(time.rem_euclid(DAY.into())))
-                    }
-                    None => format!("{time} ns"),
-                }
+                timestamp(time, matches!(kind, Kind::Stamp(_, true)))
+                    .unwrap_or_else(|| format!("{time} ns"))
             }
             Kind::Interval => {
                 let (parts, _) = self.bytes().as_chunks::<4>();
@@ -346,39 +338,12 @@ impl Raw<'_> {
                     _ => hex,
                 }
             }
-            Kind::Text | Kind::Bytes if exact => format!("\"{}\"", spelled(self.bytes())),
-            Kind::Text | Kind::Bytes => match show(self.bytes(), usize::MAX) {
-                // A null reads like this.
-                text if text == NULL => format!("\"{text}\""),
-                text => text,
-            },
+            Kind::Text | Kind::Bytes => nullable_text(self.bytes(), exact),
             Kind::Int | Kind::Unsigned => self.whole(kind).to_string(),
         }
     }
 }
 
-/// What stands for a null.
-pub(in crate::table) const NULL: &str = "null";
-
-/// Nanoseconds.
-const DAY: i64 = 86_400_000_000_000;
-pub(in crate::table) fn day_of(day: i128) -> Option<String> {
-    // The other formats count from 1960.
-    let day = i32::try_from(day).ok()?;
-    date(f64::from(day) + 3653.0)
-}
-pub(in crate::table) fn clock(time: i128) -> String {
-    const SECOND: i128 = 1_000_000_000;
-    if time < 0 {
-        return format!("{time} ns");
-    }
-    let (s, part) = (time / SECOND, time % SECOND);
-    let text = format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60);
-    match part {
-        0 => text,
-        _ => format!("{text}.{part:09}").trim_end_matches('0').into(),
-    }
-}
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

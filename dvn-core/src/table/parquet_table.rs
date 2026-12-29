@@ -8,9 +8,9 @@ use super::{
     diff::{self, Answer, Number, Plan, Value},
     layout::{Column, Format, Kind},
     parquet::{Footer, Path},
-    parquet_rows::{Cells, LIMIT, NESTED, NULL, READER, Rows, SMALL, WINDOW},
+    parquet_rows::{Cells, LIMIT, NESTED, READER, Rows, SMALL, WINDOW},
 };
-use crate::table::reader::{Coverage, Decode, Schema};
+use crate::table::reader::{Coverage, Decode, NULL, Schema};
 use crate::{Result, diff::Span, report::Report, rows::Text};
 use std::borrow::Cow;
 use std::{

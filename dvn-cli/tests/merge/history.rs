@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn merging_the_same_change_keeps_local_edits_and_records_both_parents() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    s.write("data.csv", b"base\n");
+    s.write("other.csv", b"base\n");
+    s.ok(&["add", "."]);
+    commit(&s, "base");
+    s.ok(&["switch", "-c", "theirs"]);
+    s.write("data.csv", b"same\n");
+    let theirs = commit(&s, "theirs");
+    s.ok(&["switch", "main"]);
+    s.write("data.csv", b"same\n");
+    let ours = commit(&s, "ours");
+    s.write("other.csv", b"local\n");
+    let done = json(&s, &["merge", "theirs", "-m", "both"]);
+    assert_eq!(end(&done)["files"], 0);
+    let log = json(&s, &["log", "-n", "1"]);
+    assert_eq!(log[0]["parent"], ours);
+    assert_eq!(log[0]["merged"][0], theirs);
+    assert_eq!(s.read("other.csv"), b"local\n");
+    assert_eq!(short(&s), [" M other.csv"]);
+    s.ok(&["fsck"]);
+}
+
+#[test]
 fn diff_selects_unmerged_files_by_folder_and_pattern() {
     let s = Sandbox::new();
     s.ok(&["init"]);

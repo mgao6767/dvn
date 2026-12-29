@@ -3,7 +3,7 @@
 use super::{Saved, StashEnd, Stashed};
 use crate::{
     AddOptions, CommitProgress, Error, Repo, Result,
-    checkout::Goal,
+    checkout::{Goal, Selection},
     format::{Id, hex, stop},
     index::Prepared,
     model::{Commit, State, Tree, changed_paths, copy_paths, save_tree},
@@ -148,20 +148,13 @@ impl Repo {
             paths.extend(saved.loose.into_keys());
             paths
         });
-        let files = if paths.as_ref().is_some_and(Vec::is_empty) {
-            let mut state = staged;
-            keep(&mut state);
-            self.publish_stash(state)?;
-            Vec::new()
-        } else {
-            let target = self.committed(hex(&tip), head);
-            self.install(
-                &target,
-                paths.as_deref().unwrap_or_default(),
-                true,
-                Goal::With(&Goal::Stash(&staged), &keep),
-            )?
-        };
+        let target = self.committed(hex(&tip), head);
+        let files = self.install(
+            &target,
+            paths.as_deref().map_or(Selection::All, Selection::Paths),
+            true,
+            Goal::With(&Goal::Stash(&staged), &keep),
+        )?;
         Ok(Stashed {
             end: StashEnd::Saved,
             stash: Some(self.stash_entry(0)?),

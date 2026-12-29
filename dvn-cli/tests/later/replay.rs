@@ -424,8 +424,13 @@ fn an_empty_middle_pick_keeps_the_remaining_commits() {
     assert_eq!(lines(&s, &["cherry-pick", &one, &one, &two]).0, Some(1));
     s.ok(&["cherry-pick", "--skip"]);
     assert_eq!(messages(&s), ["t2", "t1", "ours", "base"]);
-    assert_eq!(lines(&s, &["cherry-pick", "HEAD"]).0, Some(1));
-    s.ok(&["cherry-pick", "--abort"]);
+    s.write("c.csv", b"local\n");
+    for action in ["--skip", "--abort"] {
+        assert_eq!(lines(&s, &["cherry-pick", "HEAD"]).0, Some(1));
+        s.ok(&["cherry-pick", action]);
+        assert_eq!(s.read("c.csv"), b"local\n");
+        assert_eq!(short(&s), [" M c.csv"]);
+    }
     assert_eq!(messages(&s), ["t2", "t1", "ours", "base"]);
     s.ok(&["fsck"]);
 }

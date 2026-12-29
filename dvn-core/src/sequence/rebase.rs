@@ -2,7 +2,7 @@
 use super::{Plan, SequenceEnd, Sequenced};
 use crate::{
     Error, Repo, Result,
-    checkout::Goal,
+    checkout::{Goal, Selection},
     format::{Id, hex},
     history::History,
     model::{Commit, EDIT, FIXUP, PICK, SQUASH, Sequence, State, changes, load_tree},
@@ -242,7 +242,13 @@ impl Repo {
         let action = format!("rebase (start): checkout {}", hex(&onto));
         let target = self.committed(hex(&onto), self.tree(Some(onto))?);
         let goal = Goal::Switch(&None, Some(onto));
-        self.install_as(&target, &[], false, Goal::With(&goal, &set), Some(action))?;
+        self.install_as(
+            &target,
+            Selection::All,
+            false,
+            Goal::With(&goal, &set),
+            Some(action),
+        )?;
         self.original_head(tip);
         self.ended(sequence, Vec::new())
     }

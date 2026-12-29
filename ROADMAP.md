@@ -10,16 +10,26 @@ history takes precedence over performance work. See the
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Publish merges and picks through one checkout path
+## 2. Compare each change once when planning a rebase
 
-**2026-12-30.** [Merge and abort](dvn-core/src/merge.rs) and
-[replay](dvn-core/src/sequence.rs) repeat the checkout decision
-when no working files change. Share the state transition and
-keep the distinction between an empty change list and a request
-to restore the whole tree. Check local edits, parents, reflogs,
-skip, abort and recovery.
+**2026-12-30.** [Rebase planning](dvn-core/src/sequence/rebase.rs)
+computes some patches again to decide which commits to offer.
+Measure both orientations of a pair of branches and a straight
+history. Keep the smaller side indexed, match exact path and file
+IDs, omit every duplicate of an upstream change and preserve order.
 
 ## Completed investigations
+
+### Publish merges and picks through one checkout path
+
+**2026-12-30.** [Checkout](dvn-core/src/checkout.rs) now takes
+the whole tree or a list of paths. An empty list touches no files.
+Merge, pick, abort and stash share the same state transition with
+or without working files to replace. A [merge of the same change](dvn-cli/tests/merge/history.rs)
+kept both parents. Skipping or aborting an [empty pick](dvn-cli/tests/later/replay.rs)
+left the unrelated edit intact. Git 2.45.2 and both dvn builds
+agreed on files, status, branch and history in all three cases.
+The two dvn builds recorded the same reflog actions.
 
 ### Advance the sequencer without copying the remaining plan
 

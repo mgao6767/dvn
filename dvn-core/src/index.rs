@@ -9,7 +9,7 @@ mod rules;
 
 use crate::{
     Committed, Error, FileState, Repo, Result,
-    checkout::Goal,
+    checkout::{Goal, Selection},
     format::*,
     lock,
     model::{State, Tree, save_tree},
@@ -433,7 +433,12 @@ impl Repo {
             // A removal is a checkout that leaves none of these files. Keep
             // the backups until the index that omits them is published.
             let target = lock::Version::committed(String::new(), Tree::new());
-            self.install(&target, &names, force, Goal::With(&Goal::Remove, &settle))?;
+            self.install(
+                &target,
+                Selection::Paths(&names),
+                force,
+                Goal::With(&Goal::Remove, &settle),
+            )?;
         }
         Ok(crate::Tracked {
             changed: names,

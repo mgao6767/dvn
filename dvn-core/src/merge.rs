@@ -6,7 +6,7 @@
 //! the state keeps the three sides until the person has settled it.
 use crate::{
     Committed, Error, FileState, Head, Repo, Restored, Result,
-    checkout::Goal,
+    checkout::{Goal, Selection},
     format::*,
     model::{Merging, Tree, changed_paths, changes, save_tree},
 };
@@ -503,30 +503,13 @@ impl Repo {
             true => None,
             false => Some(save_tree(&self.db.join("manifests"), &result)?),
         };
-        let files = match selected.is_empty() {
-            false => {
-                let target = self.committed(hex(&theirs), result);
-                self.install(&target, &selected, false, Goal::Merge(&merging, tree))?
-            }
-            // No working file is touched.
-            true => {
-                let mut state = self.state.clone();
-                let action = match tree {
-                    Some(tree) => {
-                        let (commit, action) = self.merge_commit(tree, &merging.message, theirs)?;
-                        state.set_tip(Some(commit));
-                        Some(action)
-                    }
-                    None => {
-                        state.merge = Some(merging);
-                        None
-                    }
-                };
-                let key = self.stage_state(&mut state)?;
-                self.switch_logged(key, state, action)?;
-                Vec::new()
-            }
-        };
+        let target = self.committed(hex(&theirs), result);
+        let files = self.install(
+            &target,
+            Selection::Paths(&selected),
+            false,
+            Goal::Merge(&merging, tree),
+        )?;
         self.original_head(ours);
         let end = match open {
             true => MergeEnd::Conflicts,
@@ -592,26 +575,14 @@ impl Repo {
                 state.sequence = None
             }
         };
-        match selected.is_empty() {
-            false => {
-                let target = self.committed(hex(&tip), back);
-                self.install_as(
-                    &target,
-                    &selected,
-                    true,
-                    Goal::With(&Goal::Abort, &more),
-                    action,
-                )
-            }
-            true => {
-                let mut state = self.state.clone();
-                state.merge = None;
-                more(&mut state);
-                let key = self.stage_state(&mut state)?;
-                self.switch_logged(key, state, action)?;
-                Ok(Vec::new())
-            }
-        }
+        let target = self.committed(hex(&tip), back);
+        self.install_as(
+            &target,
+            Selection::Paths(&selected),
+            true,
+            Goal::With(&Goal::Abort, &more),
+            action,
+        )
     }
     /// Make unmerged working files what one side has: `:ours` or `:theirs`. They stay
     /// unmerged until `add` settles them.
@@ -649,7 +620,12 @@ impl Repo {
                 None => none(),
             });
         };
-        let files = self.install(&target, &chosen, true, Goal::Worktree(side))?;
+        let files = self.install(
+            &target,
+            Selection::Paths(&chosen),
+            true,
+            Goal::Worktree(side),
+        )?;
         Ok(Restored {
             from: target.from,
             commit: None,

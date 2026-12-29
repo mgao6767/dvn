@@ -1,6 +1,14 @@
-use super::Goal;
+use super::{Goal, Selection};
 use crate::{Error, FileState, Repo, Restored, Result, format::*, model::*};
 use std::collections::BTreeSet;
+
+/// The public checkout operations take no path arguments to mean all files.
+fn requested(paths: &[String]) -> Selection<'_> {
+    match paths {
+        [] => Selection::All,
+        _ => Selection::Paths(paths),
+    }
+}
 
 impl Repo {
     pub fn checkout(&mut self, rev: &str, selected: &[String], force: bool) -> Result<Restored> {
@@ -13,7 +21,7 @@ impl Repo {
                 return Err(self.no_file(rev, p));
             }
         }
-        let files = self.install(&target, selected, force, Goal::Revision(rev))?;
+        let files = self.install(&target, requested(selected), force, Goal::Revision(rev))?;
         Ok(Restored {
             from: target.from,
             commit: None,
@@ -78,11 +86,15 @@ impl Repo {
                 false => {}
             }
         }
-        // All the files of a folder may have been left out. An empty list to
-        // install would restore every file in the repository.
+        // All files of a folder may have been left out. No state needs publishing.
         let files = match chosen.is_empty() {
             true => Vec::new(),
-            false => self.install(&target, &chosen, true, Goal::Worktree(rev))?,
+            false => self.install(
+                &target,
+                Selection::Paths(&chosen),
+                true,
+                Goal::Worktree(rev),
+            )?,
         };
         Ok(Restored {
             from: target.from,
@@ -120,7 +132,7 @@ impl Repo {
         self.worktree()?;
         self.mutation()?;
         let target = self.lock_version()?;
-        let files = self.install(&target, selected, force, Goal::Lock)?;
+        let files = self.install(&target, requested(selected), force, Goal::Lock)?;
         Ok(Restored {
             from: target.from,
             commit: None,
@@ -155,7 +167,7 @@ impl Repo {
         };
         self.install_as(
             &target,
-            &[],
+            Selection::All,
             force,
             Goal::With(&Goal::Switch(&head, tip), &set),
             action,
@@ -229,7 +241,7 @@ impl Repo {
         if let Some((p, id)) = target.tree.iter().find(|(_, id)| target.lacks(Some(**id))) {
             return Err(self.lacking(Some(*id), p, &target.from));
         }
-        let files = self.install(&target, &[], false, Goal::Revert(tree_id, id))?;
+        let files = self.install(&target, Selection::All, false, Goal::Revert(tree_id, id))?;
         if self.locked()?.is_some() {
             let seen = self.known()?.seen;
             self.follow(&target.tree, self.state.tip, seen, target.tree.clone())?;

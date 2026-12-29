@@ -3,7 +3,7 @@
 use super::{Saved, StashEnd, Stashed};
 use crate::{
     Error, Repo, Result, bad,
-    checkout::Goal,
+    checkout::{Goal, Selection},
     format::Id,
     merge::three_way,
     model::{Commit, State, Tree, changed_paths, load_tree},
@@ -228,16 +228,14 @@ impl Repo {
                 state.stash.remove(n as usize);
             }
         };
-        let files = if plan.selected.is_empty() {
-            let mut state = self.state.clone();
-            set(&mut state);
-            self.publish_stash(state)?;
-            Vec::new()
-        } else {
-            let target = self.committed(name.clone(), plan.target);
-            let goal = Goal::Worktree(&name);
-            self.install(&target, &plan.selected, false, Goal::With(&goal, &set))?
-        };
+        let target = self.committed(name.clone(), plan.target);
+        let goal = Goal::Worktree(&name);
+        let files = self.install(
+            &target,
+            Selection::Paths(&plan.selected),
+            false,
+            Goal::With(&goal, &set),
+        )?;
         Ok(Stashed {
             end: match pop {
                 true => StashEnd::Popped,

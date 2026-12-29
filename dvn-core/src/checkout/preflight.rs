@@ -1,6 +1,6 @@
 //! Work out the complete checkout before creating a transaction. A conflict
 //! on the last path must leave even the first working file and the index alone.
-use super::{Change, Goal};
+use super::{Change, Goal, Selection};
 use crate::{
     Error, Lock, Repo, Result, bad,
     format::Id,
@@ -38,18 +38,25 @@ impl Repo {
     pub(super) fn preflight(
         &self,
         target: &Version,
-        selected: &[String],
+        selected: Selection<'_>,
         force: bool,
         goal: Goal<'_>,
     ) -> Result<Prepared> {
-        let locked = self.locked()?.is_some();
-        let known = self.known()?;
-        let head = &known.head;
-        let base = if locked { &self.base_tree()? } else { head };
         let before = match goal {
             Goal::Stash(staged) => staged,
             _ => &self.state,
         };
+        if matches!(selected, Selection::Paths([])) {
+            return Ok(Prepared {
+                state: before.clone(),
+                changes: Vec::new(),
+                seen: None,
+            });
+        }
+        let locked = self.locked()?.is_some();
+        let known = self.known()?;
+        let head = &known.head;
+        let base = if locked { &self.base_tree()? } else { head };
         let checkout = Checkout {
             repo: self,
             before,
@@ -86,7 +93,7 @@ impl Repo {
         if matches!(goal, Goal::Lock)
             && let Some(seen) = &mut seen
         {
-            seen.followed = Some(if selected.is_empty() {
+            seen.followed = Some(if matches!(selected, Selection::All) {
                 target.tree.clone()
             } else {
                 let mut follows = seen.followed.take().unwrap_or_else(|| head.clone());
@@ -171,21 +178,21 @@ struct Entry {
 }
 
 impl Checkout<'_> {
-    fn paths(&self, selected: &[String]) -> Result<Vec<String>> {
+    fn paths(&self, selected: Selection<'_>) -> Result<Vec<String>> {
         let base = self.base;
         let target = self.target;
         // A switch leaves alone what both commits have alike, with its changes.
         let switching = matches!(self.goal, Goal::Switch(..));
-        let names: Vec<String> = if switching && !self.force {
+        let names: Vec<_> = if switching && !self.force && matches!(selected, Selection::All) {
             changed_paths(base, &target.tree).cloned().collect()
         } else {
-            let names: BTreeSet<&String> = if selected.is_empty() {
-                base.keys()
+            let names: BTreeSet<_> = match selected {
+                Selection::All => base
+                    .keys()
                     .chain(target.tree.keys())
                     .chain(self.before.tracked.keys())
-                    .collect()
-            } else {
-                selected.iter().collect()
+                    .collect(),
+                Selection::Paths(paths) => paths.iter().collect(),
             };
             names.into_iter().cloned().collect()
         };

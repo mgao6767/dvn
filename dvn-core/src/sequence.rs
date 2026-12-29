@@ -4,7 +4,7 @@ mod rebase;
 
 use crate::{
     Error, Head, Repo, Result, Unmerged, bad,
-    checkout::Goal,
+    checkout::{Goal, Selection},
     format::*,
     history::History,
     merge::{Conflicts, merge_paths, three_way},
@@ -214,36 +214,15 @@ impl Repo {
             let set = |state: &mut State| {
                 state.sequence = sequence.remaining(i + 1, stopped);
             };
-            let done = match selected.is_empty() {
-                false => {
-                    let target = self.committed(hex(&from), result);
-                    let goal = Goal::Pick(&merging, tree, meld);
-                    let done = self.install(&target, &selected, false, Goal::With(&goal, &set));
-                    done.map(|_| ())
-                }
-                // No working file is touched.
-                true => (|| {
-                    let mut state = self.state.clone();
-                    let action = match tree {
-                        Some(tree) => {
-                            let (commit, action) =
-                                self.picked(tree, &merging.message, from, meld)?;
-                            state.set_tip(Some(commit));
-                            Some(action)
-                        }
-                        None => {
-                            state.merge = Some(merging.clone());
-                            None
-                        }
-                    };
-                    set(&mut state);
-                    let key = self.stage_state(&mut state)?;
-                    self.switch_logged(key, state, action)
-                })(),
-            };
-            if let Err(e) = done {
-                return Err(self.open_still(e));
-            }
+            let target = self.committed(hex(&from), result);
+            let goal = Goal::Pick(&merging, tree, meld);
+            self.install(
+                &target,
+                Selection::Paths(&selected),
+                false,
+                Goal::With(&goal, &set),
+            )
+            .map_err(|e| self.open_still(e))?;
             if open {
                 return Ok(SequenceEnd::Stopped);
             }
@@ -427,7 +406,13 @@ impl Repo {
             let target = self.committed(hex(&sequence.from), self.tree(Some(sequence.from))?);
             let goal = Goal::Switch(&head, Some(sequence.from));
             let set = |state: &mut State| state.sequence = None;
-            self.install_as(&target, &[], true, Goal::With(&goal, &set), Some(action))?;
+            self.install_as(
+                &target,
+                Selection::All,
+                true,
+                Goal::With(&goal, &set),
+                Some(action),
+            )?;
         } else {
             self.undo_open(Some(sequence.from), Some(action))?;
         }

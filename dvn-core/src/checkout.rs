@@ -27,6 +27,14 @@ pub(crate) struct Change {
     local_stage: bool,
 }
 
+/// An explicit list may be empty, for example when both sides of a
+/// merge made the same changes. Only `All` includes unnamed files.
+#[derive(Clone, Copy)]
+pub(crate) enum Selection<'a> {
+    All,
+    Paths(&'a [String]),
+}
+
 /// What a checkout is for.
 #[derive(Clone, Copy)]
 pub(crate) enum Goal<'a> {
@@ -84,7 +92,7 @@ impl Repo {
     pub(crate) fn install(
         &mut self,
         target: &Version,
-        selected: &[String],
+        selected: Selection<'_>,
         force: bool,
         goal: Goal<'_>,
     ) -> Result<Vec<(String, FileState)>> {
@@ -93,7 +101,7 @@ impl Repo {
     pub(crate) fn install_as(
         &mut self,
         target: &Version,
-        selected: &[String],
+        selected: Selection<'_>,
         force: bool,
         goal: Goal<'_>,
         action: Option<String>,
@@ -124,7 +132,7 @@ impl Repo {
             goal,
             Goal::Switch(..) | Goal::Merge(..) | Goal::Abort | Goal::Pick(..) | Goal::Stash(..)
         );
-        if whole && changes.is_empty() {
+        if changes.is_empty() && (whole || matches!(selected, Selection::Paths([]))) {
             let key = self.stage_state(&mut state)?;
             self.switch_logged(key, state, action)?;
             return Ok(Vec::new());

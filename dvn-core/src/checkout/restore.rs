@@ -1,5 +1,5 @@
 use super::{Goal, Selection};
-use crate::{Error, FileState, Repo, Restored, Result, format::*, model::*};
+use crate::{Error, FileState, Repo, Restored, Result, format::*, lock::Version, model::*};
 use std::collections::BTreeSet;
 
 /// The public checkout operations take no path arguments to mean all files.
@@ -15,13 +15,16 @@ impl Repo {
         self.worktree()?;
         self.mutation()?;
         let target = self.version(rev)?;
-        for p in selected {
-            let known = target.tree.contains_key(p) || self.state.tracked.contains_key(p);
-            if !known && !self.base_tree()?.contains_key(p) {
-                return Err(self.no_file(rev, p));
-            }
-        }
-        let files = self.install(&target, requested(selected), force, Goal::Revision(rev))?;
+        self.restore_revision(rev, target, requested(selected), force)
+    }
+    fn restore_revision(
+        &mut self,
+        rev: &str,
+        target: Version,
+        selected: Selection<'_>,
+        force: bool,
+    ) -> Result<Restored> {
+        let files = self.install(&target, selected, force, Goal::Revision(rev))?;
         Ok(Restored {
             from: target.from,
             commit: None,
@@ -33,13 +36,14 @@ impl Repo {
     /// or for every file in a folder, and an empty name for every file. A file that the
     /// revision does not have is removed and no longer tracked.
     pub fn restore_from(&mut self, rev: &str, specs: &[String], force: bool) -> Result<Restored> {
-        self.worktree()?;
-        self.mutation()?;
-        if specs.iter().any(|spec| spec.is_empty()) {
+        if specs.is_empty() || specs.iter().any(|spec| spec.is_empty()) {
             return self.checkout(rev, &[], force);
         }
-        let selected = self.selected(rev, specs)?;
-        self.checkout(rev, &selected, force)
+        self.worktree()?;
+        self.mutation()?;
+        let target = self.version(rev)?;
+        let selected = self.selected(rev, &target.tree, specs)?;
+        self.restore_revision(rev, target, Selection::Paths(&selected), force)
     }
     /// Make working files what a revision has, or without one what the index has, whatever
     /// they hold now. The index stays as it is: the files then differ from it, or are as
@@ -55,7 +59,7 @@ impl Repo {
                 let all = target.tree.keys().chain(self.state.tracked.keys());
                 all.cloned().collect::<BTreeSet<_>>().into_iter().collect()
             }
-            false => self.selected(rev, specs)?,
+            false => self.selected(rev, &target.tree, specs)?,
         };
         // A file that is tracked while nothing of it is stored has no content to go back to.
         let index = self.index()?;
@@ -104,10 +108,9 @@ impl Repo {
         })
     }
     /// The files that names stand for: a file, or every file in a folder.
-    fn selected(&self, rev: &str, specs: &[String]) -> Result<Vec<String>> {
-        let target = self.version(rev)?;
+    fn selected(&self, rev: &str, target: &Tree, specs: &[String]) -> Result<Vec<String>> {
         let base = self.base_tree()?;
-        let known = target.tree.keys().chain(base.keys());
+        let known = target.keys().chain(base.keys());
         let known: BTreeSet<&String> = known.chain(self.state.tracked.keys()).collect();
         let mut selected = BTreeSet::new();
         for spec in specs {

@@ -842,3 +842,30 @@ gave medians of 462 and 369 ms and peaks of 10.85 and 10.70 MiB.
 Both builds agreed on output, status, branch, history, reflog
 and file bytes. The temporary directory stayed empty between runs
 and `fsck` passed before and after each series.
+
+## Restore paths already staged for deletion
+
+On Windows, compare the release build of `6f02bd8` with checkout
+validating the requested names against its existing base tree.
+Commit `keep.csv`, then add 1,200 files under `data` in one commit.
+Each contains the two lines `i,v` and `1,1`. Run `dvn rm -r data`,
+stage new content for `keep.csv` and edit it again. Only the current
+commit still names the 1,200 paths.
+
+```sh
+dvn --json --memory 32 restore --staged --worktree --source HEAD~1 -- data/f00405.csv
+dvn --json --memory 32 restore --staged --worktree --source HEAD~1 -- data
+```
+
+Alternate the two builds for five measured runs per command after
+one warm-up each. Compare output, status, working bytes, history
+and reflog after each run. Check there is no pending transaction
+and run `fsck` before and after the series.
+
+| Paths | Previous median ms | Current median ms | Previous reads MiB | Current reads MiB |
+|---:|---:|---:|---:|---:|
+| 1 | 21.8 | 20.8 | 0.18 | 0.12 |
+| 1,200 | 1,352 | 230 | 70.42 | 0.12 |
+
+The folder took 1,338–1,381 ms before and 217–252 ms after.
+Median peak working sets were 8.73 and 8.80 MiB. All checks agreed.

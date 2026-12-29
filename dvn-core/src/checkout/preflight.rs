@@ -181,6 +181,18 @@ impl Checkout<'_> {
     fn paths(&self, selected: Selection<'_>) -> Result<Vec<String>> {
         let base = self.base;
         let target = self.target;
+        // A staged deletion may be known only to the base. Check the
+        // caller's order before sorting paths or reading working files.
+        if let (Goal::Revision(rev), Selection::Paths(paths)) = (self.goal, selected) {
+            for p in paths {
+                if !target.tree.contains_key(p)
+                    && !self.before.tracked.contains_key(p)
+                    && !base.contains_key(p)
+                {
+                    return Err(self.repo.no_file(rev, p));
+                }
+            }
+        }
         // A switch leaves alone what both commits have alike, with its changes.
         let switching = matches!(self.goal, Goal::Switch(..));
         let names: Vec<_> = if switching && !self.force && matches!(selected, Selection::All) {

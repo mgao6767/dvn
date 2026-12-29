@@ -10,15 +10,30 @@ history takes precedence over performance work. See the
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Resolve the trees for a path restore once
+## 2. Select staged paths without scanning every name per argument
 
-**2026-12-30.** [Restore](dvn-core/src/checkout/restore.rs) can
-resolve the same revision twice and load the base tree separately
-for each path missing from the target and index. Measure a folder
-of staged deletions and a single path. Check both the index and
-working files, path errors, unmerged files, locks and retry.
+**2026-12-30.** [Restoring the index](dvn-core/src/index.rs) scans
+the index, source and tracked paths once per pathspec, then searches
+the tracked names again. Check a long list of exact names and controls
+for a single file, a folder and a pattern. Share the existing path
+rules, preserving order, overlapping selections, unmerged files and
+errors before any state is written.
 
 ## Completed investigations
+
+### Resolve the trees for a path restore once
+
+**2026-12-30.** [Restore](dvn-core/src/checkout/restore.rs) shares
+the resolved target with path selection. [Checkout](dvn-core/src/checkout/preflight.rs)
+validates each name against its existing base tree. For [1,200
+staged deletions](benchmarks/history.md#restore-paths-already-staged-for-deletion),
+reads fell from 70.42 to 0.12 MiB and time from 1,352 to 230 ms.
+One path still took about 21 ms. Across 75 commands both builds
+agreed on output, saved state and working files, including 50
+refusals. A [retry test](dvn-cli/tests/index/mod.rs) checks the
+untracked replacement and both copies of an unrelated edit.
+The [Git comparison](docs/git-compatibility.md#what-changed) records
+when a path exists only in the current commit.
 
 ### Compare each change once when planning a rebase
 

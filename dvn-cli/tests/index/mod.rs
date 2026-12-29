@@ -194,6 +194,49 @@ fn an_interrupted_path_commit_keeps_the_other_file_staged() {
 }
 
 #[test]
+fn a_restore_knows_paths_staged_for_deletion_and_keeps_untracked_replacements() {
+    let s = one_commit();
+    fs::create_dir(s.0.join("data")).unwrap();
+    s.write("data/x", b"x");
+    s.write("data/y", b"y");
+    s.ok(&["add", "data"]);
+    s.ok(&["commit", "-m", "added"]);
+    s.ok(&["rm", "-r", "data"]);
+    fs::create_dir_all(s.0.join("data")).unwrap();
+    s.write("data/y", b"new file");
+    s.write("a", b"staged");
+    s.ok(&["add", "a"]);
+    s.write("a", b"later");
+    let before = short(&s);
+    // Only HEAD still names x and y. Neither the source nor the index does.
+    let restore = [
+        "restore",
+        "--staged",
+        "--worktree",
+        "--source",
+        "HEAD~1",
+        "data",
+    ];
+    s.ok(&restore);
+    assert_eq!(short(&s), before);
+    assert_eq!(s.read("data/y"), b"new file");
+    let both = ["restore", "--staged", "--worktree", "data"];
+    assert_eq!(failed(&s, &both).0, "destination-exists");
+    assert_eq!(short(&s), before);
+    assert!(!s.0.join("data/x").exists());
+    assert_eq!(s.read("data/y"), b"new file");
+    s.ok(&["add", "data/y"]);
+    s.ok(&both);
+    assert_eq!(short(&s), ["MM a"]);
+    assert_eq!(s.read("data/x"), b"x");
+    assert_eq!(s.read("data/y"), b"y");
+    assert_eq!(s.read("a"), b"later");
+    s.ok(&["restore", "a"]);
+    assert_eq!(s.read("a"), b"staged");
+    s.ok(&["fsck"]);
+}
+
+#[test]
 fn a_late_checkout_conflict_leaves_every_path_and_the_index_alone() {
     let s = one_commit();
     s.write("a", b"a, second");

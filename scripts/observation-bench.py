@@ -11,7 +11,7 @@ rewrites the table. Both use fixed chunks and a 32 MiB lookup budget.
 Use parquet or feather to move rows and columns in a wide table. Alternate
 Parquet page versions and row group sizes or Feather batch sizes and
 dictionary encodings. Use groups to edit a nearby column under both chunk
-profiles, then vary the second field of the Parquet key. All three cases
+profiles, then vary the second or third field of a Parquet key. All three cases
 also need PyArrow.
 
 Needs numpy, pandas and psutil. Times include process startup. The first query
@@ -85,23 +85,29 @@ def value(amount):
     return None if amount is None else {"at": str(amount)}
 
 
-def check_json(output, expected):
+def log_args(key=KEY):
+    fields = ",".join(f"{name}={value}" for name, value in key.items())
+    return ["log", "--key", fields, "--columns", "at", "--", FILE]
+
+
+def check_json(output, expected, key=KEY):
     entries = [json.loads(line) for line in output.splitlines()]
     end = entries.pop()
     if (len(entries), end["shown"], end["commits"]) != (len(expected),) * 3 or not end["complete"]:
         raise ValueError((end, len(expected)))
     for entry, (commit, message, old, new) in zip(entries, reversed(expected)):
-        change = dict(path=FILE, key=KEY, old=value(old), new=value(new))
+        change = dict(path=FILE, key=key, old=value(old), new=value(new))
         if (entry["id"], entry["message"], entry["observation"]) != (commit, message, change):
             raise ValueError((entry, commit, message, change))
 
 
-def check_text(repo, expected, binary=None, limits=()):
+def check_text(repo, expected, binary=None, limits=(), key=KEY):
     # Text normally stops at 20 changes. Ask for one extra so an
     # unexpected older change would also fail the comparison.
-    output = run(repo, *limits, "log", "-n", str(len(expected) + 1), *LOG[1:], binary=binary)
+    output = run(repo, *limits, "log", "-n", str(len(expected) + 1), *log_args(key)[1:], binary=binary)
     commits = re.findall(r"^commit (\w+)", output, re.M)
-    changes = re.findall(rf"^    {re.escape(FILE)}  fyear=2020, gvkey=001004  at: (\S+) -> (\S+)", output, re.M)
+    fields = ", ".join(f"{name}={key[name]}" for name in sorted(key))
+    changes = re.findall(rf"^    {re.escape(FILE)}  {re.escape(fields)}  at: (\S+) -> (\S+)", output, re.M)
     if commits != [c[:12] for c, *_ in reversed(expected)]:
         raise ValueError(output)
 
@@ -165,21 +171,21 @@ def example(repo):
         raise ValueError("clone changed the file")
     for place in (repo, copy):
         limits = ["--memory", "32MiB", "--threads", "1"] if place == copy else []
-        check_json(run(place, "--json", *limits, *LOG), expected)
+        check_json(run(place, "--json", *limits, *log_args()), expected)
         check_text(place, expected)
         run(place, "fsck")
         # The first and last rows now have the same key.
         save(place, pd.concat([frame, frame.loc[[0]]]), "duplicate")
-        error = json.loads(run(place, "--json", *LOG, code=2))
-        if error["error"] != "duplicate-key" or "duplicate-key" not in run(place, *LOG, code=2):
+        error = json.loads(run(place, "--json", *log_args(), code=2))
+        if error["error"] != "duplicate-key" or "duplicate-key" not in run(place, *log_args(), code=2):
             raise ValueError(error)
     print(f"Checked {len(expected)} changes, both merges and a duplicate in both repositories.", flush=True)
 
 
-def query(binary, repo, expected, limits=()):
+def query(binary, repo, expected, limits=(), key=KEY):
     with tempfile.TemporaryFile() as out:
         start = time.perf_counter()
-        with psutil.Popen([binary, *limits, "--json", *LOG], cwd=repo, env=ENV, stdout=out) as child:
+        with psutil.Popen([binary, *limits, "--json", *log_args(key)], cwd=repo, env=ENV, stdout=out) as child:
             read = peak = 0
             while child.poll() is None:
                 try:
@@ -194,7 +200,7 @@ def query(binary, repo, expected, limits=()):
             if child.returncode:
                 raise ValueError(child.returncode)
         out.seek(0)
-        check_json(out.read(), expected)
+        check_json(out.read(), expected, key)
     return elapsed, read / MIB if read else float("nan"), peak / MIB
 
 
@@ -215,20 +221,37 @@ def edit(frame, n, rows, moving):
 
 
 def groups(repo, rows, commits, runs):
-    """The first key column can share pieces with changing years or values."""
+    """Change a later key field or a nearby value, keeping earlier fields fixed."""
     import pyarrow as pa
     import pyarrow.parquet as pq
 
     repo.mkdir()
     profile = ("--profile", "fixed") if repo.name.endswith("-fixed") else ()
     run(repo, "init", *profile)
-    rng = np.random.default_rng(227)
-    keys = table(rows)[["gvkey", "fyear"]]
-    columns = {name: pa.array(keys[name]) for name in KEY}
-    amount = rng.integers(0, 100007, size=rows, dtype=np.int32)
-    others = {f"o{i}": pa.array(rng.integers(0, 100007, size=rows, dtype=np.int32))
-              for i in range(4)}
-    match = [("gvkey", "=", KEY["gvkey"]), ("fyear", "=", int(KEY["fyear"]))]
+    group_size = 32768
+    by_venue = repo.name == "venues-fixed"
+    if by_venue:
+        # Every group contains the firm, but only the first contains
+        # the firm and year together. Keep edits outside their pieces.
+        rng = np.random.default_rng(582)
+        key = {**KEY, "venue": "1"}
+        seq = np.arange(rows, dtype=np.int64)
+        margin = pa.array(rng.integers(1 << 50, 1 << 60, size=rows, dtype=np.int64))
+        columns = {"left": margin,
+                   "gvkey": pa.array([f"{i % group_size // 10 + 1004:06}" for i in seq]),
+                   "fyear": pa.array(2020 - seq % 10 - seq // group_size * 10),
+                   "right": margin}
+        amount = seq
+        others = {}
+    else:
+        rng = np.random.default_rng(227)
+        key = KEY
+        keys = table(rows)[["gvkey", "fyear"]]
+        columns = {name: pa.array(keys[name]) for name in KEY}
+        amount = rng.integers(0, 100007, size=rows, dtype=np.int32)
+        others = {f"o{i}": pa.array(rng.integers(0, 100007, size=rows, dtype=np.int32))
+                  for i in range(4)}
+    match = [(name, "=", v if name == "gvkey" else int(v)) for name, v in key.items()]
     expected, times = [], []
     before = None
     for n in range(commits):
@@ -238,7 +261,7 @@ def groups(repo, rows, commits, runs):
             at = (n * 74917) % rows
             values[at or 1] += n
         else:
-            values += n
+            values += n * 100 if by_venue else n
         after = 505 if n % 5 == 3 else 500
         values[0] = after
         if repo.name == "years":
@@ -250,9 +273,13 @@ def groups(repo, rows, commits, runs):
             years = rng.integers(5000, 1 << 60, size=rows, dtype=np.int64)
             years[0] = 2020
             columns["fyear"] = pa.array(years)
+        elif by_venue:
+            venues = rng.integers(5000, 1 << 60, size=rows, dtype=np.int64)
+            venues[0] = 1
+            columns["venue"] = pa.array(venues)
         data = pa.table({**columns, "at": values, **others})
         pq.write_table(data, repo / FILE, data_page_version="2.0", compression="snappy",
-                       row_group_size=32768, use_dictionary=list(KEY))
+                       row_group_size=group_size, use_dictionary=list(KEY))
         found = pq.read_table(repo / FILE, columns=["at"], filters=match)
         if found["at"].to_pylist() != [after]:
             raise ValueError((repo.name, n, found))
@@ -263,7 +290,7 @@ def groups(repo, rows, commits, runs):
             expected.append((commit, message, before, after))
         before = after
     run(repo, "fsck")
-    compare(repo, expected, times, runs, ("--memory", "32MiB"))
+    compare(repo, expected, times, runs, ("--memory", "32MiB"), key)
 
 
 def measure(repo, rows, commits, runs):
@@ -307,13 +334,13 @@ def measure(repo, rows, commits, runs):
         duplicates(repo, frame, limits)
 
 
-def compare(repo, expected, times, runs, limits):
+def compare(repo, expected, times, runs, limits, key=KEY):
     samples = ([], [])
     for trial in range(runs + 1):
         for i in ((1, 0) if trial % 2 else (0, 1)):
-            samples[i].append(query(BUILDS[i], repo, expected, limits))
+            samples[i].append(query(BUILDS[i], repo, expected, limits, key))
     for binary in BUILDS:
-        check_text(repo, expected, binary, limits)
+        check_text(repo, expected, binary, limits, key)
     size = sum(p.stat().st_size for p in (repo / ".dvn").rglob("*") if p.is_file())
     print(repo.name, "add + commit median ms", round(statistics.median(times), 1),
           "repository MiB", round(size / MIB, 2), flush=True)
@@ -332,7 +359,7 @@ def duplicates(repo, frame, limits):
         save(repo, frame, "unique again")
         for binary in BUILDS:
             error = json.loads(run(repo, *limits, "--json", "log", "-n", "1",
-                                   *LOG[1:], code=2, binary=binary))
+                                   *log_args()[1:], code=2, binary=binary))
             # An older duplicate elsewhere in the history must not
             # make this check pass if we missed the new one.
             if error["error"] != "duplicate-key" or commit[:12] not in error["message"]:
@@ -342,7 +369,7 @@ def duplicates(repo, frame, limits):
 if __name__ == "__main__":
     cases = {name: (name,) for name in ("mixed", "layout", "parquet", "feather")}
     cases["pressure"] = ("local", "pressure")
-    cases["groups"] = ("local", "rewrite", "local-fixed", "rewrite-fixed", "years", "wide-years")
+    cases["groups"] = ("local", "rewrite", "local-fixed", "rewrite-fixed", "years", "wide-years", "venues-fixed")
     if not 3 <= len(sys.argv) <= 7 or (len(sys.argv) == 7 and sys.argv[6] not in cases):
         sys.exit(__doc__)
     BUILDS = [Path(path).resolve(strict=True) for path in sys.argv[1:3]]
@@ -350,7 +377,6 @@ if __name__ == "__main__":
     modes = cases.get(case, ("sparse", "rewrite"))
     suffix = {"parquet": "parquet", "groups": "parquet", "feather": "feather"}.get(case, "dta")
     FILE = f"funda.{suffix}"
-    LOG = ["log", "--key", "gvkey=001004,fyear=2020", "--columns", "at", "--", FILE]
     DVN = BUILDS[1]
     rows = int(sys.argv[3]) if len(sys.argv) > 3 else 100_000
     commits = int(sys.argv[4]) if len(sys.argv) > 4 else 16

@@ -400,17 +400,28 @@ at either end and committing the unique version again still gave
 
 ### When two fields rule out a group
 
-In a separate trial, a group could keep its answer under the first
-two fields of a three-field key. Each of eight groups of 32,768 rows
+The last case in the [group benchmark](../scripts/observation-bench.py)
+looks up a firm, year and venue. Each of eight groups of 32,768 rows
 contained firm `001004`. Only the first group had that firm in 2020.
 The third field, venue, changed for every row except the one sought.
 Stable integer columns separated the first two key columns from
 other edits. The repository used fixed pieces and ten revisions.
 
-Both builds found the five changes checked with PyArrow. With
-32 MiB and seven alternating runs after warm-up, the median fell
-from 172 ms (169–192) to 151 ms (143–162). Reads fell from 69.12 to
-60.59 MiB. Giving the same firm and year a second venue in the last
+```sh
+python scripts/observation-bench.py BEFORE AFTER 262144 10 7 groups
+```
+
+The search remembers how many leading columns it needed to rule
+out every row in the group. For a miss between the first and last
+columns, it derives the ID from the manifest again. This keeps
+scratch space for the IDs constant without rereading column data.
+
+Both Windows builds found the five changes checked with PyArrow.
+With 32 MiB and seven alternating runs after warm-up, the median
+fell from 172 ms (168–175) to 150 ms (140–163). Reads fell from
+69.12 to 60.59 MiB. Peak memory was about 16 MiB in both builds.
+
+Separately, giving the same firm and year a second venue in the last
 group left the result unchanged. Changing just that venue to the
 one sought and then undoing the edit gave `duplicate-key` in both
 builds at the same commit.
@@ -418,8 +429,7 @@ builds at the same commit.
 For a control, all 65,536 rows matched the first 15 fields. Only
 the last field of 16 could rule out a row. With 64 groups and
 eight revisions, both builds returned the same three changes.
-The medians were 95 ms (94–102) and 97 ms (95–119). Reusing longer
-prefixes remains an experiment.
+Both medians rounded to 94 ms (92–113 before and 93–95 after).
 
 ### Follow two columns in Feather
 

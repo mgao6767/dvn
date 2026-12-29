@@ -139,6 +139,117 @@ fn an_absent_first_field_stays_absent_when_only_the_year_changes() {
 }
 
 #[test]
+fn a_miss_by_firm_and_year_survives_a_new_venue() {
+    let reads = AtomicUsize::new(0);
+    let mut blocks = Blocks::new(1 << 16);
+    let mut find = |years: [i32; 4], venues: [i32; 4]| {
+        let cols = [
+            column("firm", Data::Short(vec![Some(7); 4])),
+            column("year", Data::Short(years.map(Some).into())),
+            column("venue", Data::Short(venues.map(Some).into())),
+        ];
+        let bytes = file(&cols, &[2, 2], true);
+        search(
+            &mut blocks,
+            &bytes,
+            &[b"7", b"2020", b"1"],
+            &reads,
+            Cut::Columns,
+        )
+    };
+    assert_eq!(
+        find([2018, 2019, 2020, 2020], [1, 2, 1, 2]).unwrap(),
+        Some(2)
+    );
+    assert!(reads.swap(0, Ordering::Relaxed) > 0);
+    // The matching group moved. Only the rejected group's last field changed.
+    assert_eq!(
+        find([2020, 2020, 2018, 2019], [1, 2, 4, 3]).unwrap(),
+        Some(0)
+    );
+    assert_eq!(reads.swap(0, Ordering::Relaxed), 0);
+    // The last field matters as soon as the second field matches.
+    assert_eq!(
+        find([2020, 2020, 2018, 2020], [1, 2, 4, 3]).unwrap(),
+        Some(0)
+    );
+    let error = find([2020, 2020, 2018, 2020], [1, 2, 4, 1]).unwrap_err();
+    assert_eq!(error.name, "duplicate-key");
+}
+
+#[test]
+fn a_later_window_cannot_shorten_the_key_of_an_earlier_match() {
+    let n = WINDOW as usize + 1;
+    let reads = AtomicUsize::new(0);
+    let mut blocks = Blocks::new(1 << 16);
+    let mut find = |venue| {
+        let mut years = vec![Some(2019); n];
+        years[0] = Some(2020);
+        let cols = [
+            column("firm", Data::Short(vec![Some(7); n])),
+            column("year", Data::Short(years)),
+            column("venue", Data::Short(vec![Some(venue); n])),
+        ];
+        let bytes = file(&cols, &[n], false);
+        search(
+            &mut blocks,
+            &bytes,
+            &[b"7", b"2020", b"1"],
+            &reads,
+            Cut::Columns,
+        )
+    };
+    assert_eq!(find(1).unwrap(), Some(0));
+    assert_eq!(find(2).unwrap(), None);
+    assert_eq!(find(1).unwrap(), Some(0));
+}
+
+#[test]
+fn a_failed_prefix_is_retried_and_an_expired_one_is_read_again() {
+    let reads = AtomicUsize::new(0);
+    let mut blocks = Blocks::new(256);
+    let mut find = |year: i32, damage| {
+        let cols = [
+            column("firm", Data::Short(vec![Some(7); 2])),
+            column("year", Data::Short(vec![Some(year); 2])),
+            column("venue", Data::Short(vec![Some(1), Some(2)])),
+        ];
+        let mut bytes = file(&cols, &[2], false);
+        if damage {
+            let page = with(&bytes, |f| f.chunk(0, 1).at.clone()).unwrap();
+            bytes[page.start as usize..page.end as usize].fill(0xff);
+        }
+        search(
+            &mut blocks,
+            &bytes,
+            &[b"7", b"2020", b"1"],
+            &reads,
+            Cut::Columns,
+        )
+    };
+    for _ in 0..2 {
+        assert!(
+            find(2019, true)
+                .unwrap_err()
+                .to_string()
+                .contains("cannot read year")
+        );
+    }
+    assert_eq!(find(2019, false).unwrap(), None);
+    assert!(reads.swap(0, Ordering::Relaxed) > 0);
+    assert_eq!(find(2019, false).unwrap(), None);
+    assert_eq!(reads.load(Ordering::Relaxed), 0);
+    // One entry fits. Failed insertions trigger reclamation between revisions.
+    for year in 2016..2019 {
+        assert_eq!(find(year, false).unwrap(), None);
+    }
+    reads.store(0, Ordering::Relaxed);
+    assert_eq!(find(2019, false).unwrap(), None);
+    assert!(reads.load(Ordering::Relaxed) > 0);
+    assert_eq!(find(2020, false).unwrap(), Some(0));
+}
+
+#[test]
 fn one_piece_can_change_around_an_unchanged_first_column() {
     let mut blocks = Blocks::new(1 << 16);
     let reads = AtomicUsize::new(0);

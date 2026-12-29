@@ -60,22 +60,20 @@ and declined 54 files without IDs. A later row can still be malformed.
 Next, validate each row as it is read and refuse ambiguous changes of
 format across revisions. Keep previews bounded above 1 GiB.
 
-## 3. Check the first two fields of a three-column Parquet key
-
-**2026-12-29.** Every group had the firm but only one had the
-requested year. For the same three-field query, a [local trial](benchmarks/history.md#when-two-fields-rule-out-a-group)
-reused a checked absence when the first two columns were unchanged.
-Median time fell from 172 to 151 ms and reads from 69.12 to
-60.59 MiB. Both builds caught a duplicate created by changing only
-the third field.
-
-With 16 fields needed in every group, the two timing ranges
-overlapped. The trial kept a digest for every field while checking
-a group. Next, bound that scratch space for wide keys. Check cache
-expiry, moved groups, failures and duplicates before adopting the
-change.
-
 ## Completed investigations
+
+### Reuse the Parquet columns that ruled out a match
+
+**2026-12-29.** A [three-field lookup](dvn-core/src/table/parquet_rows/tests/groups.rs)
+repeated 18 reads after only the venue changed. It now needs none
+when the firm and year already rule out the group. The search keeps
+a fixed number of digests even for wide keys. Tests cover moved
+groups, changes across windows, failed reads, eviction and duplicates.
+In [ten revisions](benchmarks/history.md#when-two-fields-rule-out-a-group)
+the median fell from 172 to 150 ms and reads from 69.12 to 60.59 MiB.
+The 16-field control took about 94 ms in both builds. Next, check
+whether edits sharing a piece with a key column cause enough repeat
+decoding to justify checking the encoded bytes of later columns.
 
 ### Isolate writes and share readers
 

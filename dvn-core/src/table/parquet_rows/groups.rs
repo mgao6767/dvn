@@ -1,5 +1,5 @@
 //! Reuse a row group when its key columns, including dictionaries, are
-//! unchanged. The first column alone can rule out a whole group.
+//! unchanged. Any prefix of the key can rule out a whole group.
 use super::{
     super::lookup::{Blocks, Key},
     Footer, Rows,
@@ -33,7 +33,7 @@ fn schema(footer: &Footer<'_>, key: &Key<'_>) -> Id {
     hash.finalize().into()
 }
 
-/// The manifest can identify the first key column or all of them.
+/// Keep only the two common cases, even for a very wide key.
 /// A shared piece may also give us the first column's exact bytes.
 struct Group {
     first: Id,
@@ -85,6 +85,14 @@ impl<T: Text> Rows<'_, '_, T> {
         Ok(())
     }
 
+    fn pieces(&self, group: usize, schema: &Id) -> Hasher {
+        let mut hash = Hasher::new();
+        hash.update(b"pieces");
+        hash.update(schema);
+        hash.update(&self.footer.groups[group].to_le_bytes());
+        hash
+    }
+
     /// Apply a known answer immediately. On a miss return the names
     /// under which the completed search can be remembered.
     fn check_group(
@@ -96,20 +104,15 @@ impl<T: Text> Rows<'_, '_, T> {
     ) -> Result<Option<Group>> {
         let start = self.starts[group];
         let column = key.fields[0].column;
-        let mut hash = Hasher::new();
-        hash.update(b"pieces");
-        hash.update(schema);
-        hash.update(&self.footer.groups[group].to_le_bytes());
+        let mut hash = self.pieces(group, schema);
         self.column_id(&mut hash, group, column)?;
         let first = hash.finalize().into();
         if blocks.reuse_group(&first, start, key)? {
             return Ok(None);
         }
         let mut all = first;
-        if key.fields.len() > 1 {
-            for field in &key.fields[1..] {
-                self.column_id(&mut hash, group, field.column)?;
-            }
+        for i in 1..key.fields.len() {
+            self.column_id(&mut hash, group, key.fields[i].column)?;
             all = hash.finalize().into();
             if blocks.reuse_group(&all, start, key)? {
                 return Ok(None);
@@ -156,13 +159,26 @@ impl<T: Text> Rows<'_, '_, T> {
             // If even one window needed a later field, a change to it
             // could introduce a match or a duplicate.
             let start = rows.start;
-            if search(self, key, rows)? == 1 {
-                blocks.remember_group(ids.first, start, key);
-                if let Some(bytes) = ids.encoded {
-                    blocks.remember_group(bytes, start, key);
-                }
+            let used = search(self, key, rows)?;
+            let id = if used == 1 {
+                ids.first
+            } else if used == key.fields.len() {
+                ids.all
             } else {
-                blocks.remember_group(ids.all, start, key);
+                // Only a miss can stop between the first and last fields.
+                // Revisit the manifest, without rereading the column data
+                // or keeping a digest for every possible stopping point.
+                let mut hash = self.pieces(group, &schema);
+                for field in &key.fields[..used] {
+                    self.column_id(&mut hash, group, field.column)?;
+                }
+                hash.finalize().into()
+            };
+            blocks.remember_group(id, start, key);
+            if used == 1
+                && let Some(bytes) = ids.encoded
+            {
+                blocks.remember_group(bytes, start, key);
             }
         }
         Ok(())

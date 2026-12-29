@@ -56,50 +56,73 @@ pub(crate) struct Records<'a, T> {
 }
 
 impl Header {
-    pub(crate) fn open<T: Text>(&self, text: T, size: u64, limit: u64) -> Result<Records<'_, T>> {
-        let mut cursor = Cursor {
-            text,
-            size,
-            at: self.start,
-            row: Vec::new(),
-        };
-        let mut count = 0u64;
-        let mut step = 256;
-        let mut places = Vec::new();
-        let mut scratch = Vec::with_capacity(self.width);
-        while cursor.at < size && count < limit {
-            if count.is_multiple_of(256) {
-                crate::watch::check()?;
-            }
-            if count.is_multiple_of(step) {
-                // At most one MiB of offsets even for very short rows.
-                if places.len() == 1 << 17 {
-                    places = places.into_iter().step_by(2).collect();
-                    step *= 2;
-                }
-                places.push(cursor.at);
-            }
-            let line = self.line + count;
-            scratch.clear();
-            self.encode(cursor.next(line)?, line, &mut scratch)?;
-            count += 1;
-        }
-        let complete = cursor.at == size;
-        cursor.at = self.start;
-        Ok(Records {
+    fn records<T: Text>(&self, text: T, size: u64) -> Records<'_, T> {
+        Records {
             header: self,
-            count,
-            complete,
+            count: 0,
+            complete: false,
             notes: Vec::new(),
-            cursor,
+            cursor: Cursor {
+                text,
+                size,
+                at: self.start,
+                row: Vec::new(),
+            },
             next: 0,
-            step,
-            places,
-        })
+            step: 256,
+            places: Vec::new(),
+        }
+    }
+
+    pub(crate) fn lookup<T: Text>(
+        &self,
+        text: T,
+        size: u64,
+        query: &mut crate::table::lookup::Query<'_>,
+    ) -> Result<()> {
+        query.scan(&mut self.records(text, size), Records::advance)
+    }
+
+    pub(crate) fn open<T: Text>(&self, text: T, size: u64, limit: u64) -> Result<Records<'_, T>> {
+        let mut rows = self.records(text, size);
+        let mut scratch = Vec::with_capacity(self.width);
+        while rows.count < limit {
+            let at = rows.cursor.at;
+            let n = rows.count;
+            if !rows.advance(&mut scratch)? {
+                break;
+            }
+            if n.is_multiple_of(rows.step) {
+                // At most one MiB of offsets even for very short rows.
+                if rows.places.len() == 1 << 17 {
+                    rows.places = rows.places.into_iter().step_by(2).collect();
+                    rows.step *= 2;
+                }
+                rows.places.push(at);
+            }
+        }
+        rows.complete = rows.cursor.at == size;
+        rows.cursor.at = self.start;
+        Ok(rows)
     }
 }
 
 impl<T: Text> Records<'_, T> {
+    /// Check every field, including those outside the selected key.
+    fn advance(&mut self, into: &mut Vec<u8>) -> Result<bool> {
+        if self.cursor.at == self.cursor.size {
+            return Ok(false);
+        }
+        if self.count.is_multiple_of(256) {
+            crate::watch::check()?;
+        }
+        let line = self.header.line + self.count;
+        into.clear();
+        self.header.encode(self.cursor.next(line)?, line, into)?;
+        self.count += 1;
+        Ok(true)
+    }
+
     pub(super) fn read_rows(&mut self, range: Range<u64>, into: &mut Vec<u8>) -> Result<bool> {
         into.clear();
         if range.is_empty() {

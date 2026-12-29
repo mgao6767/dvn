@@ -90,6 +90,10 @@ impl<T> Decode for Records<'_, T> {
     fn value<'a>(&self, _: usize, cell: &'a [u8]) -> Cow<'a, [u8]> {
         Cow::Borrowed(value(cell))
     }
+    fn matches(&self, field: &super::lookup::Field<'_>, cell: &[u8]) -> Option<bool> {
+        // A missing cell has no tag. Empty text has a tag and no bytes.
+        Some(value(cell).get(1..) == Some(field.text))
+    }
     fn decimal<'a>(&self, cell: &'a [u8]) -> Option<&'a [u8]> {
         value(cell).strip_prefix(&[NUMBER])
     }

@@ -60,6 +60,10 @@ impl Page<'_> {
                     return Ok(());
                 }
             }
+            let out = match read {
+                Reading::Table(query) => return header.lookup(text, self.size, query),
+                Reading::Show(out) => out,
+            };
             let limit = if table || self.size <= super::COUNTED {
                 u64::MAX
             } else {
@@ -72,10 +76,7 @@ impl Page<'_> {
                     e
                 }
             })?;
-            return match read {
-                Reading::Show(out) => self.sheet(&mut data, None, out),
-                Reading::Table(query) => query.find(&mut data),
-            };
+            return self.sheet(&mut data, None, out);
         }
         let mut sheet = |rows: &mut dyn Rows, note| match &mut read {
             Reading::Show(out) => self.sheet(rows, note, *out),

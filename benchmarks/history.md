@@ -502,6 +502,29 @@ column. For a missing key both builds also read the same amount.
 | 4 | One | 156 (153–167) | 163 (152–169) |
 | 4 | All 18 | 203 (198–219) | 173 (164–182) |
 
+### A single pass over IPAC records
+
+Each of three revisions held 500,001 records with three fields of
+eight characters. The columns were `gvkey` (character), `fyear`
+(integer) and `at` (long). Each field was left-aligned with a space
+on either side and each line ended in LF. For the first 500,000
+records, with `i` starting at zero, the firm was `1005 + i // 10`
+padded to six digits, the year was `2020 - i % 10` and the amount
+was `i % 7919`. Only the last record matched the query. Its amount
+went from 500 to 501 and then 502.
+
+```sh
+dvn --memory 32MiB log --key gvkey=001004,fyear=2020 --columns at -- funda.tbl
+```
+
+Both builds returned all three changes in text and JSON. Over seven
+alternating Windows runs after one warm-up, the median went from
+478 ms (472–481) to 257 ms (257–260). Sampled process reads fell
+from 4.79 to 2.40 MiB and peak memory from 14.06 to 12.56 MiB.
+The [sequential reader](../dvn-core/src/table/ipac/records.rs)
+checks each field as it scans the key. Only callers that return
+to earlier records need an index of their positions.
+
 ### A single pass over delimited rows
 
 In two revisions of `funda.csv`, the header was `gvkey,fyear,at`

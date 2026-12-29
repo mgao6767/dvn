@@ -93,7 +93,7 @@ impl Key<'_> {
         }
         Ok(())
     }
-    fn matches(
+    pub(super) fn matches(
         &self,
         rows: &mut (impl super::Decode + ?Sized),
         at: u64,

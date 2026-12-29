@@ -11,13 +11,23 @@ history takes precedence over performance work. See the
 and Linux. Repeat it on APFS. Check locks, replacement and recovery
 before and after publication with an independent edit present.
 
-## 2. Avoid scanning IPAC rows twice for a key
+## 2. Check temporary writes while pairing rows
 
-**2026-12-29.** A key lookup first checks and indexes every row,
-then decodes them again to search. Check whether it can validate
-and find the key together, without losing errors after a match.
+**2026-12-29.** Measure temporary usage for wide composite keys
+and mostly disjoint inputs. Interrupt a write with a space limit,
+check cleanup and retry with the same memory allowance.
 
 ## Completed investigations
+
+### Check IPAC records while following a key
+
+**2026-12-29.** A [forward-only reader](dvn-core/src/table/ipac/tests.rs)
+checks each record once, including errors and duplicates after a match.
+Across three revisions of 500,001 rows the [single pass](benchmarks/history.md#a-single-pass-over-ipac-records)
+cut median lookup time from 478 to 257 ms and process reads from
+4.79 to 2.40 MiB with the same three changes in text and JSON.
+On a sparse NTFS file over 1 GiB, both limits and a range starting
+at row 257 returned bounded previews without claiming a row count.
 
 ### Reuse Parquet keys beside changed columns
 
@@ -52,8 +62,6 @@ both storage profiles, merges, a deletion, a missing marker, damage,
 duplicates and exact restoration. [Reader tests](dvn-core/src/table/ipac/tests.rs)
 split records at every byte. A [preview](dvn-core/src/peek/tests.rs)
 of a logical file over 1 GiB stops inside the first MiB.
-Next, measure the second pass over fixed-width text for a key
-lookup before extending the reader to more header variants.
 
 ### Read delimited records once during key lookup
 
@@ -75,9 +83,7 @@ a fixed number of digests even for wide keys. Tests cover moved
 groups, changes across windows, failed reads, eviction and duplicates.
 In [ten revisions](benchmarks/history.md#when-two-fields-rule-out-a-group)
 the median fell from 172 to 150 ms and reads from 69.12 to 60.59 MiB.
-The 16-field control took about 94 ms in both builds. Next, check
-whether edits sharing a piece with a key column cause enough repeat
-decoding to justify checking the encoded bytes of later columns.
+The 16-field control took about 94 ms in both builds.
 
 ### Isolate writes and share readers
 
@@ -115,9 +121,7 @@ On two CSVs with a million rows each, `diff --key id` at 32 MiB took
 and used 7.3 MiB more peak memory. [Measurements and trade-offs](benchmarks/keys.md)
 include ten million rows per side and the earlier in-memory comparison.
 Stopping a sort during both the fingerprint and position passes
-left no temporary files. A retry found the same change. Next, test
-a volume that fills during a write and measure temporary space for
-wide composite keys and mostly disjoint files.
+left no temporary files. A retry found the same change.
 
 ### Reuse a Parquet lookup when the first field rules out a group
 

@@ -26,6 +26,50 @@ impl Text for Pieces<'_> {
 const HEADER: &str = "|id  |count|\n|char|long |\n|    |     |\n|null|-9   |\n";
 
 #[test]
+fn a_sequential_lookup_never_rewinds_or_returns_a_partial_answer() {
+    use crate::table::lookup::{Blocks, Query};
+    struct Forward<'a>(&'a [u8], usize);
+    impl Text for Forward<'_> {
+        fn after(&mut self, at: u64, end: u64) -> Result<&[u8]> {
+            assert_eq!(at as usize, self.1);
+            self.1 += 1;
+            Ok(&self.0[at as usize..self.1.min(end as usize)])
+        }
+        fn before(&mut self, _: u64, _: u64) -> Result<&[u8]> {
+            unreachable!()
+        }
+        fn piece(&self, _: u64) -> (Id, u64, u64) {
+            unreachable!()
+        }
+    }
+    let key = [("id".to_string(), "0012".to_string())].into();
+    for (last, error) in [
+        (" 0013    17 ", None),
+        (" 0012    18 ", Some("duplicate-key")),
+        (" 0013   bad ", Some("not-a-table")),
+    ] {
+        let text = format!("{HEADER} 0012    +3 \n{last}");
+        let size = text.len() as u64;
+        let h = header(text.as_bytes(), size).unwrap();
+        let mut query = Query {
+            path: "a.tbl",
+            key: &key,
+            columns: &[],
+            found: None,
+            blocks: &mut Blocks::new(0),
+        };
+        let input = Forward(text.as_bytes(), HEADER.len());
+        let outcome = h.lookup(input, size, &mut query);
+        assert_eq!(outcome.err().map(|e| e.name), error);
+        if error.is_some() {
+            assert!(query.found.is_none());
+        } else {
+            assert_eq!(query.found.unwrap()["count"], Value::Text(b"3".to_vec()));
+        }
+    }
+}
+
+#[test]
 fn each_split_keeps_the_values_and_the_table_id() {
     let mut expected = None;
     for ending in ["\n", "\r\n"] {

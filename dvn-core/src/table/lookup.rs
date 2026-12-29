@@ -86,7 +86,7 @@ impl<'a> Query<'a> {
         };
         Ok((key, selected))
     }
-    pub fn find(&mut self, rows: &mut dyn Rows) -> Result<()> {
+    fn prepare(&self, rows: &(impl Schema + ?Sized)) -> Result<(Key<'a>, BTreeMap<String, usize>)> {
         let names: Vec<_> = rows
             .columns()
             .iter()
@@ -99,7 +99,34 @@ impl<'a> Query<'a> {
                 }
             })
             .collect();
-        let (mut key, selected) = self.resolve(&names)?;
+        self.resolve(&names)
+    }
+
+    /// A sequential reader can validate and match in one pass. Keep
+    /// the selected values until EOF so that a later error or duplicate
+    /// cannot leave a partial answer.
+    pub(in crate::table) fn scan<T: Decode>(
+        &mut self,
+        rows: &mut T,
+        mut next: impl FnMut(&mut T, &mut Vec<u8>) -> Result<bool>,
+    ) -> Result<()> {
+        let (mut key, mut selected) = self.prepare(rows)?;
+        let mut found = None;
+        let mut row = Vec::new();
+        let mut at = 0;
+        while next(rows, &mut row)? {
+            if key.matches(rows, at, &row)? {
+                key.found(at)?;
+                found = Some(observation(rows, at, &row, std::mem::take(&mut selected))?);
+            }
+            at += 1;
+        }
+        self.found = found;
+        Ok(())
+    }
+
+    pub fn find(&mut self, rows: &mut dyn Rows) -> Result<()> {
+        let (mut key, selected) = self.prepare(rows)?;
         if !self.columns.is_empty() {
             let mut needed: Vec<_> = key.fields.iter().map(|f| f.column).collect();
             needed.extend(selected.values().copied());
@@ -112,12 +139,7 @@ impl<'a> Query<'a> {
             if !rows.read(at..at + 1, &mut row)? || row.len() != rows.width() {
                 return Err(bad("a row cannot be read"));
             }
-            let mut values = BTreeMap::new();
-            for (name, n) in selected {
-                let cell = cell(rows, &row, n)?;
-                values.insert(name, value(rows, at, n, cell)?);
-            }
-            found = Some(values);
+            found = Some(observation(rows, at, &row, selected)?);
         }
         if rows.marked() || !rows.complete() {
             return Err(Error::invalid(
@@ -127,4 +149,18 @@ impl<'a> Query<'a> {
         self.found = found;
         Ok(())
     }
+}
+
+fn observation(
+    rows: &mut (impl Decode + ?Sized),
+    at: u64,
+    row: &[u8],
+    selected: BTreeMap<String, usize>,
+) -> Result<BTreeMap<String, Value>> {
+    let mut values = BTreeMap::new();
+    for (name, n) in selected {
+        let cell = cell(rows, row, n)?;
+        values.insert(name, value(rows, at, n, cell)?);
+    }
+    Ok(values)
 }

@@ -171,6 +171,14 @@ if all quotes close and the width matches. Validate and search the
 same fields. Preserve the original split and the first two physical
 lines for `t1` IDs.
 
+The [IPAC reader](../dvn-core/src/table/ipac/header.rs) uses aligned
+header bars to locate fixed-width fields. Bars in a caption are data.
+Always try the original delimited reader first for a table ID. Its
+interpretation can differ from the one used to display or compare
+the file. During [sequential lookup](../dvn-core/src/table/lookup.rs)
+hold a match until the last record has passed validation. A later
+record can contain a duplicate or an invalid field.
+
 For columnar data, [intersect matches](../dvn-core/src/table/lookup/columns.rs)
 by row number. Keep looking after the first match so a second one
 in another batch still makes the key ambiguous. [Feather](../dvn-core/src/table/feather/key.rs)
@@ -193,13 +201,13 @@ piece ranges covering the dictionaries and pages. A moved group keeps
 its relative row and a [second copy](../dvn-core/src/table/parquet_rows/tests/groups.rs)
 counts again.
 
-If the first key column rules out every row, a change to a later
-column cannot introduce a match. If even one window needed the second
-field, check the whole key again when a key column changes. When the
-manifest alone cannot settle the lookup, the reader needs the piece
-holding the first page header. If the entire first column chunk fits
-in that piece, compare its encoded bytes too. Keep both answers in
-the same budget and never open a later column just to check the cache.
+For a miss, remember the longest prefix needed by any window in the
+group. A change beyond it cannot introduce a match. When the manifest
+alone cannot settle the lookup, the reader needs the piece holding
+the first page header. Check the exact encoded bytes of the first
+column or the entire key when they fit in that piece. Include the
+codec and length of each column. Use the same cache budget and never
+open another piece just to check the cache.
 
 The [reader](../dvn-core/src/table/diff/version.rs) decides whether
 the bytes of a row suffice to interpret it. If they do, the

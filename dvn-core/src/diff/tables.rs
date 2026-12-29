@@ -51,9 +51,9 @@ pub(super) fn table_of<'a>(
             .first()
             .is_none_or(|(a, b)| a.start >= end && b.start >= end)
     {
-        before
+        &before
     } else {
-        probe(now, size(new))?
+        &probe(now, size(new))?
     };
     let other = Table::Other {
         delimited: before.delimited || after.delimited,
@@ -67,6 +67,25 @@ pub(super) fn table_of<'a>(
     }
     if report.opts.sheet.is_some() {
         return Err(no_workbook());
+    }
+    match (before.ipac.as_deref(), after.ipac.as_deref()) {
+        (Some(a), Some(b)) => {
+            let open = |which: bool| Ok(if which { new } else { old }.side()?.pair());
+            return Ok(
+                match table::ipac::describe((a, b), (size(old), size(new)), &open, TABLE, report) {
+                    Ok(Ok(())) => Table::Told,
+                    Ok(Err(why)) => Table::Refused(why),
+                    Err(e) if e.name == "not-a-table" => Table::Refused(e.to_string()),
+                    Err(e) => return Err(e),
+                },
+            );
+        }
+        (None, None) => {}
+        _ => {
+            return Ok(Table::Refused(
+                "the versions are in different formats".into(),
+            ));
+        }
     }
     let format = match (before.format, after.format) {
         (None, None) => return Ok(other),

@@ -1,0 +1,88 @@
+use super::*;
+use crate::{
+    format::Id,
+    table::{probe::probe, test_data::Mem},
+};
+
+struct Pieces<'a>(&'a [u8], usize);
+
+impl Text for Pieces<'_> {
+    fn after(&mut self, at: u64, end: u64) -> Result<&[u8]> {
+        let stop = if (at as usize) < self.1 {
+            self.1.min(end as usize)
+        } else {
+            end as usize
+        };
+        Ok(&self.0[at as usize..stop])
+    }
+    fn before(&mut self, _: u64, _: u64) -> Result<&[u8]> {
+        unreachable!()
+    }
+    fn piece(&self, _: u64) -> (Id, u64, u64) {
+        unreachable!()
+    }
+}
+
+const HEADER: &str = "|id  |count|\n|char|long |\n|    |     |\n|null|-9   |\n";
+
+#[test]
+fn each_split_keeps_the_values_and_the_table_id() {
+    let mut expected = None;
+    for ending in ["\n", "\r\n"] {
+        for last in ["", "\n"] {
+            let text = format!("{HEADER} 0012    +3 \n a|b     -9{last}").replace("\n", ending);
+            let size = text.len() as u64;
+            for split in 0..=text.len() {
+                let mut file = Pieces(text.as_bytes(), split);
+                let layout = probe(&mut file, size).unwrap().ipac.unwrap();
+                let mut rows = layout.open(file, size, u64::MAX).unwrap();
+                let mut buf = Vec::new();
+                assert!(rows.read(0..2, &mut buf).unwrap());
+                assert_eq!(value(&buf[..5]), b"\x010012");
+                assert_eq!(value(&buf[5..11]), b"\x023");
+                assert_eq!(value(&buf[11..16]), b"\x01a|b");
+                assert!(value(&buf[16..]).is_empty());
+                let id = diff::ident::of(&mut rows, 1).unwrap().unwrap();
+                assert_eq!(expected.get_or_insert(id.clone()), &id);
+            }
+        }
+    }
+}
+
+#[test]
+fn pipe_delimiters_and_uneven_headers_do_not_select_ipac() {
+    for text in [
+        format!("{HEADER}|0012|   12|\n"),
+        format!("{HEADER} 0012|   12 \n"),
+        format!("{HEADER} 0012 12\n"),
+        format!("{HEADER} 0012    12 \n").replace("long ", "long  "),
+        format!("{HEADER} 0012    12 \n").replace("long ", "money"),
+        HEADER.to_string(),
+    ] {
+        assert!(
+            header(text.as_bytes(), text.len() as u64).is_none(),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn seeks_follow_short_last_lines_and_mixed_endings() {
+    let mut text = HEADER.to_string();
+    for n in 0..600 {
+        text.push_str(&format!(" {n:04} {n:>5}"));
+        if n != 599 {
+            text.push_str(if n % 2 == 0 { " \r\n" } else { "\n" });
+        }
+    }
+    let size = text.len() as u64;
+    let layout = header(text.as_bytes(), size).unwrap();
+    let mut rows = layout
+        .open(Mem(text.into_bytes(), 0), size, u64::MAX)
+        .unwrap();
+    let mut buf = Vec::new();
+    for n in [599, 0, 257, 255, 513, 1] {
+        assert!(rows.read(n..n + 1, &mut buf).unwrap());
+        assert_eq!(&value(&buf[..5])[1..], format!("{n:04}").as_bytes());
+    }
+}

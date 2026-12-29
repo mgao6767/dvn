@@ -102,6 +102,8 @@ $ dvn diff --json
 | A list, structure or map that dvn reads | Compact JSON as text, such as `"[1,null,3]"` |
 | A nested value that dvn cannot read | `{"not_read":"nested"}` |
 
+IPAC tables have four aligned header lines for names, types, units and missing values. The reader accepts leading backslash comments and at least two columns. The header and first complete record must fit in 64 KiB. The bars in the header mark spaces between fixed-width ASCII fields. Quotes and bars inside a value are literal. Character and date fields keep their spelling, integers lose padding and real numbers keep their decimal digits. A column's missing marker becomes `null`. Row numbers start at the first data record. A limited preview above 1 GiB can omit the total row count. [Earlier table IDs](../FORMAT.md#table-ids) retain their delimited interpretation when one exists.
+
 Files containing several arrays still have one `file` line. Each reading has a name, `index` and `value`. The index is a string of one-based coordinates separated by commas. For example, `["/run/counts","2,3","17"]` gives the value at row 2, column 3 of a matrix. The first column depends on the file.
 
 | `format` | First column | Example |
@@ -127,7 +129,7 @@ A `file` line comes before the rows of that file. Files that did not change have
 | `old_id`, `new_id` | What the contents are. Use them only to see whether contents are equal |
 | `old_id_profile`, `new_id_profile` | `fixed` if that side has only its [fixed ID](#comparing-ids), omitted otherwise |
 | `old_bytes`, `new_bytes` | Sizes |
-| `format` | `csv`, `tsv`, `text`, `sas`, `xpt`, `stata`, `rds`, `spss`, `feather`, `parquet`, `xlsx`, `xlsb`, `xls`, `npy`, `fits`, `nifti`, `mrc`, `hdf5`, `netcdf`, or `null` if dvn does not know it |
+| `format` | `csv`, `tsv`, `text`, `ipac`, `sas`, `xpt`, `stata`, `rds`, `spss`, `feather`, `parquet`, `xlsx`, `xlsb`, `xls`, `npy`, `fits`, `nifti`, `mrc`, `hdf5`, `netcdf`, or `null` if dvn does not know it |
 | `compared` | `rows`, `columns` or `bytes` if rows could not be compared, or `none` if there is only one version. A note gives the reason |
 | `old_rows`, `new_rows` | Rows in the table, or `null` where dvn did not count them, as in text |
 | `added`, `removed`, `changed` | All changed rows, whatever the options, or `null` if rows were not compared |

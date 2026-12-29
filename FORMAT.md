@@ -285,6 +285,8 @@ The ID covers the names of the columns and the values of all rows. It does not c
 
 For delimited text, `t1` looks at the first two physical lines to recognise names. If the second line ends inside a quoted value, the number that would identify the header may be on the third line. In that case `show` can display names where the ID uses column numbers and counts the header as a row. This preserves IDs already recorded in locks.
 
+Some fixed-width IPAC tables also have a valid delimited interpretation. For those files, `--table-id` and locks keep the original delimited `t1` definition, including its header rules. The command identifies that interpretation in a note. If the delimited reader cannot make a table, `t1` uses the IPAC column names and decoded values. A delimited ID cannot establish that two IPAC interpretations agree. For example, interchanging the units and missing-value lines can preserve the delimited rows while changing a value. Use the file ID to check exact contents.
+
 **Values.** A value is the text that `dvn show --json` gives for it, as [the interface](docs/interface.md#values) says, with these rules:
 
 1. A value of delimited text is the characters of its field, without the quotes around a quoted field and with each doubled quote inside as one.

@@ -1,11 +1,12 @@
-"""Compare delimited files with the Python CSV reader."""
+"""Compare delimited files with Python's CSV reader and fixed-width IPAC with Astropy."""
 from __future__ import annotations
 
 import csv
 import datetime as dt
 import os
 
-from .check import Broken, dvn_show, short, spelled
+from .cells import NULL, Rules, c_float, c_int, c_text
+from .check import Broken, check_table, dvn_show, short, spelled
 from .samples import AWKWARD_NAMES, WORDS, holes, rng, some_floats, some_words
 
 
@@ -161,3 +162,40 @@ def run_text(ctx):
                         ctx.tally.missed.append((name, line, column + 1, field))
         ctx.tally.add("text", files=1, cells=cells)
         ctx.tally.mismatches.extend(found)
+
+
+def run_ipac(ctx):
+    from astropy.io import ascii
+    from astropy.table import MaskedColumn, Table
+    import io
+    import numpy as np
+
+    source = Table({
+        "id": ["001004", "001005", "001006", "001007"],
+        "caption": ['"a|b"|c|d|e', "a|b|c|d", "alpha", "two words"],
+        "count": MaskedColumn([7, 0, -5, 9007199254740993], mask=[0, 1, 0, 0]),
+        "flux": MaskedColumn([1.25, -2.3e-7, 0.0, 5.5], mask=[0, 0, 1, 0], unit="Jy"),
+    })
+    out = io.StringIO()
+    ascii.write(source, out, format="ipac")
+    lines = out.getvalue().splitlines()
+    for i in range(8):
+        name = f"observations-{i}.tbl"
+        ending = "\r\n" if i & 1 else "\n"
+        prefix = ["\\ Observations"] if i & 2 else []
+        data = ending.join(prefix + lines) + ("" if i & 4 else ending)
+        path = os.path.join(ctx.folder, name)
+        with open(path, "wb") as file:
+            file.write(data.encode("ascii"))
+        ref = ascii.read(path, format="ipac", guess=False)
+        try:
+            head, got = dvn_show(ctx.dvn, ctx.folder, name)
+            if head.get("format") != "ipac":
+                raise Broken("the four-line header was not recognised")
+        except Broken as error:
+            ctx.broken("ipac", name, error)
+            continue
+        kinds = [c_text, c_text, c_int, c_float]
+        rows = [[NULL if np.ma.is_masked(v) else cell(v) for v, cell in zip(row, kinds)]
+                for row in ref]
+        check_table(ctx.tally, "ipac", name, head, got, ref.colnames, rows, Rules(), ctx.self_test)

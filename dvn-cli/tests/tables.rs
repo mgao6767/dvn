@@ -7,6 +7,8 @@ mod excel;
 mod feather;
 mod forget;
 mod ident;
+#[path = "tables/ipac.rs"]
+mod ipac;
 mod library;
 mod paired;
 #[path = "tables/parquet.rs"]

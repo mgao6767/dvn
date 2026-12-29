@@ -12,6 +12,7 @@ pub(crate) mod diff;
 pub(crate) mod excel;
 pub(crate) mod feather;
 pub(crate) mod fixed;
+pub(crate) mod ipac;
 pub(crate) mod layout;
 pub(crate) mod lookup;
 pub(crate) mod packed;

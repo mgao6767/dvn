@@ -27,6 +27,7 @@ fn formats() -> Vec<(&'static str, Vec<u8>)> {
     let tabs = String::from_utf8(text.clone()).unwrap().replace(',', "\t");
     let mut files = vec![
         ("t.csv", text),
+        ("t.tbl", super::ipac::table("alpha").into_bytes()),
         ("t.tsv", tabs.into_bytes()),
         ("t.npy", arrays::numpy("|u1", "3, 2", &[0, 1, 2, 3, 4, 5])),
         ("t.fits", arrays::fits(&[0, 1, 0, 2, 255, 254, 0, 4])),

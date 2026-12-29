@@ -56,7 +56,7 @@ from reader_checks.native import run_native
 from reader_checks.r import run_r, run_r_native
 from reader_checks.samples import SEED
 from reader_checks.stat import run_spss, run_stata, run_xpt
-from reader_checks.text import run_text
+from reader_checks.text import run_ipac, run_text
 
 # What no library here can write, or what dvn says it does not read. These never fail.
 NOT_COVERED = [
@@ -72,6 +72,7 @@ NOT_COVERED = [
 FORMATS = [
     # name, modules of Python and programs that it needs, what it does
     ("text", ["pandas"], run_text),
+    ("ipac", ["astropy"], run_ipac),
     ("parquet", ["pyarrow", "numpy"], run_parquet),
     ("feather", ["pyarrow", "numpy"], run_feather),
     ("npy", ["numpy"], run_numpy),

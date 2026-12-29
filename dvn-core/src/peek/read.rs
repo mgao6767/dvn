@@ -43,6 +43,40 @@ impl Page<'_> {
         } else if self.opts.sheet.is_some() {
             return Err(crate::diff::no_workbook());
         }
+        if let Some(header) = head.ipac {
+            // An IPAC file can also be valid delimited text. An earlier
+            // t1 citation always refers to that original interpretation.
+            if self.opts.table_id {
+                let note = "this table ID covers the original delimited text interpretation";
+                if self
+                    .delimited(
+                        (self.size, None),
+                        &|| open(false),
+                        Some(note.into()),
+                        &mut read,
+                    )?
+                    .is_ok()
+                {
+                    return Ok(());
+                }
+            }
+            let limit = if table || self.size <= super::COUNTED {
+                u64::MAX
+            } else {
+                self.opts.range(1).1
+            };
+            let mut data = header.open(text, self.size, limit).map_err(|e| {
+                if self.opts.table_id && e.name == "not-a-table" {
+                    e.named("no-table-id").about(self.name.to_string())
+                } else {
+                    e
+                }
+            })?;
+            return match read {
+                Reading::Show(out) => self.sheet(&mut data, None, out),
+                Reading::Table(query) => query.find(&mut data),
+            };
+        }
         let mut sheet = |rows: &mut dyn Rows, note| match &mut read {
             Reading::Show(out) => self.sheet(rows, note, *out),
             Reading::Table(query) => query.find(rows),

@@ -6,9 +6,9 @@ use crate::{
     table,
 };
 
-#[derive(Clone, Copy)]
 pub(crate) struct Probe {
     pub format: Option<Known>,
+    pub ipac: Option<Box<table::ipac::Header>>,
     pub workbook: Option<&'static str>,
     pub text: bool,
     pub delimited: bool,
@@ -30,9 +30,6 @@ pub(crate) fn probe(text: &mut impl Text, size: u64) -> Result<Probe> {
     } else {
         None
     };
-    let sample = &head[..head.len().min(64 << 10)];
-    let plain = !sample.contains(&0);
-    let delimited = plain && rows::may_be_delimited(sample);
     let mut format = known(&head);
     // A long optional gzip field may precede the compressed header.
     if format.is_none() && head.starts_with(b"\x1f\x8b\x08") && size > end {
@@ -60,8 +57,17 @@ pub(crate) fn probe(text: &mut impl Text, size: u64) -> Result<Probe> {
             at *= 2;
         }
     }
+    let sample = &head[..head.len().min(64 << 10)];
+    let plain = !sample.contains(&0);
+    let delimited = plain && rows::may_be_delimited(sample);
+    let ipac = if plain && format.is_none() && workbook.is_none() {
+        table::ipac::header(sample, size)
+    } else {
+        None
+    };
     Ok(Probe {
         format,
+        ipac,
         workbook,
         text: plain,
         delimited,

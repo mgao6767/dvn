@@ -6,6 +6,7 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 
 ## Unreleased
 
+- **Follow fixed-width IPAC observations.** `show`, `diff` and `log --key` read aligned IPAC headers, column-specific missing values and literal bars in captions. Existing [table IDs](FORMAT.md#table-ids) stay valid. `show --table-id` notes when the ID describes the original delimited interpretation.
 - **Read delimited rows across chunks.** A UTF-8 byte order mark split across chunks could make a quoted newline end the record early. `dvn log --key` now scans delimited rows without building a separate index of their positions.
 - **Reuse an open repository after a failed operation.** A cancelled amendment no longer replaces the parent of the next commit. Merges keep both parents, and a rejected revert cannot label the next reflog entry. The Rust library restores temporary limits even if a callback panics.
 - **Follow one file with `dvn log --key`.** A directory or wildcard could give a misleading empty history. Supply the exact path, even for a deleted file. Ordinary `log` still accepts folders and patterns.

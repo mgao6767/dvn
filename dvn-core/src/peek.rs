@@ -2,6 +2,8 @@
 
 mod lines;
 mod read;
+#[cfg(test)]
+mod tests;
 
 use crate::{
     DiffOptions, Error, Limits, Repo, Result,
@@ -397,7 +399,7 @@ impl Page<'_> {
         let facts = Facts {
             format: Some(rows.coding().0.name()),
             unit: "row",
-            rows: Some(rows.count()),
+            rows: rows.total(),
             columns,
             note,
             marked: rows.marked(),

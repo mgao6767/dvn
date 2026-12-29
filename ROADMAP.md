@@ -11,55 +11,41 @@ history takes precedence over performance work. See the
 and Linux. Repeat it on APFS. Check locks, replacement and recovery
 before and after publication with an independent edit present.
 
-## 2. Distinguish fixed-width IPAC tables from delimited text
+## 2. Reuse Parquet key columns in the same piece
 
-**2026-12-29.** IPAC uses four aligned lines for column positions,
-types, units and missing values. The [text reader](dvn-core/src/table/csv.rs)
-showed 12 files as six-column CSV. The same 12 with a leading comment
-appeared as one column with `t1` IDs. One of each restored exactly.
-
-A local prototype requiring aligned headers and blank separators
-accepted all 24 files. It rejected 168 invalid or ambiguous variants
-and all 74 small ASCII files checked in the installed Astropy package,
-including one ambiguous IPAC file and one without rows. It agreed with
-Astropy across all 10,632 two-piece splits, including CRLF and absent
-final newlines.
-
-Two valid IPAC tables can share a [delimited ID](FORMAT.md#table-ids)
-while holding different values. Swapping the units and missing-value
-lines turned a missing caption into the text `null`. With a leading
-comment these lines were ordinary rows of one column, so their order
-did not affect `t1`. Without a comment, three bars inside each caption
-made a two-column example valid delimited text too. Swapping the
-same lines changed a missing ID to `001004`. Astropy agreed under
-all three boundary rules.
-
-In 160 unquoted examples without comments, the [delimiter check](dvn-core/src/rows/records.rs)
-chose the header bars. Only the 40 with the same count on every line
-had IDs. Changing a caption from `one|two|3|4` to `alpha` and back to
-`one|two|3|5` lost and regained an ID. Astropy kept the same row ID.
-In both directions `diff` reported one addition and one removal,
-`diff --key id` fell back to bytes and `log --key id=001004` refused
-the padded column name. [Quotes can hide a bar](dvn-cli/tests/ident/mod.rs).
-The caption `"a|b"|c|d|e` already has an ID despite its four bars.
-
-A 64 KiB probe required an unquoted first data row incompatible with
-the header's delimiter count. A local streaming trial agreed with
-Astropy on all 90 accepted examples of 324, leaving 180 existing
-IDs and 54 other files alone. Of 2,592 caption edits it detected
-360 changes, refused 720 transitions between readers and left 1,512
-to the existing reader. It also read eight integer and missing-value
-tables, reported the right line for 144 later errors and took 696
-bytes for 20 rows from an unbounded stream.
-
-Two builds agreed on 15 histories mixing ordinary CSV and three
-IPAC captions. When the row came from parent one, the other side
-was skipped. A required unreadable parent or earlier file before a
-deletion was named at its revision. Next, preserve that behaviour
-in the [history walk](dvn-core/src/history/simplify.rs) and test a
-bounded preview of a file over 1 GiB before enabling a reader.
+**2026-12-29.** After an edit next to a two-field key, both fields
+still fit in one piece. The reader asked for bytes nine times.
+Check whether one read can avoid decoding those columns, including
+a moved match and duplicates. Measure the cost when the first
+column already rules out the group.
 
 ## Completed investigations
+
+### Read fixed-width IPAC tables without changing earlier IDs
+
+**2026-12-29.** A caption changing from `one|two|3|4` to `alpha`
+and back to `one|two|3|5` made the old reader lose and regain a
+[table ID](FORMAT.md#table-ids). A quoted bar defeated a check
+based on counts. Two files could even have the same ID after
+swapping the units and missing-value lines, turning a missing
+caption into the word `null`.
+
+The [IPAC reader](dvn-core/src/table/ipac.rs) uses aligned headers
+and spaces at field boundaries for display, comparison and history.
+The ID request tries the original delimited interpretation first
+and identifies it in a note. Across 324 files with two captions,
+comments, quotes, bars and different endings, all 180 prior IDs
+matched the previous executable and the other 144 gained IDs.
+Every displayed row agreed with Astropy. The [independent check](scripts/reader_checks/text.py)
+also compared 128 typed cells and detected all 48 mutations.
+
+[CLI tests](dvn-cli/tests/tables/ipac.rs) cover the colliding IDs,
+both storage profiles, merges, a deletion, a missing marker, damage,
+duplicates and exact restoration. [Reader tests](dvn-core/src/table/ipac/tests.rs)
+split records at every byte. A [preview](dvn-core/src/peek/tests.rs)
+of a logical file over 1 GiB stops inside the first MiB.
+Next, measure the second pass over fixed-width text for a key
+lookup before extending the reader to more header variants.
 
 ### Read delimited records once during key lookup
 

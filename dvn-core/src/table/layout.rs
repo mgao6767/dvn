@@ -35,6 +35,7 @@ pub(crate) enum Format {
     /// Lines of text, with tabs between the values or with something else.
     Tsv,
     Csv,
+    Ipac,
     /// A sheet of an Excel workbook, which is read as lines of text.
     Excel,
     /// The same of a workbook as Excel wrote it before 2007.
@@ -68,6 +69,7 @@ impl Format {
             Self::Rds => "rds",
             Self::Tsv => "tsv",
             Self::Csv => "csv",
+            Self::Ipac => "ipac",
             Self::Excel => "xlsx",
             Self::Xls => "xls",
             Self::Xlsb => "xlsb",
@@ -380,6 +382,7 @@ impl Layout {
             | Format::Rds
             | Format::Tsv
             | Format::Csv
+            | Format::Ipac
             | Format::Excel
             | Format::Xls
             | Format::Xlsb

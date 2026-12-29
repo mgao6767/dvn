@@ -118,6 +118,10 @@ pub(crate) trait Coverage {
 /// person from the plan. What a cell shows need not be in its bytes: a source may put a hash
 /// there and look up the text by the row.
 pub(crate) trait Rows: Decode + Coverage {
+    /// The full count may be unknown when a preview stops at its last requested row.
+    fn total(&self) -> Option<u64> {
+        Some(self.count())
+    }
     /// Only these columns will be asked for. Their numbers stay the same.
     fn project(&mut self, _columns: &[usize]) {}
     /// Find the unique row. A source can scan its own representation

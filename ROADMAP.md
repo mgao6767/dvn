@@ -14,14 +14,15 @@ with `TMPDIR` on APFS. Confirm that both competing opens report
 `repository-busy` and that independent edits survive recovery on
 both sides of publication.
 
-## 2. Measure temporary space for large HTTP pushes
+## 2. Reduce time spent staging incoming records
 
-The [server](dvn-core/src/http/backend.rs) buffers a request before
-taking the writer lock. Above 64 KiB the [buffer](dvn-core/src/wire.rs)
-can share disk space with the records being staged. Compare peak
-temporary bytes and time holding the lock with `7da53f0` for a small
-push and a push with many file records. Check a concurrent update,
-tip IDs and restored bytes before changing how requests are buffered.
+**2026-12-30.** For a 512-file [HTTP push](docs/investigations/repository.md#measure-the-cost-of-staging-an-http-push)
+on ext4, moving staging under the lock raised median writer lock time
+from 200 to 664 ms. The request file added 98,006 bytes to 124,104
+bytes of staged records. Test writing private copies without syncing
+them. Keep the checks and durable writes before publication. Then try
+using the existing record memory budget for the request and check
+what happens when it spills to disk.
 
 ## Recent results
 

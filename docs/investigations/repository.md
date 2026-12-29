@@ -283,6 +283,46 @@ output streams matched the previous build.
 
 ## Fetch and push
 
+### Measure the cost of staging an HTTP push
+
+**2026-12-30.** Moving incoming records under the writer lock made
+them recoverable after a crash. It also moved the cost of syncing
+those records under the lock. In the 512-file case the branch, files
+and total time to push barely changed, but other writers waited longer.
+
+| Files | Revision | Temporary bytes | Allocated bytes | Total writer lock, ms | Longest hold, ms | Push, ms |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | `7da53f0` | 442 | 16,384 | 66 (65–72) | 36 | 160 |
+| 1 | `8eb549d` | 442 | 16,384 | 110 (106–113) | 50 | 128 |
+| 512 | `7da53f0` | 124,104 | 4,227,072 | 200 (196–206) | 168 | 689 |
+| 512 | `8eb549d` | 222,110 | 4,325,376 | 664 (632–684) | 398 | 684 |
+
+Build each revision separately with `cargo build --locked --release -p dvn-cli`.
+These runs used Rust 1.100.1 on WSL Linux, ext4. For each size, commit
+one set of files named `item-00000.csv` and up. Write `id,value` and
+one row containing the zero-based file number and 13 times that number
+plus 3, with CRLF after both lines. Use the same client and commit for
+both servers. Run `dvn push origin main` over loopback HTTP to a fresh
+bare repository each time, with one `dvn http-backend` per request.
+Alternate server order for five runs after one space measurement per
+server. Times are medians, with the range for total lock time. No cache
+flush between runs.
+
+Time each exclusive [repository lock](../../dvn-core/src/repo/open.rs)
+from acquisition to file close, summing the intervals for one push.
+In the separate space run, pause after [filing the records](../../dvn-core/src/http/backend.rs)
+in each metadata request. Sum the staging files and any open anonymous
+request file in a separate system temporary folder via `/proc/PID/fd`.
+Take the maximum across requests. Allocated bytes use 512-byte blocks
+from `stat`. This measures server metadata staging. It excludes packs,
+published objects, directory overhead and the client's request file.
+The largest request included 98,006 buffered bytes after the push header.
+
+Each receiver passed `fsck`, its full tip ID matched the sender and a
+fresh clone reproduced every byte. With the last byte of a force push
+withheld, another push and `gc` completed. Resuming the first returned
+`remote-changed` and left the second tip in place on both revisions.
+
 ### Keep a forgotten file notice with its answer
 
 **2026-12-30.** With a notice in a history or tree reply, a two-commit

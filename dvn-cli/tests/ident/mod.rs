@@ -34,6 +34,25 @@ fn paired_quotes_inside_a_field_keep_the_original_table_id() {
 }
 
 #[test]
+fn quoted_bars_in_a_fixed_width_table_keep_the_delimited_id() {
+    let s = Sandbox::new();
+    // The first caption has four bars. The delimited reader counts
+    // only three, so this file already has a published form of t1.
+    let text = concat!(
+        "|id          |caption     |\n",
+        "|char        |char        |\n",
+        "|            |            |\n",
+        "|NA          |null        |\n",
+        " 001004       \"a|b\"|c|d|e  \n",
+        " 001005       one|two|3|4  \n",
+    );
+    assert_eq!(
+        of(&s, text),
+        "t1:4eb502487081c4fc7c369ceae77f1e5b235796a8b27c15e3f36e811901b554ee"
+    );
+}
+
+#[test]
 fn the_id_of_a_table_is_of_its_names_and_values_alone() {
     let s = Sandbox::new();
     let first = of(&s, "id,name,v\n1,a,2.5\n2,\"b, c\",\n3,d,7\n");

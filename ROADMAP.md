@@ -48,9 +48,17 @@ In a two-column file, changing a caption from `one|two|3|4` to
 no table ID and back. Astropy kept the same row ID throughout.
 In both directions `diff` reported one addition and one removal,
 `diff --key id` fell back to bytes and `log --key id=001004` refused
-the padded column name. Next, confine a prototype to files without
-an existing ID. Test that crossing this boundary cannot silently
-drop a change. Keep previews bounded above the 1 GiB line-count limit.
+the padded column name.
+
+[Quotes can hide a bar](dvn-cli/tests/ident/mod.rs) from the delimited
+reader. The caption `"a|b"|c|d|e` already has a table ID in a two-column
+example where counting all four bars would select the wrong reader.
+An exploratory check limited to the first 64 KiB accepted 90 of 324
+Astropy examples by requiring an unquoted first data row incompatible
+with the header's delimiter count. It left all 180 existing IDs alone
+and declined 54 files without IDs. A later row can still be malformed.
+Next, validate each row as it is read and refuse ambiguous changes of
+format across revisions. Keep previews bounded above 1 GiB.
 
 ## 3. Check the first two fields of a three-column Parquet key
 

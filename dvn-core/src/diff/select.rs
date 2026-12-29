@@ -14,7 +14,7 @@ pub(super) struct Versions {
     pub old: Version,
     /// None compares the working files with the first version.
     pub new: Option<Version>,
-    conflicts: Vec<(String, Unmerged)>,
+    report_conflicts: bool,
 }
 
 impl Versions {
@@ -37,36 +37,46 @@ impl Versions {
         let new = revs.get(1).map(|rev| repo.version(rev)).transpose()?;
         // The ordinary and cached views report unresolved conflicts. A
         // comparison against a particular merge side uses that side alone.
-        let conflicts = match revs {
-            [] => repo.unmerged(),
-            [a, b] if a == index::HEAD && b == index::INDEX => repo.unmerged(),
-            _ => Vec::new(),
-        };
+        let report_conflicts =
+            revs.is_empty() || matches!(revs, [a, b] if a == index::HEAD && b == index::INDEX);
         Ok(Self {
             old,
             new,
-            conflicts,
+            report_conflicts,
         })
     }
 
     pub fn select<'a>(&'a self, repo: &'a Repo, selected: &[String]) -> Result<Selection<'a>> {
-        let mut names: BTreeSet<&str> = self.old.tree.keys().map(String::as_str).collect();
-        match &self.new {
-            Some(version) => names.extend(version.tree.keys().map(String::as_str)),
-            None => names.extend(repo.state.tracked.keys().map(String::as_str)),
-        }
         // A deletion on our side may leave no path in the index.
-        names.extend(self.conflicts.iter().map(|(p, _)| p.as_str()));
-        if !selected.is_empty() {
-            let mut matched = BTreeSet::new();
+        let conflicts = repo
+            .state
+            .merge
+            .as_ref()
+            .filter(|_| self.report_conflicts)
+            .map(|merge| &merge.conflicts);
+        let mut names = BTreeSet::new();
+        if selected.is_empty() {
+            names.extend(self.old.tree.keys());
+            match &self.new {
+                Some(version) => names.extend(version.tree.keys()),
+                None => names.extend(repo.state.tracked.keys()),
+            }
+            if let Some(open) = conflicts {
+                names.extend(open.keys());
+            }
+        } else {
+            let mut found = Vec::new();
             for p in selected {
                 let spec = Pathspec::new(p)?;
-                let mut found = names
-                    .iter()
-                    .copied()
-                    .filter(|path| spec.matches(path))
-                    .peekable();
-                if found.peek().is_none() {
+                spec.select(&self.old.tree, &mut found);
+                match &self.new {
+                    Some(version) => spec.select(&version.tree, &mut found),
+                    None => spec.select(&repo.state.tracked, &mut found),
+                }
+                if let Some(open) = conflicts {
+                    spec.select(open, &mut found);
+                }
+                if found.is_empty() {
                     return Err(Error::invalid(format!(
                         "{p} is in neither of the versions that are compared"
                     ))
@@ -74,17 +84,17 @@ impl Versions {
                     .about(p.clone())
                     .next("list the files", "dvn status --json"));
                 }
-                matched.extend(found);
+                names.extend(found.drain(..));
             }
-            names = matched;
         }
-        let open = self
-            .conflicts
-            .iter()
-            .filter(|(p, _)| names.contains(p.as_str()))
+        let open = conflicts
+            .into_iter()
+            .flatten()
+            .filter(|(p, _)| names.contains(p))
+            .map(|(p, sides)| (p.as_str(), Unmerged::of(sides)))
             .collect();
         Ok(Selection {
-            names: names.into_iter().collect(),
+            names: names.into_iter().map(String::as_str).collect(),
             open,
         })
     }
@@ -92,28 +102,26 @@ impl Versions {
 
 pub(super) struct Selection<'a> {
     pub names: Vec<&'a str>,
-    open: Vec<&'a (String, Unmerged)>,
+    open: Vec<(&'a str, Unmerged)>,
 }
 
 impl Selection<'_> {
     /// Conflict notices already count towards the number of changed files.
     /// Both the conflict map and the selected subset are in path order.
     pub fn unmerged(&self, path: &str) -> bool {
-        self.open
-            .binary_search_by(|(p, _)| p.as_str().cmp(path))
-            .is_ok()
+        self.open.binary_search_by(|(p, _)| (*p).cmp(path)).is_ok()
     }
 
     /// Report conflicts before the first file, even if both copies still match.
     pub fn begin(&self, opts: &DiffOptions, out: &mut dyn Sink<DiffItem>) -> Result<Outcome> {
         let paint = Paint(opts.color);
-        for (path, how) in &self.open {
+        for &(path, how) in &self.open {
             if let Some(each) = out.each() {
                 give(
                     each,
                     DiffItem::Unmerged {
-                        path: path.clone(),
-                        how: *how,
+                        path: path.to_owned(),
+                        how,
                     },
                 )?;
             } else if opts.json {

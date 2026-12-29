@@ -18,6 +18,8 @@ If two changes were combined upstream, each can still appear in an interactive r
 
 When a path exists only in the current commit, a restore from a revision that lacks it leaves its staged deletion in place. Git 2.45.2 reports an unmatched path if the index also lacks it. dvn recognizes the path in the base tree and succeeds. Both leave an unrelated edit alone.
 
+When our branch deletes a file and the other branch edits it, both tools report `DU` (deleted by us). Git 2.45.2 writes the other branch's file into the working tree. [dvn leaves our copy as it was](../dvn-core/src/merge.rs), so the file stays absent. Both `dvn diff` and `dvn diff --cached` show the conflict. An explicit `diff HEAD` compares the actual working bytes and can therefore differ between the two tools.
+
 For scripts, the most important change is that `dvn pull` fetches and stops on divergence. Choose `dvn merge origin/main` to join both lines of work or `dvn pull --rebase` to replay local changes. See [the worked example](../website/src/content/docs/tutorials/merge-corrections.md).
 
 ### Measurements

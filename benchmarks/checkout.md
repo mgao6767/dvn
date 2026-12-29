@@ -198,3 +198,26 @@ before and 57.2–58.7 ms after. Median peak working sets were
 13.95 and 13.23 MiB. The ranges overlapped for replacements
 and both explicit comparisons. Only replacements changed the
 published state. Output, files, status, history and reflog agreed.
+
+## Compare selected paths in the index
+
+Use [the 8,192 files and unrelated staged edit](#restore-many-paths-in-the-index)
+with the Windows release build of `3c030e9` and the shared ordered
+lookup in diff. Run `dvn --json --memory 32 diff --cached -- d/0001`.
+Substitute the same folder, quoted pattern and list of every fourth
+name. Omit the name after `--` for the unrestricted comparison.
+Alternate five measured runs per build after one warm-up each.
+
+| Selection | Before ms | After ms |
+|---|---:|---:|
+| One name | 46.7 | 46.3 |
+| Whole folder | 49.3 | 49.7 |
+| Pattern | 47.5 | 47.0 |
+| 2,048 names | 116.5 | 51.4 |
+| Unrestricted | 49.2 | 50.3 |
+
+These are medians. The long list took 116–121 ms before and
+51–52 ms after. Both read 0.99 MiB and had a median peak working
+set of 12.87 MiB. The other timing ranges overlapped. Check
+output, status, the state ID, working files, log and reflog.
+Run `fsck` before and after the comparison.

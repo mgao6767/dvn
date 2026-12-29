@@ -26,6 +26,25 @@ fn merging_the_same_change_keeps_local_edits_and_records_both_parents() {
 }
 
 #[test]
+fn diff_includes_a_path_known_only_to_the_conflicts() {
+    let s = three(&[("gone.csv", [Some("base"), None, Some("theirs")])]);
+    assert_eq!(s.run(&["merge", "theirs"]).status.code(), Some(1));
+    for mut args in [vec!["diff"], vec!["diff", "--cached"]] {
+        args.extend(["--", "gone.csv", "gone*.csv"]);
+        let report = json(&s, &args);
+        assert_eq!(report[0]["type"], "unmerged");
+        assert_eq!(report[0]["path"], "gone.csv");
+        assert_eq!(report[0]["how"], "deleted-by-us");
+        assert_eq!(end(&report)["files"], 1);
+        args.push("missing*");
+        let out = s.run(&args);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert_eq!(failed(&s, &args).0, "unknown-path");
+    }
+}
+
+#[test]
 fn diff_selects_unmerged_files_by_folder_and_pattern() {
     let s = Sandbox::new();
     s.ok(&["init"]);

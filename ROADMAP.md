@@ -5,20 +5,34 @@ question and check what has already landed. A reproduced risk to data or
 history takes precedence over performance work. See the
 [engineering guide](docs/engineering.md) for how to judge a change.
 
-## 1. Check overlapping restores on macOS
+## 1. Protect destinations without exclusive rename
+
+**2026-12-30.** In a temporary Linux directory, force [exclusive
+rename](dvn-core/src/format.rs) to return `ENOSYS` and create the
+destination after the fallback observes a missing name. The move
+reports success and replaces the independent file. Separate publication
+of private temporary files from moves of working files. Verify that
+a competing creation survives, including through recovery and retry.
+
+## 2. Check overlapping restores on macOS
 
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Select paths for diff without repeating the full scan
-
-**2026-12-30.** [Diff](dvn-core/src/diff/select.rs) searches every
-name once per path argument. Measure the shared ordered lookup
-against one path, a folder, a pattern and an unrestricted comparison.
-Keep paths known only to the conflict map, count each once and
-reject a late unknown name before writing any report.
-
 ## Completed investigations
+
+### Select paths for diff without repeating the full scan
+
+**2026-12-30.** [Diff](dvn-core/src/diff/select.rs) looks up paths
+in both versions and the conflict map. A [staged comparison of
+2,048 names](benchmarks/checkout.md#compare-selected-paths-in-the-index)
+fell from 117 to 51 ms with the same peak working set. Both builds
+agreed on 288 text and JSON reports including 128 refusals.
+The [conflict test](dvn-cli/tests/merge/history.rs) checks an
+overlapping selection and a late error. With the same working
+files, 48 path lists and counts agreed with Git 2.45.2. The
+[compatibility notes](docs/git-compatibility.md#what-changed)
+explain the different working copies after a delete/modify conflict.
 
 ### Resolve the index once per working file restore
 

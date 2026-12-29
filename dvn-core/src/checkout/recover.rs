@@ -1,23 +1,30 @@
 //! Use the published state to decide which working files survive an interrupted installation.
-use super::{FOLDER, PREPARING, Plan, export::prepare_parents, move_synced};
+use super::{
+    Change, Plan,
+    export::prepare_parents,
+    journal::{self, FOLDER, PREPARING},
+    move_synced,
+};
 use crate::{Error, Recovery, Repo, Result, bad, format::*, paths, scan};
 use std::{fs, path::Path};
 
 impl Repo {
-    pub(crate) fn recover(&self) -> Result<Recovery> {
+    /// Pass the published changes to the Git lock check on open. It must
+    /// use the same journal that recovery verified before retiring it.
+    pub(crate) fn recover(&self) -> Result<(Recovery, Vec<Change>)> {
         crate::watch::within(None, || self.recover_now())
     }
-    fn recover_now(&self) -> Result<Recovery> {
-        let active = self.db.join("transactions/active");
+    fn recover_now(&self) -> Result<(Recovery, Vec<Change>)> {
+        let active = journal::active(&self.db);
         if !active.try_exists()? {
-            return Ok(Recovery::Nothing);
+            return Ok((Recovery::Nothing, Vec::new()));
         }
         let plan = Plan::load(&self.db)?;
         let published = self.state_id == plan.new;
         if !published && self.state_id != plan.old {
             return Err(bad("journal does not match HEAD"));
         }
-        let dir = self.db.join("transactions").join(&plan.dir);
+        let dir = plan.directory(self);
         let metadata = fs::symlink_metadata(&dir)?;
         if !metadata.is_dir() || paths::link(&metadata) {
             return Err(bad("invalid recovery directory"));
@@ -48,9 +55,10 @@ impl Repo {
             .next("then put it back", "dvn recover")
         };
         for (n, c) in plan.changes.iter().enumerate().rev() {
-            let stage = plan.stage(self, n);
+            let files = plan.stage(self, n);
+            let stage = &files.dir;
             if c.local_stage {
-                let m = match fs::symlink_metadata(&stage) {
+                let m = match fs::symlink_metadata(stage) {
                     Ok(m) => m,
                     // Deleted together with its parent directory. Nothing is left to move.
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -63,15 +71,15 @@ impl Repo {
                     return Err(bad("unsafe external staging directory"));
                 }
             }
-            let backup = stage.join(format!("old-{n}"));
-            let temp = stage.join(format!("new-{n}"));
+            let backup = files.backup();
+            let temp = files.target();
             let has_backup = backup.try_exists()?;
             if has_backup {
                 let file = open_record(&backup)?;
                 let mut builder = crate::pages::Builder::new(self.profile, None);
                 scan::stream(file, self.profile, |i, b| builder.push(i, b.len() as u32))?;
                 if Some(builder.finish()?) != c.old {
-                    return Err(conflict(&c.path, &stage));
+                    return Err(conflict(&c.path, stage));
                 }
             }
             if published {
@@ -79,7 +87,7 @@ impl Repo {
                 // ordinary pending change. Only the superseded backup remains to clean up.
                 if has_backup {
                     fs::remove_file(&backup)?;
-                    sync_dir(&stage)?;
+                    sync_dir(stage)?;
                 }
             } else if has_backup || c.old.is_none() {
                 let installed = !staging && c.new.is_some() && !temp.try_exists()?;
@@ -94,7 +102,7 @@ impl Repo {
                     move_synced(&work, &temp)?;
                     stop(&format!("withdraw-{n}"));
                 } else if has_backup && actual.is_some() {
-                    return Err(conflict(&c.path, &stage));
+                    return Err(conflict(&c.path, stage));
                 }
                 if has_backup {
                     prepare_parents(&self.root, &c.path)?;
@@ -107,13 +115,14 @@ impl Repo {
         fs::remove_file(&active)?;
         sync_dir(active.parent().unwrap())?;
         for (n, c) in plan.changes.iter().enumerate() {
-            let stage = plan.stage(self, n);
-            let p = stage.join(format!("new-{n}"));
+            let files = plan.stage(self, n);
+            let stage = &files.dir;
+            let p = files.target();
             if p.try_exists()? {
                 fs::remove_file(p)?
             }
             if c.local_stage && stage.try_exists()? {
-                fs::remove_dir(&stage)?;
+                fs::remove_dir(stage)?;
                 sync_dir(stage.parent().unwrap())?
             }
         }
@@ -125,8 +134,8 @@ impl Repo {
         }
         fs::remove_dir(dir)?;
         Ok(match published {
-            true => Recovery::Finished,
-            false => Recovery::Undone,
+            true => (Recovery::Finished, plan.changes),
+            false => (Recovery::Undone, Vec::new()),
         })
     }
 }

@@ -1,38 +1,25 @@
 mod export;
+mod journal;
 mod preflight;
 mod recover;
 mod restore;
 
 use crate::{
-    Error, FileState, Profile, Repo, Result, bad,
+    Error, FileState, Profile, Repo, Result,
     format::*,
     lock::Version,
     model::*,
     pack::Store,
     pages::{Cursor, Loaded, ahead},
-    paths, scan,
+    scan,
     sink::Steady,
 };
 use export::prepare_parents;
+use journal::Plan;
+pub(crate) use journal::{active, disposable};
 use preflight::Prepared;
-use std::{
-    collections::BTreeSet,
-    fs::{self, File},
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeSet, fs::File, io::Write, path::Path};
 
-/// Beside the files of a checkout whose repository is outside the working folder: which
-/// folder that is, since nothing else ties them together.
-pub(crate) const FOLDER: &str = "folder";
-/// Until all targets have been staged, a missing new-N cannot tell us
-/// whether an addition was installed. No working file has moved yet.
-pub(crate) const PREPARING: &str = "preparing";
-fn text(path: &Path) -> Result<&str> {
-    path.to_str().ok_or_else(|| {
-        Error::invalid("the name of the working folder is not UTF-8").named("unsupported-path")
-    })
-}
 pub(crate) struct Change {
     pub path: String,
     old: Option<Id>,
@@ -71,93 +58,6 @@ pub(crate) enum Goal<'a> {
     Stash(&'a State),
     /// A goal, and something more that the state after it says.
     With(&'a Goal<'a>, &'a dyn Fn(&mut crate::model::State)),
-}
-pub(crate) struct Plan {
-    old: Id,
-    new: Id,
-    dir: String,
-    pub changes: Vec<Change>,
-}
-
-impl Plan {
-    fn adds_files(&self) -> bool {
-        self.changes
-            .iter()
-            .any(|c| c.old.is_none() && c.new.is_some())
-    }
-
-    fn stage(&self, repo: &Repo, n: usize) -> PathBuf {
-        let c = &self.changes[n];
-        if c.local_stage {
-            repo.root
-                .join(&c.path)
-                .parent()
-                .unwrap()
-                .join(format!(".dvn-{}-{n}", self.dir))
-        } else {
-            repo.db.join("transactions").join(&self.dir)
-        }
-    }
-    fn bytes(&self) -> Result<Vec<u8>> {
-        let mut v = self.old.to_vec();
-        v.extend(self.new);
-        string(&mut v, &self.dir)?;
-        v.extend((self.changes.len() as u64).to_le_bytes());
-        let extended = self.changes.iter().any(|c| c.local_stage);
-        for c in &self.changes {
-            string(&mut v, &c.path)?;
-            opt(&mut v, c.old);
-            opt(&mut v, c.new);
-            if extended {
-                v.push(u8::from(c.local_stage))
-            }
-        }
-        frame(if extended { b'W' } else { b'J' }, &v)
-    }
-    pub fn load(db: &Path) -> Result<Self> {
-        let raw = read_small(&db.join("transactions/active"))?;
-        let extended = raw.get(5) == Some(&b'W');
-        let mut r = Reader(unframe(&raw, if extended { b'W' } else { b'J' }, None)?);
-        let old = r.id()?;
-        let new = r.id()?;
-        if new == old {
-            return Err(bad("journal reuses the published state"));
-        }
-        let dir = r.string()?;
-        if !dir.starts_with("txn-") || !dir[4..].bytes().all(|b| b.is_ascii_digit() || b == b'-') {
-            return Err(bad("invalid transaction directory"));
-        }
-        let mut changes = Vec::new();
-        for _ in 0..r.u64()? {
-            let path = r.string()?;
-            if changes
-                .last()
-                .is_some_and(|prev: &Change| prev.path >= path)
-            {
-                return Err(bad("unsorted journal paths"));
-            }
-            paths::key(&path)?;
-            changes.push(Change {
-                path,
-                old: r.opt()?,
-                new: r.opt()?,
-                local_stage: extended
-                    && match r.take(1)?[0] {
-                        0 => false,
-                        1 => true,
-                        _ => return Err(bad("invalid staging location flag")),
-                    },
-            })
-        }
-        r.end()?;
-        paths::names(changes.iter().map(|c| &c.path))?;
-        Ok(Self {
-            old,
-            new,
-            dir,
-            changes,
-        })
-    }
 }
 fn move_synced(from: &Path, to: &Path) -> Result<()> {
     rename_entry(from, to, false)?;
@@ -245,7 +145,10 @@ impl Repo {
             // Moving a file changes neither its size nor its time.
             for (n, c) in plan.changes.iter().enumerate() {
                 let stamp = match c.new {
-                    Some(_) => scan::stamp(&plan.stage(self, n), &format!("new-{n}"))?,
+                    Some(_) => {
+                        let stage = plan.stage(self, n);
+                        scan::stamp(&stage.dir, &stage.target_name())?
+                    }
                     None => None,
                 };
                 seen.note(&c.path, stamp.and_then(|stamp| stamp.hint()), c.new)
@@ -317,65 +220,23 @@ impl Repo {
         }
         Ok(None)
     }
-    /// Record both states and every path before staging the first file.
-    fn begin_install(&self, state: &mut State, changes: Vec<Change>) -> Result<Plan> {
-        let name = format!("txn-{}", unique());
-        let dir = self.db.join("transactions").join(&name);
-        let key = self.stage_state(state)?;
-        let plan = Plan {
-            old: self.state_id,
-            new: key,
-            dir: name,
-            changes,
-        };
-        fs::create_dir(&dir)?;
-        if self.apart {
-            let root = self.root.canonicalize()?;
-            synced_new(&dir.join(FOLDER), text(&root)?.as_bytes())?
-        }
-        for (n, c) in plan
-            .changes
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.local_stage)
-        {
-            prepare_parents(&self.root, &c.path)?;
-            let stage = plan.stage(self, n);
-            fs::create_dir(&stage)?;
-            sync_dir(stage.parent().unwrap())?;
-        }
-        if plan.adds_files() {
-            synced_new(&dir.join(PREPARING), &[])?;
-            sync_dir(&dir)?;
-        }
-        publish(&self.db.join("transactions/active"), &plan.bytes()?)?;
-        stop("plan");
-        Ok(plan)
-    }
     /// Recheck each working file just before replacing it. If one changed
     /// after preflight, recovery can still restore the earlier paths.
     fn replace_files(&self, plan: &Plan) -> Result<()> {
-        // Every new-N is durable. From here on, only installation
-        // can take an addition out of its staging directory.
-        if plan.adds_files() {
-            let dir = self.db.join("transactions").join(&plan.dir);
-            fs::remove_file(dir.join(PREPARING))?;
-            sync_dir(&dir)?;
-            stop("prepared");
-        }
+        plan.prepared(self)?;
         for (n, c) in plan.changes.iter().enumerate() {
             prepare_parents(&self.root, &c.path)?;
             if self.working_id(&c.path, None)? != c.old {
                 return Err(scan::changed(&c.path));
             }
             let work = self.root.join(&c.path);
-            let dir = plan.stage(self, n);
+            let stage = plan.stage(self, n);
             if c.old.is_some() {
-                move_synced(&work, &dir.join(format!("old-{n}")))?;
+                move_synced(&work, &stage.backup())?;
                 stop(&format!("backup-{n}"))
             }
             if c.new.is_some() {
-                move_synced(&dir.join(format!("new-{n}")), &work)?;
+                move_synced(&stage.target(), &work)?;
                 stop(&format!("install-{n}"))
             }
         }
@@ -402,11 +263,12 @@ impl Repo {
                 if size >= scan::SMALL {
                     self.stage_small(store, plan, &loaded, &std::mem::take(&mut small))?;
                     held = 0;
-                    let path = plan.stage(self, n).join(format!("new-{n}"));
+                    let stage = plan.stage(self, n);
+                    let path = stage.target();
                     let mut f = Steady::new(File::create_new(&path)?, &path);
                     self.restore(store, key, whole.both(), Some(&loaded), &mut f)?;
                     f.finish()?.sync_all()?;
-                    sync_dir(&plan.stage(self, n))?;
+                    sync_dir(&stage.dir)?;
                     stop(&format!("staged-{n}"));
                     continue;
                 }
@@ -438,7 +300,7 @@ impl Repo {
         });
         let mut written = Vec::new();
         for (&(n, _), bytes) in files.iter().zip(contents) {
-            let mut file = File::create_new(plan.stage(self, n).join(format!("new-{n}")))?;
+            let mut file = File::create_new(plan.stage(self, n).target())?;
             file.write_all(&bytes?)?;
             written.push(file);
         }
@@ -446,7 +308,10 @@ impl Repo {
             .into_iter()
             .collect::<std::io::Result<()>>()?;
         drop(written);
-        let stages: BTreeSet<_> = files.iter().map(|&(n, _)| plan.stage(self, n)).collect();
+        let stages: BTreeSet<_> = files
+            .iter()
+            .map(|&(n, _)| plan.stage(self, n).dir)
+            .collect();
         stages.iter().try_for_each(|stage| sync_dir(stage))?;
         files.iter().for_each(|(n, _)| stop(&format!("staged-{n}")));
         Ok(())
@@ -455,9 +320,11 @@ impl Repo {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use super::journal::{FOLDER, text};
     use super::*;
     use crate::OpenOptions;
     use crate::Recovery;
+    use std::fs;
     /// Leave the repository as a checkout does that ends after it moved this file away.
     pub fn interrupt(repo: &Repo, path: &str, new: &str) {
         let plan = Plan {

@@ -605,3 +605,32 @@ sets from a local stress test. A single record may exceed the queue
 budget, and the process also holds other data. The regression test
 `a_record_batch_is_limited_by_bytes_as_well_as_count` checks when the
 writer flushes and verifies the bytes of a record larger than the budget.
+
+## Reading history during an interrupted checkout
+
+**2026-12-29.** On Windows the earlier build (`33a8461`) opened
+the journal for the Git lock cache, then opened it again for recovery.
+The [journal reader](../dvn-core/src/checkout/journal.rs) now gives
+[repository open](../dvn-core/src/repo/open.rs) the changes that
+recovery verified. A conflict leaves the cache alone.
+
+Both release builds had interruption points enabled. Commit two
+versions of `z.csv`, then interrupt checkout of the first version at
+`backup-0`. Write an independent edit at the original path. For a
+synthetic large [J record](../FORMAT.md), prepend 99,999 additions
+named `a/000000.csv` through `a/099998.csv`, update the count and
+frame, and renumber both staged files for `z.csv` to 99999.
+No files for the earlier paths are needed. Recovery goes backwards
+and stops at the conflict. The journal was 5,000,181 bytes.
+
+Time `dvn log --oneline` including startup. After warming each
+build once, alternate their order for seven runs each. Check both
+commits, the warning, journal bytes, backup and independent edit
+after each run. Both builds gave identical output. The control used
+the same two commits with no interrupted checkout. The system cache
+was left alone. Working set and process reads were sampled every 1 ms.
+
+| Journal | Median ms before (range) | Median ms after (range) | Peak MiB before | Peak MiB after | MiB read before | MiB read after |
+|---|---:|---:|---:|---:|---:|---:|
+| 100,000 paths | 149.29 (148–153) | 80.08 (78–81) | 53.53 | 41.31 | 9.54 | 4.77 |
+| None | 9.55 (9–10) | 9.54 (9–11) | 7.58 | 7.65 | <0.01 | <0.01 |

@@ -215,11 +215,7 @@ impl Repo {
                         let known = if repair {
                             packed(&name) || name.strip_prefix("tmp-").is_some_and(generated_name)
                         } else {
-                            name == crate::checkout::FOLDER
-                                || name == crate::checkout::PREPARING
-                                || name.strip_prefix("new-").is_some_and(|n| {
-                                    !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
-                                })
+                            crate::checkout::disposable(&name)
                         };
                         if !known
                             || !file.file_type()?.is_file()

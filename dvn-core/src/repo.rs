@@ -178,7 +178,7 @@ impl Repo {
         }
     }
     pub(crate) fn mutation(&self) -> Result<()> {
-        if self.db.join("transactions/active").try_exists()? {
+        if crate::checkout::active(&self.db).try_exists()? {
             Err(Error::conflict(
                 "reopen the repository to recover the pending checkout",
             ))

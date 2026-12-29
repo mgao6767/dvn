@@ -1,7 +1,7 @@
 use super::{Device, Repo};
 use crate::{
     Error, Limits, Recovery, Result, bad,
-    checkout::Plan,
+    checkout::{self, Change},
     format::*,
     lock::{Current, Lock},
     model::*,
@@ -279,8 +279,7 @@ impl Repo {
         let lock = File::open(db.join("lock"))?;
         acquire(&lock, writable, options.wait)?;
         if !writable
-            && (db.join("transactions/active").try_exists()?
-                || db.join("transactions/refs").try_exists()?)
+            && (checkout::active(&db).try_exists()? || db.join("transactions/refs").try_exists()?)
         {
             lock.unlock()?;
             acquire(&lock, true, options.wait)?
@@ -329,27 +328,27 @@ impl Repo {
             branched: std::sync::atomic::AtomicBool::new(false),
         };
         repo.recover_refs()?;
-        let plan = match repo.db.join("transactions/active").try_exists()? {
-            true => Plan::load(&repo.db).ok(),
-            false => None,
-        };
-        match repo.recover() {
+        let (recovery, changes) = match repo.recover() {
             // Published history does not depend on the unresolved working files.
-            Err(e) if !writable && e.kind() == crate::ErrorKind::Conflict => repo.warning = Some(e),
-            other => repo.recovery = other?,
-        }
+            Err(e) if !writable && e.kind() == crate::ErrorKind::Conflict => {
+                repo.warning = Some(e);
+                (Recovery::Nothing, Vec::new())
+            }
+            other => other?,
+        };
+        repo.recovery = recovery;
         repo.forgotten = crate::forget::load(&repo.db)?;
         repo.reconcile()?;
         // The journal alone says how to recover. Git may have changed the lock since.
         repo.current = Current::read(&repo.root)?;
-        if let (Recovery::Finished, Some(plan)) = (&repo.recovery, plan) {
-            repo.finished(&plan)?
+        if matches!(recovery, Recovery::Finished) {
+            repo.finished(&changes)?
         }
         Ok(repo)
     }
     /// After a checkout that was stopped once its files were in place: those that got what
     /// the lock names follow it, although nobody could note it then.
-    fn finished(&self, plan: &Plan) -> Result<()> {
+    fn finished(&self, changes: &[Change]) -> Result<()> {
         let Some(lock) = &self.lock() else {
             return Ok(());
         };
@@ -358,7 +357,7 @@ impl Repo {
             Some(tree) => tree,
             None => self.tree(self.state.tip)?,
         };
-        for c in &plan.changes {
+        for c in changes {
             match c.new {
                 new if new.as_ref() != lock.get(&c.path) => {}
                 Some(id) => _ = follows.insert(c.path.clone(), id),

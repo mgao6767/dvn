@@ -7,17 +7,31 @@ history takes precedence over performance work. See the
 
 ## 1. Check overlapping restores on macOS
 
-**2026-12-29.** The controlled restore case below passes on Windows
-and Linux. Repeat it on APFS. Check locks, replacement and recovery
-before and after publication with an independent edit present.
+**2026-12-29.** Repeat the Windows and Linux restore test on APFS.
+Check locks and independent edits before and after publication.
 
-## 2. Give the checkout journal one owner
+## 2. Keep one plan during a live checkout
 
-**2026-12-29.** Installation, recovery and cleanup each interpret
-staging paths. Pin the earlier J and W journal bytes, then share path
-and phase decisions. Keep the order of moves visible to the caller.
+**2026-12-29.** [Installation](dvn-core/src/checkout.rs) still holds
+its plan while cleanup decodes the journal. Measure peak memory for
+many small files. Preserve verification of the durable journal,
+failure diagnostics and the order of moves.
+
+## 3. Check the cost of reading a second Parquet piece
+
+**2026-12-29.** Measure how often a key spans pieces. Compare actual
+bytes read on sparse edits and wide keys. Keep first-field misses cheap.
 
 ## Completed investigations
+
+### Give the checkout journal one owner
+
+**2026-12-29.** [Journal tests](dvn-core/src/checkout/journal.rs)
+pin J and W bytes and protect backup names. Reusing the verified
+changes on open cut reads of a [100,000-path journal](benchmarks/history.md#reading-history-during-an-interrupted-checkout)
+from 9.54 to 4.77 MiB and time from 149 to 80 ms. Without a journal
+both builds took 9.5 ms. All 13 [two-volume interruptions](docs/engineering.md#recovery-across-filesystems)
+kept the expected files and cleaned up both stages.
 
 ### Protect independently created files during recovery
 
@@ -61,13 +75,9 @@ pieces. A miss on the first field should never fetch another piece.
 
 ### Read fixed-width IPAC tables without changing earlier IDs
 
-**2026-12-29.** A caption changing from `one|two|3|4` to `alpha`
-and back to `one|two|3|5` made the old reader lose and regain a
-[table ID](FORMAT.md#table-ids). A quoted bar defeated a check
-based on counts. Two files could even have the same ID after
-swapping the units and missing-value lines, turning a missing
-caption into the word `null`.
-
+**2026-12-29.** Captions containing bars could gain or lose a
+[table ID](FORMAT.md#table-ids). Swapping units and missing markers
+could preserve that ID while changing the meaning of `null`.
 The [IPAC reader](dvn-core/src/table/ipac.rs) uses aligned headers
 and spaces at field boundaries for display, comparison and history.
 The ID request tries the original delimited interpretation first
@@ -133,23 +143,12 @@ verified 498 changed rows, 224 exact restores and 16 damaged files.
 
 ### Reuse a Parquet lookup when the first field rules out a group
 
-**2026-12-29.** The [column search](dvn-core/src/table/lookup/columns.rs)
-reports how many fields it needed across all windows. When the first
-alone sufficed, the [group lookup](dvn-core/src/table/parquet_rows/groups.rs)
-can reuse the answer even if later columns changed. If the whole
-first chunk lies in the piece needed for the first page header,
-check the encoded bytes before decoding. Both lookups use the
-existing cache and memory limit.
-
-When the firm was absent and only the year changed, the
+**2026-12-29.** When the first field ruled out a match, the
 [reader test](dvn-core/src/table/parquet_rows/tests/groups.rs)
-went from nine requests for page bytes to zero.
-In [ten histories](benchmarks/history.md#when-the-first-field-rules-out-a-group)
-both builds matched all 50 changes checked with PyArrow. A rewrite
-next to the keys fell from 406 to 282 ms. Changing the years too
-took 277 instead of 393 ms. The wide second key still read 69.18 MiB.
-The 36 three-column queries matched all 75 transitions. A repeated
-key at either end still identified the offending commit.
+went from nine page requests to zero. In [ten histories](benchmarks/history.md#when-the-first-field-rules-out-a-group)
+both builds matched all 50 changes checked with PyArrow. The 36
+three-column queries matched all 75 transitions. A repeated key
+at either end still identified the offending commit.
 
 The [benchmark](scripts/observation-bench.py) now checks that each
 commit creates a revision. With 74,917 rows a local edit had been

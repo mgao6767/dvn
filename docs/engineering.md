@@ -274,13 +274,34 @@ state. See the [retry tests](../dvn-core/src/tests/intent.rs).
 For checkout, [preflight](../dvn-core/src/checkout/preflight.rs) checks
 the entire selection, including local edits and space on each volume.
 [Installation](../dvn-core/src/checkout.rs) records the old and new
-states in the journal, stages the replacements and rechecks each path
+states in the [journal](../dvn-core/src/checkout/journal.rs), stages
+the replacements and rechecks each path
 immediately before moving it. [Recovery](../dvn-core/src/checkout/recover.rs)
 uses the published `HEAD` to decide whether to undo the moves or
 finish cleanup. A missing staged file means installation only after
 preparation finishes. To withdraw a file, reverse its rename and
 keep it in staging until the journal is retired. A retry must leave
 a new working file alone even when its bytes match the target.
+On open, recovery passes the changes from the verified journal to the
+Git lock check only when the new state was published. Cleanup recognises
+staged targets by the same names. It leaves backups and unknown files alone.
+
+### Recovery across filesystems
+
+For a W journal on Linux, use an isolated mount namespace. Put a
+temporary repository on ext4 and mount a small tmpfs at its `m`
+directory. Commit `a`, `m/b` and `m/c`. Change the first two, remove
+the third and commit again. Interrupt `checkout HEAD~1 -- .` in
+the test build. Inspect the journal kind before reopening the repository.
+
+Test `plan`, both of the first two staged files, `prepared`, both
+backups, all three installations, `before-head` and `after-head`.
+Also interrupt rollback at `withdraw-1` and `withdraw-2`. Recreate
+an addition with the target bytes before installation or after
+withdrawal. For a blocked replacement, check that the backup and
+the independent edit survive before moving the edit aside. Recover
+twice, compare all files and HEAD, run `verify` and check that no
+staging directories remain on either volume.
 
 ### When a push loses its reply
 

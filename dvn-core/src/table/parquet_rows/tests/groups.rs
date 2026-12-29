@@ -250,6 +250,38 @@ fn a_failed_prefix_is_retried_and_an_expired_one_is_read_again() {
 }
 
 #[test]
+fn a_neighbouring_edit_leaves_both_key_columns_in_one_piece() {
+    let mut blocks = Blocks::new(1 << 16);
+    let reads = AtomicUsize::new(0);
+    let mut find = |years: &[i32], value, groups: &[usize]| {
+        let cols = [
+            column("firm", Data::Short(vec![Some(7); years.len()])),
+            column(
+                "year",
+                Data::Short(years.iter().copied().map(Some).collect()),
+            ),
+            column("amount", Data::Short(vec![Some(value); years.len()])),
+        ];
+        let bytes = file(&cols, groups, true);
+        search(&mut blocks, &bytes, &[b"7", b"2020"], &reads, Cut::Whole)
+    };
+    assert_eq!(find(&[2018, 2019], 1, &[2]).unwrap(), None);
+    assert!(reads.swap(0, Ordering::Relaxed) > 1);
+    assert_eq!(find(&[2018, 2019], 2, &[2]).unwrap(), None);
+    assert_eq!(reads.swap(0, Ordering::Relaxed), 1);
+    assert_eq!(find(&[2018, 2020], 3, &[2]).unwrap(), Some(1));
+    assert!(reads.swap(0, Ordering::Relaxed) > 1);
+    assert_eq!(find(&[2018, 2020], 4, &[2]).unwrap(), Some(1));
+    assert_eq!(reads.swap(0, Ordering::Relaxed), 1);
+    assert_eq!(
+        find(&[2018, 2019, 2018, 2020], 5, &[2, 2]).unwrap(),
+        Some(3)
+    );
+    let twice = find(&[2018, 2020, 2018, 2020], 6, &[2, 2]).unwrap_err();
+    assert_eq!(twice.name, "duplicate-key");
+}
+
+#[test]
 fn one_piece_can_change_around_an_unchanged_first_column() {
     let mut blocks = Blocks::new(1 << 16);
     let reads = AtomicUsize::new(0);

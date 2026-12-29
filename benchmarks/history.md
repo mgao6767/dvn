@@ -431,6 +431,25 @@ the last field of 16 could rule out a row. With 64 groups and
 eight revisions, both builds returned the same three changes.
 Both medians rounded to 94 ms (92–113 before and 93–95 after).
 
+### Two key columns in one piece
+
+The last three cases of the [group benchmark](../scripts/observation-bench.py)
+rewrite the amount beside a key of firm and year. Only row zero
+matches both fields. Run the same command as above with 262,144
+rows, ten revisions and seven repeats. PyArrow checks every revision.
+Both builds reported the same five changes in JSON and text.
+
+These Windows medians and ranges exclude one warm-up. The builds
+alternated under a 32 MiB budget. Both read the same amount. The
+saving comes from skipping Parquet decoding after the first piece
+is already in memory.
+
+| Case | Previous ms | Current ms | Read MiB |
+|---|---:|---:|---:|
+| Firm in every group | 164 (162–169) | 67 (67–69) | 15.21 |
+| Firm only in row zero | 72 (72–74) | 67 (64–67) | 15.21 |
+| Same, with a wide changing year | 84 (84–97) | 84 (84–84) | 43.91 |
+
 ### Follow two columns in Feather
 
 The same [benchmark](../scripts/observation-bench.py) can alternate

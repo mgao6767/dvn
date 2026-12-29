@@ -11,8 +11,8 @@ rewrites the table. Both use fixed chunks and a 32 MiB lookup budget.
 Use parquet or feather to move rows and columns in a wide table. Alternate
 Parquet page versions and row group sizes or Feather batch sizes and
 dictionary encodings. Use groups to edit a nearby column under both chunk
-profiles, then vary the second or third field of a Parquet key. All three cases
-also need PyArrow.
+profiles, vary the second or third field of a Parquet key, and put both
+key columns in a shared piece. All three modes also need PyArrow.
 
 Needs numpy, pandas and psutil. Times include process startup. The first query
 uses a fresh process after the last commit. The OS cache is not cleared.
@@ -230,6 +230,8 @@ def groups(repo, rows, commits, runs):
     run(repo, "init", *profile)
     group_size = 32768
     by_venue = repo.name == "venues-fixed"
+    key = KEY
+    others = {}
     if by_venue:
         # Every group contains the firm, but only the first contains
         # the firm and year together. Keep edits outside their pieces.
@@ -242,10 +244,18 @@ def groups(repo, rows, commits, runs):
                    "fyear": pa.array(2020 - seq % 10 - seq // group_size * 10),
                    "right": margin}
         amount = seq
-        others = {}
+    elif repo.name in ("adjacent-fixed", "absent-fixed", "wide-fixed"):
+        # Only row zero matches both fields. In the first case every
+        # group needs the year. In the controls the firm rules most out.
+        rng = np.random.default_rng(274)
+        amount = rng.integers(0, 100007, size=rows, dtype=np.int32)
+        firm = "001004" if repo.name == "adjacent-fixed" else "001005"
+        years = np.full(rows, 2019, dtype=np.int32)
+        years[0] = 2020
+        columns = {"gvkey": pa.array(["001004"] + [firm] * (rows - 1)),
+                   "fyear": pa.array(years)}
     else:
         rng = np.random.default_rng(227)
-        key = KEY
         keys = table(rows)[["gvkey", "fyear"]]
         columns = {name: pa.array(keys[name]) for name in KEY}
         amount = rng.integers(0, 100007, size=rows, dtype=np.int32)
@@ -268,7 +278,7 @@ def groups(repo, rows, commits, runs):
             years = keys["fyear"].to_numpy(copy=True)
             years[1:] -= 10 * n
             columns["fyear"] = pa.array(years)
-        elif repo.name == "wide-years":
+        elif repo.name in ("wide-years", "wide-fixed"):
             # A large second key column that a failed first field can skip.
             years = rng.integers(5000, 1 << 60, size=rows, dtype=np.int64)
             years[0] = 2020
@@ -369,7 +379,8 @@ def duplicates(repo, frame, limits):
 if __name__ == "__main__":
     cases = {name: (name,) for name in ("mixed", "layout", "parquet", "feather")}
     cases["pressure"] = ("local", "pressure")
-    cases["groups"] = ("local", "rewrite", "local-fixed", "rewrite-fixed", "years", "wide-years", "venues-fixed")
+    cases["groups"] = ("local", "rewrite", "local-fixed", "rewrite-fixed", "years",
+                       "wide-years", "venues-fixed", "adjacent-fixed", "absent-fixed", "wide-fixed")
     if not 3 <= len(sys.argv) <= 7 or (len(sys.argv) == 7 and sys.argv[6] not in cases):
         sys.exit(__doc__)
     BUILDS = [Path(path).resolve(strict=True) for path in sys.argv[1:3]]

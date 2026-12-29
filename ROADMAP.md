@@ -11,15 +11,23 @@ history takes precedence over performance work. See the
 and Linux. Repeat it on APFS. Check locks, replacement and recovery
 before and after publication with an independent edit present.
 
-## 2. Reuse Parquet key columns in the same piece
+## 2. Avoid scanning IPAC rows twice for a key
 
-**2026-12-29.** After an edit next to a two-field key, both fields
-still fit in one piece. The reader asked for bytes nine times.
-Check whether one read can avoid decoding those columns, including
-a moved match and duplicates. Measure the cost when the first
-column already rules out the group.
+**2026-12-29.** A key lookup first checks and indexes every row,
+then decodes them again to search. Check whether it can validate
+and find the key together, without losing errors after a match.
 
 ## Completed investigations
+
+### Reuse Parquet keys beside changed columns
+
+**2026-12-29.** An edit next to a two-column key repeated nine
+[reader requests](dvn-core/src/table/parquet_rows/tests/groups.rs).
+One now suffices when the piece containing the first column also
+holds the other key columns. The [benchmark](benchmarks/history.md#two-key-columns-in-one-piece)
+fell from 164 to 67 ms. Both builds took 84 ms with a wide second
+column. Check actual byte traffic before extending this across
+pieces. A miss on the first field should never fetch another piece.
 
 ### Read fixed-width IPAC tables without changing earlier IDs
 

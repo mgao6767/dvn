@@ -34,34 +34,62 @@ fn schema(footer: &Footer<'_>, key: &Key<'_>) -> Id {
 }
 
 /// Keep only the two common cases, even for a very wide key.
-/// A shared piece may also give us the first column's exact bytes.
 struct Group {
     first: Id,
     all: Id,
-    encoded: Option<Id>,
+    encoded: Option<Encoded>,
+}
+
+/// Exact column bytes can survive a change to another column in
+/// the same piece. A partial key may only establish an absence.
+struct Encoded {
+    first: Id,
+    all: Option<Id>,
 }
 
 impl<T: Text> Rows<'_, '_, T> {
-    /// The first page header must be read anyway. If the piece holding
-    /// it has the whole column, a change to an adjacent column need
-    /// not make us decode these same pages again.
-    fn encoded(&mut self, schema: &Id, group: usize, column: usize) -> Result<Option<Id>> {
-        let chunk = self.footer.chunk(group, column);
-        let len = chunk.at.end - chunk.at.start;
-        if len == 0 || self.text.piece(chunk.at.start).2 < len {
+    /// The first page header must be read anyway. Never fetch another
+    /// piece for a later column that the key search might not need.
+    fn encoded(&mut self, schema: &Id, group: usize, key: &Key<'_>) -> Result<Option<Encoded>> {
+        let first = self.footer.chunk(group, key.fields[0].column);
+        let start = first.at.start;
+        let len = first.at.end - start;
+        if len == 0 {
             return Ok(None);
         }
-        let part = self.text.after(chunk.at.start, chunk.at.end)?;
-        if part.len() as u64 != len {
+        let left = self.text.piece(start).2;
+        if left < len {
             return Ok(None);
         }
+        let part = self.text.after(start, start + left)?;
         let mut hash = Hasher::new();
-        hash.update(b"column");
+        hash.update(b"columns");
         hash.update(schema);
         hash.update(&self.footer.groups[group].to_le_bytes());
-        hash.update(&chunk.codec.to_le_bytes());
-        hash.update(part);
-        Ok(Some(hash.finalize().into()))
+        let add = |hash: &mut Hasher, column| {
+            let chunk = self.footer.chunk(group, column);
+            let from = usize::try_from(chunk.at.start.checked_sub(start)?).ok()?;
+            let to = usize::try_from(chunk.at.end.checked_sub(start)?).ok()?;
+            let bytes = part.get(from..to).filter(|b| !b.is_empty())?;
+            hash.update(&chunk.codec.to_le_bytes());
+            hash.update(&(bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+            Some(())
+        };
+        if add(&mut hash, key.fields[0].column).is_none() {
+            return Ok(None);
+        }
+        let first = hash.finalize().into();
+        let all = if key.fields.len() > 1
+            && key.fields[1..]
+                .iter()
+                .all(|f| add(&mut hash, f.column).is_some())
+        {
+            Some(hash.finalize().into())
+        } else {
+            None
+        };
+        Ok(Some(Encoded { first, all }))
     }
 
     /// Boundaries within each piece matter. The position in the file
@@ -118,12 +146,18 @@ impl<T: Text> Rows<'_, '_, T> {
                 return Ok(None);
             }
         }
-        let encoded = self.encoded(schema, group, column)?;
-        if let Some(bytes) = encoded
-            && blocks.reuse_group(&bytes, start, key)?
-        {
-            blocks.remember_group(first, start, key);
-            return Ok(None);
+        let encoded = self.encoded(schema, group, key)?;
+        if let Some(bytes) = &encoded {
+            if blocks.reuse_group(&bytes.first, start, key)? {
+                blocks.remember_group(first, start, key);
+                return Ok(None);
+            }
+            if let Some(id) = &bytes.all
+                && blocks.reuse_group(id, start, key)?
+            {
+                blocks.remember_group(all, start, key);
+                return Ok(None);
+            }
         }
         Ok(Some(Group {
             first,
@@ -175,10 +209,12 @@ impl<T: Text> Rows<'_, '_, T> {
                 hash.finalize().into()
             };
             blocks.remember_group(id, start, key);
-            if used == 1
-                && let Some(bytes) = ids.encoded
-            {
-                blocks.remember_group(bytes, start, key);
+            if let Some(bytes) = ids.encoded {
+                if used == 1 {
+                    blocks.remember_group(bytes.first, start, key);
+                } else if let Some(all) = bytes.all {
+                    blocks.remember_group(all, start, key);
+                }
             }
         }
         Ok(())

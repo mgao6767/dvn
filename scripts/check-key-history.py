@@ -93,15 +93,17 @@ def check_file(dvn, name, versions):
         raise ValueError(f"{name}: expected a duplicate key diagnostic, got {lines}")
 
 
-def run(exe, root):
+def commands(exe, root):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "DVN_"))}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.org",
                GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.org",
                PATH=str(exe.parent) + os.pathsep + os.environ["PATH"])
 
-    def git(*args):
-        subprocess.run(["git", *args], cwd=root, env=env, check=True, timeout=60)
+    def git(*args, status=0):
+        p = subprocess.run(["git", *args], cwd=root, env=env, capture_output=True, timeout=60)
+        if p.returncode != status:
+            raise ValueError(f"git {args} exited {p.returncode}: {p.stderr!r}")
 
     def dvn(*args, status=0):
         p = subprocess.run([exe, *args], cwd=root, env=env, capture_output=True, timeout=60)
@@ -113,6 +115,18 @@ def run(exe, root):
             return [json.loads(line) for line in p.stdout.splitlines()]
         return p.stdout
 
+    return env, git, dvn
+
+
+def commit(dvn, message):
+    lines = dvn("commit", "--json", "-m", message)
+    # Updating .gitignore can produce notices before the commit.
+    (rev,) = [r["id"] for r in lines if r["type"] == "commit" and r["new"]]
+    return rev
+
+
+def run(exe, root):
+    _, git, dvn = commands(exe, root)
     git("init", "-q", "-b", "main")
     dvn("init")
     versions = []
@@ -129,7 +143,7 @@ def run(exe, root):
         write(root, rows)
         if not versions:
             dvn("add", *FILES)
-        rev = dvn("commit", "--json", "-m", message)[0]["id"]
+        rev = commit(dvn, message)
         if not versions:
             dvn("git", "on")
         git("add", "dvn.lock")
@@ -142,7 +156,77 @@ def run(exe, root):
         check_file(dvn, name, versions)
 
 
+def check_merge(exe, root, choice):
+    # Each side changes the same key. Resolve the lock in Git and ask a
+    # fresh clone about the tagged result, without the writer's reflogs.
+    writer = root / "writer"
+    writer.mkdir()
+    env, git, dvn = commands(exe, writer)
+    git("init", "-q", "-b", "main")
+    dvn("init")
+    dvn("init", "--bare", "../data.dvn")
+    dvn("remote", "add", "origin", "../data.dvn")
+
+    def save(author, rate):
+        env["GIT_AUTHOR_NAME"] = author
+        write(writer, [(KEY, rate), ("1004", "5.5")])
+        if author == "Base":
+            dvn("add", *FILES)
+        rev = commit(dvn, author)
+        if author == "Base":
+            dvn("git", "on")
+        git("add", "dvn.lock")
+        git("commit", "-q", "-m", author)
+        return rev, author, {name: (writer / name).read_bytes() for name in FILES}
+
+    base = save("Base", "3.5")
+    git("switch", "-c", "side")
+    theirs = save("Alice", "7.5")
+    git("switch", "main")
+    ours = save("Bob", "6")
+    env["GIT_AUTHOR_NAME"] = "Resolver"
+    git("merge", "side", status=1)
+    git("checkout", "--" + choice, "--", "dvn.lock")
+    git("add", "dvn.lock")
+    git("commit", "-q", "-m", "resolve")
+    git("tag", "result")
+    dvn("push")
+
+    git("clone", "-q", ".", "../reader")
+    _, _, reader = commands(exe, root / "reader")
+    reader("git", "on")
+    reader("remote", "add", "origin", "../data.dvn")
+    reader("fetch")
+    reader("checkout", "--lock")
+    selected = ours if choice == "ours" else theirs
+    for name in FILES:
+        expected = []
+        old = None
+        for rev, author, files in (base, selected):
+            data = reader("checkout", rev, "--output", "-", "--", name)
+            if data != files[name]:
+                raise ValueError(f"{name}: wrong bytes at {rev}")
+            (rate,) = [v for k, v in read(name, data) if k == KEY]
+            new = {"rate": rate}
+            expected.append((rev, author, old, new))
+            old = new
+        if (root / "reader" / name).read_bytes() != selected[2][name]:
+            raise ValueError(f"{name}: wrong working file after choosing {choice}")
+        lines = reader("log", "--json", "git:result", "--key", f"loan={KEY}",
+                       "--columns", "rate", "--", name)
+        found = [(r["id"], r["author"], r["observation"]["old"], r["observation"]["new"])
+                 for r in lines if r["type"] == "commit"]
+        if found != expected[::-1] or lines[-1]["commits"] != 2 or not lines[-1]["complete"]:
+            raise ValueError(f"{name} ({choice}): expected {expected[::-1]}, got {lines}")
+    reader("verify")
+    reader("fsck")
+
+
 if __name__ == "__main__":
+    binary = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix="dvn-key-history-") as folder:
-        run(Path(sys.argv[1]).resolve(), Path(folder))
-    print("CSV and Parquet histories matched the exported versions")
+        run(binary, Path(folder))
+    for resolution in ("ours", "theirs"):
+        with tempfile.TemporaryDirectory(prefix="dvn-key-merge-") as folder:
+            check_merge(binary, Path(folder), resolution)
+    print("CSV and Parquet histories and merge authors matched the exported versions")

@@ -23,8 +23,9 @@ files or history takes priority over measurements.
   for previously shared history.
 - [Keyed history](docs/investigations/tables.md#check-keyed-changes-back-to-a-git-tag)
   matched independent readings of CSV and Parquet exports on Windows.
-  Next, check a correction made on two branches and resolved in Git.
-  Verify that the history attributes the selected value to its author.
+  A fresh clone attributed the correction to the selected author
+  for both Git conflict resolutions. Next, check a third value
+  introduced during resolution, including a reordered table.
 
 ## Measure the cost of saving a small change
 

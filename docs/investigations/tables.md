@@ -332,6 +332,15 @@ Reordering produced no change to the selected observation. At the
 duplicate both logs exited 2 with `duplicate-key` and both diffs
 explained the ambiguous key without reporting a row count.
 
+The same check now gives Alice and Bob different corrections to
+`001004` on separate branches. A third author resolves the Git conflict
+in `dvn.lock` once with `--ours` and once with `--theirs` in separate
+projects. In fresh Windows clones, both formats restored the selected
+bytes and `log --key` at the Git tag returned just the original entry
+and the selected author's correction. All eight exports matched.
+The commit IDs, authors and values agreed with the writers' records
+and independent readings. Both clones passed `verify` and `fsck`.
+
 ### Check the cost of reading a second Parquet piece
 
 **2026-12-29.** In [ten generated histories](../../benchmarks/history.md#when-a-parquet-key-spans-pieces),

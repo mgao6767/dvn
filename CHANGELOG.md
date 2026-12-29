@@ -6,6 +6,7 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 
 ## Unreleased
 
+- **Keep rebase plans private.** Interactive rebase creates a fresh temporary file for each plan. An invalid editor command no longer leaves commit subjects behind.
 - **Keep independent files during checkout recovery.** An interrupted checkout could remove a file created before installation when its bytes matched the intended version. Recovery now checks how far checkout got and remembers a withdrawal across retries.
 - **Follow fixed-width IPAC observations.** `show`, `diff` and `log --key` read aligned IPAC headers, column-specific missing values and literal bars in captions. Existing [table IDs](FORMAT.md#table-ids) stay valid. `show --table-id` notes when the ID describes the original delimited interpretation.
 - **Read delimited rows across chunks.** A UTF-8 byte order mark split across chunks could make a quoted newline end the record early. `dvn log --key` now scans delimited rows without building a separate index of their positions.

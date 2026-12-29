@@ -536,6 +536,7 @@ dependencies = [
  "rust_xlsxwriter",
  "serde_json",
  "shlex",
+ "tempfile",
  "terminal_size",
 ]
 

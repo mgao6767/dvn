@@ -174,14 +174,12 @@ pub(super) fn rebase(cx: Context<'_>, args: Rebase) -> Result<i32> {
             "git rebase moves the commits of the project, and dvn.lock with them",
         ));
     }
-    let folder = std::env::temp_dir();
     let done = match (proceed, skip, abort) {
         (true, ..) => repo.sequence_continue(true)?,
         (_, true, _) => repo.sequence_skip(true)?,
         (_, _, true) => repo.sequence_abort(true)?,
         _ => {
-            let mut ask =
-                |commits: &[(String, String)]| todo::edit(folder.as_path(), commits, cx.json);
+            let mut ask = |commits: &[(String, String)]| todo::edit(commits, cx.json);
             let plan: Option<dvn_core::Plan<'_>> = match interactive {
                 true => Some(&mut ask),
                 false => None,

@@ -10,14 +10,7 @@ history takes precedence over performance work. See the
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Give the rebase editor a private working file
-
-**2026-12-29.** A malformed editor command left the list of commits
-in the temporary directory. [The editor](dvn-cli/src/todo.rs) writes
-to a name based on the process ID. Protect earlier files and check
-cleanup when starting, running or reading the editor fails.
-
-## 3. Resolve an interactive rebase plan once
+## 2. Resolve an interactive rebase plan once
 
 **2026-12-29.** [Rebase](dvn-core/src/sequence.rs) formats and scans
 the entire list of IDs again for each edited line. Measure large
@@ -25,6 +18,16 @@ plans and small controls. Preserve ambiguity checks, the user's
 order and the branch, files, index and reflog on rejection.
 
 ## Completed investigations
+
+### Give the rebase editor a private working file
+
+**2026-12-29.** A malformed editor command left commit subjects in
+the temporary directory. [The editor](dvn-cli/src/todo.rs) now creates
+a unique file and closes it before editing. [Interactive tests](dvn-cli/tests/later/interactive.rs)
+cover cleanup and interruption. Five error paths left no temporary
+file and kept the branch, working file, status and reflog unchanged.
+Git 2.45.2 keeps a rejected plan for editing after checkout. dvn
+validates the plan before switching branches.
 
 ### Bound temporary storage for multi-column keys
 

@@ -1,6 +1,7 @@
 //! What the design left for later: `commit --amend`, the reflog, cherry-pick, rebase and
 //! the stash. Each also at every point where it can be interrupted.
 
+mod interactive;
 mod more;
 mod replay;
 mod stash;

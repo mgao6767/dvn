@@ -1,6 +1,6 @@
 //! The list of an interactive rebase, as Git writes it, and the editor that changes it.
 use dvn_core::{EDIT, Error, FIXUP, PICK, Result, SQUASH};
-use std::{fs, path::Path, process::Command};
+use std::{fs, io::Write, path::Path, process::Command};
 
 const HELP: &str = "
 # Commands:
@@ -80,18 +80,23 @@ fn editor() -> Result<Vec<String>> {
 ///
 /// With `apart`, what the editor prints goes where messages go, so that the answer of
 /// dvn stays all that is on the standard output.
-pub fn edit(folder: &Path, commits: &[(String, String)], apart: bool) -> Result<Vec<(u8, String)>> {
-    let path = folder.join(format!("dvn-rebase-todo-{}.txt", std::process::id()));
-    fs::write(&path, text(commits))?;
+pub fn edit(commits: &[(String, String)], apart: bool) -> Result<Vec<(u8, String)>> {
     let words = editor()?;
+    let mut list = tempfile::Builder::new()
+        .prefix("dvn-rebase-todo-")
+        .suffix(".txt")
+        .tempfile()?;
+    list.write_all(text(commits).as_bytes())?;
+    // Close the file for editors that replace it. The path is still
+    // ours to remove when the editor returns or fails to start.
+    let path = list.into_temp_path();
     let mut command = Command::new(&words[0]);
     command.args(&words[1..]).arg(&path);
     if apart {
         command.stdout(std::io::stderr());
     }
-    let status = command.status();
-    let done = match status {
-        Ok(status) if status.success() => fs::read_to_string(&path).map_err(Error::from),
+    match command.status() {
+        Ok(status) if status.success() => read(&fs::read_to_string(&path)?),
         Ok(_) => Err(Error::invalid(format!(
             "the editor {} did not end well, so nothing was done",
             words[0]
@@ -102,7 +107,5 @@ pub fn edit(folder: &Path, commits: &[(String, String)], apart: bool) -> Result<
                 "set EDITOR, or GIT_SEQUENCE_EDITOR as for Git",
             ),
         ),
-    };
-    let _ = fs::remove_file(&path);
-    read(&done?)
+    }
 }

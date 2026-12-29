@@ -163,6 +163,93 @@ fn an_interrupted_rm_keeps_the_files_and_index_together() {
 }
 
 #[test]
+fn an_independent_file_can_match_the_intended_checkout() {
+    for point in ["plan", "staged-0", "prepared"] {
+        let s = two_versions();
+        s.ok(&["rm", "--", "a"]);
+        s.ok(&["commit", "-a", "-m", "remove a"]);
+        let head = s.read(".dvn/HEAD");
+        crash(&s, &["checkout", "HEAD~1", "--", "a"], point);
+        s.write("a", b"updated");
+        for _ in 0..2 {
+            s.ok(&["recover"]);
+            assert_eq!(s.read("a"), b"updated", "{point}");
+            assert_eq!(s.read(".dvn/HEAD"), head, "{point}");
+        }
+        s.ok(&["verify"]);
+    }
+
+    // The old file has moved, but the replacement is still in staging.
+    let s = two_versions();
+    crash(&s, &["checkout", "HEAD~1", "--", "a"], "backup-0");
+    s.write("a", b"a");
+    assert_eq!(s.run(&["recover"]).status.code(), Some(3));
+    assert_eq!(s.read("a"), b"a");
+    fs::rename(s.0.join("a"), s.0.join("draft")).unwrap();
+    s.ok(&["recover"]);
+    assert_eq!(s.read("draft"), b"a");
+    assert_eq!(s.read("a"), b"updated");
+    s.ok(&["verify"]);
+}
+
+#[test]
+fn a_crash_during_withdrawal_does_not_repeat_the_move() {
+    for added in [true, false] {
+        let s = two_versions();
+        if added {
+            s.ok(&["rm", "--", "a"]);
+            s.ok(&["commit", "-a", "-m", "remove a"]);
+        }
+        let head = s.read(".dvn/HEAD");
+        crash(&s, &["checkout", "HEAD~1", "--", "a"], "install-0");
+        let target = s.read("a");
+        crash(&s, &["recover"], "withdraw-0");
+        assert!(!s.0.join("a").exists());
+        s.write("a", &target);
+        if !added {
+            assert_eq!(s.run(&["recover"]).status.code(), Some(3));
+            fs::rename(s.0.join("a"), s.0.join("draft")).unwrap();
+        }
+        for _ in 0..2 {
+            s.ok(&["recover"]);
+            assert_eq!(s.read(if added { "a" } else { "draft" }), target);
+            if !added {
+                assert_eq!(s.read("a"), b"updated");
+            }
+            assert_eq!(s.read(".dvn/HEAD"), head);
+            assert_eq!(
+                fs::read_dir(s.0.join(".dvn/transactions")).unwrap().count(),
+                0
+            );
+        }
+        s.ok(&["verify"]);
+    }
+}
+
+#[test]
+fn retrying_rollback_keeps_a_file_recreated_after_withdrawal() {
+    let s = two_versions();
+    s.ok(&["rm", "--", "b"]);
+    s.ok(&["commit", "-a", "-m", "remove b"]);
+    let head = s.read(".dvn/HEAD");
+    crash(&s, &["checkout", "HEAD~2", "--", "."], "install-1");
+    assert_eq!(s.read("b"), b"b");
+    s.write("a", b"later");
+    assert_eq!(s.run(&["recover"]).status.code(), Some(3));
+    assert!(!s.0.join("b").exists());
+    fs::rename(s.0.join("a"), s.0.join("draft")).unwrap();
+    s.write("b", b"b");
+    for _ in 0..2 {
+        s.ok(&["recover"]);
+        assert_eq!(s.read("draft"), b"later");
+        assert_eq!(s.read("a"), b"updated");
+        assert_eq!(s.read("b"), b"b");
+        assert_eq!(s.read(".dvn/HEAD"), head);
+    }
+    s.ok(&["verify"]);
+}
+
+#[test]
 fn unexpected_external_edit_during_recovery_preserves_backups() {
     let s = two_versions();
     crash(&s, &["checkout", "HEAD~1", "--", "."], "install-0");

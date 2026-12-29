@@ -1,5 +1,5 @@
 //! Use the published state to decide which working files survive an interrupted installation.
-use super::{FOLDER, Plan, export::prepare_parents, move_synced};
+use super::{FOLDER, PREPARING, Plan, export::prepare_parents, move_synced};
 use crate::{Error, Recovery, Repo, Result, bad, format::*, paths, scan};
 use std::{fs, path::Path};
 
@@ -36,6 +36,8 @@ impl Repo {
                 .about(was));
             }
         }
+        let preparing = dir.join(PREPARING);
+        let staging = preparing.try_exists()?;
         let conflict = |p: &str, stage: &Path| {
             Error::conflict(format!(
                 "an interrupted checkout cannot be undone, because {p} changed since. Move it to a new name first. What it was before is in {}",
@@ -79,29 +81,28 @@ impl Repo {
                     fs::remove_file(&backup)?;
                     sync_dir(&stage)?;
                 }
-            } else if has_backup {
+            } else if has_backup || c.old.is_none() {
+                let installed = !staging && c.new.is_some() && !temp.try_exists()?;
+                if !installed && !has_backup {
+                    continue;
+                }
                 let work = self.root.join(&c.path);
                 let actual = self.working_id(&c.path, None)?;
-                if actual.is_some() {
-                    if actual != c.new {
-                        return Err(conflict(&c.path, &stage));
-                    }
-                    fs::remove_file(&work)?;
-                    sync_dir(work.parent().unwrap())?;
+                if installed && actual == c.new {
+                    // Reverse the installation. The staged file tells a
+                    // retry to leave even an identical later edit alone.
+                    move_synced(&work, &temp)?;
+                    stop(&format!("withdraw-{n}"));
+                } else if has_backup && actual.is_some() {
+                    return Err(conflict(&c.path, &stage));
                 }
-                prepare_parents(&self.root, &c.path)?;
-                move_synced(&backup, &work)?;
-            } else if c.old.is_none() && !temp.try_exists()? {
-                // Withdraw an installed addition. Any other content belongs to the user.
-                let work = self.root.join(&c.path);
-                if self.working_id(&c.path, None)? == c.new {
-                    fs::remove_file(&work)?;
-                    sync_dir(work.parent().unwrap())?;
+                if has_backup {
+                    prepare_parents(&self.root, &c.path)?;
+                    move_synced(&backup, &work)?;
                 }
             }
-            // Without a backup the original was never moved, or is already back in place.
-            // Keep staged files until the recovery decision itself is durable.
         }
+        // Keep staged files until the recovery decision itself is durable.
         sync_dir(&dir)?;
         fs::remove_file(&active)?;
         sync_dir(active.parent().unwrap())?;
@@ -115,6 +116,9 @@ impl Repo {
                 fs::remove_dir(&stage)?;
                 sync_dir(stage.parent().unwrap())?
             }
+        }
+        if staging {
+            fs::remove_file(preparing)?;
         }
         if folder.try_exists()? {
             fs::remove_file(folder)?

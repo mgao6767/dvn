@@ -5,20 +5,30 @@ question and check what has already landed. A reproduced risk to data or
 history takes precedence over performance work. See the
 [engineering guide](docs/engineering.md) for how to judge a change.
 
-## 1. Protect independently created files during recovery
-
-**2026-12-29.** Stop at `plan` before checkout stages an addition,
-then independently create the file with the bytes of the target.
-Two recoveries removed the file. Different bytes survived. Distinguish
-preparation from installation and test a retry after partial rollback.
-
-## 2. Check overlapping restores on macOS
+## 1. Check overlapping restores on macOS
 
 **2026-12-29.** The controlled restore case below passes on Windows
 and Linux. Repeat it on APFS. Check locks, replacement and recovery
 before and after publication with an independent edit present.
 
+## 2. Give the checkout journal one owner
+
+**2026-12-29.** Installation, recovery and cleanup each interpret
+staging paths. Pin the earlier J and W journal bytes, then share path
+and phase decisions. Keep the order of moves visible to the caller.
+
 ## Completed investigations
+
+### Protect independently created files during recovery
+
+**2026-12-29.** An identical file disappeared after a stop at
+`plan`, between backup and installation, and on retry after a
+partial rollback. [Recovery](dvn-core/src/checkout/recover.rs) now
+checks preparation and reverses installation into staging. The
+[16 recovery tests](dvn-cli/tests/workflow/recovery.rs) passed on
+NTFS, ext4 and tmpfs, including crashes during withdrawal. Staged
+checkout restored the same bytes and index state as Git. Earlier
+journals lack evidence of unfinished preparation.
 
 ### Bound a short keyed listing
 
@@ -147,17 +157,9 @@ overwritten by the value under observation, producing one revision
 instead of two. The edit now always targets a different row. All
 benchmark modes passed.
 
-A standalone Windows unit test binary still referred to the earlier
-source copy used for comparison. Rebuilding that target restored
-the current list of 264 tests in place of 235. All six group tests
-passed there. The workspace had used the current sources throughout.
-
-On Windows, 750 workspace tests passed, including all 746 that
-passed before. Nine remained ignored. On Ubuntu 26.04 under WSL2,
-144 table and command tests passed with two ignored. Formatting,
-Clippy and documentation checks passed. All 2,205 public declarations
-matched. The ordinary build checked 112 pairs, 224 restores and 16
-restores of damaged files. All 3,168,341 reference cells agreed.
+Rebuilding a stale standalone Windows test target restored all 264
+tests including the six group tests. The workspace passed 750 tests
+on Windows. Under WSL2, 144 table and command tests passed.
 
 ### Check a literal quote before a separator
 

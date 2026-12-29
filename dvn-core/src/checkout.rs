@@ -25,6 +25,9 @@ use std::{
 /// Beside the files of a checkout whose repository is outside the working folder: which
 /// folder that is, since nothing else ties them together.
 pub(crate) const FOLDER: &str = "folder";
+/// Until all targets have been staged, a missing new-N cannot tell us
+/// whether an addition was installed. No working file has moved yet.
+pub(crate) const PREPARING: &str = "preparing";
 fn text(path: &Path) -> Result<&str> {
     path.to_str().ok_or_else(|| {
         Error::invalid("the name of the working folder is not UTF-8").named("unsupported-path")
@@ -77,6 +80,12 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
+    fn adds_files(&self) -> bool {
+        self.changes
+            .iter()
+            .any(|c| c.old.is_none() && c.new.is_some())
+    }
+
     fn stage(&self, repo: &Repo, n: usize) -> PathBuf {
         let c = &self.changes[n];
         if c.local_stage {
@@ -335,6 +344,10 @@ impl Repo {
             fs::create_dir(&stage)?;
             sync_dir(stage.parent().unwrap())?;
         }
+        if plan.adds_files() {
+            synced_new(&dir.join(PREPARING), &[])?;
+            sync_dir(&dir)?;
+        }
         publish(&self.db.join("transactions/active"), &plan.bytes()?)?;
         stop("plan");
         Ok(plan)
@@ -342,6 +355,14 @@ impl Repo {
     /// Recheck each working file just before replacing it. If one changed
     /// after preflight, recovery can still restore the earlier paths.
     fn replace_files(&self, plan: &Plan) -> Result<()> {
+        // Every new-N is durable. From here on, only installation
+        // can take an addition out of its staging directory.
+        if plan.adds_files() {
+            let dir = self.db.join("transactions").join(&plan.dir);
+            fs::remove_file(dir.join(PREPARING))?;
+            sync_dir(&dir)?;
+            stop("prepared");
+        }
         for (n, c) in plan.changes.iter().enumerate() {
             prepare_parents(&self.root, &c.path)?;
             if self.working_id(&c.path, None)? != c.old {

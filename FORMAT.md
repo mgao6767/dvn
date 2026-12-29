@@ -312,7 +312,28 @@ On a fetch or push with tag updates, dvn publishes a framed R record at `transac
 
 `ORIG_HEAD` is an optional local file containing the 64 hexadecimal digits of the tip before a reset, merge or rebase. It is written after the state change on a best-effort basis. It does not keep an object alive.
 
-A journal in `transactions/active` references an exclusively created transaction directory. For zero-based change N, `new-N` holds the fully decoded target and `old-N` holds the renamed original. Their presence and expected content identify progress between renames. For changes on a separate Unix mount, the W journal uses the J layout with a trailing u8 location flag in each change entry. A value of one places that entry's stage directory in the target's parent, named `.dvn-<transaction directory name>-N`. Zero selects the central transaction directory. The durable journal precedes reconstruction and all worktree renames. Old HEAD rolls back the change list in reverse order. New HEAD completes cleanup, whatever the working files hold by then. During a rollback, a backup whose original path now holds unknown content is a conflict: recovery keeps both and surfaces a diagnostic. An entry without a backup was never moved, or has already been restored, so its working file is left alone. Published commit, file and chunk IDs remain addressable through the tip's parent chain.
+A journal in `transactions/active` references an exclusively created transaction directory. For zero-based change N, `new-N` holds the fully decoded target and `old-N` holds the renamed original. Their presence and expected content identify progress between renames. For changes on a separate Unix mount, the W journal uses the J layout with a trailing u8 location flag in each change entry. A value of one places that entry's stage directory in the target's parent, named `.dvn-<transaction directory name>-N`. Zero selects the central transaction directory.
+
+The durable journal precedes reconstruction and all working file moves.
+For a checkout that adds files, dvn creates and syncs an empty
+`preparing` file in the transaction directory before publishing the
+journal. It removes that marker and syncs the directory after all
+`new-N` files are durable and before the first move. Earlier J and W
+journals have the same layout but no marker.
+
+Old HEAD rolls back changes in reverse order. A missing `new-N` can
+indicate installation only once preparation is over. To withdraw an
+installed file, its contents must match the target. Move it back to
+`new-N` so recovery can resume without withdrawing a later edit.
+An existing `old-N` must match the recorded original. Restore it
+only to an empty path. If a working file blocks that move, preserve
+both files and report the conflict. With no backup, leave an existing
+original alone.
+
+New HEAD completes cleanup, whatever the working files hold by then.
+Keep staged files until removal of the active journal is durable.
+Published commit, file and chunk IDs remain addressable through the
+tip's parent chain.
 
 ## Tags, seen files and the lock
 

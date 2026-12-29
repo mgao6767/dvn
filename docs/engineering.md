@@ -276,9 +276,11 @@ the entire selection, including local edits and space on each volume.
 [Installation](../dvn-core/src/checkout.rs) records the old and new
 states in the journal, stages the replacements and rechecks each path
 immediately before moving it. [Recovery](../dvn-core/src/checkout/recover.rs)
-uses the published `HEAD` to
-decide whether to undo the moves or finish cleanup. Keep those steps in
-that order when adding another use of checkout.
+uses the published `HEAD` to decide whether to undo the moves or
+finish cleanup. A missing staged file means installation only after
+preparation finishes. To withdraw a file, reverse its rename and
+keep it in staging until the journal is retired. A retry must leave
+a new working file alone even when its bytes match the target.
 
 ### When a push loses its reply
 

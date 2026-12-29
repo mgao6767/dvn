@@ -30,11 +30,12 @@ pub(crate) fn single<T: Text>(
         Err(why) => return Ok(Err(why)),
     };
     let named = start.names || names_among(wanted.iter(), &start.first);
-    let mut sheet = Sheet::new(&lines, start, named);
+    let mut sheet = Sheet::new(&lines, &start, named);
+    drop(start);
     sheet.book = format;
     match job {
         Job::Rows(visit) => {
-            let sheet = match sheet.scan(&mut lines, false, |_, _| Ok(()))? {
+            let sheet = match sheet.index(&mut lines, false)? {
                 Ok(sheet) => sheet,
                 Err(why) => return Ok(Err(why)),
             };
@@ -43,7 +44,7 @@ pub(crate) fn single<T: Text>(
         }
         Job::Lookup(query) => {
             let (mut key, selected) = query.resolve(&sheet.names)?;
-            let read = sheet.scan(&mut lines, false, |at, fields| {
+            let read = sheet.scan(&mut lines, false, |at, _, fields| {
                 let mut parts = fields.clone();
                 let mut next = 0;
                 for field in &key.fields {

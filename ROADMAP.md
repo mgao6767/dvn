@@ -13,54 +13,64 @@ before and after publication with an independent edit present.
 
 ## 2. Distinguish fixed-width IPAC tables from delimited text
 
-**2026-12-29.** A four-line IPAC header supplies column positions,
-types, units and per-column missing values. The [text reader](dvn-core/src/table/csv.rs)
-showed 12 generated files as six-column CSV. The same 12 with a
-leading comment appeared as one column and already had `t1` IDs.
-One of each restored byte for byte.
+**2026-12-29.** IPAC uses four aligned lines for column positions,
+types, units and missing values. The [text reader](dvn-core/src/table/csv.rs)
+showed 12 files as six-column CSV. The same 12 with a leading comment
+appeared as one column with `t1` IDs. One of each restored exactly.
 
 A local prototype requiring aligned headers and blank separators
-accepted all 24 files. It rejected 168 variants with misplaced bars,
-unknown types, missing headers, short rows, ambiguous boundaries or
-pipe-delimited records. It also rejected all 74 small ASCII files
-checked in the installed Astropy package, including one ambiguous
-IPAC file and one without rows.
+accepted all 24 files. It rejected 168 invalid or ambiguous variants
+and all 74 small ASCII files checked in the installed Astropy package,
+including one ambiguous IPAC file and one without rows. It agreed with
+Astropy across all 10,632 two-piece splits, including CRLF and absent
+final newlines.
 
-A local decoder agreed with Astropy across all 10,632 two-piece
-splits of the 24 files, including CRLF and absent final newlines.
-But two valid IPAC tables can share a [delimited ID](FORMAT.md#table-ids)
+Two valid IPAC tables can share a [delimited ID](FORMAT.md#table-ids)
 while holding different values. Swapping the units and missing-value
 lines turned a missing caption into the text `null`. With a leading
 comment these lines were ordinary rows of one column, so their order
 did not affect `t1`. Without a comment, three bars inside each caption
-made a two-column example a valid delimited table too. Swapping the
-same two lines changed a missing ID to `001004`. Astropy agreed on
-each change under all three boundary rules.
+made a two-column example valid delimited text too. Swapping the
+same lines changed a missing ID to `001004`. Astropy agreed under
+all three boundary rules.
 
-Keep ambiguous files as text. In 160 unquoted examples without
-comments, the [delimiter check](dvn-core/src/rows/records.rs) chose
-the bars in the header. All 120 files with a different number of
-bars on at least one data line had no table ID. The 40 with the
-same count on every line already had IDs. Astropy read all 160.
-
-In a two-column file, changing a caption from `one|two|3|4` to
-`alpha` and back to `one|two|3|5` took the file from a `t1` ID to
-no table ID and back. Astropy kept the same row ID throughout.
+In 160 unquoted examples without comments, the [delimiter check](dvn-core/src/rows/records.rs)
+chose the header bars. Only the 40 with the same count on every line
+had IDs. Changing a caption from `one|two|3|4` to `alpha` and back to
+`one|two|3|5` lost and regained an ID. Astropy kept the same row ID.
 In both directions `diff` reported one addition and one removal,
 `diff --key id` fell back to bytes and `log --key id=001004` refused
-the padded column name.
+the padded column name. [Quotes can hide a bar](dvn-cli/tests/ident/mod.rs).
+The caption `"a|b"|c|d|e` already has an ID despite its four bars.
 
-[Quotes can hide a bar](dvn-cli/tests/ident/mod.rs) from the delimited
-reader. The caption `"a|b"|c|d|e` already has a table ID in a two-column
-example where counting all four bars would select the wrong reader.
-An exploratory check limited to the first 64 KiB accepted 90 of 324
-Astropy examples by requiring an unquoted first data row incompatible
-with the header's delimiter count. It left all 180 existing IDs alone
-and declined 54 files without IDs. A later row can still be malformed.
-Next, validate each row as it is read and refuse ambiguous changes of
-format across revisions. Keep previews bounded above 1 GiB.
+A 64 KiB probe required an unquoted first data row incompatible with
+the header's delimiter count. A local streaming trial agreed with
+Astropy on all 90 accepted examples of 324, leaving 180 existing
+IDs and 54 other files alone. Of 2,592 caption edits it detected
+360 changes, refused 720 transitions between readers and left 1,512
+to the existing reader. It also read eight integer and missing-value
+tables, reported the right line for 144 later errors and took 696
+bytes for 20 rows from an unbounded stream.
+
+Two builds agreed on 15 histories mixing ordinary CSV and three
+IPAC captions. When the row came from parent one, the other side
+was skipped. A required unreadable parent or earlier file before a
+deletion was named at its revision. Next, preserve that behaviour
+in the [history walk](dvn-core/src/history/simplify.rs) and test a
+bounded preview of a file over 1 GiB before enabling a reader.
 
 ## Completed investigations
+
+### Read delimited records once during key lookup
+
+**2026-12-29.** The [record reader](dvn-core/src/table/csv/lines.rs)
+keeps the header for the scan and counts physical lines while finding
+records. A lookup no longer builds a seek index. [Tests](dvn-core/src/table/csv/tests.rs)
+check the bytes requested, backward seeks and late errors. Splitting
+a UTF-8 byte order mark could end a quoted record early. All splits
+now agree. Two builds gave identical answers for all 480 table ID,
+keyed diff and history checks on 160 files, including errors.
+[Timings](benchmarks/history.md#a-single-pass-over-delimited-rows) overlap.
 
 ### Reuse the Parquet columns that ruled out a match
 

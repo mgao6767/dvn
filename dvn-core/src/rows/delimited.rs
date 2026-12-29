@@ -1,13 +1,14 @@
 //! Split records and their fields. A doubled quote inside a quoted field
 //! keeps it open, even when the two quotes are in different pieces.
 
+const BOM: &[u8] = b"\xef\xbb\xbf";
+
 /// A quote after an ordinary character can be part of a measurement.
 /// At the beginning of a piece, the preceding byte is in the last piece.
 #[inline]
-fn opens(part: &[u8], at: usize, last: Option<u8>) -> bool {
+fn opens(part: &[u8], at: usize, last: Option<u8>, mark: Option<&[u8]>) -> bool {
     let before = if at == 0 { last } else { Some(part[at - 1]) };
-    before.is_none_or(|b| b",\t;|\"".contains(&b))
-        || last.is_none() && &part[..at] == b"\xef\xbb\xbf"
+    before.is_none_or(|b| b",\t;|\"".contains(&b)) || mark == Some(&part[..at])
 }
 
 /// The high bit of each byte of a word that is the same as in the other one.
@@ -123,7 +124,8 @@ impl Split<'_> {
         if self.records {
             while quotes != 0 {
                 let bit = quotes.trailing_zeros();
-                if mask >> 63 != 0 || opens(self.line, self.at + bit as usize / 8, None) {
+                if mask >> 63 != 0 || opens(self.line, self.at + bit as usize / 8, None, Some(BOM))
+                {
                     mask ^= u64::MAX << bit;
                 }
                 quotes &= quotes - 1;
@@ -169,15 +171,23 @@ pub(crate) struct Record {
     pub quoted: bool,
     pub breaks: u64,
     last: Option<u8>,
+    /// What remains if the preceding pieces were exactly a prefix
+    /// of the byte order mark. An empty suffix permits a quote next.
+    mark: Option<&'static [u8]>,
 }
 
 impl Record {
     /// How much of this part ends the record, or None if it goes on.
     pub fn end(&mut self, part: &[u8], table_id: bool) -> Option<usize> {
+        let mark = if self.last.is_none() {
+            Some(BOM)
+        } else {
+            self.mark
+        };
         for n in memchr::memchr2_iter(b'"', b'\n', part) {
             if part[n] == b'"' {
                 // The t1 definition counts every quote, even one in plain text.
-                if self.quoted || table_id || opens(part, n, self.last) {
+                if self.quoted || table_id || opens(part, n, self.last, mark) {
                     self.quoted = !self.quoted
                 }
             } else if !self.quoted {
@@ -186,6 +196,7 @@ impl Record {
                 self.breaks += 1
             }
         }
+        self.mark = mark.and_then(|rest| rest.strip_prefix(part));
         self.last = part.last().copied().or(self.last);
         None
     }

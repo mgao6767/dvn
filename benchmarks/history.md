@@ -483,6 +483,27 @@ column. For a missing key both builds also read the same amount.
 | 4 | One | 156 (153–167) | 163 (152–169) |
 | 4 | All 18 | 203 (198–219) | 173 (164–182) |
 
+### A single pass over delimited rows
+
+In two revisions of `funda.csv`, the header was `gvkey,fyear,at`
+followed by four million copies of `8,2,3`, all with LF endings.
+The last row, without a line break, changed from `001004,2020,500`
+to `001004,2020,501`. Both builds returned the same two changes
+in text and JSON.
+
+```sh
+dvn --memory 32MiB log --key gvkey=001004,fyear=2020 --columns at -- funda.csv
+```
+
+Over seven alternating Windows runs after warm-up, the median
+fell from 397 ms (379–401) to 385 ms (372–390). The ranges overlap.
+Median peak memory went from 16.15 to 15.84 MiB. The lookup no
+longer saves 15,626 seek positions per revision. The
+[reader test](../dvn-core/src/table/csv/tests.rs) counts bytes
+requested from 100-byte pieces. A 3,613-byte input went from
+3,813 bytes requested to 3,613. These counts include requests served
+from memory.
+
 ### A quote inside a measurement
 
 Five revisions of 300,000 rows held `id,width,item,yr,amount`. The

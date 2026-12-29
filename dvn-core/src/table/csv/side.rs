@@ -88,12 +88,12 @@ impl<'a, T: Text> Side<'a, T> {
             let Ok(Some(row)) = self.lines.next()? else {
                 return Err(bad("a row cannot be read again"));
             };
-            let bytes = &self.lines.buffer[row.clone()];
+            let bytes = &self.lines.buffer[row.range.clone()];
             let line = self.next.1;
-            self.next.1 += memchr::memchr_iter(b'\n', bytes).count() as u64;
+            self.next.1 += row.breaks;
             if self.columns.len() == 1 || !content(bytes).is_empty() {
                 self.next.0 += 1;
-                return Ok((row, line));
+                return Ok((row.range, line));
             }
         }
     }

@@ -6,6 +6,7 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 
 ## Unreleased
 
+- **Read delimited rows across chunks.** A UTF-8 byte order mark split across chunks could make a quoted newline end the record early. `dvn log --key` now scans delimited rows without building a separate index of their positions.
 - **Reuse an open repository after a failed operation.** A cancelled amendment no longer replaces the parent of the next commit. Merges keep both parents, and a rejected revert cannot label the next reflog entry. The Rust library restores temporary limits even if a callback panics.
 - **Follow one file with `dvn log --key`.** A directory or wildcard could give a misleading empty history. Supply the exact path, even for a deleted file. Ordinary `log` still accepts folders and patterns.
 - **Read the same table from disk and history.** `show` and `diff` recognise HDF5 superblocks in the first MiB even when a storage chunk ends before the signature.

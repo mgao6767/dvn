@@ -5,9 +5,13 @@
 //! the value without its quotes. A file in which any row has another number of fields is
 //! refused, because nobody could say which column a value belongs to.
 
+mod lines;
 mod side;
 mod single;
+#[cfg(test)]
+mod tests;
 
+use lines::Lines;
 use side::Side;
 pub(crate) use single::{Job, single};
 
@@ -16,7 +20,7 @@ use super::{
     layout::Format,
 };
 use crate::{
-    Result, bad,
+    Result,
     report::{Report, names_among},
     rows::{self, Text, fields, group},
 };
@@ -24,82 +28,13 @@ use std::{borrow::Cow, collections::BTreeSet, ops::Range};
 
 /// Rows between two places that are noted.
 const STEP: u64 = 256;
-/// Bytes that no row is longer than.
-const LONGEST: usize = 4 << 20;
 /// A length and a text, or `FAR` and a hash. With a tolerance, a long number
 /// follows its hash in full, without the spaces around it.
 const CELL: usize = 33;
 const FAR: u8 = 255;
-const NO_TEXT: &str = "the file is not lines of text";
 
 pub(crate) type Step<T> = Result<std::result::Result<T, String>>;
 
-/// Rows of a file, one after another from any place.
-struct Lines<T> {
-    text: T,
-    size: u64,
-    table_id: bool,
-    /// The bytes that follow `buffer` in the file.
-    at: u64,
-    buffer: Vec<u8>,
-    used: usize,
-}
-impl<T: Text> Lines<T> {
-    fn new(text: T, size: u64, table_id: bool) -> Self {
-        Self {
-            text,
-            size,
-            table_id,
-            at: 0,
-            buffer: Vec::new(),
-            used: 0,
-        }
-    }
-    fn place(&self) -> u64 {
-        self.at - (self.buffer.len() - self.used) as u64
-    }
-    fn seek(&mut self, to: u64) {
-        self.buffer.clear();
-        (self.at, self.used) = (to, 0)
-    }
-    /// Where the next row is in the buffer, with its line break. None at the end.
-    fn next(&mut self) -> Step<Option<Range<usize>>> {
-        let mut seen = self.used;
-        let mut record = rows::Record::default();
-        loop {
-            if let Some(n) = record.end(&self.buffer[seen..], self.table_id) {
-                let row = self.used..seen + n;
-                self.used = row.end;
-                return Ok(Ok(Some(row)));
-            }
-            seen = self.buffer.len();
-            if self.at >= self.size {
-                let row = self.used..seen;
-                self.used = seen;
-                return Ok(match row.is_empty() {
-                    true => Ok(None),
-                    false if record.quoted => Err("a quote is never closed".into()),
-                    false => Ok(Some(row)),
-                });
-            }
-            if seen - self.used > LONGEST {
-                return Ok(Err(match record.quoted {
-                    true => "a quote is not closed within 4 MiB".into(),
-                    false => "a line is longer than 4 MiB".into(),
-                }));
-            }
-            self.buffer.drain(..self.used);
-            seen -= self.used;
-            self.used = 0;
-            let part = self.text.after(self.at, self.size)?;
-            if part.is_empty() {
-                return Err(bad("a file ended too early"));
-            }
-            self.buffer.extend_from_slice(part);
-            self.at += part.len() as u64
-        }
-    }
-}
 fn content(row: &[u8]) -> &[u8] {
     let row = row.strip_suffix(b"\n").unwrap_or(row);
     row.strip_suffix(b"\r").unwrap_or(row)
@@ -171,29 +106,18 @@ struct Start {
 }
 impl Start {
     fn read<T: Text>(lines: &mut Lines<T>) -> Step<Self> {
-        let mut start = Vec::new();
-        for _ in 0..2 {
-            match lines.next()? {
-                Ok(Some(row)) => start.extend_from_slice(&lines.buffer[row]),
-                Ok(None) => {}
-                Err(why) => return Ok(Err(why)),
-            }
-        }
-        let seen = &lines.buffer[..lines.buffer.len().min(64 << 10)];
-        if seen.contains(&0) || start.contains(&0) {
-            return Ok(Err(NO_TEXT.into()));
-        }
-        lines.seek(0);
+        let table_id = lines.table_id;
+        let (first, start) = match lines.header()? {
+            Ok(header) => header,
+            Err(why) => return Ok(Err(why)),
+        };
         // A t1 ID has always taken its names from the first two physical lines.
-        let (comma, names) = match lines.table_id {
-            true => rows::sniff(&start),
-            false => rows::sniff_records(&start),
+        let (comma, names) = match table_id {
+            true => rows::sniff(start),
+            false => rows::sniff_records(start),
         };
         let comma = comma.unwrap_or(b',');
-        let Ok(Some(row)) = lines.next()? else {
-            return Ok(Err(NO_TEXT.into()));
-        };
-        let row = content(&lines.buffer[row]);
+        let row = content(first);
         let row = row.strip_prefix(b"\xef\xbb\xbf").unwrap_or(row);
         Ok(Ok(Self {
             comma,
@@ -205,7 +129,7 @@ impl Start {
     }
 }
 impl Sheet {
-    fn new<T: Text>(lines: &Lines<T>, start: Start, named: bool) -> Self {
+    fn new<T: Text>(lines: &Lines<T>, start: &Start, named: bool) -> Self {
         let width = start.first.len();
         Self {
             widths: vec![CELL; width],
@@ -262,26 +186,40 @@ impl Sheet {
         }
         parts.counted(self.widths.len())
     }
+    /// Only callers that revisit rows need the sparse index.
+    fn index<T: Text>(self, lines: &mut Lines<T>, tolerance: bool) -> Step<Self> {
+        let mut places = Vec::new();
+        let read = self.scan(lines, tolerance, |n, place, _| {
+            if n.is_multiple_of(STEP) {
+                places.push(place);
+            }
+            Ok(())
+        })?;
+        Ok(read.map(|mut sheet| {
+            sheet.places = places;
+            sheet
+        }))
+    }
     /// Validate every record. A lookup can use its fields while they
     /// are here, without reading and decompressing the file again.
     fn scan<T: Text>(
         mut self,
         lines: &mut Lines<T>,
         tolerance: bool,
-        mut visit: impl FnMut(u64, rows::Split<'_>) -> Result<()>,
+        mut visit: impl FnMut(u64, (u64, u64), rows::Split<'_>) -> Result<()>,
     ) -> Step<Self> {
         let width = self.widths.len();
-        lines.seek(0);
         let (mut line, mut first) = (1, self.named);
         loop {
             let at = lines.place();
             let row = match lines.next()? {
-                Ok(Some(row)) => &lines.buffer[row],
+                Ok(Some(row)) => row,
                 Ok(None) => return Ok(Ok(self)),
                 Err(why) => return Ok(Err(format!("{why}, from line {} on", group(line)))),
             };
             let from = line;
-            line += memchr::memchr_iter(b'\n', row).count() as u64;
+            line += row.breaks;
+            let row = &lines.buffer[row.range];
             self.open = !row.ends_with(b"\n");
             let row = content(row);
             if std::mem::take(&mut first) || row.is_empty() && width > 1 {
@@ -298,9 +236,8 @@ impl Sheet {
             }
             if self.count.is_multiple_of(STEP) {
                 crate::watch::check()?;
-                self.places.push((at, from))
             }
-            visit(self.count, parts)?;
+            visit(self.count, (at, from), parts)?;
             self.count += 1
         }
     }
@@ -348,7 +285,7 @@ pub(crate) fn tables<T: Text + Send>(
             return Ok(Err(format!("the {which} version is empty")));
         }
         match Start::read(&mut Lines::new(open(new)?, size(new), false))? {
-            Ok(start) => starts.push(start),
+            Ok(start) => starts.push((new, start)),
             Err(why) => return Ok(Err(why)),
         }
     }
@@ -359,18 +296,12 @@ pub(crate) fn tables<T: Text + Send>(
     wanted.extend(opts.changed_in.iter().chain(&opts.columns));
     let named = starts
         .iter()
-        .any(|start| start.names || names_among(wanted.iter().copied(), &start.first));
-    let jobs: Vec<_> = [false, true].into_iter().zip(starts).collect();
-    let jobs: Vec<_> = jobs
-        .into_iter()
-        .map(|(new, start)| (new, std::sync::Mutex::new(Some(start))))
-        .collect();
-    let sheets = crate::parallel::map(readers.limits.0, &jobs, |(new, start)| {
-        let start = start.lock().unwrap().take();
-        let start = start.ok_or_else(|| bad("a file is read twice"))?;
+        .any(|(_, start)| start.names || names_among(wanted.iter().copied(), &start.first));
+    let sheets = crate::parallel::map(readers.limits.0, &starts, |(new, start)| {
         let mut lines = Lines::new(open(*new)?, size(*new), false);
-        Sheet::new(&lines, start, named).scan(&mut lines, opts.tolerance.is_some(), |_, _| Ok(()))
+        Sheet::new(&lines, start, named).index(&mut lines, opts.tolerance.is_some())
     });
+    drop(starts);
     let mut read = Vec::new();
     for (sheet, which) in sheets.into_iter().zip(["old", "new"]) {
         match sheet? {

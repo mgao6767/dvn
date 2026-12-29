@@ -177,6 +177,26 @@ fn a_literal_quote_can_recover_a_missing_separator() {
 }
 
 #[test]
+fn the_byte_order_mark_can_span_pieces_before_a_quoted_field() {
+    let row = b"\xef\xbb\xbf\"top\nbottom\",note\r\n";
+    for a in 0..row.len() {
+        for b in a..row.len() {
+            let mut record = Record::default();
+            assert_eq!(record.end(&row[..a], false), None);
+            assert_eq!(record.end(&row[a..b], false), None);
+            assert_eq!(record.end(&row[b..], false), Some(row.len() - b));
+            assert_eq!(record.breaks, 1);
+        }
+    }
+    // Neither an incomplete mark nor a mark after text starts a field.
+    for prefix in [b"\xef".as_slice(), b"\xef\xbb", b"X\xef\xbb\xbf"] {
+        let mut record = Record::default();
+        assert_eq!(record.end(prefix, false), None);
+        assert_eq!(record.end(b"\"top\nbottom\",note\n", false), Some(5));
+    }
+}
+
+#[test]
 fn escaped_quotes_and_line_breaks_keep_their_fields_after_a_measurement() {
     for comma in *b",;\t|" {
         let last = b"\"top \"\"left\"\"\r\nbottom\"";

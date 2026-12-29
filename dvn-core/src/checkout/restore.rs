@@ -61,8 +61,13 @@ impl Repo {
             }
             false => self.selected(rev, &target.tree, specs)?,
         };
-        // A file that is tracked while nothing of it is stored has no content to go back to.
-        let index = self.index()?;
+        // A named version can override even :index. Otherwise the
+        // default source already holds the whole index.
+        let index = if rev == crate::index::INDEX && !target.named {
+            &target.tree
+        } else {
+            &self.index()?
+        };
         let mut chosen = Vec::new();
         let open = self.state.merge.as_ref().map(|merge| &merge.conflicts);
         for p in selected {
@@ -84,6 +89,7 @@ impl Repo {
                         format!("dvn restore --theirs -- {word}"),
                     ));
             }
+            // A tracked path may have no stored content to go back to.
             match target.tree.contains_key(&p) || index.contains_key(&p) {
                 true => chosen.push(p),
                 false if specs.contains(&p) => return Err(self.no_file(rev, &p)),

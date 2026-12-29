@@ -96,6 +96,28 @@ fn a_named_version_cannot_stage_files_never_stored_here() {
 }
 
 #[test]
+fn a_named_index_can_leave_out_a_file_that_is_still_staged() {
+    let s = Sandbox::with(&[("a.csv", "one\n")]);
+    let path = paths_of(&["a.csv"]);
+    let mut repo = s.open();
+    s.write("a.csv", "two\n");
+    repo.add(&s.0, &path, crate::AddOptions::default(), |_| {
+        ControlFlow::Continue(())
+    })
+    .unwrap();
+    repo.name_version(crate::index::INDEX, &Lock::default())
+        .unwrap();
+    repo.restore_worktree(None, &path).unwrap();
+    assert!(!s.has("a.csv"));
+    // Without the name, the staged version is still available.
+    drop(repo);
+    let mut repo = s.open();
+    repo.restore_worktree(None, &path).unwrap();
+    assert_eq!(s.read("a.csv"), "two\n");
+    repo.verify().unwrap();
+}
+
+#[test]
 fn a_named_version_works_like_a_revision() {
     let (s, one, _) = branches();
     let mut repo = s.open();

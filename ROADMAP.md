@@ -10,16 +10,26 @@ history takes precedence over performance work. See the
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Resolve the index once per working file restore
+## 2. Select paths for diff without repeating the full scan
 
-**2026-12-30.** [Restore](dvn-core/src/checkout/restore.rs) resolves
-the index as its default source and builds it again to check which
-paths can be restored. Check how much of the 1.65 MiB read for a
-single file can be avoided. Preserve the precedence of [named
-versions](dvn-core/src/lock.rs), missing files, conflicts and staged
-deletions. Compare explicit sources and actual replacements.
+**2026-12-30.** [Diff](dvn-core/src/diff/select.rs) searches every
+name once per path argument. Measure the shared ordered lookup
+against one path, a folder, a pattern and an unrestricted comparison.
+Keep paths known only to the conflict map, count each once and
+reject a late unknown name before writing any report.
 
 ## Completed investigations
+
+### Resolve the index once per working file restore
+
+**2026-12-30.** [Restore](dvn-core/src/checkout/restore.rs) borrows
+the index when it is already the source. [One unchanged file](benchmarks/checkout.md#reuse-the-index-as-the-restore-source)
+fell from 65 to 58 ms and 1.65 to 1.32 MiB read. Explicit sources
+were unchanged. A [named version](dvn-core/src/lock_tests/tags.rs)
+can still override `:index` without disturbing the staged bytes.
+Both builds agreed on all 128 commands including saved state IDs,
+and on 156 damage cases and their retries. Six conflict and abort
+checkpoints agreed with Git 2.45.2.
 
 ### Avoid publishing an unchanged restore
 

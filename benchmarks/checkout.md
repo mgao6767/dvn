@@ -176,3 +176,25 @@ stayed the same. Median peak working sets were below 15 MiB.
 Both versions published a new generation for every replacement.
 Status, history, reflog and the unrelated edit agreed. No journal
 remained. Run `fsck` before and after the series.
+
+## Reuse the index as the restore source
+
+Repeat the [unchanged file and replacement tests](#restore-unchanged-files)
+with the Windows release build of `f983c97` and the build that
+borrows the resolved index. Include an explicit `--source HEAD`
+and an unknown path `no-such`. The latter must fail identically on
+every run. These are medians of seven runs for each build.
+
+| Restore | Before ms | After ms | Before reads MiB | After reads MiB |
+|---|---:|---:|---:|---:|
+| One working file | 65.0 | 57.9 | 1.65 | 1.32 |
+| Index and working file | 55.3 | 55.5 | 1.32 | 1.32 |
+| Explicit source | 62.9 | 62.6 | 1.65 | 1.65 |
+| Unknown path | 65.2 | 58.0 | 1.98 | 1.65 |
+| One replacement | 89.1 | 82.1 | 1.65 | 1.32 |
+
+The default restore of an unchanged file took 63.7–66.3 ms
+before and 57.2–58.7 ms after. Median peak working sets were
+13.95 and 13.23 MiB. The ranges overlapped for replacements
+and both explicit comparisons. Only replacements changed the
+published state. Output, files, status, history and reflog agreed.

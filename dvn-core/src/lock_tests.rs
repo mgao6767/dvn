@@ -195,6 +195,89 @@ fn a_merge_already_shared_by_080_keeps_its_id() {
 }
 
 #[test]
+fn a_new_commit_must_not_orphan_corrections_omitted_by_080() {
+    for (advance, tagged) in [(false, false), (false, true), (true, false), (true, true)] {
+        let s = Sandbox::with(&[("a.csv", "1\n")]);
+        let mut repo = s.open();
+        repo.start_lock().unwrap();
+        let first = s.lock();
+        repo.git_branch(Some("review".into()));
+        s.write("a.csv", "2\n");
+        repo.commit("theirs").unwrap();
+        let theirs = repo.lock().unwrap().clone();
+        drop(repo);
+        s.switch(&first);
+        let mut repo = s.open();
+        repo.checkout_lock(&[], false).unwrap();
+        repo.git_branch(Some("main".into()));
+        s.write("a.csv", "3\n");
+        repo.commit("ours").unwrap();
+        let ours = repo.lock().unwrap().clone();
+        let mut saves = Vec::new();
+        for (message, data) in [
+            ("original", "1\n"),
+            ("try again", "4\n"),
+            ("withdraw", "1\n"),
+        ] {
+            s.write("a.csv", data);
+            saves.push((repo.commit(message).unwrap().id, data));
+        }
+        let lock = repo.lock().unwrap().clone();
+        let last = lock.commit.as_deref().unwrap();
+        // Publish the merge as 0.8.0 did, with just the Git parents.
+        let merge = |r: &mut Repo, l: &Lock| {
+            r.git_merge(l, &[&ours, &theirs], 1, "resolve".into(), BTreeMap::new())
+                .unwrap()
+                .unwrap()
+        };
+        let mut files = lock.clone();
+        files.commit = None;
+        let old = merge(&mut repo, &files);
+        repo.store_merges().unwrap();
+        repo.set(|state| {
+            state
+                .refs
+                .insert("refs/remotes/origin/main".into(), parse(&old).unwrap());
+        })
+        .unwrap();
+        drop(repo);
+        let mut repo = s.open();
+        repo.git_branch(Some("main".into()));
+        assert_eq!(merge(&mut repo, &lock), old);
+        repo.git_merged(&old).unwrap();
+        assert_eq!(repo.log(None, &[]).unwrap().commits.len(), 4);
+        if tagged {
+            repo.tag("saved", last).unwrap();
+        }
+        if advance {
+            s.write("a.csv", "5\n");
+            if !tagged {
+                let head = repo.state_id;
+                let before = s.files();
+                let e = repo.commit("next").unwrap_err();
+                assert_eq!(e.name, "unprotected-corrections");
+                assert_eq!(next(&e), [format!("dvn tag saved-corrections {last}")]);
+                assert_eq!(s.files(), before);
+                assert_eq!(repo.state_id, head);
+                repo.tag("saved-corrections", last).unwrap();
+            }
+            let tip = repo.commit("next").unwrap().id;
+            assert_eq!(
+                repo.commit_obj(parse(&tip).unwrap()).unwrap().parent,
+                Some(parse(&old).unwrap())
+            );
+        }
+        repo.reflog_expire(crate::Expire::Now).unwrap();
+        repo.gc(false).unwrap();
+        for (id, data) in saves {
+            repo.export(&id, "a.csv", &s.0.join(&id)).unwrap();
+            assert_eq!(s.read(&id), data);
+        }
+        repo.verify().unwrap();
+    }
+}
+
+#[test]
 fn a_lock_keeps_the_ids_of_tables_if_it_says_so() {
     let id = "ab".repeat(32);
     let table = format!("t1:{}", "cd".repeat(32));

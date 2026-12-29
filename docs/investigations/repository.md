@@ -264,6 +264,25 @@ extra [mixed Git and dvn runs](../../dvn-cli/tests/mixed/mod.rs) passed with
 
 ## Merge and rebase
 
+### Protect corrections omitted by a published Git merge
+
+**2026-12-30.** The [four retention cases](review-2026-12-30.md#corrections-behind-a-git-tag)
+now have a [regression test](../../dvn-core/src/lock_tests.rs). It constructs
+the 0.8.0 merge using just the Git parents, then opens the repository
+again. Before the fix, the new commit succeeded without a tag. The
+[commit check](../../dvn-core/src/lock/history.rs) now uses the same
+starting points as [garbage collection](../../dvn-core/src/reflog.rs)
+on the proposed state, excluding reflogs.
+
+Repeated the Windows example with the installed 0.8.0 publisher,
+with and without a tag, and a current publisher without a tag.
+Only the untagged 0.8.0 case stopped. Exit 3 left the Git index,
+the lock, the working CSV, unstaged code and published graph unchanged.
+After tagging and retrying, all three cases exported all three saves
+by ID after explicit reflog expiry and collection. The submitted
+graph retained the same IDs and parents. All three passed `fsck`.
+The check cannot recover saves already missing from the author's clone.
+
 ### Compare each change once when planning a rebase
 
 **2026-12-30.** [Commit selection](../../dvn-core/src/sequence/rebase/order.rs)

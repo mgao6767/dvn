@@ -17,20 +17,13 @@ tests on APFS when a Mac is available.
 
 ## 1. Recover the history behind a Git tag
 
-All [eight ordinary clone cases](docs/investigations/review-2026-12-30.md#ordinary-repositories)
-passed. In the [Git merge test](docs/investigations/review-2026-12-30.md#corrections-behind-a-git-tag),
-the 0.8.0 publisher sent four of seven commits. Upgrading the recipient
-could only reveal corrections the publisher had sent. The author's
-[local recovery steps](docs/git.md#corrections-saved-during-a-git-merge)
-preserved all three corrections through garbage collection.
-
-After a later data commit, explicit reflog expiry and collection, the
-author could export **none of the three** without the local dvn tag.
-Keep the four retention cases as a regression test using a 0.8.0
-fixture. Check whether an upgraded author can detect at-risk saves
-before replacing the lock. Use an ordinary merge and one already
-protected by a tag as controls. Preserve the published merge ID,
-staged and unstaged edits and exact locked inputs.
+**2026-12-30.** The [retention tests](docs/investigations/repository.md#protect-corrections-omitted-by-a-published-git-merge)
+now cover the four 0.8.0 cases. A new commit that would leave the
+corrections protected only by reflogs stops with a command to tag them.
+An ordinary merge and an already tagged resolution proceeded. Check
+a nested merge and a clone that never received the corrections next.
+Keep the [author's recovery steps](docs/git.md#corrections-saved-during-a-git-merge)
+available for previously shared history.
 
 ## 2. Verify one observation from source to restored file
 

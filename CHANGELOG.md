@@ -18,6 +18,7 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 
 ### Git history and transfers
 
+- **Protect local corrections before the next commit.** If replacing a Git merge's lock would leave earlier saves protected only by the reflog, dvn stops with `unprotected-corrections` and suggests a tag. Create the tag and retry. Existing published IDs stay the same.
 - **Data saved during a Git merge.** `dvn log` and `dvn push` keep the corrections saved while a merge was open, even if the last correction restored the original bytes. In 0.8.0 a co-author could receive the right file but miss earlier corrections. Already shared merges keep their IDs. If you used 0.8.0 to share a merge, [protect missing corrections](https://github.com/mgao6767/dvn/blob/main/docs/git.md#corrections-saved-during-a-git-merge) in the original clone before the next data commit.
 - **Fetch only what changed.** When the remote branches are up to date, `dvn fetch` skips the history request. It still checks `dvn.lock`, picks up new tags on those branches and honours `--prune`.
 - **Skip unnecessary push requests.** If the branch and requested tags are already up to date, `dvn push` stops after reading the remote's references. `-u` still sets the upstream. A tag that conflicts with a remote branch is refused before any data is sent.

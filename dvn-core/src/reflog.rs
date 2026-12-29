@@ -2,7 +2,7 @@
 use crate::{
     Error, Repo, Result, bad,
     format::*,
-    model::{Commit, HEADS, Settings},
+    model::{Commit, HEADS, Settings, State},
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -284,22 +284,20 @@ impl Repo {
     }
     /// Where the commits start that the state names: by a branch, a tag or `HEAD`, as
     /// stashed, or as part of a sequence that is under way.
-    fn named_starts(&self, strict: bool) -> Result<Vec<Id>> {
-        let mut starts = if strict {
-            // A damaged tag can be the only name keeping a history alive.
-            let mut tips = self.branch_tips();
-            tips.extend(self.tags_by_commit()?.into_keys());
-            tips
-        } else {
-            self.starts()
-        };
-        starts.extend(&self.state.stash);
-        if let Some(sequence) = &self.state.sequence {
+    pub(crate) fn protected_starts(&self, state: &State) -> Result<Vec<Id>> {
+        let mut starts = state.branch_tips();
+        // A damaged tag can be the only name keeping a history alive.
+        starts.extend(self.tags_by_commit()?.into_keys());
+        Ok(Self::with_pending(state, starts))
+    }
+    fn with_pending(state: &State, mut starts: Vec<Id>) -> Vec<Id> {
+        starts.extend(&state.stash);
+        if let Some(sequence) = &state.sequence {
             starts.push(sequence.from);
             starts.extend(&sequence.todo);
             starts.extend(sequence.rebase.as_ref().map(|(_, onto)| *onto))
         }
-        Ok(starts)
+        starts
     }
     /// Older versions could collect a commit and leave its reflog entry.
     /// Only an absent record can be ignored during verification. Read and
@@ -341,19 +339,19 @@ impl Repo {
         mut visit: impl FnMut(Id, &Commit),
     ) -> Result<u64> {
         let mut seen = HashSet::new();
-        self.walk_history(
-            &self.named_starts(strict)?,
-            &mut seen,
-            &mut read,
-            &mut visit,
-        )?;
+        let starts = if strict {
+            self.protected_starts(&self.state)?
+        } else {
+            Self::with_pending(&self.state, self.starts())
+        };
+        self.walk_history(&starts, &mut seen, &mut read, &mut visit)?;
         let named = seen.len();
         self.walk_history(&self.logged_starts(&seen, strict)?, &mut seen, read, visit)?;
         Ok((seen.len() - named) as u64)
     }
     /// Roots for damage reporting, which continues past an unreadable commit.
     pub(crate) fn kept_starts(&self) -> Result<Vec<Id>> {
-        let mut starts = self.named_starts(true)?;
+        let mut starts = self.protected_starts(&self.state)?;
         starts.extend(self.logged_starts(&starts.iter().copied().collect(), true)?);
         Ok(starts)
     }

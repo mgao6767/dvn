@@ -116,6 +116,8 @@ In 0.8.0 a push could send the final files without the intermediate corrections.
 
 **Protect missing corrections before the next data commit.** Work in the clone where you saved them. Once a later commit replaces the lock, reflog expiry and garbage collection can remove the only remaining copies. Keep a backup and give the saved history a local tag before continuing.
 
+If `dvn commit` reports `unprotected-corrections`, run the suggested `dvn tag saved-corrections ID` and retry your commit. If the name is taken, choose another unused name. This protects the intermediate saves without changing the published merge. The check needs a merge that dvn can identify from Git and a lock that still names a locally held correction.
+
 1. Run `git show MERGE:dvn.lock` with the Git commit ID of the merge in place of `MERGE`.
 2. Copy the ID after `# dvn commit`, if present. Use it in place of `ID` in `dvn log --oneline ID`.
 3. If that history contains the correction, keep it locally with `dvn tag saved-corrections ID`. Use the ID of the correction itself with `dvn checkout CORRECTION --output earlier.csv -- loans.csv` to write a separate copy.

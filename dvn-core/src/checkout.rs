@@ -226,6 +226,9 @@ impl Repo {
                 let message = format!("Revert {}", hex(&undone));
                 let (commit, _) = self.new_commit(tree, &message, None)?;
                 state.set_tip(Some(commit));
+                if locked {
+                    self.check_corrections(state)?;
+                }
                 return Ok(Some(format!("revert: {message}")));
             }
             Goal::Switch(head, tip) => {

@@ -492,20 +492,23 @@ impl Repo {
     /// The commits that names start from: `HEAD`, every branch, and every tag that can be
     /// read and whose commit is here.
     pub(crate) fn starts(&self) -> Vec<Id> {
-        let mut starts = self.branch_tips();
+        let mut starts = self.state.branch_tips();
         let tags = self.tag_commits().into_iter();
         starts.extend(tags.filter(|id| self.commit_obj(*id).is_ok()));
-        starts
-    }
-    pub(crate) fn branch_tips(&self) -> Vec<Id> {
-        let mut starts: Vec<Id> = self.state.tip.into_iter().collect();
-        // The other side of a merge that is open may have lost its name since.
-        starts.extend(self.state.merge.as_ref().map(|merge| merge.theirs));
-        starts.extend(self.state.refs.values());
         starts
     }
     /// Every commit that a name leads to, each once: those of `HEAD` first.
     pub(crate) fn reached(&self) -> Result<Vec<Id>> {
         self.before(&self.starts())
+    }
+}
+
+impl State {
+    pub(crate) fn branch_tips(&self) -> Vec<Id> {
+        let mut starts: Vec<Id> = self.tip.into_iter().collect();
+        // The other side of a merge that is open may have lost its name since.
+        starts.extend(self.merge.as_ref().map(|merge| merge.theirs));
+        starts.extend(self.refs.values());
+        starts
     }
 }

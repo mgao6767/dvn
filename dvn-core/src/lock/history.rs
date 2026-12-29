@@ -2,7 +2,7 @@ use super::{Lock, parse::wrong};
 use crate::{
     Error, Repo, Result,
     format::*,
-    model::{Commit, Tree, save_tree, tree_id},
+    model::{Commit, State, Tree, save_tree, tree_id},
 };
 use std::collections::BTreeMap;
 
@@ -258,7 +258,36 @@ impl Repo {
         }
         self.history_tip()
     }
-    pub(crate) fn on_git_branch(&self, state: &mut crate::model::State) {
+    /// A published 0.8.0 merge can omit the commits named by its lock.
+    /// Check the names that will survive reflog expiry in the proposed state.
+    pub(crate) fn check_corrections(&self, state: &State) -> Result<()> {
+        let Some(merge) = self.git.merged else {
+            return Ok(());
+        };
+        let lock = self.needed()?;
+        let Some(id) = &lock.commit else {
+            return Ok(());
+        };
+        let saved = parse(id)?;
+        if saved == merge || self.commit_obj(merge)?.parents().any(|p| p == saved) {
+            return Ok(());
+        }
+        // A recipient may hold only the published merge. There is
+        // nothing to protect unless this clone still has the correction.
+        if self.pinned(lock)?.is_some() {
+            let starts = self.protected_starts(state)?;
+            if !starts.contains(&saved) && !self.before(&starts)?.contains(&saved) {
+                return Err(Error::conflict(format!(
+                    "the published Git merge omits corrections ending at {id}. Give them a tag before replacing dvn.lock"
+                ))
+                .named("unprotected-corrections")
+                .next("keep the corrections", format!("dvn tag saved-corrections {id}")));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn on_git_branch(&self, state: &mut State) {
         if self.git.writing {
             state.head = self
                 .git

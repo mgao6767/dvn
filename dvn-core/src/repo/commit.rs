@@ -419,6 +419,9 @@ impl Repo {
             }
             let (tip, action) = self.new_commit(saved.id, request.message, request.amend)?;
             state.set_tip(Some(tip));
+            if locked {
+                self.check_corrections(&state)?;
+            }
             (tip, Some(action))
         };
         let seen = follow.map(|(link, follows)| {

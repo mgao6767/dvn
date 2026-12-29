@@ -176,7 +176,7 @@ impl Sequence {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct State {
     pub generation: u64,
     /// The commit that `HEAD` stands for.

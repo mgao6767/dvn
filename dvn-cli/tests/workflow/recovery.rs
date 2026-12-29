@@ -99,6 +99,55 @@ fn a_reader_and_a_second_writer_wait_for_a_restore_to_publish() {
 }
 
 #[test]
+fn restoring_an_unchanged_file_keeps_the_published_state() {
+    let s = two_versions();
+    s.write("b", b"staged");
+    s.ok(&["add", "b"]);
+    s.write("b", b"later");
+    let head = s.read(".dvn/HEAD");
+    let restore = ["restore", "--", "a"];
+    s.ok(&restore);
+    assert_eq!(s.read(".dvn/HEAD"), head);
+    crash(&s, &restore, "unchanged-restore");
+    s.ok(&["recover"]);
+    assert_eq!(s.read(".dvn/HEAD"), head);
+    assert_eq!(s.read("a"), b"updated");
+    assert_eq!(s.read("b"), b"later");
+    s.ok(&["restore", "b"]);
+    assert_eq!(s.read("b"), b"staged");
+    s.ok(&["fsck"]);
+}
+
+#[test]
+fn matching_working_bytes_can_still_leave_an_index_change_to_publish() {
+    for point in ["before-head", "after-head"] {
+        let s = two_versions();
+        s.write("a", b"staged");
+        s.ok(&["add", "a"]);
+        s.write("a", b"updated");
+        let head = s.read(".dvn/HEAD");
+        let restore = ["restore", "-SW", "--", "a"];
+        crash(&s, &restore, point);
+        s.ok(&["recover"]);
+        assert_eq!(s.read(".dvn/HEAD") == head, point == "before-head");
+        assert_eq!(s.read("a"), b"updated");
+        s.ok(&["restore", "a"]);
+        if point == "before-head" {
+            assert_eq!(s.read("a"), b"staged");
+            s.write("a", b"updated");
+        } else {
+            assert_eq!(s.read("a"), b"updated");
+        }
+        s.ok(&restore);
+        let done = s.read(".dvn/HEAD");
+        s.ok(&restore);
+        assert_eq!(s.read(".dvn/HEAD"), done);
+        assert_eq!(s.ok(&["status", "--short"]), "");
+        s.ok(&["fsck"]);
+    }
+}
+
+#[test]
 fn interrupted_multifile_restore_converges_on_published_generation() {
     for point in [
         "plan",

@@ -107,6 +107,9 @@ impl Repo {
         action: Option<String>,
     ) -> Result<Vec<(String, FileState)>> {
         self.worktree()?;
+        // A stash can restore working files and still have an index to apply.
+        let restore =
+            action.is_none() && matches!(goal, Goal::Worktree(_) | Goal::Revision(_) | Goal::Lock);
         let (goal, more) = match goal {
             Goal::With(goal, more) => (*goal, Some(more)),
             goal => (goal, None),
@@ -116,7 +119,16 @@ impl Repo {
             changes,
             mut seen,
         } = self.preflight(target, selected, force, goal)?;
-        if matches!(goal, Goal::Lock) && changes.is_empty() && state.tracked == self.state.tracked {
+        if restore && changes.is_empty() && state == self.state {
+            // Keep the checks of an ordinary restore even when there is
+            // no generation to publish. A lock can name files we lack.
+            if !matches!(goal, Goal::Lock) {
+                self.store()?;
+                self.check_tips(&state)?;
+                self.mutation()?;
+                self.amend = None;
+            }
+            stop("unchanged-restore");
             if let Some(seen) = seen {
                 seen.save(&self.db);
             }

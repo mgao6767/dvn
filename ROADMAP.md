@@ -10,16 +10,31 @@ history takes precedence over performance work. See the
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Avoid publishing an unchanged restore
+## 2. Resolve the index once per working file restore
 
-**2026-12-30.** [Checkout](dvn-core/src/checkout.rs) writes a journal
-and a new generation to restore one unchanged file. On 8,192 paths
-this wrote 0.34 MiB. Check the entire proposed state before skipping
-a write. A matching file can still need a change to the index,
-conflicts or lock hints. Verify interruptions, retries, a pending
-amendment and an actual file replacement.
+**2026-12-30.** [Restore](dvn-core/src/checkout/restore.rs) resolves
+the index as its default source and builds it again to check which
+paths can be restored. Check how much of the 1.65 MiB read for a
+single file can be avoided. Preserve the precedence of [named
+versions](dvn-core/src/lock.rs), missing files, conflicts and staged
+deletions. Compare explicit sources and actual replacements.
 
 ## Completed investigations
+
+### Avoid publishing an unchanged restore
+
+**2026-12-30.** [Checkout](dvn-core/src/checkout.rs) checks the
+entire proposed state before skipping publication. [Restoring one
+file](benchmarks/checkout.md#restore-unchanged-files) fell from 73
+to 64 ms and saved 0.34 MiB of writes. A replacement still took
+about 77 ms. Both builds agreed across 128 commands, including 76
+refusals. Eight skipped generations differed only in the counter
+and its checksum. Across 156 damaged index and manifest cases,
+both refused the same 18 and every retry succeeded after repair.
+Thirteen checkpoints agreed with Git 2.45.2, including conflict
+resolution and abort. Tests interrupt [an unchanged restore and
+an index update](dvn-cli/tests/workflow/recovery.rs)
+and check [a pending amendment](dvn-core/src/tests/intent.rs).
 
 ### Share ordered path selection with working files
 

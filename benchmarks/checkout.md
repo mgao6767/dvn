@@ -143,3 +143,36 @@ commands still check every selected file on disk. The single name
 and folder ranges overlap across builds. Output, status, history,
 reflog and file bytes agreed. Both series passed `fsck` and left no
 transaction behind.
+
+## Restore unchanged files
+
+Use [the same Windows repository](#restore-many-paths-in-the-index)
+and compare the release build of `5952c2c` with a checkout that
+skips publication when the files and candidate state both match.
+After one warm-up per build, alternate seven measured runs each.
+Leave the system cache alone. Check the state ID before and after
+each invocation. Compare stdout, stderr and the working bytes.
+
+```sh
+dvn --json --memory 32 restore -- d/0001
+dvn --json --memory 32 restore -SW -- d/0001
+```
+
+For the second command, run it once first to clear any old status
+hint. For a long list restore every fourth file. For a replacement
+put `1,2` in place of `1,1` in the working copy of `d/0001` before
+each plain restore.
+
+| Selection | Before ms | After ms | Before writes MiB | After writes MiB |
+|---|---:|---:|---:|---:|
+| One working file | 73.4 | 64.4 | 0.34 | 0.00 |
+| Index and working file | 61.9 | 54.3 | 0.34 | 0.00 |
+| 2,048 working files | 914 | 908 | 0.34 | 0.00 |
+| One replacement | 76.4 | 76.9 | 0.34 | 0.34 |
+
+These are medians from process I/O counters and elapsed time.
+The long list and replacement timing ranges overlapped. Reads
+stayed the same. Median peak working sets were below 15 MiB.
+Both versions published a new generation for every replacement.
+Status, history, reflog and the unrelated edit agreed. No journal
+remained. Run `fsck` before and after the series.

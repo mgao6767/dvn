@@ -55,6 +55,20 @@ fn a_merge_always_has_its_own_parents() {
 }
 
 #[test]
+fn an_unchanged_restore_clears_a_pending_amendment() {
+    let (dir, mut repo) = example();
+    let base = repo.state.tip;
+    repo.amend().unwrap();
+    repo.restore_worktree(None, &["data".into()]).unwrap();
+    fs::write(dir.path().join("data"), "edit").unwrap();
+    repo.commit("new").unwrap();
+    assert_eq!(
+        repo.commit_obj(repo.state.tip.unwrap()).unwrap().parent,
+        base
+    );
+}
+
+#[test]
 fn a_cancelled_amendment_does_not_replace_the_parent_on_retry() {
     let (dir, mut repo) = example();
     let base = repo.state.tip;

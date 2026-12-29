@@ -273,6 +273,10 @@ state. See the [retry tests](../dvn-core/src/tests/intent.rs).
 
 For checkout, [preflight](../dvn-core/src/checkout/preflight.rs) checks
 the entire selection, including local edits and space on each volume.
+An unchanged restore can stop here only if the proposed state also
+matches. A file can already have the requested bytes while the index
+or an unresolved conflict still needs updating. A stash can apply
+its own index after restoring the working files.
 [Installation](../dvn-core/src/checkout.rs) records the old and new
 states in the [journal](../dvn-core/src/checkout/journal.rs), stages
 the replacements and rechecks each path

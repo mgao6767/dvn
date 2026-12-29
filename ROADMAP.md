@@ -10,17 +10,31 @@ history takes precedence over performance work. See the
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Share ordered path selection with working files
+## 2. Avoid publishing an unchanged restore
 
-**2026-12-30.** [Restore](dvn-core/src/checkout/restore.rs) builds
-a set of all known names, then searches it once per argument.
-[Add](dvn-core/src/index/add.rs) scans every tracked path for each
-argument. Measure these separately before reusing the ordered
-selector. Keep ignored, missing and unmerged paths distinct.
-Check overlapping folders and patterns, late errors and a single
-path as a control.
+**2026-12-30.** [Checkout](dvn-core/src/checkout.rs) writes a journal
+and a new generation to restore one unchanged file. On 8,192 paths
+this wrote 0.34 MiB. Check the entire proposed state before skipping
+a write. A matching file can still need a change to the index,
+conflicts or lock hints. Verify interruptions, retries, a pending
+amendment and an actual file replacement.
 
 ## Completed investigations
+
+### Share ordered path selection with working files
+
+**2026-12-30.** [Restore](dvn-core/src/checkout/restore.rs),
+[add and partial stash](dvn-core/src/index/add.rs) and [unmerged
+paths](dvn-core/src/merge.rs) share the ordered path lookup.
+For [2,048 names among 8,192 files](benchmarks/checkout.md#select-working-files-for-restore-and-add),
+restore fell from 996 to 930 ms and add from 1,566 to 1,462 ms.
+The timing ranges overlapped for one file and for a folder.
+Both builds agreed on output, staged changes, state IDs and working
+bytes across 120 commands including 67 refusals. Add used the same
+physical files to keep the index hints identical. Eight checkpoints
+agreed with Git 2.45.2, including a partial stash with a staged
+deletion. The [regression test](dvn-cli/tests/index/restore.rs)
+covers overlapping arguments, ignored files and missing paths.
 
 ### Select staged paths without scanning every name per argument
 

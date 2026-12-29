@@ -116,3 +116,30 @@ The long list took 401–404 ms before and 50–51 ms after. Median
 peak working sets were 13.37 and 13.39 MiB. Both read 0.66 MiB.
 Status, file bytes, log and reflog agreed, with no pending
 transaction. Run `fsck` before and after the comparison.
+
+## Select working files for restore and add
+
+Use the same 8,192 files, unrelated edit, selections and timing
+method as [the index comparison](#restore-many-paths-in-the-index).
+Compare the previous Windows release build (`ab0b7e9`) with the
+shared path lookup. Substitute each selection after `--`.
+
+```sh
+dvn --json --memory 32 restore -- d/0001
+dvn --json --memory 32 add -- d/0001
+```
+
+| Selection | Restore before ms | Restore after ms | Add before ms | Add after ms |
+|---|---:|---:|---:|---:|
+| One name | 81.9 | 83.1 | 61.2 | 60.7 |
+| Whole folder | 3,434 | 3,496 | 5,346 | 5,324 |
+| Pattern | 485 | 489 | 711 | 709 |
+| 2,048 names | 996 | 930 | 1,566 | 1,462 |
+
+The long restore took 969–1,001 ms before and 925–939 ms after.
+Add took 1,560–1,569 ms before and 1,458–1,504 ms after.
+Median peak working sets for that list stayed below 16 MiB. Both
+commands still check every selected file on disk. The single name
+and folder ranges overlap across builds. Output, status, history,
+reflog and file bytes agreed. Both series passed `fsck` and left no
+transaction behind.

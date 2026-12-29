@@ -110,21 +110,23 @@ impl Repo {
     /// The files that names stand for: a file, or every file in a folder.
     fn selected(&self, rev: &str, target: &Tree, specs: &[String]) -> Result<Vec<String>> {
         let base = self.base_tree()?;
-        let known = target.keys().chain(base.keys());
-        let known: BTreeSet<&String> = known.chain(self.state.tracked.keys()).collect();
         let mut selected = BTreeSet::new();
+        let mut found = Vec::new();
         for spec in specs {
             let matcher = crate::paths::Pathspec::new(spec)?;
-            let mut matches = known.iter().filter(|p| matcher.matches(p)).peekable();
-            if matches.peek().is_none() {
+            // Check each argument before combining its matches with earlier ones.
+            matcher.select(target, &mut found);
+            matcher.select(&base, &mut found);
+            matcher.select(&self.state.tracked, &mut found);
+            if found.is_empty() {
                 if matcher.pattern() {
                     return Err(self.no_file(rev, spec));
                 }
-                selected.insert(spec.clone());
+                selected.insert(spec);
             }
-            selected.extend(matches.map(|p| p.to_string()));
+            selected.extend(found.drain(..));
         }
-        Ok(selected.into_iter().collect())
+        Ok(selected.into_iter().cloned().collect())
     }
     /// Restore the files that the lock names, and track exactly these. With a selection,
     /// the others stay as they are.

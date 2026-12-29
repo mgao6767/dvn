@@ -31,15 +31,15 @@ impl Selection {
     /// Tracked files include those missing on disk. A folder walk alone
     /// would miss the removals and any tracked paths that are now ignored.
     fn tracked(&mut self, repo: &Repo, matcher: &paths::Pathspec<'_>) -> Result<bool> {
-        let mut tracked = false;
-        for p in repo.state.tracked.keys().filter(|p| matcher.matches(p)) {
-            tracked = true;
+        let mut paths = Vec::new();
+        matcher.select(&repo.state.tracked, &mut paths);
+        for &p in &paths {
             match paths::inspect(&repo.root, p)? {
                 Some(_) => self.present.insert(p.clone()),
                 None => self.gone.insert(p.clone()),
             };
         }
-        Ok(tracked)
+        Ok(!paths.is_empty())
     }
 }
 
@@ -179,10 +179,12 @@ impl Repo {
             let spec = self.pathspec(cwd, input)?;
             let matcher = paths::Pathspec::new(&spec)?;
             if partial {
-                let removed = head.keys().filter(|p| !self.state.tracked.contains_key(*p));
-                selected
-                    .removed
-                    .extend(removed.filter(|p| matcher.matches(p)).cloned());
+                let mut names = Vec::new();
+                matcher.select(head, &mut names);
+                let removed = names
+                    .into_iter()
+                    .filter(|p| !self.state.tracked.contains_key(*p));
+                selected.removed.extend(removed.cloned());
             }
             let tracked = selected.tracked(self, &matcher)?;
             if matcher.pattern() {

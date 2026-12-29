@@ -349,14 +349,14 @@ impl Repo {
         let merge = self.state.merge.as_ref().ok_or_else(none)?;
         let has =
             |p: &String| merge.conflicts[p][side].is_some() || self.state.tracked.contains_key(p);
-        let all = merge.conflicts.keys();
         if specs.is_empty() || specs.iter().any(|spec| spec.is_empty()) {
-            return Ok(all.filter(|p| has(p)).cloned().collect());
+            return Ok(merge.conflicts.keys().filter(|p| has(p)).cloned().collect());
         }
         let mut found = BTreeSet::new();
         for spec in specs {
             let matcher = crate::paths::Pathspec::new(spec)?;
-            let inside: Vec<&String> = all.clone().filter(|p| matcher.matches(p)).collect();
+            let mut inside = Vec::new();
+            matcher.select(&merge.conflicts, &mut inside);
             if inside.is_empty() {
                 return Err(Error::invalid(format!("{spec} is not unmerged"))
                     .named("unknown-path")

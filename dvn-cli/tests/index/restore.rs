@@ -3,6 +3,48 @@ use super::{Sandbox, failed, one_commit, short};
 use std::fs;
 
 #[test]
+fn overlapping_paths_find_tracked_files_even_when_ignored_or_missing() {
+    let s = Sandbox::new();
+    s.ok(&["init"]);
+    fs::create_dir(s.0.join("data")).unwrap();
+    for name in ["data.csv", "data/a.csv", "data/b.csv"] {
+        s.write(name, b"base");
+    }
+    s.ok(&["add", "."]);
+    s.ok(&["commit", "-m", "base"]);
+    s.write(".dvnignore", b"data/*.csv\n");
+    s.write("data.csv", b"sibling");
+    s.write("data/a.csv", b"staged");
+    s.write("data/new.csv", b"ignored");
+    fs::remove_file(s.0.join("data/b.csv")).unwrap();
+    let head = s.read(".dvn/HEAD");
+    assert_eq!(failed(&s, &["add", "data", "data/new.csv"]).0, "ignored");
+    assert_eq!(s.read(".dvn/HEAD"), head);
+    s.ok(&["add", "data", "data/*.csv"]);
+    assert_eq!(
+        short(&s),
+        [
+            " M data.csv",
+            "?? .dvnignore",
+            "D  data/b.csv",
+            "M  data/a.csv"
+        ]
+    );
+
+    s.write("data/a.csv", b"later");
+    let missing = ["restore", "data", "data/not-*.csv"];
+    assert_eq!(failed(&s, &missing).0, "unknown-path");
+    assert_eq!(s.read("data/a.csv"), b"later");
+    // The second argument still matches even if the first selected every file.
+    s.ok(&["restore", "data", "data/*.csv"]);
+    assert_eq!(s.read("data/a.csv"), b"staged");
+    assert!(!s.0.join("data/b.csv").exists());
+    assert_eq!(s.read("data/new.csv"), b"ignored");
+    assert_eq!(s.read("data.csv"), b"sibling");
+    s.ok(&["fsck"]);
+}
+
+#[test]
 fn restoring_overlapping_names_in_the_index_keeps_other_staged_files() {
     let s = Sandbox::new();
     s.ok(&["init"]);

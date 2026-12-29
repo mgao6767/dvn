@@ -743,3 +743,38 @@ each process handle after exit. With 2,500 files both builds read
 |---:|---:|---:|---:|---:|
 | 2,500 | 15.00 | 14.08 | 5.13 s | 5.17 s |
 | 5 | 8.84 | 8.80 | 32 ms | 32 ms |
+
+## Resolve an interactive rebase plan
+
+**2026-12-29.** Compare the Windows release built at `e9db956` with
+the [rebase planner](../dvn-core/src/sequence/rebase.rs). The previous
+lookup formatted every eligible commit ID for each edited line.
+The planner now sorts references to the names already shown to the
+editor. A binary search and at most two matches settle a prefix.
+The order of the instructions still comes from the edited list.
+
+Commit `value.csv` with two lines, `key,value` and `1,0`. In each of
+2,048 further commits increment the value by one. Use a local editor
+that checks the count of pick lines and appends another copy of the
+first one. The last line must be rejected. This measures selection,
+the editor and validation without rewriting any commits.
+
+```sh
+dvn --json rebase -i HEAD~8
+dvn --json rebase -i HEAD~2048
+```
+
+Alternate the builds for seven runs after one warm-up each on the
+same history. Times include startup. The system cache was left alone.
+Both builds gave identical diagnostics and exit code 2. After each
+run check the branch listing, status, reflog, HEAD, working file and
+empty temporary directory.
+
+| Commits offered | Previous median ms (range) | Current median ms (range) |
+|---:|---:|---:|
+| 8 | 37 (36–53) | 37 (36–39) |
+| 2,048 | 829 (825–833) | 501 (494–521) |
+
+Changing only the first pick to an edit paused with 2,047 steps
+remaining. In both builds, abort restored the original working file,
+branch and history, and `fsck` passed.

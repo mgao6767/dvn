@@ -10,14 +10,25 @@ history takes precedence over performance work. See the
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Resolve an interactive rebase plan once
+## 2. Advance the sequencer without copying the remaining plan
 
-**2026-12-29.** [Rebase](dvn-core/src/sequence.rs) formats and scans
-the entire list of IDs again for each edited line. Measure large
-plans and small controls. Preserve ambiguity checks, the user's
-order and the branch, files, index and reflog on rejection.
+**2026-12-29.** [Replay](dvn-core/src/sequence.rs) clones the remaining
+steps even when a rebase skips an already applied change and writes
+nothing. Measure long runs of skipped steps and a short control.
+Only the persisted sequence needs its own copy. Keep the state
+format, action order, conflict handling and retry points intact.
 
 ## Completed investigations
+
+### Resolve an interactive rebase plan once
+
+**2026-12-29.** [Rebase planning](dvn-core/src/sequence/rebase.rs)
+now searches the offered commit names in sorted order. Rejecting
+a repeated pick after [2,048 steps](benchmarks/history.md#resolve-an-interactive-rebase-plan)
+fell from 829 to 501 ms. Eight steps still took 37 ms. A prefix
+must be unique within the plan. Tests check a rejected plan naming
+another branch. Git and dvn agreed on files, status, branch and
+commit order after continuing or aborting at the first edit.
 
 ### Give the rebase editor a private working file
 

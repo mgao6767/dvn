@@ -1,5 +1,7 @@
 //! Cherry-pick and rebase: commits that are applied one after the other, each as a new
 //! commit after `HEAD`.
+mod rebase;
+
 use crate::{
     Error, Head, Repo, Result, Unmerged, bad,
     checkout::Goal,
@@ -7,15 +9,10 @@ use crate::{
     history::History,
     merge::{Conflicts, merge_paths, three_way},
     model::{
-        Commit, EDIT, FIXUP, Merging, PICK, SQUASH, Sequence, State, Tree, changes, load_tree,
-        save_tree,
+        Commit, EDIT, FIXUP, Merging, PICK, SQUASH, Sequence, State, Tree, load_tree, save_tree,
     },
-    names::Start,
     reflog::subject,
 };
-use std::collections::{BTreeSet, HashSet};
-
-type Patch = Vec<(String, Option<Id>, Option<Id>)>;
 
 impl Repo {
     /// Apply one commit in either direction. A root has the empty tree as its parent.
@@ -33,63 +30,6 @@ impl Repo {
             (before, after)
         };
         Ok(three_way(&[base], head, &side))
-    }
-
-    // Compare complete changes, including both file IDs. Even insignificant
-    // differences in a printed table can be significant in the original bytes.
-    fn patch(&self, commit: &Commit) -> Result<Patch> {
-        let before = self.tree(commit.parent)?;
-        let after = load_tree(&self.db.join("manifests"), commit.tree)?;
-        Ok(changes(&before, &after)
-            .map(|(p, a, b)| (p.clone(), a, b))
-            .collect())
-    }
-
-    fn rebase_order(&self, upstream: Id, tip: Id) -> Result<(Vec<Id>, bool)> {
-        let (left, right) = History::sides(self, upstream, tip)?;
-        let (mut todo, mut straight) = (Vec::new(), true);
-        if right.is_empty() {
-            return Ok((todo, straight));
-        }
-        // As in rev-list --cherry-pick, index the smaller side.
-        let (small, large) = if left.len() < right.len() {
-            (&left, &right)
-        } else {
-            (&right, &left)
-        };
-        let mut patches = HashSet::new();
-        for &id in small {
-            let commit = self.commit_obj(id)?;
-            if commit.merged.is_empty() {
-                patches.insert(self.patch(&commit)?);
-            }
-        }
-        let mut common = HashSet::new();
-        if !patches.is_empty() {
-            for &id in large {
-                let commit = self.commit_obj(id)?;
-                if commit.merged.is_empty() {
-                    let patch = self.patch(&commit)?;
-                    if patches.remove(&patch) {
-                        common.insert(patch);
-                        if patches.is_empty() {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        for &id in right.iter().rev() {
-            let commit = self.commit_obj(id)?;
-            if !commit.merged.is_empty()
-                || (!common.is_empty() && common.contains(&self.patch(&commit)?))
-            {
-                straight = false;
-            } else {
-                todo.push(id);
-            }
-        }
-        Ok((todo, straight))
     }
 }
 
@@ -424,165 +364,6 @@ impl Repo {
             how: Vec::new(),
             now: PICK,
         };
-        self.ended(sequence, Vec::new())
-    }
-    /// Put the commits of the branch of `HEAD` that do not lead to `upstream` after
-    /// `onto`, or after `upstream` itself: each is applied there as a new commit, and at
-    /// the end the branch names the last of them. Merges are left out, as in Git: what
-    /// they brought in is applied commit by commit. Without `upstream` it is the branch
-    /// that this one follows. With `branch`, that branch is switched to first.
-    pub fn rebase(
-        &mut self,
-        upstream: Option<&str>,
-        onto: Option<&str>,
-        branch: Option<&str>,
-    ) -> Result<Sequenced> {
-        self.rebase_with(upstream, onto, branch, None)
-    }
-    /// The same, where `plan` says what is done with each commit. It gets the commits
-    /// that would be applied, each with its ID and the first line of its message, the
-    /// oldest first, and returns those that are applied, in their order, each with
-    /// `PICK`, `SQUASH`, `FIXUP` or `EDIT`. A commit that it leaves out is dropped.
-    pub fn rebase_with(
-        &mut self,
-        upstream: Option<&str>,
-        onto: Option<&str>,
-        branch: Option<&str>,
-        plan: Option<Plan<'_>>,
-    ) -> Result<Sequenced> {
-        self.worktree()?;
-        self.mutation()?;
-        self.leads()?;
-        self.not_merging()?;
-        // Resolve all input revisions against the original checkout. An
-        // invalid revision or plan must leave even the reflog untouched.
-        let tip = match branch {
-            Some(name) => self
-                .state
-                .branch(name)
-                .ok_or_else(|| self.no_branch(name))?,
-            None => self.state.tip.ok_or_else(|| {
-                Error::invalid("there are no commits yet").named("unknown-revision")
-            })?,
-        };
-        let name = match (upstream, branch.or(self.state.head.as_deref())) {
-            (Some(upstream), _) => upstream.to_string(),
-            (None, Some(branch)) => match self.state.settings.upstreams.get(branch) {
-                Some((remote, theirs)) => format!("{remote}/{theirs}"),
-                None => {
-                    return Err(Error::invalid(format!(
-                        "the branch {branch} follows no branch, so say what to rebase onto"
-                    ))
-                    .named("no-upstream")
-                    .next("name it", "dvn rebase NAME")
-                    .next(
-                        "or say which branch this one follows",
-                        "dvn branch -u REMOTE/BRANCH",
-                    ));
-                }
-            },
-            (None, None) => {
-                return Err(
-                    Error::invalid("HEAD is on no branch, so say what to rebase onto")
-                        .named("no-upstream")
-                        .next("name it", "dvn rebase NAME"),
-                );
-            }
-        };
-        let upstream = self.resolve(&name)?;
-        let onto = match onto {
-            Some(onto) => self.resolve(onto)?,
-            None => upstream,
-        };
-        let status = self.status(true)?;
-        if let Some((p, _)) = status.staged.first().or(status.unstaged.first()) {
-            return Err(Error::conflict(format!(
-                "{p} has changes that are not committed, and a rebase starts from the last commit"
-            ))
-            .named("pending-changes")
-            .about(p.clone())
-            .next("commit them first", "dvn commit -a -m \"...\"")
-            .next("or put them aside", "dvn stash"));
-        }
-        let (mut todo, straight) = self.rebase_order(upstream, tip)?;
-        let mut how = Vec::new();
-        let told = plan.is_some() && !todo.is_empty();
-        if let Some(plan) = plan.filter(|_| told) {
-            let mut listed = Vec::new();
-            for id in &todo {
-                listed.push((hex(id), subject(&self.commit_obj(*id)?.message)))
-            }
-            let wrong = |why: String| Error::invalid(why).named("usage");
-            let (mut steps, mut once) = (Vec::new(), BTreeSet::new());
-            for (step, word) in plan(&listed)? {
-                let found: Vec<&Id> = todo
-                    .iter()
-                    .filter(|id| word.len() >= 8 && hex(id).starts_with(&word[..]))
-                    .collect();
-                let [id] = found[..] else {
-                    return Err(wrong(format!(
-                        "{word} is none of the commits that are rebased, or more than one of them"
-                    )));
-                };
-                if !once.insert(*id) {
-                    return Err(wrong(format!("the commit {word} is listed twice")));
-                }
-                if step > EDIT {
-                    return Err(wrong(format!("{step} is no step of a rebase")));
-                }
-                if steps.is_empty() && matches!(step, SQUASH | FIXUP) {
-                    return Err(wrong(format!(
-                        "the commit {word} comes first, so there is none before it to make it one with"
-                    )));
-                }
-                steps.push((step, *id))
-            }
-            if steps.is_empty() {
-                return Err(
-                    Error::invalid("no commit is left in the list, so nothing was done")
-                        .named("usage")
-                        .next(
-                            "to take the branch back to where it starts",
-                            format!("dvn reset --hard {name}"),
-                        ),
-                );
-            }
-            todo = steps.iter().map(|(_, id)| *id).collect();
-            how = steps.iter().map(|(step, _)| *step).collect();
-        }
-        if let Some(branch) = branch {
-            self.switch_to(Start::Branch(branch), false)?;
-        }
-        let Some(first) = todo.first() else {
-            // The branch has nothing of its own.
-            if tip == onto {
-                return Ok(self.sequenced(true, SequenceEnd::UpToDate, Vec::new()));
-            }
-            let action = format!("rebase (finish): moving to {}", hex(&onto));
-            self.move_head(self.state.head.clone(), Some(onto), false, action)?;
-            self.original_head(tip);
-            return Ok(self.sequenced(true, SequenceEnd::Forward, Vec::new()));
-        };
-        if !told && straight && self.commit_obj(*first)?.parent == Some(onto) {
-            return Ok(self.sequenced(true, SequenceEnd::UpToDate, Vec::new()));
-        }
-        let sequence = Sequence {
-            from: tip,
-            rebase: Some((self.state.head.clone(), onto)),
-            done: 0,
-            todo,
-            how,
-            now: PICK,
-        }
-        .tidy();
-        // `HEAD` leaves the branch, which keeps its commits until all are applied.
-        let begun = sequence.clone();
-        let set = move |state: &mut State| state.sequence = Some(begun.clone());
-        let action = format!("rebase (start): checkout {}", hex(&onto));
-        let target = self.committed(hex(&onto), self.tree(Some(onto))?);
-        let goal = Goal::Switch(&None, Some(onto));
-        self.install_as(&target, &[], false, Goal::With(&goal, &set), Some(action))?;
-        self.original_head(tip);
         self.ended(sequence, Vec::new())
     }
     /// Go on with a cherry-pick or a rebase: the commit that stopped is made from what is

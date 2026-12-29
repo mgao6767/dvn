@@ -164,6 +164,21 @@ fn a_bad_editor_leaves_no_commit_list_behind() {
 }
 
 #[test]
+fn a_rejected_plan_never_checks_out_the_named_branch() {
+    let (s, ids) = lines_of_two(None);
+    let told = Told::new(&s);
+    let before = || (files(&s), s.ok(&["status", "--json"]), s.ok(&["reflog"]));
+    let original = before();
+    // Two spellings of one commit still name the same step. An ID on
+    // the upstream branch is known to the repository but not the plan.
+    for word in [ids[0].clone(), ids[1][..7].to_string(), tip(&s)] {
+        fs::write(&told.list, format!("pick {}\npick {word}\n", &ids[0][..12])).unwrap();
+        assert_eq!(told.run(&s, &["rebase", "-i", "main", "topic"]), Some(2));
+        assert_eq!(before(), original);
+    }
+}
+
+#[test]
 fn a_list_that_is_wrong_changes_nothing() {
     let (s, ids) = lines_of_two(None);
     let told = Told::new(&s);

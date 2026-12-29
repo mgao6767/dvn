@@ -14,16 +14,28 @@ with `TMPDIR` on APFS. Confirm that both competing opens report
 `repository-busy` and that independent edits survive recovery on
 both sides of publication.
 
-## 2. Keep unknown files when a transfer finishes
+## 2. Check the branch before storing records for a force push
 
-**2026-12-30.** On Windows, pausing a fetch at `receive-chunks`,
-adding `notes` in its incoming directory and resuming the fetch lost
-`notes`. Normal [cleanup](dvn-core/src/wire/receive.rs) removes the
-whole directory. Check [repair](dvn-core/src/remote/repair.rs) too.
-Keep unrelated files and links intact without accumulating a list of
-every received record in memory.
+**2026-12-30.** On Windows a stale [HTTP force push](dvn-core/src/http/backend.rs)
+wrote a 131,120-byte record before rejecting the update. Injecting
+`first-record-sync` returned `no-space` instead of `remote-changed`.
+Test whether checking the branch immediately after taking the lock
+can preserve the conflict even when staging would fail.
 
 ## Recent results
+
+### Keep unknown files when a transfer finishes
+
+**2026-12-30.** Pausing a fetch at `receive-chunks` or a remote
+[repair](dvn-core/src/remote/repair.rs) at `repair-received` and
+adding `notes` in the transfer directory lost that file on completion.
+[Cleanup](dvn-core/src/maintenance.rs) now checks one entry at a time
+and removes the directory only if empty. The test puts an unknown
+file and a nested directory beside the received files. On Linux it
+also puts a symbolic link under a record name. Repeating both stops
+on Windows left only `notes` in each directory, including after `gc`.
+The fetched file and repaired pack matched the originals byte for
+byte and both repositories passed `fsck`.
 
 ### Recover incoming records after a fetch process exits
 
@@ -36,8 +48,8 @@ bytes and passed `fsck`. Retrying left the earlier folders in place.
 [Fetch and push](dvn-cli/tests/remote/web/transfer.rs) stage incoming
 records under the receiving repository's writer lock. [Garbage collection](dvn-core/src/maintenance.rs)
 recognises the files left after an interruption. A dry run leaves
-them in place. An unknown file pins the directory. Interrupting the
-sweep and retrying restores the expected history and CRLF bytes.
+them in place. An unknown file pins the directory. After interrupting
+and retrying the sweep, `pull` restored the expected history and CRLF bytes.
 
 An [HTTP push](dvn-core/src/http/backend.rs) stopped at
 `record-renamed` left 131,120 bytes outside the repository. The

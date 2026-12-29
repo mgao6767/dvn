@@ -1,7 +1,8 @@
 //! Repair uses a transfer source without fetching any history or refs.
 use crate::{
     Repo, Result,
-    format::{Id, stop, unique},
+    format::{Id, stop},
+    maintenance::Scratch,
     pack::{Repairs, Store},
 };
 
@@ -23,10 +24,7 @@ impl Repo {
         let tmp = self.db.join("tmp");
         // A normal fetch skips chunks in the index, including damaged ones.
         // Hide just those chunks and keep incoming packs apart from the ones in use.
-        let dir = tempfile::Builder::new()
-            .prefix(&format!("repair-{}", unique()))
-            .rand_bytes(0)
-            .tempdir_in(&tmp)?;
+        let dir = Scratch::repair(&tmp)?;
         let wanted: Vec<_> = chunks.iter().map(|&(key, _)| key).collect();
         let mut incoming = repairs.receiving(store, dir.path(), &wanted);
         other

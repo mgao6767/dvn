@@ -23,7 +23,7 @@ use crate::{
 };
 use std::io::{BufReader, BufWriter, Read, Write};
 
-pub(crate) use receive::{Far, Incoming, scratch};
+pub(crate) use receive::{Far, Incoming};
 pub(crate) use send::{Sending, Session, answer, give, known};
 
 /// What each side says first. The digit is the version of the protocol.

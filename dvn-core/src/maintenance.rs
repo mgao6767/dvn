@@ -6,7 +6,7 @@ use crate::{
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 fn generated_name(s: &str) -> bool {
     let mut pieces = s.split('-');
@@ -21,6 +21,77 @@ fn pack_id(s: &str) -> Option<Id> {
         .or_else(|| s.strip_suffix(".idx"))
         .and_then(|v| parse(v).ok())
 }
+fn repair_file(name: &str) -> bool {
+    pack_id(name).is_some()
+}
+
+fn incoming_file(name: &str) -> bool {
+    parse(name).is_ok()
+}
+
+fn staged_file(entry: &fs::DirEntry, disposable: fn(&str) -> bool) -> std::io::Result<Option<u64>> {
+    if !entry.file_name().to_str().is_some_and(disposable) {
+        return Ok(None);
+    }
+    // DirEntry::metadata does not follow links. Also exclude Windows reparse points.
+    let meta = entry.metadata()?;
+    Ok((meta.is_file() && !crate::paths::link(&meta)).then_some(meta.len()))
+}
+
+/// A transfer owns its records or packs, never a whole directory tree.
+pub(crate) struct Scratch {
+    path: PathBuf,
+    disposable: fn(&str) -> bool,
+}
+
+impl Scratch {
+    pub(crate) fn incoming(tmp: &Path) -> Result<Self> {
+        let dir = Self::new(tmp, "incoming", incoming_file)?;
+        stop("incoming-created");
+        Ok(dir)
+    }
+
+    pub(crate) fn repair(tmp: &Path) -> Result<Self> {
+        Self::new(tmp, "repair", repair_file)
+    }
+
+    fn new(tmp: &Path, prefix: &str, disposable: fn(&str) -> bool) -> Result<Self> {
+        let path = tmp.join(format!("{prefix}-{}", unique()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&path)?;
+        }
+        #[cfg(not(unix))]
+        fs::create_dir(&path)?;
+        Ok(Self { path, disposable })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn clear(&self) -> std::io::Result<()> {
+        if crate::paths::link(&self.path.symlink_metadata()?) {
+            return Ok(());
+        }
+        for entry in fs::read_dir(&self.path)? {
+            let entry = entry?;
+            if staged_file(&entry, self.disposable)?.is_some() {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        fs::remove_dir(&self.path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // A nonempty directory stays put. gc can retry after an I/O error.
+        let _ = self.clear();
+    }
+}
+
 /// Only a writer can create or use these directories. Once gc holds
 /// the lock, any remaining ones belong to interrupted operations.
 fn staging(dir: &str, name: &str) -> Option<fn(&str) -> bool> {
@@ -30,8 +101,8 @@ fn staging(dir: &str, name: &str) -> Option<fn(&str) -> bool> {
     }
     match (dir, prefix) {
         ("transactions", "txn") => Some(crate::checkout::disposable),
-        ("tmp", "repair") => Some(|s| pack_id(s).is_some() || temporary(s)),
-        ("tmp", "incoming") => Some(|s| parse(s).is_ok() || temporary(s)),
+        ("tmp", "repair") => Some(|s| repair_file(s) || temporary(s)),
+        ("tmp", "incoming") => Some(|s| incoming_file(s) || temporary(s)),
         _ => None,
     }
 }
@@ -222,16 +293,11 @@ impl Repo {
                     let mut recognised = true;
                     for file in fs::read_dir(&path)? {
                         let file = file?;
-                        let name = file.file_name();
-                        let name = name.to_string_lossy();
-                        if !disposable(&name)
-                            || !file.file_type()?.is_file()
-                            || crate::paths::link(&file.metadata()?)
-                        {
+                        let Some(len) = staged_file(&file, disposable)? else {
                             recognised = false;
                             break;
-                        }
-                        staged.push((file.path(), file.metadata()?.len()));
+                        };
+                        staged.push((file.path(), len));
                     }
                     if recognised {
                         for (p, n) in staged {
@@ -259,5 +325,31 @@ impl Repo {
             }
         }
         Ok((garbage, empty_dirs, bytes))
+    }
+}
+
+#[test]
+fn transfer_cleanup_leaves_unknown_files_and_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let id = hex(&[1; 32]);
+    for (scratch, name) in [
+        (Scratch::incoming(tmp.path()).unwrap(), id.clone()),
+        (Scratch::repair(tmp.path()).unwrap(), format!("{id}.pack")),
+    ] {
+        let path = scratch.path().to_owned();
+        let owned = path.join(name);
+        fs::write(&owned, b"received").unwrap();
+        fs::write(path.join("notes"), b"keep").unwrap();
+        let nested = path.join(hex(&[2; 32]));
+        fs::create_dir(&nested).unwrap();
+        fs::write(nested.join("notes"), b"nested").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("notes", path.join(hex(&[3; 32]))).unwrap();
+        drop(scratch);
+        assert!(!owned.exists());
+        assert_eq!(fs::read(path.join("notes")).unwrap(), b"keep");
+        assert_eq!(fs::read(nested.join("notes")).unwrap(), b"nested");
+        #[cfg(unix)]
+        assert!(path.join(hex(&[3; 32])).is_symlink());
     }
 }

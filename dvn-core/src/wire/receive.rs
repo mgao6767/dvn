@@ -9,7 +9,8 @@ use super::{
 use crate::{
     Limits, Result,
     buffer::Buffer,
-    format::{Id, Records, stop, unique},
+    format::{Id, Records},
+    maintenance::Scratch,
     pack::Store,
     remote::{Have, Source},
 };
@@ -18,25 +19,8 @@ use std::{
     path::Path,
 };
 
-/// A receiver holding the writer lock can leave its records for gc
-/// after a crash. Nothing outside this repository needs to be swept.
-pub(crate) fn scratch(tmp: &Path) -> Result<tempfile::TempDir> {
-    let mut builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    {
-        use std::{fs, os::unix::fs::PermissionsExt};
-        builder.permissions(fs::Permissions::from_mode(0o700));
-    }
-    let dir = builder
-        .prefix(&format!("incoming-{}", unique()))
-        .rand_bytes(0)
-        .tempdir_in(tmp)?;
-    stop("incoming-created");
-    Ok(dir)
-}
-
 pub(crate) struct Incoming {
-    pub(crate) dir: tempfile::TempDir,
+    pub(crate) dir: Scratch,
     // The record kind is part of its ID. Commits, trees and file records
     // can share one flat directory until they reach the repository.
     records: Records,
@@ -45,7 +29,7 @@ pub(crate) struct Incoming {
 
 impl Incoming {
     pub(crate) fn new(limits: Limits, tmp: &Path) -> Result<Self> {
-        let dir = scratch(tmp)?;
+        let dir = Scratch::incoming(tmp)?;
         Ok(Self {
             records: Records::new(dir.path(), limits),
             dir,

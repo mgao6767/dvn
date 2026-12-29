@@ -18,6 +18,7 @@ use crate::{
     buffer::Buffer,
     codec::{self, Form},
     format::*,
+    maintenance::Scratch,
     model::{Commit, HEADS, State, load_tree},
     pack::Store,
     pages::Profile,
@@ -219,7 +220,7 @@ impl Web {
     // once the destination exists and its writer lock is held.
     pub(crate) fn source(&mut self, tmp: &Path) -> Result<impl Source + '_> {
         Ok(Transfer {
-            dir: crate::wire::scratch(tmp)?,
+            dir: Scratch::incoming(tmp)?,
             filed: HashSet::new(),
             settled: self.forgotten.is_empty(),
             web: self,
@@ -420,7 +421,7 @@ fn children(kind: u8, payload: &[u8]) -> Result<Vec<Id>> {
 
 struct Transfer<'a> {
     web: &'a mut Web,
-    dir: tempfile::TempDir,
+    dir: Scratch,
     filed: HashSet<Id>,
     settled: bool,
 }

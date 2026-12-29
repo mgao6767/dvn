@@ -18,11 +18,11 @@ use crate::{
     buffer::Buffer,
     codec::{self, Form},
     format::*,
-    maintenance::Scratch,
     model::{Commit, HEADS, State, load_tree},
     pack::Store,
     pages::Profile,
     remote::{Have, Info, Source},
+    wire::Incoming,
 };
 use client::Found;
 use std::{
@@ -220,7 +220,7 @@ impl Web {
     // once the destination exists and its writer lock is held.
     pub(crate) fn source(&mut self, tmp: &Path) -> Result<impl Source + '_> {
         Ok(Transfer {
-            dir: Scratch::incoming(tmp)?,
+            incoming: Incoming::new(tmp)?,
             filed: HashSet::new(),
             settled: self.forgotten.is_empty(),
             web: self,
@@ -421,7 +421,7 @@ fn children(kind: u8, payload: &[u8]) -> Result<Vec<Id>> {
 
 struct Transfer<'a> {
     web: &'a mut Web,
-    dir: Scratch,
+    incoming: Incoming,
     filed: HashSet<Id>,
     settled: bool,
 }
@@ -455,7 +455,7 @@ impl Transfer<'_> {
         let mut all = Vec::with_capacity(got.len());
         for (id, got) in ids.iter().zip(got) {
             let (kind, payload) = got?;
-            self.dir.put(kind, &payload)?;
+            self.incoming.put(kind, &payload)?;
             self.filed.insert(*id);
             all.push((kind, payload))
         }
@@ -472,11 +472,11 @@ impl Transfer<'_> {
         self.records("commits", &tips, b"CM")?;
         let mut trees = Vec::new();
         for tip in &tips {
-            trees.push(Commit::load(self.dir.path(), *tip)?.tree)
+            trees.push(Commit::load(self.incoming.dir.path(), *tip)?.tree)
         }
         self.records("manifests", &trees, b"T")?;
         for tree in trees {
-            for file in load_tree(self.dir.path(), tree)?.into_values() {
+            for file in load_tree(self.incoming.dir.path(), tree)?.into_values() {
                 self.web.forgotten.remove(&file);
             }
         }
@@ -489,10 +489,10 @@ impl Transfer<'_> {
 
 impl Source for Transfer<'_> {
     fn commits(&self) -> &Path {
-        self.dir.path()
+        self.incoming.dir.path()
     }
     fn manifests(&self) -> &Path {
-        self.dir.path()
+        self.incoming.dir.path()
     }
     /// The commits are asked for one after another, since each says which came before
     /// it, and those of several branches side by side.
@@ -508,7 +508,7 @@ impl Source for Transfer<'_> {
             }
             // One that was filed before is read from where it is.
             for id in round.iter().filter(|id| self.filed.contains(*id)) {
-                open.extend(Commit::load(self.dir.path(), *id)?.parents())
+                open.extend(Commit::load(self.incoming.dir.path(), *id)?.parents())
             }
             for (kind, payload) in self.records("commits", &round, b"CM")? {
                 open.extend(Commit::parse(&payload, kind == b'M')?.parents())
@@ -519,7 +519,7 @@ impl Source for Transfer<'_> {
     fn trees(&mut self, ids: &[Id]) -> Result<()> {
         self.records("manifests", ids, b"T").map(drop)
     }
-    fn files(&mut self, ids: &[(Id, bool)]) -> Result<()> {
+    fn files(&mut self, ids: &[(Id, bool)]) -> Result<crate::pages::Loaded> {
         self.settle()?;
         let all: Vec<Id> = ids.iter().map(|(id, _)| *id).collect();
         self.records("manifests", &all, b"F")?;
@@ -528,8 +528,15 @@ impl Source for Transfer<'_> {
         let mut round = Vec::new();
         for (id, whole) in ids {
             if *whole && !self.web.forgotten.contains(id) {
-                let raw = get(self.dir.path(), b'F', *id)?;
-                let mut r = Reader(&raw);
+                let own;
+                let raw = match self.incoming.loaded.get(&(b'F', *id)) {
+                    Some(raw) => raw,
+                    None => {
+                        own = get(self.incoming.dir.path(), b'F', *id)?;
+                        &own
+                    }
+                };
+                let mut r = Reader(raw);
                 r.take(20)?;
                 round.push(r.id()?)
             }
@@ -541,7 +548,7 @@ impl Source for Transfer<'_> {
             }
             round = next
         }
-        Ok(())
+        Ok(std::mem::take(&mut self.incoming.loaded))
     }
     fn forgotten(&self, id: &Id) -> bool {
         self.web.forgotten.contains(id)

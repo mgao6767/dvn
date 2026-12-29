@@ -388,7 +388,7 @@ fn a_buffered_request_rewinds_on_both_sides_of_the_memory_limit() {
         memory_mib: 32,
         ..Limits::default()
     };
-    let room = limits.ahead() / 2;
+    let room = (limits.ahead() - Incoming::ROOM) / 2;
     for len in [0, room, room + 1] {
         let bytes: Vec<_> = (0..len).map(|i| (i % 251) as u8).collect();
         let mut pipe = Pipe::new(std::io::Cursor::new(bytes.clone()), std::io::sink());
@@ -398,6 +398,28 @@ fn a_buffered_request_rewinds_on_both_sides_of_the_memory_limit() {
         body.read_to_end(&mut read).unwrap();
         assert_eq!(read, bytes);
     }
+}
+
+#[test]
+fn incoming_pages_share_a_bounded_budget_and_spill_by_content_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut incoming = Incoming::new(tmp.path()).unwrap();
+    let file = b"first";
+    let page = vec![7; Incoming::ROOM - 2 * 256 - file.len()];
+    for _ in 0..3 {
+        incoming.put(b'F', file).unwrap();
+    }
+    incoming.put(b'L', &page).unwrap();
+    assert_eq!(incoming.loaded.len(), 2);
+    assert_eq!(fs::read_dir(incoming.dir.path()).unwrap().count(), 0);
+    let next = b"next";
+    incoming.put(b'N', next).unwrap();
+    assert_eq!(incoming.loaded.len(), 2);
+    let key = crate::format::id(b'N', next);
+    assert_eq!(
+        crate::format::get(incoming.dir.path(), b'N', key).unwrap(),
+        next
+    );
 }
 
 #[test]

@@ -640,6 +640,31 @@ tree, file record and page. Resuming the fetch removed the temporary
 directory. After `pull`, all three cases matched the original tip,
 restored every byte and passed `fsck`.
 
+#### Keep small incoming file records in memory
+
+**2026-12-30.** On NTFS compare the Windows test build at `4286f30`
+with the bounded receiver. Use four threads, 32 MiB and simulated SSH.
+Write 512 CSVs named `0000.csv` through `0511.csv` with a header `x`
+and one integer, either the file number or always zero. Push to three
+fresh bare repositories per case. Count temporary files at
+`receive-chunks` in a separate fetch.
+
+| Distinct files | Previous push, median ms | New push, median ms | Previous temporary files | New temporary files |
+| ---: | ---: | ---: | ---: | ---: |
+| 512 | 2,245 | 1,891 | 1,026 | 2 |
+| 1 | 71 | 67 | 4 | 2 |
+
+These timings include the whole push in a debug build. The 512-file
+fetch left 22,735 bytes instead of 121,039. After `gc` and `pull`
+every byte matched and `fsck` passed in all four cases.
+
+Allow 512 KiB of the record budget for file records and pages,
+including a charge per entry. Compute IDs locally and check them
+again when saving. Commit and tree records and overflow still use the
+private directory. At 32 MiB the HTTP request now spills above
+768 KiB to leave room for these pages and buffer growth. The boundary
+and interruption tests cover overflow, rewind and recovery.
+
 ### Keep a forgotten file notice with its answer
 
 **2026-12-30.** With a notice in a history or tree reply, a two-commit

@@ -40,9 +40,13 @@ impl Repo {
             files,
             required,
         } = Plan::discover(self, source, tips, branch)?;
-        source.files(&files)?;
-        let records = Records::new(&self.db.join("manifests"), self.limits);
-        let (mut copied, newly) = self.take_files(source, &records, files, &required)?;
+        let cached = source.files(&files)?;
+        let mut room = self.limits.ahead();
+        if !cached.is_empty() {
+            room -= crate::wire::Incoming::ROOM;
+        }
+        let records = Records::with_room(&self.db.join("manifests"), room);
+        let (mut copied, newly) = self.take_files(source, &records, files, &required, cached)?;
         stop("receive-chunks");
         for tree in trees {
             carry(source.manifests(), &records, tree, b"T")?
@@ -83,14 +87,26 @@ impl Repo {
         records: &Records,
         files: Vec<(Id, bool)>,
         required: &BTreeSet<Id>,
+        cached: pages::Loaded,
     ) -> Result<(Copied, BTreeSet<Id>)> {
         let theirs = source.manifests().to_path_buf();
+        let copy = |id, kinds: &[u8]| {
+            for &kind in kinds {
+                if let Some(data) = cached.get(&(kind, id)) {
+                    if records.put(kind, data)? != id {
+                        return Err(bad("record ID differs after transfer"));
+                    }
+                    return Ok(());
+                }
+            }
+            carry(&theirs, records, id, kinds)
+        };
         let mut chunks = Chunks::new(self)?;
         let mut newly = BTreeSet::new();
         let mut kept_out = 0;
         for (file, all) in files {
             if !all {
-                carry(&theirs, records, file, b"F")?;
+                copy(file, b"F")?;
                 kept_out += 1;
                 continue;
             }
@@ -101,7 +117,7 @@ impl Repo {
                     ));
                 }
                 if !self.whole(&chunks.store, file) {
-                    carry(&theirs, records, file, b"F")?;
+                    copy(file, b"F")?;
                     newly.insert(file);
                 }
                 continue;
@@ -111,14 +127,14 @@ impl Repo {
                 &theirs,
                 self.profile,
                 file,
-                None,
+                Some(&cached),
                 |page| lists.push(page),
                 |id, len| chunks.add(source, id, len),
             )?;
             for page in lists {
-                carry(&theirs, records, page, b"LN")?
+                copy(page, b"LN")?
             }
-            carry(&theirs, records, file, b"F")?;
+            copy(file, b"F")?;
         }
         let mut copied = chunks.finish(source)?;
         copied.kept_out = kept_out;

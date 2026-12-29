@@ -121,7 +121,7 @@ impl<'a> Have<'a> {
 }
 
 /// A repository that commits are read from, wherever it is. What the receiving side
-/// asks for is then in two folders, as records under their IDs.
+/// asks for is then available by ID in memory or on disk.
 pub(crate) trait Source {
     /// The folder of the commits.
     fn commits(&self) -> &Path;
@@ -131,7 +131,7 @@ pub(crate) trait Source {
     fn history(&mut self, tips: &[Id], have: &mut Have<'_>) -> Result<()>;
     fn trees(&mut self, ids: &[Id]) -> Result<()>;
     /// Have the record of each file there, and with true its pages as well.
-    fn files(&mut self, ids: &[(Id, bool)]) -> Result<()>;
+    fn files(&mut self, ids: &[(Id, bool)]) -> Result<crate::pages::Loaded>;
     /// Whether the content of a file that was asked for is forgotten at the source.
     fn forgotten(&self, id: &Id) -> bool;
     /// Bring these chunks, none of which is in `store`, into new packs of it.
@@ -176,8 +176,8 @@ impl Source for Local<'_> {
     fn trees(&mut self, _: &[Id]) -> Result<()> {
         Ok(())
     }
-    fn files(&mut self, _: &[(Id, bool)]) -> Result<()> {
-        Ok(())
+    fn files(&mut self, _: &[(Id, bool)]) -> Result<crate::pages::Loaded> {
+        Ok(Default::default())
     }
     fn forgotten(&self, id: &Id) -> bool {
         self.repo.forgotten.contains(id)

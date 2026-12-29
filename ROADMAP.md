@@ -42,11 +42,10 @@ before drawing conclusions about other filesystems.
 
 For transfers, [5,600 files on ext4](docs/investigations/repository.md#use-the-record-budget-for-the-http-request)
 occupied 47,235,072 bytes for 2,425,214 bytes of temporary metadata.
-[NTFS measurements](docs/investigations/repository.md#count-distinct-incoming-records-on-ntfs)
-show why distinct contents matter. Hold paths fixed, vary distinct files
-and time creation and removal on both filesystems. Change staging only
-if that cost materially affects total push time. Preserve ID checks,
-bounded memory, crash cleanup and the repository format.
+[Bounded staging](docs/investigations/repository.md#keep-small-incoming-file-records-in-memory)
+reduced temporary files from 1,026 to two for 512 distinct files
+on NTFS. Next measure release builds above the spill threshold on
+ext4, including HTTP requests between 768 KiB and 1 MiB at 32 MiB.
 
 ## Platform and release checks
 

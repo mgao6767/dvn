@@ -82,12 +82,13 @@ impl Source for Fed {
         }
         self.told()
     }
-    fn files(&mut self, all: &[(Id, bool)]) -> Result<()> {
+    fn files(&mut self, all: &[(Id, bool)]) -> Result<crate::pages::Loaded> {
         for part in all.chunks(MANY) {
             let forgotten = self.ask(FILES, wire::files(part));
             self.incoming.note_forgotten(part, forgotten)?
         }
-        self.told()
+        self.told()?;
+        Ok(std::mem::take(&mut self.incoming.loaded))
     }
     fn forgotten(&self, id: &Id) -> bool {
         self.incoming.forgotten(id)

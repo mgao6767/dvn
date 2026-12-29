@@ -24,6 +24,8 @@ pub(crate) struct Incoming {
     // can share one flat directory until they reach the repository.
     pub(crate) dir: Scratch,
     forgotten: BTreeSet<Id>,
+    pub(crate) loaded: crate::pages::Loaded,
+    remaining: usize,
 }
 
 impl Incoming {
@@ -31,13 +33,35 @@ impl Incoming {
         Ok(Self {
             dir: Scratch::incoming(tmp)?,
             forgotten: BTreeSet::new(),
+            loaded: Default::default(),
+            remaining: Self::ROOM,
         })
+    }
+
+    // At most a quarter of the smallest record budget. The request
+    // buffer and the destination queue each leave this much free.
+    pub(crate) const ROOM: usize = 512 * 1024;
+
+    pub(crate) fn put(&mut self, kind: u8, data: &[u8]) -> Result<()> {
+        // Charge each entry for the key, Vec, spare buckets and allocation.
+        let cost = data.len() + 256;
+        if matches!(kind, b'F' | b'L' | b'N') && cost <= self.remaining {
+            let key = crate::format::id(kind, data);
+            self.loaded.entry((kind, key)).or_insert_with(|| {
+                self.remaining -= cost;
+                data.to_vec()
+            });
+            crate::format::stop("incoming-cached");
+        } else {
+            self.dir.put(kind, data)?;
+        }
+        Ok(())
     }
 
     /// Records are safe to file by content. A notice about a missing
     /// file has no content to check, so keep it with its own answer.
     pub(crate) fn read(
-        &self,
+        &mut self,
         question: u8,
         mut next: impl FnMut() -> Result<(u8, Vec<u8>)>,
     ) -> Result<BTreeSet<Id>> {
@@ -56,7 +80,7 @@ impl Incoming {
                     if !kinds.contains(kind) {
                         return Err(confused());
                     }
-                    self.dir.put(*kind, payload)?;
+                    self.put(*kind, payload)?;
                 }
                 FORGOTTEN if question == FILES => forgotten.extend(read_ids(&body)?),
                 END => return Ok(forgotten),
@@ -162,12 +186,12 @@ impl Source for Far<'_> {
         }
         Ok(())
     }
-    fn files(&mut self, all: &[(Id, bool)]) -> Result<()> {
+    fn files(&mut self, all: &[(Id, bool)]) -> Result<crate::pages::Loaded> {
         for part in all.chunks(MANY) {
             let forgotten = self.records(FILES, files(part))?;
             self.incoming.note_forgotten(part, forgotten)?
         }
-        Ok(())
+        Ok(std::mem::take(&mut self.incoming.loaded))
     }
     fn forgotten(&self, id: &Id) -> bool {
         self.incoming.forgotten(id)

@@ -354,9 +354,12 @@ pub struct Records {
 }
 impl Records {
     pub fn new(dir: &Path, limits: Limits) -> Self {
+        Self::with_room(dir, limits.ahead())
+    }
+    pub(crate) fn with_room(dir: &Path, room: usize) -> Self {
         Self {
             dir: dir.to_owned(),
-            room: limits.ahead(),
+            room,
             queue: RefCell::default(),
         }
     }

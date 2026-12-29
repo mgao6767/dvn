@@ -45,6 +45,7 @@ fn gc_recovers_interrupted_incoming_records() {
     for point in [
         "incoming-created",
         "incoming-record",
+        "incoming-cached",
         "receive-chunks",
         // A fetch stops once. An HTTP push can retry after each
         // durable rename and finish the remaining records on its own.
@@ -57,6 +58,10 @@ fn gc_recovers_interrupted_incoming_records() {
         let count = || fs::read_dir(&dir).unwrap().count();
         let records = count();
         assert_eq!(records == 0, point == "incoming-created");
+        if point == "receive-chunks" {
+            // Only the commit and tree need temporary files.
+            assert_eq!(records, 2);
+        }
         bob.ok(&["gc", "--dry-run"]);
         assert_eq!(count(), records);
         // An unknown file keeps even the recognised records safe.

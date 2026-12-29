@@ -869,3 +869,34 @@ and run `fsck` before and after the series.
 
 The folder took 1,338–1,381 ms before and 217–252 ms after.
 Median peak working sets were 8.73 and 8.80 MiB. All checks agreed.
+
+## Restore many paths in the index
+
+In a Windows repository, commit `keep.csv` and 8,192 files under
+`d`, from `0000` to `8191`. Each numbered file has the two lines
+`k,v` and `1,1`. Stage a second version of `keep.csv` and leave a
+third on disk. Compare release builds of `ba31f92` and the ordered
+path lookup. Keep output and the saved state ID identical. None
+of the selected paths needs a change.
+
+```sh
+dvn --json --memory 32 restore --staged -- d/0001
+dvn --json --memory 32 restore --staged -- d
+dvn --json --memory 32 restore --staged -- 'd/0*'
+```
+
+For the long list pass every fourth name, starting at `d/0000`,
+as a separate argument after `--`. Alternate five measured runs
+after one warm-up per build with the system cache left alone.
+
+| Selection | Previous median ms | Current median ms |
+|---|---:|---:|
+| One name | 46.0 | 45.9 |
+| Whole folder | 49.4 | 50.4 |
+| Pattern | 46.9 | 46.5 |
+| 2,048 names | 403.0 | 49.9 |
+
+The long list took 401–404 ms before and 50–51 ms after. Median
+peak working sets were 13.37 and 13.39 MiB. Both read 0.66 MiB.
+Status, file bytes, log and reflog agreed, with no pending
+transaction. Run `fsck` before and after the comparison.

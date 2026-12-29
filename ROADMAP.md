@@ -10,16 +10,29 @@ history takes precedence over performance work. See the
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Select staged paths without scanning every name per argument
+## 2. Share ordered path selection with working files
 
-**2026-12-30.** [Restoring the index](dvn-core/src/index.rs) scans
-the index, source and tracked paths once per pathspec, then searches
-the tracked names again. Check a long list of exact names and controls
-for a single file, a folder and a pattern. Share the existing path
-rules, preserving order, overlapping selections, unmerged files and
-errors before any state is written.
+**2026-12-30.** [Restore](dvn-core/src/checkout/restore.rs) builds
+a set of all known names, then searches it once per argument.
+[Add](dvn-core/src/index/add.rs) scans every tracked path for each
+argument. Measure these separately before reusing the ordered
+selector. Keep ignored, missing and unmerged paths distinct.
+Check overlapping folders and patterns, late errors and a single
+path as a control.
 
 ## Completed investigations
+
+### Select staged paths without scanning every name per argument
+
+**2026-12-30.** [Pathspecs](dvn-core/src/paths.rs) look up exact
+names and use ordered ranges for folders. [Index operations](dvn-core/src/index.rs)
+share the lookup. Restoring [2,048 names among 8,192 files](benchmarks/history.md#restore-many-paths-in-the-index)
+fell from 403 to 50 ms. One name took 46 ms. Across 90 restores,
+resets and removals both builds agreed on state IDs, output and
+working bytes, including 40 refusals. A [full scan](dvn-core/src/tests.rs)
+agreed in 2,816 selections. Five staged restores agreed with Git
+2.45.2. The [restore tests](dvn-cli/tests/index/restore.rs) include
+overlapping arguments and a late refusal.
 
 ### Resolve the trees for a path restore once
 
@@ -30,7 +43,7 @@ staged deletions](benchmarks/history.md#restore-paths-already-staged-for-deletio
 reads fell from 70.42 to 0.12 MiB and time from 1,352 to 230 ms.
 One path still took about 21 ms. Across 75 commands both builds
 agreed on output, saved state and working files, including 50
-refusals. A [retry test](dvn-cli/tests/index/mod.rs) checks the
+refusals. A [retry test](dvn-cli/tests/index/restore.rs) checks the
 untracked replacement and both copies of an unrelated edit.
 The [Git comparison](docs/git-compatibility.md#what-changed) records
 when a path exists only in the current commit.

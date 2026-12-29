@@ -145,10 +145,6 @@ impl Repo {
     pub(crate) fn index(&self) -> Result<Tree> {
         Ok(self.state.index(&self.tree(self.state.tip)?))
     }
-    fn below<'t>(names: impl Iterator<Item = &'t String>, spec: &str) -> Result<Vec<String>> {
-        let spec = paths::Pathspec::new(spec)?;
-        Ok(names.filter(|p| spec.matches(p)).cloned().collect())
-    }
     /// Commit what the index holds. Only an empty stage needs a check for unstaged edits.
     pub fn commit_staged(&mut self, message: &str) -> Result<Committed> {
         let amend = self.amend.take();
@@ -240,12 +236,16 @@ impl Repo {
         let was = self.state.index(&head);
         let mut index = was.clone();
         let mut changed = Vec::new();
+        let mut unrecorded = BTreeSet::new();
         for spec in specs {
-            let names = was
-                .keys()
-                .chain(source.keys())
-                .chain(self.state.tracked.keys());
-            let names: BTreeSet<String> = Self::below(names, spec)?.into_iter().collect();
+            let matcher = paths::Pathspec::new(spec)?;
+            let mut names = BTreeSet::new();
+            // Every index entry is tracked. Some tracked files have no entry yet.
+            matcher.select(&self.state.tracked, &mut names);
+            if was.len() < self.state.tracked.len() {
+                unrecorded.extend(names.iter().copied().filter(|p| !was.contains_key(*p)));
+            }
+            matcher.select(source, &mut names);
             if names.is_empty() {
                 return Err(Error::invalid(format!(
                     "neither the index nor the commit has a file {spec}"
@@ -259,9 +259,9 @@ impl Repo {
                     .state
                     .merge
                     .as_ref()
-                    .is_some_and(|merge| merge.conflicts.contains_key(&p))
+                    .is_some_and(|merge| merge.conflicts.contains_key(p))
                 {
-                    if p != *spec {
+                    if p != spec {
                         continue;
                     }
                     return Err(Error::conflict(format!(
@@ -271,15 +271,15 @@ impl Repo {
                     .about(p.clone())
                     .next("go back to before the merge", "dvn merge --abort"));
                 }
-                let file = source.get(&p);
+                let file = source.get(p);
                 if let Some(version) = &version
                     && version.lacks(file.copied())
                 {
-                    return Err(self.lacking(file.copied(), &p, &version.from));
+                    return Err(self.lacking(file.copied(), p, &version.from));
                 }
                 match file {
-                    Some(id) => index.insert(p, *id),
-                    None => index.remove(&p),
+                    Some(id) => index.insert(p.clone(), *id),
+                    None => index.remove(p),
                 };
             }
         }
@@ -294,12 +294,9 @@ impl Repo {
         let mut state = self.state.clone();
         state.set_index(&was, &head, &index);
         // A file that was tracked without content, and is none of the commit, goes as well.
-        for spec in specs {
-            for p in Self::below(self.state.tracked.keys(), spec)? {
-                let gone = !index.contains_key(&p) && state.tracked.remove(&p).is_some();
-                if gone && !was.contains_key(&p) {
-                    changed.push((p, FileState::Removed))
-                }
+        for p in unrecorded {
+            if !index.contains_key(p) && state.tracked.remove(p).is_some() {
+                changed.push((p.clone(), FileState::Removed))
             }
         }
         changed.sort_by(|a, b| a.0.cmp(&b.0));
@@ -379,8 +376,10 @@ impl Repo {
         // An unmerged file that is not here is settled as removed.
         let mut settled = Vec::new();
         for spec in specs {
-            let found = Self::below(self.state.tracked.keys(), spec)?;
-            let folder = !spec.contains(['*', '?']) && found.iter().any(|p| p != spec);
+            let matcher = paths::Pathspec::new(spec)?;
+            let mut found = Vec::new();
+            matcher.select(&self.state.tracked, &mut found);
+            let folder = !matcher.pattern() && found.iter().any(|&p| p != spec);
             let merge = self.state.merge.as_ref();
             if found.is_empty() && merge.is_some_and(|merge| merge.conflicts.contains_key(spec)) {
                 settled.push(spec.clone());
@@ -408,7 +407,7 @@ impl Repo {
             }
             names.extend(found)
         }
-        let names: Vec<String> = names.into_iter().collect();
+        let names: Vec<String> = names.into_iter().cloned().collect();
         let settle = |state: &mut State| {
             if let Some(merge) = &mut state.merge {
                 merge.conflicts.retain(|p, _| !settled.contains(p))

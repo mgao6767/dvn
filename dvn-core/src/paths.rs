@@ -2,6 +2,7 @@ use crate::{Error, Result};
 use std::{
     collections::BTreeMap,
     fs, io,
+    ops::Bound::{Included, Unbounded},
     path::{Component, Path, PathBuf},
 };
 
@@ -154,6 +155,14 @@ enum Scope {
     Subtree(String),
     Pattern(globset::GlobMatcher),
 }
+/// Start at the slash. Names such as `a.csv` sort between `a` and `a/b`.
+fn below<'a, T>(
+    tree: &'a BTreeMap<String, T>,
+    folder: &str,
+) -> impl Iterator<Item = (&'a String, &'a T)> {
+    tree.range::<str, _>((Included(folder), Unbounded))
+        .take_while(move |(p, _)| p.starts_with(folder))
+}
 impl<'a> Pathspec<'a> {
     /// A row belongs to one historical file. A directory of the same
     /// name at a different revision cannot stand in for it.
@@ -194,6 +203,23 @@ impl<'a> Pathspec<'a> {
             }
         }
     }
+    /// Add the matching names in tree order. Only a pattern needs a scan.
+    pub fn select<'t, T>(
+        &self,
+        tree: &'t BTreeMap<String, T>,
+        names: &mut impl Extend<&'t String>,
+    ) {
+        if self.name.is_empty() {
+            names.extend(tree.keys());
+        } else if let Scope::Pattern(glob) = &self.scope {
+            names.extend(tree.keys().filter(|p| glob.is_match(p)));
+        } else {
+            names.extend(tree.get_key_value(self.name).map(|(p, _)| p));
+            if let Scope::Subtree(folder) = &self.scope {
+                names.extend(below(tree, folder).map(|(p, _)| p));
+            }
+        }
+    }
     pub fn in_tree(&self, tree: &crate::model::Tree) -> bool {
         match &self.scope {
             Scope::File => tree.contains_key(self.name),
@@ -201,10 +227,7 @@ impl<'a> Pathspec<'a> {
             Scope::Subtree(folder) => {
                 self.name.is_empty()
                     || tree.contains_key(self.name)
-                    || tree
-                        .range(folder.clone()..)
-                        .next()
-                        .is_some_and(|(p, _)| p.starts_with(folder))
+                    || below(tree, folder).next().is_some()
             }
         }
     }
@@ -225,10 +248,7 @@ impl<'a> Pathspec<'a> {
         if a.contains_key(self.name) || b.contains_key(self.name) {
             return a.get(self.name) == b.get(self.name);
         }
-        let below = |(path, _): &(&String, &crate::format::Id)| path.starts_with(folder);
-        a.range(folder.clone()..)
-            .take_while(below)
-            .eq(b.range(folder.clone()..).take_while(below))
+        below(a, folder).eq(below(b, folder))
     }
 }
 pub fn link(m: &fs::Metadata) -> bool {

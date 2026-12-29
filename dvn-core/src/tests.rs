@@ -332,3 +332,59 @@ fn merging_by_file_follows_the_table() {
     assert_eq!(names, ["f.csv", "mine.csv", "yours.csv"]);
     assert_eq!(result["f.csv"], b);
 }
+
+#[test]
+fn unstaging_a_tracked_file_without_content_reports_it_once() {
+    use crate::{FileState, Repo};
+    let dir = tempfile::tempdir().unwrap();
+    Repo::init(dir.path()).unwrap();
+    let mut repo = Repo::open(dir.path(), true).unwrap();
+    let file = dir.path().join("new.csv");
+    std::fs::write(&file, b"working").unwrap();
+    repo.track(&["new.csv".into()], true).unwrap();
+    let paths = ["*.csv".into(), "new.csv".into()];
+    assert_eq!(
+        repo.unstage(None, &paths).unwrap(),
+        [("new.csv".into(), FileState::Removed)]
+    );
+    assert_eq!(std::fs::read(file).unwrap(), b"working");
+    assert_eq!(repo.unstage(None, &paths).unwrap_err().name, "unknown-path");
+}
+
+#[test]
+fn ordered_path_selection_matches_a_full_scan() {
+    use crate::{model::Tree, paths::Pathspec};
+    let paths = [
+        "a-1",
+        "a.csv",
+        "a/b.csv",
+        "a/sub/x",
+        "a0",
+        "a[1]/x",
+        "β/x",
+        "β/one.csv",
+    ];
+    let specs = [
+        "", "a", "a/b.csv", "a/sub", "a[1]", "β", "missing", "a*", "*/x", "a/?.csv",
+    ];
+    let specs: Vec<_> = specs.iter().map(|p| Pathspec::new(p).unwrap()).collect();
+    let file = Pathspec::file("a").unwrap();
+    for mask in 0..1 << paths.len() {
+        let mut tree = Tree::new();
+        for (i, name) in paths.iter().enumerate() {
+            if mask & (1 << i) != 0 {
+                tree.insert(name.to_string(), [i as u8; 32]);
+            }
+        }
+        for spec in specs.iter().chain([&file]) {
+            let expected: Vec<_> = tree.keys().filter(|p| spec.matches(p)).collect();
+            let mut actual = Vec::new();
+            spec.select(&tree, &mut actual);
+            assert_eq!(actual, expected, "mask {mask}, path {}", spec.name);
+            assert_eq!(
+                spec.in_tree(&tree),
+                spec.name.is_empty() || !expected.is_empty()
+            );
+        }
+    }
+}

@@ -2,6 +2,7 @@
 //! untracked, the same branch, and the same history.
 
 mod parity;
+mod restore;
 
 use super::{Sandbox, crash};
 use parity::git;
@@ -191,70 +192,6 @@ fn an_interrupted_path_commit_keeps_the_other_file_staged() {
         assert_eq!(short(&s), [" M b"]);
         s.ok(&["verify"]);
     }
-}
-
-#[test]
-fn a_restore_knows_paths_staged_for_deletion_and_keeps_untracked_replacements() {
-    let s = one_commit();
-    fs::create_dir(s.0.join("data")).unwrap();
-    s.write("data/x", b"x");
-    s.write("data/y", b"y");
-    s.ok(&["add", "data"]);
-    s.ok(&["commit", "-m", "added"]);
-    s.ok(&["rm", "-r", "data"]);
-    fs::create_dir_all(s.0.join("data")).unwrap();
-    s.write("data/y", b"new file");
-    s.write("a", b"staged");
-    s.ok(&["add", "a"]);
-    s.write("a", b"later");
-    let before = short(&s);
-    // Only HEAD still names x and y. Neither the source nor the index does.
-    let restore = [
-        "restore",
-        "--staged",
-        "--worktree",
-        "--source",
-        "HEAD~1",
-        "data",
-    ];
-    s.ok(&restore);
-    assert_eq!(short(&s), before);
-    assert_eq!(s.read("data/y"), b"new file");
-    let both = ["restore", "--staged", "--worktree", "data"];
-    assert_eq!(failed(&s, &both).0, "destination-exists");
-    assert_eq!(short(&s), before);
-    assert!(!s.0.join("data/x").exists());
-    assert_eq!(s.read("data/y"), b"new file");
-    s.ok(&["add", "data/y"]);
-    s.ok(&both);
-    assert_eq!(short(&s), ["MM a"]);
-    assert_eq!(s.read("data/x"), b"x");
-    assert_eq!(s.read("data/y"), b"y");
-    assert_eq!(s.read("a"), b"later");
-    s.ok(&["restore", "a"]);
-    assert_eq!(s.read("a"), b"staged");
-    s.ok(&["fsck"]);
-}
-
-#[test]
-fn a_late_checkout_conflict_leaves_every_path_and_the_index_alone() {
-    let s = one_commit();
-    s.write("a", b"a, second");
-    s.write("b", b"b, second");
-    s.ok(&["commit", "-am", "second"]);
-    s.write("b", b"b, staged");
-    s.ok(&["add", "b"]);
-    s.write("b", b"b, later");
-    let head = s.read(".dvn/HEAD");
-    let checkout = ["checkout", "HEAD~1", "--", "a", "b"];
-    assert_eq!(failed(&s, &checkout).0, "pending-changes");
-    assert_eq!(s.read(".dvn/HEAD"), head);
-    assert!(!s.0.join(".dvn/transactions/active").exists());
-    assert_eq!(s.read("a"), b"a, second");
-    assert_eq!(s.read("b"), b"b, later");
-    assert_eq!(short(&s), ["MM b"]);
-    s.ok(&["restore", "b"]);
-    assert_eq!(s.read("b"), b"b, staged");
 }
 
 #[test]

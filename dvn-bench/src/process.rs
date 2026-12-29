@@ -2,7 +2,7 @@ use super::Result;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs,
     io::Read,
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
@@ -131,7 +131,7 @@ pub(super) fn allocated(path: &Path) -> Option<u64> {
             size: u32,
         ) -> i32;
     }
-    let file = File::open(path).ok()?;
+    let file = fs::File::open(path).ok()?;
     let mut info = std::mem::MaybeUninit::<Info>::uninit();
     // SAFETY: FileStandardInfo (1) writes a FILE_STANDARD_INFO to the supplied buffer.
     if unsafe {

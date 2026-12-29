@@ -10,15 +10,7 @@ history takes precedence over performance work. See the
 **2026-12-29.** Repeat the Windows and Linux restore test on APFS.
 Check locks and independent edits before and after publication.
 
-## 2. Separate reader tests from format fixtures
-
-**2026-12-30.** The [R tests](dvn-core/src/table/r_table.rs) depend
-on the Parquet test module for a file in memory. Review this alongside
-[Parquet](dvn-core/src/table/parquet_table.rs) and the existing
-[test data](dvn-core/src/table/test_data.rs). Keep the same coverage
-and check both readers against independently generated files.
-
-## 3. Check progress on a short piece
+## 2. Check progress on a short piece
 
 **2026-12-30.** Some [row scans](dvn-core/src/rows/records.rs) and
 [alignment windows](dvn-core/src/rows/align.rs) assume that a piece
@@ -26,7 +18,7 @@ always yields bytes before the advertised end. Check the sources,
 then use a bounded short reader to test forward and backward scans.
 An incomplete row must never look equal or stall a comparison.
 
-## 4. Check the boundaries of a remote request
+## 3. Check the boundaries of a remote request
 
 **2026-12-30.** Trace record lengths and missing chunks from the
 [wire](dvn-core/src/wire.rs) and [HTTP](dvn-core/src/web.rs) readers
@@ -34,7 +26,25 @@ to the receiving store. Which checks are part of the protocol and
 which belong to a transport? Keep the existing messages, memory
 limits and retries. Recheck both transports with interrupted replies.
 
+## 4. Give shared reader decisions a format-independent home
+
+**2026-12-30.** R and Feather import [date and time formatting](dvn-core/src/table/parquet_rows/values.rs)
+from Parquet. Arrays, Feather and SPSS use [R stream errors](dvn-core/src/table/r_stream.rs).
+Separate the common operations from format rules. Check pre-epoch
+dates, subsecond precision, unsupported features and I/O failures.
+
 ## Completed investigations
+
+### Separate reader tests from format fixtures
+
+**2026-12-30.** [R](dvn-core/src/table/r_table/tests.rs) and
+[Parquet](dvn-core/src/table/parquet_table/tests.rs) have their own
+comparison tests. Both can open a [file in memory](dvn-core/src/table/test_data.rs)
+without importing another format's mock file. SAS and Parquet reuse
+the same piece IDs with their own read counters. The two production
+modules went from 697 and 685 lines to 540 and 367. Their production
+code is unchanged. The Windows test lists matched all 301 names,
+including the five ignored tests. All 296 active tests passed.
 
 ### Share the loop that reads across pieces
 

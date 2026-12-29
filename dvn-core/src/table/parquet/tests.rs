@@ -3,7 +3,7 @@ use super::footer::{BINARY, I32, LIST};
 use super::*;
 use crate::table::parquet_rows;
 
-use crate::format::{Id, id};
+use crate::{format::Id, table::test_data};
 
 use std::sync::atomic::AtomicUsize;
 
@@ -27,10 +27,7 @@ impl Text for Mem<'_> {
         unreachable!()
     }
     fn piece(&self, at: u64) -> (Id, u64, u64) {
-        let from = at - at % PIECE;
-        let stop = (from + PIECE).min(self.bytes.len() as u64);
-        let name = id(b'B', &self.bytes[from as usize..stop as usize]);
-        (name, at - from, stop - at)
+        test_data::piece(self.bytes, at, PIECE)
     }
 }
 

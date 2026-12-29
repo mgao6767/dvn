@@ -26,7 +26,7 @@ fn cached(bytes: &[u8], fields: &[(usize, &[u8])], blocks: &mut Blocks) -> Resul
 fn equal_length_chunks_in_one_piece_have_distinct_answers() {
     let ids = column("id", Data::Short(vec![Some(1), Some(2), Some(3), Some(4)]));
     let bytes = file(&[ids], &[2, 2], true);
-    assert!(bytes.len() < PIECE as usize);
+    assert!(bytes.len() < Mem::PIECE as usize);
     with(&bytes, |f| {
         let length = |g| {
             let at = &f.chunk(g, 0).at;

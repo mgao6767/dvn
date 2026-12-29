@@ -9,7 +9,7 @@ use super::super::{
 use super::reader::Reader;
 use super::*;
 
-use crate::format::{Id, id};
+use crate::{format::Id, table::test_data};
 
 const SIZE: usize = 2048;
 
@@ -29,10 +29,7 @@ impl Text for Mem<'_> {
         unreachable!()
     }
     fn piece(&self, at: u64) -> (Id, u64, u64) {
-        let from = at / PIECE * PIECE;
-        let stop = (from + PIECE).min(self.0.len() as u64);
-        let name = id(b'B', &self.0[from as usize..stop as usize]);
-        (name, at - from, stop - at)
+        test_data::piece(self.0, at, PIECE)
     }
 }
 

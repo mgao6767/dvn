@@ -1,4 +1,5 @@
 use super::*;
+use crate::format::{Id, id};
 use crate::table::{
     lookup::{Blocks, Field, Key},
     parquet_table::single,

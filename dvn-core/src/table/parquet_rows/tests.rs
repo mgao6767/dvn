@@ -16,9 +16,9 @@ use parquet::{
     errors::Result as Decoded,
 };
 
-use crate::{
-    format::{Id, id},
-    table::parquet::{describe, load},
+use crate::table::{
+    parquet::{describe, load},
+    test_data::Pieces as Mem,
 };
 
 use parquet::{
@@ -28,27 +28,6 @@ use parquet::{
         writer::{SerializedColumnWriter, SerializedFileWriter},
     },
 };
-
-/// A version in memory, in pieces of a fixed length.
-pub struct Mem<'a>(pub &'a [u8]);
-
-const PIECE: u64 = 1 << 16;
-
-impl Text for Mem<'_> {
-    fn after(&mut self, at: u64, end: u64) -> Result<&[u8]> {
-        let stop = (at - at % PIECE + PIECE).min(end).min(self.0.len() as u64);
-        Ok(self.0.get(at as usize..stop as usize).unwrap_or(&[]))
-    }
-    fn before(&mut self, _: u64, _: u64) -> Result<&[u8]> {
-        unreachable!()
-    }
-    fn piece(&self, at: u64) -> (Id, u64, u64) {
-        let from = at - at % PIECE;
-        let stop = (from + PIECE).min(self.0.len() as u64);
-        let name = id(b'B', &self.0[from as usize..stop as usize]);
-        (name, at - from, stop - at)
-    }
-}
 
 pub fn with<R>(file: &[u8], f: impl FnOnce(&Footer<'_>) -> R) -> Option<R> {
     let (bytes, end) = load(file.len() as u64, &mut Mem(file)).unwrap()?;

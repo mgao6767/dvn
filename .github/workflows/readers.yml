@@ -1,12 +1,16 @@
 # A wrong reading of a table would make `diff` wrong without a sign. So what dvn reads
 # is compared with what established libraries read, and the readers get a short fuzzing.
 name: Readers
-# Only a change to a reader, to the check or to the fuzzing needs this.
+# The checks exercise row parsing and comparison as well as format readers.
 on:
   push:
     branches: [main]
     paths: &readers
       - 'dvn-core/src/table/**'
+      - 'dvn-core/src/rows.rs'
+      - 'dvn-core/src/rows/**'
+      - 'dvn-core/src/diff.rs'
+      - 'dvn-core/src/diff/**'
       - 'scripts/crosscheck.py'
       - 'scripts/reader_checks/**'
       - 'scripts/check-diff.py'

@@ -20,6 +20,15 @@ format, action order, conflict handling and retry points intact.
 
 ## Completed investigations
 
+### Validate the number of steps in a saved sequence
+
+**2026-12-29.** The decoder accepted a sequence with two steps
+left and room to count only one. [State validation](dvn-core/src/model.rs)
+now checks the total on read and write. The [pinned state test](dvn-core/src/tests/state.rs)
+round-trips the largest valid count and rejects the next one.
+The decoder also normalizes the instructions once without copying
+the list of commit IDs.
+
 ### Resolve an interactive rebase plan once
 
 **2026-12-29.** [Rebase planning](dvn-core/src/sequence/rebase.rs)

@@ -303,12 +303,12 @@ impl State {
                         todo,
                         how,
                         now,
-                    };
+                    }
+                    .tidy();
                     // One way to write each: a part that tells nothing is of kind 2.
-                    if told && sequence.clone().tidy().how.is_empty() && now == PICK {
+                    if told && sequence.how.is_empty() && now == PICK {
                         return Err(bad("the steps of a sequence are not as they are written"));
                     }
-                    let sequence = sequence.tidy();
                     state.sequenced(&sequence)?;
                     if state.settings.bare {
                         return Err(bad("a bare repository has no working files"));

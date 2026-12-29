@@ -314,6 +314,13 @@ impl State {
         if self.tip.is_none() {
             return Err(bad("a sequence needs a commit"));
         }
+        if sequence
+            .done
+            .checked_add(sequence.todo.len() as u64)
+            .is_none()
+        {
+            return Err(bad("too many steps in a sequence"));
+        }
         if let Some((branch, _)) = &sequence.rebase {
             if self.head.is_some() {
                 return Err(bad("a rebase goes on with HEAD on no branch"));

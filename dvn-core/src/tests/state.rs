@@ -473,6 +473,15 @@ fn a_state_with_a_sequence_and_one_with_a_stash_are_pinned() {
     let mut wrong = steps.clone();
     wrong[at - 9] = FIXUP;
     assert!(State::decode(&wrong).is_err());
+    // Two steps remain. The count must still fit after both of them.
+    let mut counts = steps.clone();
+    counts[at - 17..at - 9].copy_from_slice(&(u64::MAX - 2).to_le_bytes());
+    let mut limit = State::decode(&counts).unwrap();
+    assert_eq!(limit.encode().unwrap(), counts);
+    limit.sequence.as_mut().unwrap().done += 1;
+    assert!(limit.encode().is_err());
+    counts[at - 17..at - 9].copy_from_slice(&(u64::MAX - 1).to_le_bytes());
+    assert!(State::decode(&counts).is_err());
     // A cherry-pick says only where it began and what is left of it.
     let mut pick = state.clone();
     pick.sequence = None;

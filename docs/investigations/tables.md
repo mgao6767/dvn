@@ -363,6 +363,15 @@ their separate IDs. Across all six merge cases per platform, 36 exports
 and 24 keyed histories matched. The earlier seven-version linear
 history and duplicate-key checks also passed.
 
+**2026-12-30.** Alice and Bob independently set `001004` to 6 but
+changed `1004` to 8.5 and 4.5 respectively. Choosing Alice's file
+gave Alice credit for `1004` and Bob, the first parent, credit for
+`001004`. Choosing Bob's file gave Bob credit for both. This agrees
+with `git log -- path` in a control with each rate in its own file.
+The published 0.9.0 wheels passed all eight merge cases on Windows
+and Linux x64. On each platform 46 exports matched the original
+bytes and 32 keyed histories matched the expected authors and values.
+
 ### Check the cost of reading a second Parquet piece
 
 **2026-12-29.** In [ten generated histories](../../benchmarks/history.md#when-a-parquet-key-spans-pieces),

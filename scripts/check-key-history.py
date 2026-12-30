@@ -148,9 +148,9 @@ def check_merge(exe, root, choice, resolution):
         files = {name: (writer / name).read_bytes() for name in FILES}
         return Save(rev, env["GIT_AUTHOR_NAME"], files)
 
-    def save(author, rate, *, first=False):
+    def save(author, rate, second=other, *, first=False):
         env["GIT_AUTHOR_NAME"] = author
-        write(writer, [(KEY, rate), other])
+        write(writer, [(KEY, rate), second])
         if first:
             dvn("add", *FILES)
         saved = snapshot(author)
@@ -162,9 +162,10 @@ def check_merge(exe, root, choice, resolution):
 
     base = save("Base", "3.5", first=True)
     git("switch", "-c", "side")
-    theirs = save("Alice", "7.5")
+    converge = resolution == "converge"
+    theirs = save("Alice", "6", ("1004", "8.5")) if converge else save("Alice", "7.5")
     git("switch", "main")
-    ours = save("Bob", "6")
+    ours = save("Bob", "6", ("1004", "4.5") if converge else other)
     env["GIT_AUTHOR_NAME"] = "Resolver"
     git("merge", "side", status=1)
     git("checkout", "--" + choice, "--", "dvn.lock")
@@ -180,7 +181,7 @@ def check_merge(exe, root, choice, resolution):
         parents[choice] = saved
         selected.append(saved)
 
-    if resolution != "keep":
+    if resolution in ("correct", "withdraw"):
         # Git has only changed the lock. Bring the chosen side's bytes
         # along before moving both rows and changing just one rate.
         dvn("checkout", "--lock")
@@ -202,33 +203,34 @@ def check_merge(exe, root, choice, resolution):
     found = graph(reader, "git:result")
     if found != edges:
         raise ValueError(f"{choice} ({resolution}): expected graph {edges}, got {found}")
+    # Like Git's path history, a key that matches both parents follows
+    # the first one, even when the complete file came from the second.
+    paths = {KEY: [base, ours] if converge else selected, "1004": selected}
     for name in FILES:
         if (root / "reader" / name).read_bytes() != selected[-1].files[name]:
             raise ValueError(f"{name}: wrong working file after choosing {choice}")
-        check_merged_file(reader, name, selected)
+        check_merged_file(reader, name, paths)
     reader("verify")
     reader("fsck")
 
 
-def check_merged_file(reader, name, selected):
-    # The full graph keeps both sides. For each key follow only the
-    # commits that changed its value on the chosen side.
-    expected = {KEY: [], "1004": []}
-    previous = {}
-    for rev, author, files in selected:
-        data = reader("checkout", rev, "--output", "-", "--", name)
-        if data != files[name]:
-            raise ValueError(f"{name}: wrong bytes at {rev}")
-        rows = read(name, data)
-        for key, history in expected.items():
-            (rate,) = [v for k, v in rows if k == key]
-            old = previous.get(key)
+def check_merged_file(reader, name, paths):
+    rows = {}
+    for key, path in paths.items():
+        old = None
+        history = []
+        for rev, author, files in path:
+            if rev not in rows:
+                data = reader("checkout", rev, "--output", "-", "--", name)
+                if data != files[name]:
+                    raise ValueError(f"{name}: wrong bytes at {rev}")
+                rows[rev] = read(name, data)
+            (rate,) = [v for k, v in rows[rev] if k == key]
             new = {"rate": rate}
             if new != old:
                 history.append((rev, author, old, new))
-                previous[key] = new
+                old = new
 
-    for key, history in expected.items():
         lines = reader("log", "--json", "git:result", "--key", f"loan={key}",
                        "--columns", "rate", "--", name)
         found = [(r["id"], r["author"], r["observation"]["old"], r["observation"]["new"])
@@ -242,7 +244,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="dvn-key-history-") as folder:
         run(binary, Path(folder))
     for side in ("ours", "theirs"):
-        for resolution in ("keep", "correct", "withdraw"):
+        for resolution in ("keep", "correct", "withdraw", "converge"):
             with tempfile.TemporaryDirectory(prefix="dvn-key-merge-") as folder:
                 check_merge(binary, Path(folder), side, resolution)
     print("CSV and Parquet histories and merge authors matched the exported versions")

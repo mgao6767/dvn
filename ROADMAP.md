@@ -24,9 +24,10 @@ There is no target date for 1.0. It requires a separate decision.
    passed on Windows and Linux x64 for CSV and Parquet on 30 December.
    The resolver received credit for both a correction and its
    withdrawal even when the final bytes matched the chosen parent.
-   Moving an unchanged row added no history. Next check independent
-   corrections that converge on the same value while other rows
-   differ. The keyed log should follow the first matching parent.
+   Moving an unchanged row added no history. When both parents
+   reached the same value, its history followed the first parent
+   even in a file taken from the second. Next check a key removed
+   on one side and corrected on the other.
 3. **Keep recovery safe across upgrades.** All 16 Windows
    [interrupted checkout cases](docs/investigations/repository.md#recover-additions-across-versions)
    preserved the independent staged and working edits to a second

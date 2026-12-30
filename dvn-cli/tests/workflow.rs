@@ -130,18 +130,24 @@ printf two > volume/sub/f
 "$DVN" commit -a -m four
 # Hide the whole volume. Its staging directory and the only copy of
 # a forced checkout's original file are still there when it returns.
-mkdir offline
+mkdir offline volume/other
 for point in backup-0 after-head; do
     printf draft > volume/sub/f
     DVN_TEST_STOP=$point "$DVN" checkout --force HEAD~1 -- volume/sub/f && exit 94
     test "$?" = 86
-    mount --bind offline volume
-    printf independent > volume/data
-    "$DVN" recover && exit 95
-    test "$?" = 3
-    test -f .dvn/transactions/active
-    test "$(cat volume/data)" = independent
-    umount volume
+    for replacement in offline unrelated same-device; do
+        case "$replacement" in
+            offline) mount --bind offline volume ;;
+            unrelated) mount -t tmpfs -o size=4m tmpfs volume ;;
+            same-device) mount --bind volume/other volume ;;
+        esac
+        printf independent > volume/data
+        "$DVN" recover && { echo "retired journal with $replacement volume"; exit 95; }
+        test "$?" = 3
+        test -f .dvn/transactions/active
+        test "$(cat volume/data)" = independent
+        umount volume
+    done
     "$DVN" recover
     "$DVN" recover
     if test "$point" = backup-0; then

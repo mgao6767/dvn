@@ -79,8 +79,25 @@ whole subdirectory on the mounted volume still allowed cleanup.
 The [portable test](../../dvn-core/src/checkout/journal.rs) hides
 the directory instead. It checks that a reader warns, a writer
 stops and both preserve the journal until the draft can be restored.
-The journal distinguishes the repository device from an external
-device, but cannot identify a substituted external device.
+The initial check distinguished the repository device from an
+external device. It missed a second tmpfs mounted over the first.
+
+**2026-12-30.** Recording only the external device still allowed
+recovery to report success when a different directory from the
+same tmpfs was mounted in its place. The [location record](../../FORMAT.md#state-and-transaction-files)
+now includes the inode at the top of that filesystem within the
+working tree. At both stops all three substitutions returned exit
+3, preserved the independent file and allowed a retry on the
+original volume. Deleting the whole subdirectory on the original
+tmpfs still allowed cleanup.
+
+For each published Linux x64 reader (0.8.0 and 0.9.0), stopped
+the new test writer at `backup-0`, `prepared` and `install-0`
+on tmpfs. Both `status` and `recover` returned 4 in all six cases.
+The hashes of HEAD, the journal and files on the volume stayed
+unchanged. After two recovery attempts with the new build the
+draft was back or the installed addition was gone as expected.
+Both old readers passed `fsck` after recovery.
 
 ### Protect destinations without exclusive rename
 

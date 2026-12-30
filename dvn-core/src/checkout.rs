@@ -24,7 +24,52 @@ pub(crate) struct Change {
     pub path: String,
     old: Option<Id>,
     pub new: Option<Id>,
-    local_stage: bool,
+    stage: Location,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Location {
+    Repository,
+    // Older W and A journals did not record the mount.
+    External(Option<Mount>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Mount {
+    device: u64,
+    inode: u64,
+}
+
+impl Mount {
+    /// Identify the top directory on this device inside the working tree.
+    /// A different directory on the same device can be mounted here too.
+    #[cfg(unix)]
+    fn at(root: &Path, parent: &Path) -> Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let mut top = std::fs::metadata(parent)?;
+        for dir in parent.ancestors().skip(1) {
+            if !dir.starts_with(root) {
+                break;
+            }
+            let m = std::fs::metadata(dir)?;
+            if m.dev() != top.dev() {
+                break;
+            }
+            top = m;
+        }
+        Ok(Self {
+            device: top.dev(),
+            inode: top.ino(),
+        })
+    }
+
+    #[cfg(windows)]
+    fn at(_: &Path, _: &Path) -> Result<Self> {
+        // Windows rejects mount points and never creates external stages.
+        Err(Error::conflict(
+            "the checkout needs its original Unix volume",
+        ))
+    }
 }
 
 /// An explicit list may be empty, for example when both sides of a
@@ -411,7 +456,7 @@ pub(crate) mod tests {
                 path: path.into(),
                 old: repo.working_id(path, None).unwrap(),
                 new: Some([9; 32]),
-                local_stage: false,
+                stage: Location::Repository,
             }],
         };
         let dir = repo.db.join("transactions").join(&plan.dir);

@@ -47,7 +47,7 @@ The reader rejects trailing bytes, truncated records, unsupported headers and ID
 | S, state | u64 generation, optional tip commit ID, u64 tracked count, tracked entries, u64 pack count, ordered I IDs. With `refs-v1`, parts may follow: see [Names](#names) |
 | I, pack index | u64 record count followed by 48-byte entries sorted by full chunk ID |
 | J, checkout journal | old S ID, intended S ID, transaction directory name string, u64 change count, ordered (path string, optional old F ID, optional new F ID) entries |
-| W, checkout with staging locations | J with a u8 location flag after each entry |
+| W, checkout with staging locations | J with a u8 location flag after each entry, followed by two u64 fields for flag 2 |
 | A, checkout adding working files | W with a separate preparation marker as described [below](#state-and-transaction-files) |
 | G, forgotten contents | u64 count, F IDs in ascending order |
 | D, IDs of one forgotten fixed file | fixed F ID, Gear F ID |
@@ -314,7 +314,13 @@ On a fetch or push with tag updates, dvn publishes a framed R record at `transac
 
 `ORIG_HEAD` is an optional local file containing the 64 hexadecimal digits of the tip before a reset, merge or rebase. It is written after the state change on a best-effort basis. It does not keep an object alive.
 
-A journal in `transactions/active` references an exclusively created transaction directory. For zero-based change N, `new-N` holds the fully decoded target and `old-N` holds the renamed original. Their presence and expected content identify progress between renames. For changes on a separate Unix mount, the W journal uses the J layout with a trailing u8 location flag in each change entry. A value of one places that entry's stage directory in the target's parent, named `.dvn-<transaction directory name>-N`. Zero selects the central transaction directory.
+A journal in `transactions/active` references an exclusively created transaction directory. For zero-based change N, `new-N` holds the fully decoded target and `old-N` holds the renamed original. Their presence and expected content identify progress between renames. The W and A journals append a u8 location flag to each J entry.
+
+- Zero selects the central transaction directory.
+- One places that entry's stage directory in the target's parent, named `.dvn-<transaction directory name>-N`, on a separate Unix mount. Older writers used this value.
+- Two selects the same external location and appends the device number and inode as two little-endian u64 fields. They identify the highest directory within the working tree on the target device, walking up from the target's parent until the device changes. Older readers reject this flag before rollback.
+
+If the external stage exists, inspect it even if remounting changed the device number. If the stage is missing, stop with the journal intact unless its parent is gone too and the nearest surviving ancestor leads to the recorded device and inode. An older journal with flag one cannot establish that match.
 
 The durable journal precedes reconstruction and all working file moves.
 For a checkout adding a working file, use A even when all location

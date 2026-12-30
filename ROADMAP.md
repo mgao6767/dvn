@@ -20,9 +20,9 @@ runs below are for 0.9.0.
    package preserved the independent file that 0.9.0 removed when
    the preparation marker was damaged. The [27 upgrade cases](docs/investigations/repository.md#recover-additions-across-versions)
    preserved unrelated staged and working edits. Linux recovery
-   waited for the original volume and restored the draft when it
-   returned. Existing journals cannot identify a different external
-   drive mounted in its place.
+   waited for the original volume and restored the draft after
+   three [mount substitutions](docs/investigations/repository.md#recover-additions-across-versions).
+   Next test a renamed subdirectory on the original volume.
 2. **Verify packaged upgrades on all three platforms.** The new
    Windows package and a Linux build passed the [upgrade check](scripts/check-upgrade.py)
    from both 0.8.0 and 0.9.0. The older saves survived reflog expiry

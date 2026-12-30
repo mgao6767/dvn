@@ -340,7 +340,7 @@ The next repository open recovers an interrupted checkout under the writer lock.
 
 If you switch back to 0.8.0 during a newer checkout that adds files, it reports an unsupported or corrupt record header. Run `dvn recover` with the newer version before using the older one. See the [recovery tests across versions](investigations/repository.md#recover-additions-across-versions).
 
-If checkout stopped with files on another volume, mount that same volume at its original path before opening the repository. When the staging directory is missing and the path is back on the repository filesystem, recovery stops. Reconnect the drive and run `dvn recover`. The journal records whether the files were on a separate filesystem. It cannot identify a different drive mounted in place of the original.
+If checkout stopped with files on another volume, mount that same volume at its original path before opening the repository. If recovery reports a missing staging directory, reconnect the drive or put the original folder back and run `dvn recover`. Use the updated version for this step. Versions through 0.9.0 cannot read the new external staging locations while checkout is pending. Completed checkouts remain readable.
 
 If recovery reports an invalid checkout marker, keep a copy of the interrupted repository and working files. Move the reported marker aside and run `dvn recover`. Leave the journal and staged files in place. Creating an empty `prepared` file by hand could tell recovery to remove a file you created independently. With the marker absent, check `dvn status` for additions that recovery left in place.
 

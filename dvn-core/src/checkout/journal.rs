@@ -1,5 +1,5 @@
 //! The checkout journal and the names that survive an interrupted move.
-use super::{Change, export::prepare_parents};
+use super::{Change, Location, Mount, export::prepare_parents};
 use crate::{Error, Repo, Result, bad, format::*, model::State, paths};
 use std::{
     fs,
@@ -78,7 +78,7 @@ impl Plan {
 
     pub(super) fn stage(&self, repo: &Repo, n: usize) -> Stage {
         let c = &self.changes[n];
-        let dir = if c.local_stage {
+        let dir = if c.stage != Location::Repository {
             repo.root
                 .join(&c.path)
                 .parent()
@@ -112,7 +112,15 @@ impl Plan {
             opt(&mut v, c.old);
             opt(&mut v, c.new);
             if self.kind != b'J' {
-                v.push(u8::from(c.local_stage))
+                match c.stage {
+                    Location::Repository => v.push(0),
+                    Location::External(None) => v.push(1),
+                    Location::External(Some(mount)) => {
+                        v.push(2);
+                        v.extend(mount.device.to_le_bytes());
+                        v.extend(mount.inode.to_le_bytes());
+                    }
+                }
             }
         }
         frame(self.kind, &v)
@@ -148,12 +156,19 @@ impl Plan {
                 path,
                 old: r.opt()?,
                 new: r.opt()?,
-                local_stage: kind != b'J'
-                    && match r.take(1)?[0] {
-                        0 => false,
-                        1 => true,
+                stage: if kind == b'J' {
+                    Location::Repository
+                } else {
+                    match r.take(1)?[0] {
+                        0 => Location::Repository,
+                        1 => Location::External(None),
+                        2 => Location::External(Some(Mount {
+                            device: r.u64()?,
+                            inode: r.u64()?,
+                        })),
                         _ => return Err(bad("invalid staging location flag")),
-                    },
+                    }
+                },
             })
         }
         r.end()?;
@@ -175,7 +190,7 @@ impl Repo {
         let key = self.stage_state(state)?;
         let kind = if changes.iter().any(|c| c.old.is_none() && c.new.is_some()) {
             ADDITIONS
-        } else if changes.iter().any(|c| c.local_stage) {
+        } else if changes.iter().any(|c| c.stage != Location::Repository) {
             b'W'
         } else {
             b'J'
@@ -198,7 +213,7 @@ impl Repo {
             .changes
             .iter()
             .enumerate()
-            .filter(|(_, c)| c.local_stage)
+            .filter(|(_, c)| c.stage != Location::Repository)
         {
             prepare_parents(&self.root, &c.path)?;
             let stage = plan.stage(self, n).dir;
@@ -232,7 +247,7 @@ mod tests {
             path: path.into(),
             old: repo.working_id(path, None).unwrap(),
             new: None,
-            local_stage: true,
+            stage: Location::External(None),
         };
         let plan = repo
             .begin_install(&mut repo.state.clone(), vec![change])
@@ -314,15 +329,30 @@ mod tests {
         let db = tempfile::tempdir().unwrap();
         fs::create_dir(db.path().join("transactions")).unwrap();
         let active = db.path().join("transactions/active");
-        for kind in *b"JWA" {
+        let mounted = Location::External(Some(Mount {
+            device: 0x0807060504030201,
+            inode: 0x100f0e0d0c0b0a09,
+        }));
+        for (kind, location) in [
+            (b'J', Location::Repository),
+            (b'W', Location::External(None)),
+            (b'A', Location::External(None)),
+            (b'W', mounted),
+            (b'A', mounted),
+        ] {
             let mut data = vec![1; 32];
             data.extend([2; 32]);
             data.extend(b"\x05\0\0\0txn-7");
             data.extend(2u64.to_le_bytes());
             data.extend(b"\x01\0\0\0a\0\x01");
             data.extend([3; 32]);
-            if kind != b'J' {
-                data.push(1);
+            match location {
+                Location::Repository => {}
+                Location::External(None) => data.push(1),
+                Location::External(Some(_)) => {
+                    data.push(2);
+                    data.extend(1..=16);
+                }
             }
             data.extend(b"\x01\0\0\0b\x01");
             data.extend([4; 32]);
@@ -341,14 +371,17 @@ mod tests {
             let b = &plan.changes[1];
             assert_eq!((a.path.as_str(), a.old, a.new), ("a", None, Some([3; 32])));
             assert_eq!((b.path.as_str(), b.old, b.new), ("b", Some([4; 32]), None));
-            assert_eq!(a.local_stage, kind != b'J');
-            assert!(!b.local_stage);
+            assert_eq!(a.stage, location);
+            assert_eq!(b.stage, Location::Repository);
             assert_eq!(plan.bytes().unwrap(), raw);
 
             // Reframe it so the decoder must reject the payload itself.
-            *data.last_mut().unwrap() = 2;
-            fs::write(&active, frame(kind, &data).unwrap()).unwrap();
-            assert!(Plan::load(db.path()).is_err());
+            for flag in [2, 3] {
+                // Missing device number or unknown flag.
+                *data.last_mut().unwrap() = flag;
+                fs::write(&active, frame(kind, &data).unwrap()).unwrap();
+                assert!(Plan::load(db.path()).is_err());
+            }
         }
     }
 

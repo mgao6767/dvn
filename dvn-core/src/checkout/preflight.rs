@@ -1,6 +1,6 @@
 //! Work out the complete checkout before creating a transaction. A conflict
 //! on the last path must leave even the first working file and the index alone.
-use super::{Change, Goal, Selection};
+use super::{Change, Goal, Location, Mount, Selection};
 use crate::{
     Error, Lock, Repo, Result, bad,
     format::Id,
@@ -108,12 +108,12 @@ impl Repo {
                 seen.note(&p, file.hint, file.new.filter(|_| file.actual == file.new));
             }
             if file.actual != file.new && (file.tracked || file.new.is_some()) {
-                let local_stage = space.reserve(self, &p, file.new)?;
+                let stage = space.reserve(self, &p, file.new)?;
                 changes.push(Change {
                     path: p,
                     old: file.actual,
                     new: file.new,
-                    local_stage,
+                    stage,
                 });
             }
         }
@@ -340,12 +340,11 @@ impl Space {
             volumes: BTreeMap::new(),
         })
     }
-    fn reserve(&mut self, repo: &Repo, p: &str, new: Option<Id>) -> Result<bool> {
+    fn reserve(&mut self, repo: &Repo, p: &str, new: Option<Id>) -> Result<Location> {
         paths::outside_git(p)?;
         let work = repo.root.join(p);
         let parent = super::existing_parent(&work)?;
         let device = crate::space::device(parent)?;
-        let local_stage = device != self.db_device;
         if let Some(id) = new {
             let volume = self
                 .volumes
@@ -356,7 +355,11 @@ impl Space {
                 .checked_add(repo.file_size(id)?)
                 .ok_or_else(|| bad("restore byte count overflow"))?;
         }
-        Ok(local_stage)
+        Ok(if device == self.db_device {
+            Location::Repository
+        } else {
+            Location::External(Some(Mount::at(&repo.root, parent)?))
+        })
     }
     fn check(&self) -> Result<()> {
         for (dir, needed) in self.volumes.values() {

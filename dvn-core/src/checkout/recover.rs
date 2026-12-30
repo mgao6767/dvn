@@ -1,12 +1,40 @@
 //! Use the published state to decide which working files survive an interrupted installation.
 use super::{
-    Change, Plan,
+    Change, Location, Mount, Plan,
     export::prepare_parents,
     journal::{self, FOLDER},
     move_synced,
 };
 use crate::{Error, Recovery, Repo, Result, bad, format::*, paths, scan};
 use std::{fs, path::Path};
+
+/// An external stage can disappear along with its parent directory.
+/// A different filesystem at that path can also hide the only backup.
+fn external_stage(root: &Path, stage: &Path, mount: Option<Mount>, path: &str) -> Result<bool> {
+    match fs::symlink_metadata(stage) {
+        // A remounted volume can have a new device number. Look for
+        // the transaction's own directory before consulting the hint.
+        Ok(m) if m.is_dir() && !paths::link(&m) => Ok(true),
+        Ok(_) => Err(bad("unsafe external staging directory")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let parent = super::existing_parent(stage)?;
+            if stage.parent() != Some(parent)
+                && let Some(expected) = mount
+                && Mount::at(root, parent)? == expected
+            {
+                return Ok(false);
+            }
+            Err(Error::conflict(format!(
+                "cannot find the checkout staging directory for {path}: {}",
+                stage.display()
+            ))
+            .named("recovery-blocked")
+            .about(path)
+            .next("restore the original volume and retry", "dvn recover"))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
 
 impl Repo {
     /// Pass the published changes to the Git lock check on open. It must
@@ -70,33 +98,12 @@ impl Repo {
         for (n, c) in plan.changes.iter().enumerate().rev() {
             let files = plan.stage(self, n);
             let stage = &files.dir;
-            if c.local_stage {
-                let m = match fs::symlink_metadata(stage) {
-                    Ok(m) => m,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        // An external stage was on a different device. If
-                        // the repository device shows through, its backup
-                        // may still be waiting on a disconnected volume.
-                        let parent = super::existing_parent(stage)?;
-                        if crate::space::device(parent)? == crate::space::device(&self.db)? {
-                            return Err(Error::conflict(format!(
-                                "cannot find the checkout volume for {}",
-                                c.path
-                            ))
-                            .named("recovery-blocked")
-                            .about(&c.path)
-                            .next("remount the original volume and retry", "dvn recover"));
-                        }
-                        // Allow deletion of the whole directory on that volume.
-                        continue;
-                    }
-                    Err(e) => return Err(e.into()),
-                };
+            if let Location::External(mount) = c.stage {
+                if !external_stage(&self.root, stage, mount, &c.path)? {
+                    continue;
+                }
                 if !published {
                     paths::inspect(&self.root, &c.path)?;
-                }
-                if !m.is_dir() || paths::link(&m) {
-                    return Err(bad("unsafe external staging directory"));
                 }
             }
             let backup = files.backup();
@@ -151,7 +158,7 @@ impl Repo {
             if p.try_exists()? {
                 fs::remove_file(p)?
             }
-            if c.local_stage && stage.try_exists()? {
+            if c.stage != Location::Repository && stage.try_exists()? {
                 fs::remove_dir(stage)?;
                 sync_dir(stage.parent().unwrap())?
             }

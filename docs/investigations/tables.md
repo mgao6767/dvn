@@ -355,6 +355,14 @@ The new value followed the selected parent's 6 or 7.5 and the
 resolver's data commit appeared exactly once. The row that only
 moved still had one entry. All four clones passed `verify` and `fsck`.
 
+Two more clones per platform exercised withdrawal. Before finishing
+the Git merge the resolver restored the exact bytes chosen from the
+parent, including the Parquet metadata, and saved them again. Each
+history of `001004` showed the correction and the withdrawal with
+their separate IDs. Across all six merge cases per platform, 36 exports
+and 24 keyed histories matched. The earlier seven-version linear
+history and duplicate-key checks also passed.
+
 ### Check the cost of reading a second Parquet piece
 
 **2026-12-29.** In [ten generated histories](../../benchmarks/history.md#when-a-parquet-key-spans-pieces),

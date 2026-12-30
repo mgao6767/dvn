@@ -130,7 +130,7 @@ class Save(NamedTuple):
     files: dict[str, bytes]
 
 
-def check_merge(exe, root, choice, correct):
+def check_merge(exe, root, choice, resolution):
     # Each side changes the same key. Resolve the lock in Git and ask a
     # fresh clone about the tagged result, without the writer's reflogs.
     writer = root / "writer"
@@ -143,21 +143,24 @@ def check_merge(exe, root, choice, correct):
 
     other = ("1004", "5.5")
 
-    def save(author, rate, *, resolving=False):
+    def snapshot(message):
+        rev = commit(dvn, message)
+        files = {name: (writer / name).read_bytes() for name in FILES}
+        return Save(rev, env["GIT_AUTHOR_NAME"], files)
+
+    def save(author, rate, *, first=False):
         env["GIT_AUTHOR_NAME"] = author
-        row = (KEY, rate)
-        write(writer, [other, row] if resolving else [row, other])
-        if author == "Base":
+        write(writer, [(KEY, rate), other])
+        if first:
             dvn("add", *FILES)
-        rev = commit(dvn, author)
-        if author == "Base":
+        saved = snapshot(author)
+        if first:
             dvn("git", "on")
         git("add", "dvn.lock")
-        if not resolving:
-            git("commit", "-q", "-m", author)
-        return Save(rev, author, {name: (writer / name).read_bytes() for name in FILES})
+        git("commit", "-q", "-m", author)
+        return saved
 
-    base = save("Base", "3.5")
+    base = save("Base", "3.5", first=True)
     git("switch", "-c", "side")
     theirs = save("Alice", "7.5")
     git("switch", "main")
@@ -169,14 +172,26 @@ def check_merge(exe, root, choice, correct):
     parents = {"ours": ours, "theirs": theirs}
     selected = [base, parents[choice]]
     edges = {base.rev: (None,), ours.rev: (base.rev,), theirs.rev: (base.rev,)}
-    if correct:
-        # During resolution Git has only changed the lock. Bring the
-        # corresponding bytes along before making another data commit.
+
+    def save_on_selected_side(message):
+        saved = snapshot(message)
+        git("add", "dvn.lock")
+        edges[saved.rev] = (parents[choice].rev,)
+        parents[choice] = saved
+        selected.append(saved)
+
+    if resolution != "keep":
+        # Git has only changed the lock. Bring the chosen side's bytes
+        # along before moving both rows and changing just one rate.
         dvn("checkout", "--lock")
-        correction = save("Resolver", "8.75", resolving=True)
-        edges[correction.rev] = (parents[choice].rev,)
-        parents[choice] = correction
-        selected.append(correction)
+        original = parents[choice].files
+        write(writer, [other, (KEY, "8.75")])
+        save_on_selected_side("correct rate")
+        if resolution == "withdraw":
+            # Restore the exact bytes, even the Parquet metadata.
+            for name, data in original.items():
+                (writer / name).write_bytes(data)
+            save_on_selected_side("withdraw correction")
     git("commit", "-q", "-m", "resolve")
     git("tag", "result")
     dvn("push")
@@ -186,7 +201,7 @@ def check_merge(exe, root, choice, correct):
     reader = clone(exe, writer, root / "reader")
     found = graph(reader, "git:result")
     if found != edges:
-        raise ValueError(f"{choice}: expected graph {edges}, got {found}")
+        raise ValueError(f"{choice} ({resolution}): expected graph {edges}, got {found}")
     for name in FILES:
         if (root / "reader" / name).read_bytes() != selected[-1].files[name]:
             raise ValueError(f"{name}: wrong working file after choosing {choice}")
@@ -226,8 +241,8 @@ if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix="dvn-key-history-") as folder:
         run(binary, Path(folder))
-    for resolution in ("ours", "theirs"):
-        for correct in (False, True):
+    for side in ("ours", "theirs"):
+        for resolution in ("keep", "correct", "withdraw"):
             with tempfile.TemporaryDirectory(prefix="dvn-key-merge-") as folder:
-                check_merge(binary, Path(folder), resolution, correct)
+                check_merge(binary, Path(folder), side, resolution)
     print("CSV and Parquet histories and merge authors matched the exported versions")

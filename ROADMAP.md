@@ -26,8 +26,10 @@ There is no target date for 1.0. It requires a separate decision.
    withdrawal even when the final bytes matched the chosen parent.
    Moving an unchanged row added no history. When both parents
    reached the same value, its history followed the first parent
-   even in a file taken from the second. Next check a key removed
-   on one side and corrected on the other.
+   even in a file taken from the second. A deletion against a
+   correction followed the selected author. All 54 exports and 40
+   keyed histories matched per platform. Repeat the ten cases with
+   the packaged candidate before release.
 3. **Keep recovery safe across upgrades.** All 16 Windows
    [interrupted checkout cases](docs/investigations/repository.md#recover-additions-across-versions)
    preserved the independent staged and working edits to a second

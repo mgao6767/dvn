@@ -148,9 +148,9 @@ def check_merge(exe, root, choice, resolution):
         files = {name: (writer / name).read_bytes() for name in FILES}
         return Save(rev, env["GIT_AUTHOR_NAME"], files)
 
-    def save(author, rate, second=other, *, first=False):
+    def save(author, rows, *, first=False):
         env["GIT_AUTHOR_NAME"] = author
-        write(writer, [(KEY, rate), second])
+        write(writer, rows)
         if first:
             dvn("add", *FILES)
         saved = snapshot(author)
@@ -160,12 +160,19 @@ def check_merge(exe, root, choice, resolution):
         git("commit", "-q", "-m", author)
         return saved
 
-    base = save("Base", "3.5", first=True)
-    git("switch", "-c", "side")
+    base = save("Base", [(KEY, "3.5"), other], first=True)
     converge = resolution == "converge"
-    theirs = save("Alice", "6", ("1004", "8.5")) if converge else save("Alice", "7.5")
+    alice = [(KEY, "7.5"), other]
+    bob = [(KEY, "6"), other]
+    if converge:
+        alice = [(KEY, "6"), ("1004", "8.5")]
+        bob = [(KEY, "6"), ("1004", "4.5")]
+    elif resolution == "remove":
+        alice = [other]
+    git("switch", "-c", "side")
+    theirs = save("Alice", alice)
     git("switch", "main")
-    ours = save("Bob", "6", ("1004", "4.5") if converge else other)
+    ours = save("Bob", bob)
     env["GIT_AUTHOR_NAME"] = "Resolver"
     git("merge", "side", status=1)
     git("checkout", "--" + choice, "--", "dvn.lock")
@@ -225,8 +232,7 @@ def check_merged_file(reader, name, paths):
                 if data != files[name]:
                     raise ValueError(f"{name}: wrong bytes at {rev}")
                 rows[rev] = read(name, data)
-            (rate,) = [v for k, v in rows[rev] if k == key]
-            new = {"rate": rate}
+            (new,) = [{"rate": v} for k, v in rows[rev] if k == key] or [None]
             if new != old:
                 history.append((rev, author, old, new))
                 old = new
@@ -244,7 +250,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="dvn-key-history-") as folder:
         run(binary, Path(folder))
     for side in ("ours", "theirs"):
-        for resolution in ("keep", "correct", "withdraw", "converge"):
+        for resolution in ("keep", "correct", "withdraw", "converge", "remove"):
             with tempfile.TemporaryDirectory(prefix="dvn-key-merge-") as folder:
                 check_merge(binary, Path(folder), side, resolution)
     print("CSV and Parquet histories and merge authors matched the exported versions")

@@ -372,6 +372,13 @@ The published 0.9.0 wheels passed all eight merge cases on Windows
 and Linux x64. On each platform 46 exports matched the original
 bytes and 32 keyed histories matched the expected authors and values.
 
+Two more clones per platform tested a deletion against a correction.
+Alice removed `001004` while Bob changed its rate to 6. Choosing
+Alice's file showed her removal, with a missing new row. Choosing
+Bob's showed his correction. The similar key `1004` kept its single
+entry. The Windows and Linux 0.9.0 wheels passed all ten merge
+cases with 54 exports and 40 keyed histories per platform.
+
 ### Check the cost of reading a second Parquet piece
 
 **2026-12-29.** In [ten generated histories](../../benchmarks/history.md#when-a-parquet-key-spans-pieces),

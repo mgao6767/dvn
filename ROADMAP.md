@@ -13,13 +13,12 @@ There is no target date for 1.0. It requires a separate decision.
 ## High priority
 
 1. **Check upgrades on every packaged build in the platform tests.**
-   Create the same Git project with the released 0.8.0 and 0.9.0
-   wheels and open each with the candidate on Windows, Linux and macOS.
-   Check the [0.8.0 omission](docs/investigations/repository.md#protect-corrections-omitted-by-a-published-git-merge),
-   including refusal, protection by tag and retry. Compare the Git
-   index and working files independently. After reflog expiry and
-   collection, verify the original graph and export each correction.
-   Check what a fresh clone can actually recover.
+   On 30 December the [wheel check](scripts/check-upgrade.py) passed
+   on Windows and Linux x64 with both the 0.8.0 and 0.9.0 publishers.
+   Fresh clones agreed on the published graph before and after the
+   upgrade. The [negative controls](docs/investigations/repository.md#check-upgrades-with-published-wheels)
+   caught a damaged input and the older unsafe behaviour. Next confirm
+   all three jobs in [CI](.github/workflows/test.yml), especially macOS.
 2. **Attribute a third value saved while resolving a Git merge.**
    Start from each side of the conflict. Reorder CSV and Parquet
    rows and save a new value. In a fresh clone, compare the tagged

@@ -68,6 +68,7 @@ jobs:
         run: |
           python=$(command -v python || command -v python3)
           "$python" scripts/package.py
+          "$python" scripts/check-upgrade.py dist/dvn-*.whl
       - uses: actions/upload-artifact@v7
         with:
           name: dvn-${{ runner.os }}-${{ runner.arch }}

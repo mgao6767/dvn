@@ -435,6 +435,31 @@ round-trips the largest valid count and rejects the next one.
 The decoder also normalizes the instructions once without copying
 the list of commit IDs.
 
+### Check upgrades with published wheels
+
+**2026-12-30.** Run the [upgrade exercise](../../scripts/check-upgrade.py)
+after packaging, as described in the [engineering guide](../engineering.md#make-correctness-observable).
+Use Git to create the conflict. Save the original rate, a correction
+and its withdrawal while resolving it. Construct the expected edges
+from the saved commit IDs. Compare them with the Git tag in the writer
+and in separate clones before and after the upgrade.
+
+The Windows x64 run downloaded both pinned wheels and used the local
+0.9.0 package as the candidate. Linux x64 on WSL2 used local copies of
+the published wheels with 0.9.0 as the candidate. Each run checked a
+four-commit publication from 0.8.0 and seven commits from 0.9.0.
+Only the older case stopped with `unprotected-corrections`. The lock,
+Git index and independent edits survived. After protecting that history,
+both cases kept all three local saves through expiry and collection.
+Both recipients of the 0.9.0 history exported all three by ID.
+All four fresh clones per platform passed `verify` and `fsck`.
+
+Two Windows controls failed as intended. A damaged release wheel
+failed its checksum before execution. Substituting 0.8.0 as the
+candidate exposed exit 0 at the commit that needs to stop with exit 3.
+The same-version run provides a baseline for testing the next build.
+The macOS run still needs confirmation in CI.
+
 ### Resolve an interactive rebase plan once
 
 **2026-12-29.** [Rebase planning](../../dvn-core/src/sequence/rebase.rs)

@@ -407,6 +407,14 @@ For a change to key lookup or row history, run
 `python scripts/check-key-history.py target/release/dvn`. It needs
 Git and PyArrow and works in a temporary Git project.
 
+After packaging, run `python scripts/check-upgrade.py WHEEL` with
+the path of the wheel just built. The [upgrade check](../scripts/check-upgrade.py)
+downloads the 0.8.0 and 0.9.0 wheels for that platform and verifies
+their [pinned checksums](../scripts/upgrade-wheels.sha256) before
+running either executable. Use `--releases DIR` to supply those files
+locally. Keep each CLI first on `PATH` while its Git hooks are in use.
+The package smoke test checks pip installation separately.
+
 Treat the [command interface](interface.md), [Git integration](git.md)
 and [wire protocol](protocol.md) as contracts. Check the parts a script
 sees, including ordering, counts, diagnostics and exit status. An error

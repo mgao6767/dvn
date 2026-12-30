@@ -53,6 +53,17 @@ jobs:
           device=$(df -P "${TMPDIR:-/tmp}" | awk 'END {print $1}')
           diskutil info "$device" | grep 'File System Personality'
       - run: cargo +stable test --locked --workspace
+      - name: Recover a checkout across Linux mounts
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: unshare -Ur --
+        run: |
+          if unshare -Ur --mount --propagation private -- true; then
+            cargo +stable test --locked -p dvn-cli --test workflow \
+              restores_on_another_filesystem_and_preflights_free_space -- --ignored --exact
+          else
+            echo "::warning::Skipped the mount test because this runner cannot create a private user and mount namespace"
+          fi
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable build --locked --release --workspace
       - run: cargo +stable run --locked --release -p dvn-bench -- run --size 1MiB --profile cdc --threads 1,4 --warmups 0 --runs 1

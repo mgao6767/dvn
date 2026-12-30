@@ -328,7 +328,13 @@ The [recovery tests](../dvn-cli/tests/workflow/recovery.rs) simulate
 unavailable exclusive rename with `DVN_TEST_IO=exclusive-rename`
 and interrupt publication at `linked-file` in a test build.
 
-For external staging on Linux, use an isolated mount namespace. Put a
+For external staging on Linux, use an isolated mount namespace.
+The [Linux x64 CI step](../.github/workflows/test.yml) runs the
+[mount test](../dvn-cli/tests/workflow.rs) separately. If the runner
+cannot create a private namespace, the step emits a warning. Check
+the log for one passed test before counting that run as evidence.
+
+For a checkout that mixes central and external staging, put a
 temporary repository on ext4 and mount a small tmpfs at its `m`
 directory. Commit `a`, `m/b` and `m/c`. Change the first two, remove
 the third and commit again. Interrupt `checkout HEAD~1 -- .` in

@@ -143,7 +143,13 @@ def check(root, publisher, candidate, omitted):
                 or table.read_bytes() != b"loan,rate\n1004,8.5\n"):
             raise ValueError("upgrade changed staged or working bytes")
 
-    if omitted:
+    def collect():
+        dvn("reflog", "expire", "--all", "--expire", "now")
+        dvn("gc")
+        check_saves(dvn, saves)
+        dvn("fsck")
+
+    def check_refusal():
         error = dvn("commit", "--json", "-m", "next", status=3)
         if error["error"] != "unprotected-corrections":
             raise ValueError(error)
@@ -151,14 +157,18 @@ def check(root, publisher, candidate, omitted):
                 or graph(dvn, "HEAD") != expected):
             raise ValueError("refused upgrade changed the index, lock or history")
         check_edits()
+
+    if omitted:
+        # An upgrade can start with maintenance. Losing the local saves
+        # here would also make the protection on the next commit vanish.
+        check_refusal()
+        collect()
+        check_refusal()
         dvn("tag", "saved-corrections", saves[-1][0])
     commit(dvn, "next")
     check_edits()
     record(git, "next")
-    dvn("reflog", "expire", "--all", "--expire", "now")
-    dvn("gc")
-    check_saves(dvn, saves)
-    dvn("fsck")
+    collect()
     dvn("push")
 
     if graph(dvn, "git:submitted") != expected:

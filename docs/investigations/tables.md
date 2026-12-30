@@ -378,6 +378,9 @@ Alice's file showed her removal, with a missing new row. Choosing
 Bob's showed his correction. The similar key `1004` kept its single
 entry. The Windows and Linux 0.9.0 wheels passed all ten merge
 cases with 54 exports and 40 keyed histories per platform.
+Repeating the ten cases with the newly packaged Windows executable
+and a Linux debug build gave the same results. The seven-version
+linear history and duplicate-key controls passed in each run.
 
 ### Check the cost of reading a second Parquet piece
 

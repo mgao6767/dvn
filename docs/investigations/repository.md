@@ -58,6 +58,16 @@ with `damaged-data` both times. After setting the invalid marker
 aside and recovering, the independent file and both edits to `b`
 survived. All four repositories passed `fsck`.
 
+A further Windows run used the 0.8.0 and current test writers with
+three readers each, the published 0.8.0 and 0.9.0 executables and
+the newly built package. The four legacy cases and five current
+cases (including `prepared`) gave 27 combinations. The candidate
+kept all ambiguous legacy additions and withdrew only the installed
+current addition. The old-to-old `plan` control still lost the
+matching file. In all five refusals by 0.8.0 the candidate could
+finish recovery. HEAD, the separate staged and working edits and
+the original export matched in all 27 cases. All passed `fsck`.
+
 **2026-12-30.** In the [Linux mount test](../../dvn-cli/tests/workflow.rs),
 hid the tmpfs under an empty directory on ext4 after `backup-0`.
 Recovery reported success while the only copy of an uncommitted
@@ -504,6 +514,15 @@ failed its checksum before execution. Substituting 0.8.0 as the
 candidate exposed exit 0 at the commit that needs to stop with exit 3.
 The same-version run provides a baseline for testing the next build.
 The macOS run still needs confirmation in CI.
+
+**2026-12-30.** Repeated both upgrades with the new Windows package
+and a Linux debug build. After the first refusal in the 0.8.0
+case, expired all reflogs and ran `gc` before creating the tag.
+All three corrections still exported by ID and `fsck` passed. The
+next commit again stopped with `unprotected-corrections`. The index,
+working files, lock and published graph matched after both refusals.
+After tagging and committing, a second collection kept the same
+three saves. The 0.9.0 publication needed no protective tag.
 
 ### Resolve an interactive rebase plan once
 

@@ -12,38 +12,29 @@ There is no target date for 1.0. It requires a separate decision.
 
 ## High priority
 
-1. **Check upgrades on every packaged build in the platform tests.**
-   On 30 December the [wheel check](scripts/check-upgrade.py) passed
-   on Windows and Linux x64 with both the 0.8.0 and 0.9.0 publishers.
-   Fresh clones agreed on the published graph before and after the
-   upgrade. The [negative controls](docs/investigations/repository.md#check-upgrades-with-published-wheels)
-   caught a damaged input and the older unsafe behaviour. Next confirm
-   all three jobs in [CI](.github/workflows/test.yml), especially macOS.
-2. **Attribute corrections saved while resolving a Git merge.**
-   The [third-value check](docs/investigations/tables.md#check-keyed-changes-back-to-a-git-tag)
-   passed on Windows and Linux x64 for CSV and Parquet on 30 December.
-   The resolver received credit for both a correction and its
-   withdrawal even when the final bytes matched the chosen parent.
-   Moving an unchanged row added no history. When both parents
-   reached the same value, its history followed the first parent
-   even in a file taken from the second. A deletion against a
-   correction followed the selected author. All 54 exports and 40
-   keyed histories matched per platform. Repeat the ten cases with
-   the packaged candidate before release.
-3. **Keep recovery safe across upgrades.** All 16 Windows
-   [interrupted checkout cases](docs/investigations/repository.md#recover-additions-across-versions)
-   preserved the independent staged and working edits to a second
-   file on 30 December. The original 0.8.0 control still loses the
-   matching addition. The 0.10 reader now stops on a damaged
-   preparation marker before it can withdraw an independent file.
-   Both `status` and `recover` reproduced the loss with 0.9.0 on
-   Windows and preserved the file with the new package.
-   All 20 Windows and 22 Linux recovery tests passed. The Linux
-   mount test now keeps the journal while the checkout volume is
-   offline and restores the draft when it returns. A portable test
-   exercises the same retry without mounts. Next repeat the extended
-   recovery tests on APFS. A different external drive at
-   the same path remains indistinguishable in existing journals.
+**2026-12-30.** Keep 0.10 under review until the current changes
+pass [platform CI](.github/workflows/test.yml). The green runs
+below are for 0.9.0.
+
+1. **Repeat interrupted checkout recovery on APFS.** The Windows
+   package preserved the independent file that 0.9.0 removed when
+   the preparation marker was damaged. The [27 upgrade cases](docs/investigations/repository.md#recover-additions-across-versions)
+   preserved unrelated staged and working edits. Linux recovery
+   waited for the original volume and restored the draft when it
+   returned. Existing journals cannot identify a different external
+   drive mounted in its place.
+2. **Verify packaged upgrades on all three platforms.** The new
+   Windows package and a Linux build passed the [upgrade check](scripts/check-upgrade.py)
+   from both 0.8.0 and 0.9.0. The older saves survived reflog expiry
+   and collection even before they had a tag. Both attempts to
+   replace the lock stopped until the saves were protected.
+   [Controls and procedure](docs/investigations/repository.md#check-upgrades-with-published-wheels)
+   include the older unsafe behaviour.
+3. **Confirm merge attribution in the [reader tests](.github/workflows/readers.yml).**
+   On Windows and Linux, all 54 exports and 40 [keyed histories](docs/investigations/tables.md#check-keyed-changes-back-to-a-git-tag)
+   matched per platform. The cases cover a correction, withdrawal,
+   independent changes to the same value and deletion against a
+   correction. Repeat the ten cases with the release build.
 
 ## Measure the cost of saving a small change
 

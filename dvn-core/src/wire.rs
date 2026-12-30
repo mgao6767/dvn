@@ -28,6 +28,8 @@ pub(crate) use send::{Sending, Session, answer, give, known};
 
 /// What each side says first. The digit is the version of the protocol.
 pub(crate) const MAGIC: &[u8; 6] = b"DVNP1\n";
+/// One tag and a little-endian u32 length.
+pub(crate) const HEADER: usize = 5;
 
 /// The longest message. A record of metadata has at most 64 MiB.
 const MOST: usize = (64 << 20) + 4096;
@@ -113,10 +115,16 @@ impl Pipe {
     /// Read the bounded HTTP request before taking the writer lock.
     /// Reserve room for incoming pages and buffer growth. Larger requests
     /// spill to an anonymous file, closed even on exit.
-    pub(crate) fn buffer_request(&mut self, limits: Limits) -> Result<tempfile::SpooledTempFile> {
+    pub(crate) fn buffer_request(
+        &mut self,
+        limits: Limits,
+        remaining: u64,
+    ) -> Result<tempfile::SpooledTempFile> {
         use std::io::Seek;
         let mut body = tempfile::spooled_tempfile((limits.ahead() - Incoming::ROOM) / 2);
-        std::io::copy(&mut self.r, &mut body)?;
+        if std::io::copy(&mut self.r, &mut body)? != remaining {
+            return Err(lost());
+        }
         body.rewind()?;
         Ok(body)
     }
@@ -132,7 +140,7 @@ impl Pipe {
     /// is how a request and an answer end over HTTP.
     pub(crate) fn maybe_next(&mut self) -> Result<Option<(u8, Vec<u8>)>> {
         self.flush()?;
-        let mut head = [0; 5];
+        let mut head = [0; HEADER];
         let mut got = 0;
         while got < head.len() {
             match self.r.read(&mut head[got..]) {

@@ -282,7 +282,9 @@ the message `e`, as over ssh.
 
 Every body starts with the six bytes `DVNP1\n`, and messages follow, the same as over
 ssh. There is no `o` and no `x`: the address says what a request is for, and a request
-ends where its body ends.
+ends where its body ends. For a push the receiver checks that the body reaches
+`CONTENT_LENGTH` before publishing names or accepting a batch of chunks.
+An early end between complete messages still fails the request.
 
 The answer to `GET` is `i`. A client asks this first. An answer 200 with that content
 type and those six bytes says that a dvn answers here, and everything else that the

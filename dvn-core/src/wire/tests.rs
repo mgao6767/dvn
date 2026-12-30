@@ -392,7 +392,7 @@ fn a_buffered_request_rewinds_on_both_sides_of_the_memory_limit() {
     for len in [0, room, room + 1] {
         let bytes: Vec<_> = (0..len).map(|i| (i % 251) as u8).collect();
         let mut pipe = Pipe::new(std::io::Cursor::new(bytes.clone()), std::io::sink());
-        let mut body = pipe.buffer_request(limits).unwrap();
+        let mut body = pipe.buffer_request(limits, len as u64).unwrap();
         assert_eq!(body.is_rolled(), len > room);
         let mut read = Vec::new();
         body.read_to_end(&mut read).unwrap();

@@ -6,6 +6,7 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 
 ## Unreleased
 
+- **Reject incomplete HTTP pushes.** A connection that ended between messages could still delete a branch. The receiver now checks the declared request length before it updates references or accepts a chunk batch.
 - **Check the checkout marker before recovery.** A damaged `prepared` file could cause recovery to remove an independent file that matched a planned addition. Recovery now stops with the journal intact if the marker contains data, is a directory or is a link.
 - **Keep checkout recovery pending when a drive disappears.** Recovery could report success while the only backup was on a disconnected drive. New checkouts record the device and directory used for external staging. Finish interrupted cross-filesystem checkouts with the updated dvn before using an older version.
 

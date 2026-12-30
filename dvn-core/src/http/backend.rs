@@ -176,10 +176,20 @@ pub(super) fn receive(
     place: &(PathBuf, PathBuf, bool),
     pipe: &mut Pipe,
     limits: Limits,
+    length: u64,
 ) -> Result<()> {
-    let (tag, body) = pipe.maybe_next()?.ok_or_else(confused)?;
+    // Take bounds each read, but an early EOF between messages would
+    // otherwise look like a complete request. Count decoded bytes so
+    // that read-ahead cannot disguise a short body.
+    let mut left = length - wire::MAGIC.len() as u64;
+    let mut next = || -> Result<_> {
+        let (tag, body) = pipe.next()?;
+        left -= (wire::HEADER + body.len()) as u64;
+        Ok((tag, body, left))
+    };
+    let (tag, body, remaining) = next()?;
     match tag {
-        BASES => {
+        BASES if remaining == 0 => {
             let repo = open(place, false, limits)?;
             let depths = repo.store()?.depths(read_ids(&body)?)?;
             let depths: Vec<u8> = depths.iter().map(|d| d.unwrap_or(255)).collect();
@@ -190,12 +200,12 @@ pub(super) fn receive(
             repo.mutation()?;
             let (packs, tmp) = (repo.db.join("packs"), repo.db.join("tmp"));
             let mut store = repo.store()?;
-            let mut first = Some((tag, body));
+            let mut first = Some((tag, body, remaining));
             let got = store.accept(&packs, &tmp, |take| {
                 loop {
-                    let (tag, body) = match first.take() {
+                    let (tag, body, remaining) = match first.take() {
                         Some(first) => first,
-                        None => pipe.next()?,
+                        None => next()?,
                     };
                     match tag {
                         CHUNK if body.len() >= 36 => {
@@ -203,7 +213,7 @@ pub(super) fn receive(
                             let len = u32::from_le_bytes(body[32..36].try_into().unwrap());
                             take(key, len, Buffer::copy(&body[36..]))?
                         }
-                        END => return Ok(()),
+                        END if remaining == 0 => return Ok(()),
                         _ => return Err(confused()),
                     }
                 }
@@ -222,7 +232,7 @@ pub(super) fn receive(
         }
         PUSH_SEEN => {
             let (ask, seen) = PushAsk::decode_seen(&body)?;
-            let request = pipe.buffer_request(limits)?;
+            let request = pipe.buffer_request(limits, remaining)?;
             stop("http-push-buffered");
             let mut repo = open(place, true, limits)?;
             // Force and removal destroy only what the one who asks has seen. A branch

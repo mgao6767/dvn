@@ -426,7 +426,7 @@ pub fn backend(
         pipe.hear()?;
         match service {
             UPLOAD => upload(&open(&place, false, limits)?, pipe),
-            _ => receive(&place, pipe, limits),
+            _ => receive(&place, pipe, limits, length),
         }
     };
     // What goes wrong from here on is a message, in the words that the client prints.
@@ -441,6 +441,74 @@ pub fn backend(
 mod tests {
     use super::*;
     use std::fs;
+
+    fn post(root: &std::path::Path, data: &[u8], missing: usize) -> u8 {
+        let mut reply = tempfile::tempfile().unwrap();
+        backend(
+            &|name| match name {
+                "DVN_PROJECT_ROOT" => Some(root.to_str().unwrap().into()),
+                "PATH_INFO" => Some("/repo/dvn-receive-pack".into()),
+                "REQUEST_METHOD" => Some("POST".into()),
+                "REMOTE_USER" => Some("tester".into()),
+                "CONTENT_TYPE" => Some("application/x-dvn-receive-pack-request".into()),
+                "CONTENT_LENGTH" => Some((data.len() + missing).to_string()),
+                _ => None,
+            },
+            std::io::Cursor::new(data.to_vec()),
+            reply.try_clone().unwrap(),
+            Limits::default(),
+        )
+        .unwrap();
+        reply.rewind().unwrap();
+        let mut bytes = Vec::new();
+        reply.read_to_end(&mut bytes).unwrap();
+        let start = bytes.windows(MAGIC.len()).position(|s| s == MAGIC).unwrap();
+        bytes[start + MAGIC.len()]
+    }
+
+    #[test]
+    fn a_short_post_cannot_delete_a_branch_even_between_messages() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("repo");
+        fs::create_dir(&path).unwrap();
+        Repo::init(&path).unwrap();
+        let mut repo = Repo::open(&path, true).unwrap();
+        fs::write(path.join("a"), b"one").unwrap();
+        repo.track(&["a".into()], true).unwrap();
+        repo.commit("first").unwrap();
+        repo.branch("copy", None).unwrap();
+        let tip = repo.state.tip.unwrap();
+        drop(repo);
+
+        // The first message suffices to remove the branch, but the
+        // sender may have promised more.
+        let ask = PushAsk {
+            branch: "copy".into(),
+            tip: None,
+            force: false,
+            tags: Vec::new(),
+        };
+        let mut data = MAGIC.to_vec();
+        message(&mut data, PUSH_SEEN, &ask.encode_seen(Some(tip)));
+        for (missing, expected) in [(1, Some(tip)), (0, None)] {
+            let answer = post(root.path(), &data, missing);
+            let repo = Repo::open(&path, false).unwrap();
+            assert_eq!(repo.state.branch("copy"), expected);
+            assert_eq!(answer, if missing == 0 { DONE } else { FAILED });
+        }
+    }
+
+    #[test]
+    fn a_chunk_batch_must_end_at_the_declared_length() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("repo");
+        fs::create_dir(&path).unwrap();
+        Repo::init(&path).unwrap();
+        let mut data = MAGIC.to_vec();
+        message(&mut data, END, &[]);
+        assert_eq!(post(root.path(), &data, 1), FAILED);
+        assert_eq!(post(root.path(), &data, 0), DONE);
+    }
 
     #[test]
     fn a_repeated_chunk_request_can_change_its_batch_sizes() {

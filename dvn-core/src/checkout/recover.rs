@@ -73,8 +73,23 @@ impl Repo {
             if c.local_stage {
                 let m = match fs::symlink_metadata(stage) {
                     Ok(m) => m,
-                    // Deleted together with its parent directory. Nothing is left to move.
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        // An external stage was on a different device. If
+                        // the repository device shows through, its backup
+                        // may still be waiting on a disconnected volume.
+                        let parent = super::existing_parent(stage)?;
+                        if crate::space::device(parent)? == crate::space::device(&self.db)? {
+                            return Err(Error::conflict(format!(
+                                "cannot find the checkout volume for {}",
+                                c.path
+                            ))
+                            .named("recovery-blocked")
+                            .about(&c.path)
+                            .next("remount the original volume and retry", "dvn recover"));
+                        }
+                        // Allow deletion of the whole directory on that volume.
+                        continue;
+                    }
                     Err(e) => return Err(e.into()),
                 };
                 if !published {

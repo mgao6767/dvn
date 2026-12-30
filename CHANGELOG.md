@@ -7,6 +7,7 @@ Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: 
 ## Unreleased
 
 - **Check the checkout marker before recovery.** A damaged `prepared` file could cause recovery to remove an independent file that matched a planned addition. Recovery now stops with the journal intact if the marker contains data, is a directory or is a link.
+- **Keep checkout recovery pending when a drive disappears.** If an external staging directory is missing and its path is back on the repository filesystem, dvn asks you to remount the original volume. Previously it could report success while leaving the original file in a backup on the disconnected drive.
 
 ## 0.9.0 (2026-12-30)
 

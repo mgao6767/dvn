@@ -340,6 +340,8 @@ The next repository open recovers an interrupted checkout under the writer lock.
 
 If you switch back to 0.8.0 during a newer checkout that adds files, it reports an unsupported or corrupt record header. Run `dvn recover` with the newer version before using the older one. See the [recovery tests across versions](investigations/repository.md#recover-additions-across-versions).
 
+If checkout stopped with files on another volume, mount that same volume at its original path before opening the repository. When the staging directory is missing and the path is back on the repository filesystem, recovery stops. Reconnect the drive and run `dvn recover`. The journal records whether the files were on a separate filesystem. It cannot identify a different drive mounted in place of the original.
+
 You may need to intervene if checkout moved a file aside, stopped before publishing and another program then wrote a different file in its place. Recovery changes nothing and names the file. Move that file to a new name and run `dvn recover` to put the original back. Until then `log`, `diff`, `fsck` and `checkout ... --output` still work with a warning, and commands that change the repository exit with code 3.
 
 Keep external writers closed during operations. The scanner checks file identity, length and timestamps before and after reading and once more before commit publication. Several independent files still require a quiescent dataset for a coherent snapshot. The portable path checks assume other processes cooperate during the final rename window.

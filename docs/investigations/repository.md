@@ -51,6 +51,17 @@ file intact. Removing the invalid marker lets recovery finish with
 both edits to `b` intact. All 20 Windows and 22 Linux recovery tests
 passed, as did the separate ext4 and tmpfs test.
 
+**2026-12-30.** In the [Linux mount test](../../dvn-cli/tests/workflow.rs),
+hid the tmpfs under an empty directory on ext4 after `backup-0`.
+Recovery reported success while the only copy of an uncommitted
+draft was still in the hidden backup. With the fix, recovery exited
+3 and kept its journal at both `backup-0` and `after-head`. Exposing
+the original volume and recovering twice restored the draft in the
+first case and kept the published file in the second. Deleting a
+whole subdirectory on the mounted volume still allowed cleanup.
+The journal distinguishes the repository device from an external
+device, but cannot identify a substituted external device.
+
 ### Protect destinations without exclusive rename
 
 **2026-12-30.** Under a simulated `ENOSYS` on Linux, a file

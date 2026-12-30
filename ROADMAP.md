@@ -34,8 +34,11 @@ There is no target date for 1.0. It requires a separate decision.
    file on 30 December. The original 0.8.0 control still loses the
    matching addition. The 0.10 reader now stops on a damaged
    preparation marker before it can withdraw an independent file.
-   All 20 Windows and 22 Linux recovery tests passed. Next interrupt
-   recovery with a volume offline and repeat the extended tests on APFS.
+   All 20 Windows and 22 Linux recovery tests passed. The Linux
+   mount test now keeps the journal while the checkout volume is
+   offline and restores the draft when it returns. Next repeat the
+   extended recovery tests on APFS. A different external drive at
+   the same path remains indistinguishable in existing journals.
 
 ## Measure the cost of saving a small change
 

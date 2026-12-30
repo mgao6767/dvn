@@ -343,12 +343,7 @@ impl Space {
     fn reserve(&mut self, repo: &Repo, p: &str, new: Option<Id>) -> Result<bool> {
         paths::outside_git(p)?;
         let work = repo.root.join(p);
-        let mut parent = work.parent().unwrap();
-        while !parent.try_exists()? {
-            parent = parent
-                .parent()
-                .ok_or_else(|| Error::conflict("missing repository root"))?
-        }
+        let parent = super::existing_parent(&work)?;
         let device = crate::space::device(parent)?;
         let local_stage = device != self.db_device;
         if let Some(id) = new {

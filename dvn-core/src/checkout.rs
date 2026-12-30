@@ -67,6 +67,18 @@ pub(crate) enum Goal<'a> {
     /// A goal, and something more that the state after it says.
     With(&'a Goal<'a>, &'a dyn Fn(&mut crate::model::State)),
 }
+
+/// Both preflight and recovery need the volume that holds a path,
+/// even if a directory below the mount point is missing.
+fn existing_parent(path: &Path) -> Result<&Path> {
+    for parent in path.ancestors().skip(1) {
+        if parent.try_exists()? {
+            return Ok(parent);
+        }
+    }
+    Err(Error::conflict("missing repository root"))
+}
+
 fn move_synced(from: &Path, to: &Path) -> Result<()> {
     move_exclusive(from, to)?;
     sync_dir(from.parent().unwrap())?;

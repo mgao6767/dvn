@@ -13,8 +13,8 @@ There is no target date for 1.0. It requires a separate decision.
 ## High priority
 
 **2026-12-30.** Keep 0.10 under review until the current changes
-pass [platform CI](.github/workflows/test.yml). The green runs
-below are for 0.9.0.
+pass [platform CI](.github/workflows/test.yml). The linked GitHub
+runs below are for 0.9.0.
 
 1. **Repeat interrupted checkout recovery on APFS.** The Windows
    package preserved the independent file that 0.9.0 removed when
@@ -59,6 +59,12 @@ on NTFS and from 2,402 to 678 for 1,200 distinct files on ext4.
 Next measure HTTP requests between 768 KiB and 1 MiB at 32 MiB.
 
 ## Platform and release checks
+
+**0.10 review, 2026-12-30.** The Windows workspace suite passed
+842 tests with nine ignored. Formatting and Clippy passed. The
+portable offline backup test added during that run passed separately
+on Windows and Linux. Linux also passed all 22 recovery cases and
+the separate ext4 and tmpfs mount test.
 
 **2026-12-30.** The [workspace checks](https://github.com/mgao6767/dvn/actions/runs/52634969981)
 passed on Windows, Linux and macOS at `2af7340`, including

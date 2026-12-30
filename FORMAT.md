@@ -326,7 +326,9 @@ Completed checkouts need no new repository format.
 
 Old HEAD rolls back changes in reverse order. For an addition, only
 an A journal with `prepared` permits a missing `new-N` to indicate
-installation. Leave ambiguous additions in place as local changes.
+installation. A marker must be an empty regular file. Reject links,
+directories and nonempty markers before moving any working files.
+Leave ambiguous additions in place as local changes.
 J and W writers could stop before staging, with no evidence left
 to distinguish this from installation. Some development builds left
 an empty `preparing` marker during staging. Remove it during cleanup.

@@ -4,6 +4,10 @@ dvn follows [semantic versioning](https://semver.org). Before 1.0, a minor versi
 
 Up to 0.3.0 the program was called rdv. This file uses the name dvn throughout: where it says `dvn` for 0.3.0 or before, the command of that release was `rdv`, its folder `.rdv`, its lock `rdv.lock` and its variables `RDV_...`.
 
+## Unreleased
+
+- **Check the checkout marker before recovery.** A damaged `prepared` file could cause recovery to remove an independent file that matched a planned addition. Recovery now stops with the journal intact if the marker contains data, is a directory or is a link.
+
 ## 0.9.0 (2026-12-30)
 
 ### Recovery and working files

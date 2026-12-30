@@ -44,7 +44,19 @@ impl Repo {
             }
         }
         let (marker, records_preparation) = plan.preparation(&dir);
-        let marked = marker.try_exists()?;
+        // A marker can authorize withdrawing a working file. Check it
+        // before touching any path, including when the link is dangling.
+        let marked = match fs::symlink_metadata(&marker) {
+            Ok(m) if m.is_file() && !paths::link(&m) && m.len() == 0 => true,
+            Ok(_) => {
+                return Err(bad(format!(
+                    "invalid checkout marker: {}",
+                    marker.display()
+                )));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e.into()),
+        };
         let prepared = records_preparation && marked;
         let conflict = |p: &str, stage: &Path| {
             Error::conflict(format!(

@@ -324,6 +324,55 @@ fn only_a_prepared_addition_can_be_withdrawn_on_open() {
 }
 
 #[test]
+fn a_damaged_marker_does_not_authorize_withdrawing_an_addition() {
+    let s = two_versions();
+    s.ok(&["rm", "--", "a"]);
+    s.ok(&["commit", "-a", "-m", "remove a"]);
+    edit_b_twice(&s);
+    let head = s.read(".dvn/HEAD");
+    crash(&s, &["checkout", "HEAD~1", "--", "a"], "plan");
+    s.write("a", b"updated");
+    let journal = ".dvn/transactions/active";
+    let plan = s.read(journal);
+    let marker = fs::read_dir(s.0.join(".dvn/transactions"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.is_dir())
+        .unwrap()
+        .join("prepared");
+    let blocked = || {
+        let result = s.run(&["recover"]);
+        assert!(
+            s.0.join("a").exists(),
+            "recovery withdrew an independent file"
+        );
+        assert_eq!(s.read("a"), b"updated");
+        assert!(!result.status.success());
+        assert_eq!(s.read(journal), plan);
+        assert_eq!(s.read(".dvn/HEAD"), head);
+    };
+    fs::write(&marker, b"damaged").unwrap();
+    blocked();
+    assert_eq!(fs::read(&marker).unwrap(), b"damaged");
+    fs::remove_file(&marker).unwrap();
+    fs::create_dir(&marker).unwrap();
+    blocked();
+    fs::remove_dir(&marker).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(s.0.join("empty"), &marker).unwrap();
+        blocked();
+        s.write("empty", b"");
+        blocked();
+        fs::remove_file(&marker).unwrap();
+    }
+    s.ok(&["recover"]);
+    assert_eq!(s.read("a"), b"updated");
+    check_both_edits(&s);
+    s.ok(&["fsck"]);
+}
+
+#[test]
 fn an_independent_file_can_match_the_intended_checkout() {
     for point in ["plan", "staged-0", "prepared"] {
         let s = two_versions();

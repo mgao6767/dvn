@@ -41,6 +41,16 @@ after a matching independent addition, and after interruption during
 withdrawal. All 19 Windows and 21 Linux recovery tests passed, along
 with the separate Linux mount test.
 
+**2026-12-30.** Stopped an addition at `plan`, wrote the intended
+bytes independently and put a nonempty `prepared` file in the
+transaction directory. Before the fix, recovery removed the working
+file. The [regression test](../../dvn-cli/tests/workflow/recovery.rs)
+now checks that a nonempty file, a directory and, on Unix, both
+live and dangling links stop recovery with HEAD, journal and working
+file intact. Removing the invalid marker lets recovery finish with
+both edits to `b` intact. All 20 Windows and 22 Linux recovery tests
+passed, as did the separate ext4 and tmpfs test.
+
 ### Protect destinations without exclusive rename
 
 **2026-12-30.** Under a simulated `ENOSYS` on Linux, a file

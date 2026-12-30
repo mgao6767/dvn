@@ -62,11 +62,14 @@ Next measure HTTP requests between 768 KiB and 1 MiB at 32 MiB.
 
 ## Platform and release checks
 
-**0.10 review, 2026-12-30.** The Windows workspace suite passed
-842 tests with nine ignored. Formatting and Clippy passed. The
-portable offline backup test added during that run passed separately
-on Windows and Linux. Linux also passed all 22 recovery cases and
-the separate ext4 and tmpfs mount test.
+**0.10 review, 2026-12-30.** Before the external mount changes, the
+Windows workspace suite passed 842 tests with nine ignored. With the
+changes, the Linux workspace passed 848 tests with ten ignored. The
+separate ext4 and tmpfs mount test passed. On Windows, 318 core
+tests and 20 recovery cases passed, as did formatting and Clippy.
+The staged manifest damage test added during the Linux run passed
+separately on Windows. Rerun the full workspace on Windows and macOS
+in CI.
 
 **2026-12-30.** The [workspace checks](https://github.com/mgao6767/dvn/actions/runs/52634969981)
 passed on Windows, Linux and macOS at `2af7340`, including

@@ -5,15 +5,14 @@
 
 import csv
 import io
-import json
-import os
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+
+from git_project import clone, commands, commit
 
 
 KEY = "001004"
@@ -93,38 +92,6 @@ def check_file(dvn, name, versions):
         raise ValueError(f"{name}: expected a duplicate key diagnostic, got {lines}")
 
 
-def commands(exe, root):
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "DVN_"))}
-    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
-               GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.org",
-               GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.org",
-               PATH=str(exe.parent) + os.pathsep + os.environ["PATH"])
-
-    def git(*args, status=0):
-        p = subprocess.run(["git", *args], cwd=root, env=env, capture_output=True, timeout=60)
-        if p.returncode != status:
-            raise ValueError(f"git {args} exited {p.returncode}: {p.stderr!r}")
-
-    def dvn(*args, status=0):
-        p = subprocess.run([exe, *args], cwd=root, env=env, capture_output=True, timeout=60)
-        if p.returncode != status:
-            raise ValueError(f"{args} exited {p.returncode}: {p.stderr!r}")
-        if status:
-            return json.loads(p.stderr)
-        if "--json" in args:
-            return [json.loads(line) for line in p.stdout.splitlines()]
-        return p.stdout
-
-    return env, git, dvn
-
-
-def commit(dvn, message):
-    lines = dvn("commit", "--json", "-m", message)
-    # Updating .gitignore can produce notices before the commit.
-    (rev,) = [r["id"] for r in lines if r["type"] == "commit" and r["new"]]
-    return rev
-
-
 def run(exe, root):
     _, git, dvn = commands(exe, root)
     git("init", "-q", "-b", "main")
@@ -192,12 +159,7 @@ def check_merge(exe, root, choice):
     git("tag", "result")
     dvn("push")
 
-    git("clone", "-q", ".", "../reader")
-    _, _, reader = commands(exe, root / "reader")
-    reader("git", "on")
-    reader("remote", "add", "origin", "../data.dvn")
-    reader("fetch")
-    reader("checkout", "--lock")
+    reader = clone(exe, writer, root / "reader")
     selected = ours if choice == "ours" else theirs
     for name in FILES:
         expected = []

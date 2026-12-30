@@ -13,10 +13,13 @@ on:
       - 'dvn-core/src/diff/**'
       - 'dvn-core/src/observation.rs'
       - 'dvn-core/src/history/log.rs'
+      - 'dvn-core/src/history/simplify.rs'
+      - 'dvn-core/src/lock/history.rs'
       - 'scripts/crosscheck.py'
       - 'scripts/reader_checks/**'
       - 'scripts/check-diff.py'
       - 'scripts/check-key-history.py'
+      - 'scripts/git_project.py'
       - '.github/workflows/readers.yml'
       - 'fuzz/**'
   pull_request:

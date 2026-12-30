@@ -1,31 +1,36 @@
 # Engineering roadmap
 
-**0.9.0 — reproduce a result across an upgrade.** A co-author
-with a Git tag and the data history should be able to restore the exact
-inputs, find the correction that changed a value and verify both versions.
-An interruption must leave independent work safe.
+**0.10 — keep the evidence behind a published result.** A co-author
+should be able to identify a correction by author and commit, recover
+the exact files after upgrading and tell when an older push left part
+of the history in the original clone.
 
-The [30 December review](docs/investigations/review-2026-12-30.md) covers
-the 46 commits from `v0.8.0` to `fab2092`. A reproduced risk to working
-files or history takes priority over measurements.
+The [0.10 review](docs/investigations/review-0.10.md) starts from
+the published 0.9.0 packages. A reproduced risk to working files,
+staged work or reachable history takes precedence over this order.
+There is no target date for 1.0. It requires a separate decision.
 
-## Upgrade checks
+## High priority
 
-**2026-12-30.** The Windows and Linux checks now cover these cases.
-
-- [Interrupted checkout](docs/investigations/repository.md#recover-additions-across-versions)
-  preserves ambiguous additions from older journals. The Windows
-  matrix and Linux external staging check passed.
-- [Published Git merges](docs/investigations/repository.md#protect-corrections-omitted-by-a-published-git-merge)
-  keep their IDs. A new commit stops if it would leave corrections
-  protected only by reflogs. The nested merge and recipient checks
-  passed. Keep the [recovery instructions](docs/git.md#corrections-saved-during-a-git-merge)
-  for previously shared history.
-- [Keyed history](docs/investigations/tables.md#check-keyed-changes-back-to-a-git-tag)
-  matched independent readings of CSV and Parquet exports on Windows.
-  A fresh clone attributed the correction to the selected author
-  for both Git conflict resolutions. Next, check a third value
-  introduced during resolution, including a reordered table.
+1. **Check upgrades on every packaged build in the platform tests.**
+   Create the same Git project with the released 0.8.0 and 0.9.0
+   wheels and open each with the candidate on Windows, Linux and macOS.
+   Check the [0.8.0 omission](docs/investigations/repository.md#protect-corrections-omitted-by-a-published-git-merge),
+   including refusal, protection by tag and retry. Compare the Git
+   index and working files independently. After reflog expiry and
+   collection, verify the original graph and export each correction.
+   Check what a fresh clone can actually recover.
+2. **Attribute a third value saved while resolving a Git merge.**
+   Start from each side of the conflict. Reorder CSV and Parquet
+   rows and save a new value. In a fresh clone, compare the tagged
+   graph and filtered history with the author's commits and the
+   [independently read exports](docs/investigations/tables.md#check-keyed-changes-back-to-a-git-tag).
+   Keep the controls that simply choose either side.
+3. **Keep recovery safe across upgrades.** Repeat the
+   [interrupted checkout cases](docs/investigations/repository.md#recover-additions-across-versions)
+   when changing a journal or publication step. Reopen twice and
+   check independent edits, the index and every backup. Keep fault
+   injection confined to test builds.
 
 ## Measure the cost of saving a small change
 
@@ -61,7 +66,6 @@ preserved staged Git changes and restored the corrections after
 reflog expiry and garbage collection. Both Git merge resolutions
 passed the CSV and Parquet check in fresh clones.
 
-Next extend the mixed-version wheel checks to macOS and Linux.
 Before each release, repeat the upgrade cases with the packaged CLI
 where fault injection is unnecessary. Check the [interface](docs/interface.md),
 [change notes](CHANGELOG.md) and [release procedure](CONTRIBUTING.md#releases)

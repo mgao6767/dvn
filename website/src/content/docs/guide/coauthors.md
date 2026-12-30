@@ -205,7 +205,7 @@ dvn diff HEAD...origin/corrections -- loans.csv
 
 The log shows who changed the rate on loan 1004. The three dots in the diff start the comparison where the branches split. Suppose you also corrected loan 1006 on `main`. Your edit stays out of the review. To see both sides' commits, run `dvn log --oneline HEAD...origin/corrections`.
 
-To accept the correction, merge in Git. If Git reports a conflict, [resolve it first](/developers/git/#conflicts).
+To accept the correction, merge in Git. If Git reports a conflict, [resolve it first](/developers/git/#conflicts). If a co-author received the right file but a correction is missing from a merge shared with 0.8.0, [check the original clone](/developers/git/#corrections-saved-during-a-git-merge).
 
 ```sh
 git merge origin/corrections

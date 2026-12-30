@@ -27,6 +27,20 @@ on x86-64 Linux where unprivileged user namespaces are available.
 The test now commits tracked edits with `-a` and stops an addition at
 `plan`, `prepared` and `install-0` on the second filesystem.
 
+**0.10 review.** Repeated the 16 Windows cases with test builds
+writing the journals and executables from the 0.8.0 and 0.9.0 wheels
+reopening them. Before starting checkout of `a`, stage `staged` in
+`b` and write `edited` over it. After recovery check the working bytes,
+then run `dvn restore -- b` and compare the staged bytes. Both versions
+of `b` survived in every case. The old reader still lost the matching
+addition in the old-to-old control. The 0.9.0 reader kept it.
+
+The [CLI tests](../../dvn-cli/tests/workflow/recovery.rs) now check
+both edits during recovery with and without the preparation marker,
+after a matching independent addition, and after interruption during
+withdrawal. All 19 Windows and 21 Linux recovery tests passed, along
+with the separate Linux mount test.
+
 ### Protect destinations without exclusive rename
 
 **2026-12-30.** Under a simulated `ENOSYS` on Linux, a file

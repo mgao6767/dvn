@@ -25,11 +25,12 @@ There is no target date for 1.0. It requires a separate decision.
    The resolver received credit once. Moving an unchanged row added
    no history. Next check a correction withdrawn before the Git merge
    finishes, where the final bytes can hide both changes.
-3. **Keep recovery safe across upgrades.** Repeat the
+3. **Keep recovery safe across upgrades.** All 16 Windows
    [interrupted checkout cases](docs/investigations/repository.md#recover-additions-across-versions)
-   when changing a journal or publication step. Reopen twice and
-   check independent edits, the index and every backup. Keep fault
-   injection confined to test builds.
+   preserved the independent staged and working edits to a second
+   file on 30 December. The original 0.8.0 control still loses the
+   matching addition. Use the updated reader for recovery. Repeat
+   the extended tests on APFS and before changing journal writes.
 
 ## Measure the cost of saving a small change
 

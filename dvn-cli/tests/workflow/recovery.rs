@@ -169,12 +169,23 @@ fn publishing_a_private_file_without_exclusive_rename_can_be_retried() {
     s.ok(&["fsck"]);
 }
 
-#[test]
-fn restoring_an_unchanged_file_keeps_the_published_state() {
-    let s = two_versions();
+// A checkout of a must preserve both versions of b, including on retry.
+fn edit_b_twice(s: &Sandbox) {
     s.write("b", b"staged");
     s.ok(&["add", "b"]);
     s.write("b", b"later");
+}
+
+fn check_both_edits(s: &Sandbox) {
+    assert_eq!(s.read("b"), b"later");
+    s.ok(&["restore", "b"]);
+    assert_eq!(s.read("b"), b"staged");
+}
+
+#[test]
+fn restoring_an_unchanged_file_keeps_the_published_state() {
+    let s = two_versions();
+    edit_b_twice(&s);
     let head = s.read(".dvn/HEAD");
     let restore = ["restore", "--", "a"];
     s.ok(&restore);
@@ -183,9 +194,7 @@ fn restoring_an_unchanged_file_keeps_the_published_state() {
     s.ok(&["recover"]);
     assert_eq!(s.read(".dvn/HEAD"), head);
     assert_eq!(s.read("a"), b"updated");
-    assert_eq!(s.read("b"), b"later");
-    s.ok(&["restore", "b"]);
-    assert_eq!(s.read("b"), b"staged");
+    check_both_edits(&s);
     s.ok(&["fsck"]);
 }
 
@@ -288,6 +297,7 @@ fn only_a_prepared_addition_can_be_withdrawn_on_open() {
         let s = two_versions();
         s.ok(&["rm", "--", "a"]);
         s.ok(&["commit", "-a", "-m", "remove a"]);
+        edit_b_twice(&s);
         let head = s.read(".dvn/HEAD");
         crash(&s, &["checkout", "HEAD~1", "--", "a"], "install-0");
         assert_eq!(s.read(".dvn/transactions/active")[5], b'A');
@@ -308,6 +318,7 @@ fn only_a_prepared_addition_can_be_withdrawn_on_open() {
             assert!(!s.0.join("a").exists());
         }
         assert!(!marker.parent().unwrap().exists());
+        check_both_edits(&s);
         s.ok(&["fsck"]);
     }
 }
@@ -318,6 +329,7 @@ fn an_independent_file_can_match_the_intended_checkout() {
         let s = two_versions();
         s.ok(&["rm", "--", "a"]);
         s.ok(&["commit", "-a", "-m", "remove a"]);
+        edit_b_twice(&s);
         let head = s.read(".dvn/HEAD");
         crash(&s, &["checkout", "HEAD~1", "--", "a"], point);
         s.write("a", b"updated");
@@ -326,6 +338,7 @@ fn an_independent_file_can_match_the_intended_checkout() {
             assert_eq!(s.read("a"), b"updated", "{point}");
             assert_eq!(s.read(".dvn/HEAD"), head, "{point}");
         }
+        check_both_edits(&s);
         s.ok(&["verify"]);
     }
 
@@ -350,6 +363,7 @@ fn a_crash_during_withdrawal_does_not_repeat_the_move() {
             s.ok(&["rm", "--", "a"]);
             s.ok(&["commit", "-a", "-m", "remove a"]);
         }
+        edit_b_twice(&s);
         let head = s.read(".dvn/HEAD");
         crash(&s, &["checkout", "HEAD~1", "--", "a"], "install-0");
         let target = s.read("a");
@@ -372,6 +386,7 @@ fn a_crash_during_withdrawal_does_not_repeat_the_move() {
                 0
             );
         }
+        check_both_edits(&s);
         s.ok(&["verify"]);
     }
 }

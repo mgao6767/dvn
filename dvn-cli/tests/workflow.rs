@@ -148,6 +148,14 @@ for point in backup-0 after-head; do
         test "$(cat volume/data)" = independent
         umount volume
     done
+    if test "$point" = backup-0; then
+        mv volume/sub volume/moved
+        "$DVN" recover && { echo "retired journal with a moved draft"; exit 96; }
+        test "$?" = 3
+        test -f .dvn/transactions/active
+        test "$(cat volume/moved/.dvn-txn-*/old-0)" = draft
+        mv volume/moved volume/sub
+    fi
     "$DVN" recover
     "$DVN" recover
     if test "$point" = backup-0; then

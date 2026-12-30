@@ -22,7 +22,9 @@ runs below are for 0.9.0.
    preserved unrelated staged and working edits. Linux recovery
    waited for the original volume and restored the draft after
    three [mount substitutions](docs/investigations/repository.md#recover-additions-across-versions).
-   Next test a renamed subdirectory on the original volume.
+   It also waited for a renamed folder holding the only draft.
+   All eight interrupted 0.9.0 upgrades on tmpfs passed. Next run
+   the portable recovery tests on macOS and confirm the filesystem.
 2. **Verify packaged upgrades on all three platforms.** The new
    Windows package and a Linux build passed the [upgrade check](scripts/check-upgrade.py)
    from both 0.8.0 and 0.9.0. The older saves survived reflog expiry

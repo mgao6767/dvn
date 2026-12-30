@@ -233,7 +233,18 @@ mod tests {
     #[test]
     fn an_offline_backup_keeps_the_journal_until_the_volume_returns() {
         let root = tempfile::tempdir().unwrap();
+        check_hidden_backup(root.path(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn moving_a_directory_on_the_same_mount_keeps_the_unsaved_draft() {
+        let root = tempfile::tempdir().unwrap();
         let work = root.path();
+        check_hidden_backup(work, Some(Mount::at(work, work).unwrap()));
+    }
+
+    fn check_hidden_backup(work: &Path, mount: Option<Mount>) {
         Repo::init(work).unwrap();
         let repo = Repo::open(work, true).unwrap();
         let volume = work.join("volume");
@@ -247,7 +258,7 @@ mod tests {
             path: path.into(),
             old: repo.working_id(path, None).unwrap(),
             new: None,
-            stage: Location::External(None),
+            stage: Location::External(mount),
         };
         let plan = repo
             .begin_install(&mut repo.state.clone(), vec![change])

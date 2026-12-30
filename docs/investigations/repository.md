@@ -99,6 +99,26 @@ unchanged. After two recovery attempts with the new build the
 draft was back or the installed addition was gone as expected.
 Both old readers passed `fsck` after recovery.
 
+**2026-12-30.** Renaming the directory containing the only backup
+after `backup-0` still let recovery report success on the correct
+mount. The [rollback check](../../dvn-core/src/checkout/recover.rs)
+now requires a readable copy under the original path in the commit
+or index before dropping this journal. The Linux mount test kept
+the journal, found the draft under the moved directory and restored
+it after the rename was reversed. An intentionally deleted directory
+with committed files still allowed recovery. A separate test damaged
+the staged file's manifest. The check failed until the manifest
+was restored.
+
+For the other upgrade direction, built the writer from `v0.9.0`
+(`2af7340`) with fault injection. Stopped a W replacement and an A
+addition on tmpfs at `plan`, `install-0`, `before-head` and `after-head`.
+The new Linux build blocked all eight attempts on a substitute tmpfs.
+After restoring the original mount, two recovery attempts preserved
+HEAD and the expected working file or absence. The independent staged
+and working versions of a second file survived. Both builds passed
+`fsck`.
+
 ### Protect destinations without exclusive rename
 
 **2026-12-30.** Under a simulated `ENOSYS` on Linux, a file

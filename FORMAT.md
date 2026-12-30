@@ -322,6 +322,8 @@ A journal in `transactions/active` references an exclusively created transaction
 
 If the external stage exists, inspect it even if remounting changed the device number. If the stage is missing, stop with the journal intact unless its parent is gone too and the nearest surviving ancestor leads to the recorded device and inode. An older journal with flag one cannot establish that match.
 
+Even on a matching mount, a renamed directory can hide a backup. During rollback, before retiring the journal, require each such missing original to match the same path in the published commit or the index. Verify the stored contents of those files. If either check fails, keep the journal for a retry.
+
 The durable journal precedes reconstruction and all working file moves.
 For a checkout adding a working file, use A even when all location
 flags are zero. After all `new-N` files are durable, create and sync

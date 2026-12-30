@@ -344,6 +344,14 @@ the independent edit survive before moving the edit aside. Recover
 twice, compare all files and HEAD, run `verify` and check that no
 staging directories remain on either volume.
 
+At `backup-0` and `after-head`, hide the original volume under
+a folder on the repository device, a separate tmpfs and a bind
+mount from the original tmpfs. Each time check for exit 3 and
+an intact journal. Put the original mount back and retry. Also
+rename a subdirectory that holds the only backup of an unsaved
+edit. The same mount can still be visible in that case. Recovery
+must keep the journal until the original directory returns.
+
 ### When a push loses its reply
 
 The [sender](../dvn-core/src/remote/push.rs) can tell from the advertised

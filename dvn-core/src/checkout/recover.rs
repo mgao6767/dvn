@@ -37,6 +37,27 @@ fn external_stage(root: &Path, stage: &Path, mount: Option<Mount>, path: &str) -
 }
 
 impl Repo {
+    /// A directory that disappeared on the right volume may just have
+    /// moved. Its backups can still be the only copies of unsaved edits.
+    fn check_missing_backups(&self, missing: &[(&str, Id)]) -> Result<()> {
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let head = self.tree(self.state.tip)?;
+        for &(path, old) in missing {
+            if head.get(path) != Some(&old) && self.state.staged.get(path) != Some(&old) {
+                return Err(Error::conflict(format!(
+                    "the missing checkout directory may hold the only copy of {path}"
+                ))
+                .named("recovery-blocked")
+                .about(path)
+                .next("put the original directory back and retry", "dvn recover"));
+            }
+        }
+        drop(head);
+        self.check_saved(&self.store()?, missing.iter().copied())
+    }
+
     /// Pass the published changes to the Git lock check on open. It must
     /// use the same journal that recovery verified before retiring it.
     pub(crate) fn recover(&self) -> Result<(Recovery, Vec<Change>)> {
@@ -95,11 +116,15 @@ impl Repo {
             .about(p)
             .next("then put it back", "dvn recover")
         };
+        let mut missing = Vec::new();
         for (n, c) in plan.changes.iter().enumerate().rev() {
             let files = plan.stage(self, n);
             let stage = &files.dir;
             if let Location::External(mount) = c.stage {
                 if !external_stage(&self.root, stage, mount, &c.path)? {
+                    if !published && let Some(old) = c.old {
+                        missing.push((c.path.as_str(), old));
+                    }
                     continue;
                 }
                 if !published {
@@ -147,6 +172,7 @@ impl Repo {
                 }
             }
         }
+        self.check_missing_backups(&missing)?;
         // Keep staged files until the recovery decision itself is durable.
         sync_dir(&dir)?;
         fs::remove_file(&active)?;
@@ -174,5 +200,31 @@ impl Repo {
             true => (Recovery::Finished, plan.changes),
             false => (Recovery::Undone, Vec::new()),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_staged_copy_must_be_readable_before_giving_up_a_missing_backup() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path();
+        Repo::init(work).unwrap();
+        let mut repo = Repo::open(work, true).unwrap();
+        fs::write(work.join("draft"), b"staged").unwrap();
+        repo.add(work, &["draft".into()], Default::default(), |_| {
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+        let old = repo.state.staged["draft"];
+        let missing = [("draft", old)];
+        let file = repo.db.join("manifests").join(hex(&old));
+        let original = fs::read(&file).unwrap();
+        fs::write(&file, b"damaged").unwrap();
+        assert!(repo.check_missing_backups(&missing).is_err());
+        fs::write(&file, original).unwrap();
+        repo.check_missing_backups(&missing).unwrap();
     }
 }

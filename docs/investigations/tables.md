@@ -381,6 +381,8 @@ cases with 54 exports and 40 keyed histories per platform.
 Repeating the ten cases with the newly packaged Windows executable
 and a Linux debug build gave the same results. The seven-version
 linear history and duplicate-key controls passed in each run.
+Both release-mode executables from the [local package rehearsal](repository.md#check-upgrades-with-published-wheels)
+also passed the complete check after the external staging changes.
 
 ### Check the cost of reading a second Parquet piece
 

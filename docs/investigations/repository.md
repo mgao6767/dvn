@@ -119,6 +119,25 @@ HEAD and the expected working file or absence. The independent staged
 and working versions of a second file survived. Both builds passed
 `fsck`.
 
+**2026-12-30.** Repeated the [mixed-filesystem exercise](../engineering.md#recovery-across-filesystems)
+with the updated test build under WSL. Each fresh repository had
+one file on ext4 and two on tmpfs. The 12 W cases covered `plan`,
+both stages, both backups, both installations, both sides of HEAD
+publication, withdrawal of either replacement and an independent
+edit blocking rollback. The 16 A cases also covered staging,
+installing and withdrawing the addition, and `prepared`.
+
+The first harness tried to rename a draft from tmpfs to ext4 and
+got `EXDEV`. Keeping the draft on tmpfs let the test check its
+bytes after two recovery attempts. All 28 runs matched the expected
+working files and HEAD publication decision. No staging directories
+remained. All 84 exports of the first revision matched the original
+bytes. Every repository passed `verify` and `fsck`.
+
+Ran the [Linux CI mount step](../../.github/workflows/test.yml)
+locally with a private namespace. It selected and passed one test.
+With `unshare` unavailable it printed the expected warning.
+
 ### Protect destinations without exclusive rename
 
 **2026-12-30.** Under a simulated `ENOSYS` on Linux, a file
@@ -560,6 +579,18 @@ next commit again stopped with `unprotected-corrections`. The index,
 working files, lock and published graph matched after both refusals.
 After tagging and committing, a second collection kept the same
 three saves. The 0.9.0 publication needed no protective tag.
+
+**Local package rehearsal, 2026-12-30.** Rebuilt from the source
+at `1552cb5` with [the packaging script](../../scripts/package.py).
+Both the Windows and Linux x64 wheels passed both upgrades. On
+Windows the package also passed the 27 recovery cases and the
+damaged marker checks again. The Linux run used WSL with a private
+Python 3.14 environment and an offline pip wheel. The installed
+Linux executable and the executable extracted from the Windows
+wheel each matched the corresponding build byte for byte. Both
+packages still reported the workspace version 0.9.0. These runs
+exercise local installation and recovery on the build machines.
+Linux release portability and macOS still need the release runners.
 
 ### Resolve an interactive rebase plan once
 

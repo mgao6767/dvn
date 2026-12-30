@@ -23,21 +23,22 @@ runs below are for 0.9.0.
    waited for the original volume and restored the draft after
    three [mount substitutions](docs/investigations/repository.md#recover-additions-across-versions).
    It also waited for a renamed folder holding the only draft.
-   All eight interrupted 0.9.0 upgrades on tmpfs passed. Confirm
-   the portable tests on macOS and check that the Linux runner
-   actually ran the [mount test](docs/engineering.md#recovery-across-filesystems).
+   All eight interrupted 0.9.0 upgrades on tmpfs and 28 mixed
+   ext4 and tmpfs cases passed. Confirm the portable tests on macOS
+   and check that the Linux runner actually ran the
+   [mount test](docs/engineering.md#recovery-across-filesystems).
 2. **Verify packaged upgrades on all three platforms.** The new
-   Windows package and a Linux build passed the [upgrade check](scripts/check-upgrade.py)
+   Windows and Linux wheels passed the [upgrade check](scripts/check-upgrade.py)
    from both 0.8.0 and 0.9.0. The older saves survived reflog expiry
    and collection even before they had a tag. Both attempts to
    replace the lock stopped until the saves were protected.
    [Controls and procedure](docs/investigations/repository.md#check-upgrades-with-published-wheels)
    include the older unsafe behaviour.
 3. **Confirm merge attribution in the [reader tests](.github/workflows/readers.yml).**
-   On Windows and Linux, all 54 exports and 40 [keyed histories](docs/investigations/tables.md#check-keyed-changes-back-to-a-git-tag)
+   With each local wheel, all 54 exports and 40 [keyed histories](docs/investigations/tables.md#check-keyed-changes-back-to-a-git-tag)
    matched per platform. The cases cover a correction, withdrawal,
    independent changes to the same value and deletion against a
-   correction. Repeat the ten cases with the release build.
+   correction. Repeat the ten cases with the versioned release candidate.
 
 ## Measure the cost of saving a small change
 
@@ -63,14 +64,14 @@ Next measure HTTP requests between 768 KiB and 1 MiB at 32 MiB.
 
 ## Platform and release checks
 
-**0.10 review, 2026-12-30.** Before the external mount changes, the
-Windows workspace suite passed 842 tests with nine ignored. With the
-changes, the Linux workspace passed 848 tests with ten ignored. The
-separate ext4 and tmpfs mount test passed. On Windows, 318 core
-tests and 20 recovery cases passed, as did formatting and Clippy.
-The staged manifest damage test added during the Linux run passed
-separately on Windows. Rerun the full workspace on Windows and macOS
-in CI.
+**0.10 review, 2026-12-30.** With the external staging changes,
+the Windows workspace passed 844 tests with nine ignored. Linux
+passed 848 with ten ignored. The staged manifest damage test added
+during the Linux run passed separately on Linux and in the Windows
+suite. Formatting and Clippy passed. The Linux CI mount step passed
+locally and warned when private namespaces were unavailable. Both
+local wheels passed the [package rehearsal](docs/investigations/repository.md#check-upgrades-with-published-wheels).
+The new CI runs and macOS results are still outstanding.
 
 **2026-12-30.** The [workspace checks](https://github.com/mgao6767/dvn/actions/runs/52634969981)
 passed on Windows, Linux and macOS at `2af7340`, including

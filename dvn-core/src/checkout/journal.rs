@@ -216,6 +216,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_offline_backup_keeps_the_journal_until_the_volume_returns() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path();
+        Repo::init(work).unwrap();
+        let repo = Repo::open(work, true).unwrap();
+        let volume = work.join("volume");
+        let offline = work.join("offline");
+        fs::create_dir(&volume).unwrap();
+        let path = "volume/draft";
+        fs::write(work.join(path), b"unsaved").unwrap();
+
+        // Simulate external staging without requiring mount privileges.
+        let change = Change {
+            path: path.into(),
+            old: repo.working_id(path, None).unwrap(),
+            new: None,
+            local_stage: true,
+        };
+        let plan = repo
+            .begin_install(&mut repo.state.clone(), vec![change])
+            .unwrap();
+        repo.replace_files(&plan).unwrap();
+        let journal = active(&repo.db);
+        let before = fs::read(&journal).unwrap();
+        drop(repo);
+        fs::rename(&volume, &offline).unwrap();
+
+        let reader = Repo::open(work, false).unwrap();
+        assert_eq!(reader.warning().unwrap().name, "recovery-blocked");
+        drop(reader);
+        let error = Repo::open(work, true).err().unwrap();
+        assert_eq!(error.name, "recovery-blocked");
+        assert_eq!(fs::read(&journal).unwrap(), before);
+        fs::rename(&offline, &volume).unwrap();
+        let repo = Repo::open(work, true).unwrap();
+        assert!(matches!(repo.recovery(), crate::Recovery::Undone));
+        assert_eq!(fs::read(work.join(path)).unwrap(), b"unsaved");
+        assert!(!journal.exists());
+    }
+
+    #[test]
     fn an_old_journal_cannot_prove_an_addition_was_installed() {
         for kind in *b"JW" {
             for writable in [false, true] {

@@ -51,6 +51,13 @@ file intact. Removing the invalid marker lets recovery finish with
 both edits to `b` intact. All 20 Windows and 22 Linux recovery tests
 passed, as did the separate ext4 and tmpfs test.
 
+Repeated the damaged marker case with both `status` and `recover`
+as the first command. The published Windows 0.9.0 wheel removed
+the independent file both times. The new Windows package exited 4
+with `damaged-data` both times. After setting the invalid marker
+aside and recovering, the independent file and both edits to `b`
+survived. All four repositories passed `fsck`.
+
 **2026-12-30.** In the [Linux mount test](../../dvn-cli/tests/workflow.rs),
 hid the tmpfs under an empty directory on ext4 after `backup-0`.
 Recovery reported success while the only copy of an uncommitted
@@ -59,6 +66,9 @@ draft was still in the hidden backup. With the fix, recovery exited
 the original volume and recovering twice restored the draft in the
 first case and kept the published file in the second. Deleting a
 whole subdirectory on the mounted volume still allowed cleanup.
+The [portable test](../../dvn-core/src/checkout/journal.rs) hides
+the directory instead. It checks that a reader warns, a writer
+stops and both preserve the journal until the draft can be restored.
 The journal distinguishes the repository device from an external
 device, but cannot identify a substituted external device.
 

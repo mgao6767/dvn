@@ -1,6 +1,6 @@
 # Engineering roadmap
 
-**Next milestone — reproduce a result across an upgrade.** A co-author
+**0.9.0 — reproduce a result across an upgrade.** A co-author
 with a Git tag and the data history should be able to restore the exact
 inputs, find the correction that changed a value and verify both versions.
 An interruption must leave independent work safe.
@@ -38,27 +38,34 @@ committing the edited CSV by path took 83 ms versus 167 ms with
 [Reusing lengths for scheduling](docs/investigations/repository.md#reuse-the-file-length-when-scheduling-a-scan)
 cut the median unchanged full commit from 312 to 258 ms on NTFS
 with 512 files. All 16 exports of the 128-file edit matched.
-Repeat on ext4 with the [same controls](scripts/small-edit-bench.py)
-before drawing conclusions about other filesystems.
+On ext4 all 144 exports matched. The edited file showed no clear
+speed gain in 18 pairs per size. Next isolate the cost of syncing
+metadata with the [same controls](scripts/small-edit-bench.py).
 
 For transfers, [5,600 files on ext4](docs/investigations/repository.md#use-the-record-budget-for-the-http-request)
 occupied 47,235,072 bytes for 2,425,214 bytes of temporary metadata.
 [Bounded staging](docs/investigations/repository.md#keep-small-incoming-file-records-in-memory)
 reduced temporary files from 1,026 to two for 512 distinct files
-on NTFS. Next measure release builds above the spill threshold on
-ext4, including HTTP requests between 768 KiB and 1 MiB at 32 MiB.
+on NTFS and from 2,402 to 678 for 1,200 distinct files on ext4.
+Next measure HTTP requests between 768 KiB and 1 MiB at 32 MiB.
 
 ## Platform and release checks
 
-- On APFS, confirm the volume backing `TMPDIR` and run
-  `cargo test --locked -p dvn-cli --test workflow recovery::`.
-  Both competing opens must report `repository-busy` and independent
-  edits must survive on either side of publication. Record the revision
-  and filesystem alongside [the other runs](docs/investigations/repository.md#read-or-write-while-a-restore-is-in-progress).
-- Before a release, repeat the upgrade cases with the packaged CLI where
-  fault injection is unnecessary. Check the [interface](docs/interface.md),
-  [change notes](CHANGELOG.md) and [release procedure](CONTRIBUTING.md#releases)
-  against the tested revision. Report any untested platforms explicitly.
+**2026-12-30.** The [workspace checks](https://github.com/mgao6767/dvn/actions/runs/52634969981)
+passed on Windows, Linux and macOS at `2af7340`, including
+[recovery on APFS](docs/investigations/repository.md#read-or-write-while-a-restore-is-in-progress).
+The [five-platform rehearsal](https://github.com/mgao6767/dvn/actions/runs/52634969819)
+and [release](https://github.com/mgao6767/dvn/actions/runs/52645117243)
+passed. The published Windows wheel protected untagged 0.8.0 corrections,
+preserved staged Git changes and restored the corrections after
+reflog expiry and garbage collection. Both Git merge resolutions
+passed the CSV and Parquet check in fresh clones.
+
+Next extend the mixed-version wheel checks to macOS and Linux.
+Before each release, repeat the upgrade cases with the packaged CLI
+where fault injection is unnecessary. Check the [interface](docs/interface.md),
+[change notes](CHANGELOG.md) and [release procedure](CONTRIBUTING.md#releases)
+against the tested revision.
 
 ## Keeping this roadmap current
 

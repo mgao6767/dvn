@@ -127,6 +127,12 @@ filesystem under test and run
 `cargo test --locked --workspace --test workflow recovery::`.
 The nine focused key lookup tests also passed on Linux.
 
+**2026-12-30.** The [macOS run at `2af7340`](https://github.com/mgao6767/dvn/actions/runs/52634969981/job/162884323679)
+used `df` on `TMPDIR` and `diskutil info` on that device to confirm
+APFS. The overlap test passed, including both competing opens and the
+edits on either side of publication. The workspace suite also passed
+the recovery tests for rollback, withdrawal and external edits.
+
 ## Staging and publication
 
 ### Save a single changed row
@@ -206,6 +212,20 @@ For the 32 MiB, 128-file full scan in the small edit benchmark,
 four alternating pairs took 141 and 132 ms at the median. The ranges
 overlapped (127–153 and 113–172 ms). All 16 exports and both data
 IDs agreed and all eight repositories passed `fsck`.
+
+On WSL2 ext4 compare `f159778` and `2af7340` in release mode with
+fault injection enabled. Generate the two CSV inputs on Windows
+and use the same bytes on Linux. Run the full commit part of the
+benchmark in 18 alternating pairs each for 128 and 512 other files
+totalling 32 MiB. All 144 exports from the 72 fresh repositories
+matched. Both data IDs agreed and `fsck` passed throughout.
+
+The median difference within pairs for an edited file was +0.14 ms
+at 128 paths and −1.67 ms at 512. The new build was faster in 9 and
+10 of 18 pairs respectively. At 128 paths both builds shifted from
+about 40 to 90 ms partway through the run. The separate medians
+(43 and 65 ms) are sensitive to that shift. There is no clear
+improvement for the edited file on this volume.
 
 ### Leave a temporary name alone after publication
 
@@ -664,6 +684,16 @@ again when saving. Commit and tree records and overflow still use the
 private directory. At 32 MiB the HTTP request now spills above
 768 KiB to leave room for these pages and buffer growth. The boundary
 and interruption tests cover overflow, rewind and recovery.
+
+Repeat on WSL2 ext4 in release mode with fault injection enabled.
+With 1,200 distinct CSVs the interrupted fetch left 2,402 records
+(283,407 bytes) at `f159778` and 678 (117,903 bytes) at `2af7340`.
+The second fetch used memory and disk together. After `gc` and `pull`,
+all 1,200 files matched and `fsck` passed. With identical content
+the count went from four to two. In eight pushes per build to fresh
+repositories, alternating the order across pairs, medians went from
+624 to 556 ms for distinct files and 26 to 25 ms for identical files.
+Both builds had outliers near 1.8 seconds on the distinct files.
 
 ### Keep a forgotten file notice with its answer
 

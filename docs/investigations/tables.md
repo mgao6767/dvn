@@ -341,6 +341,20 @@ and the selected author's correction. All eight exports matched.
 The commit IDs, authors and values agreed with the writers' records
 and independent readings. Both clones passed `verify` and `fsck`.
 
+**0.10 review, 30 December 2026.** Repeat both choices with a new
+correction saved before the Git merge completes. After selecting
+`dvn.lock`, use `dvn checkout --lock` to bring the chosen side's
+bytes along. The resolver changes `001004` to 8.75 and reverses
+the rows. The other key, `1004`, keeps its original rate.
+
+The 0.9.0 executable passed on Windows and Linux x64 with PyArrow
+21 and 27 respectively. Per platform, four fresh clones matched
+the expected graph, including the order of the merge parents.
+All 20 exports and 16 keyed histories across the merge cases agreed.
+The new value followed the selected parent's 6 or 7.5 and the
+resolver's data commit appeared exactly once. The row that only
+moved still had one entry. All four clones passed `verify` and `fsck`.
+
 ### Check the cost of reading a second Parquet piece
 
 **2026-12-29.** In [ten generated histories](../../benchmarks/history.md#when-a-parquet-key-spans-pieces),

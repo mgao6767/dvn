@@ -40,6 +40,15 @@ def commit(dvn, message):
     return rev
 
 
+def graph(dvn, rev):
+    lines = dvn("log", "--json", rev)
+    commits = {r["id"]: (r.get("parent"), *r.get("merged", []))
+               for r in lines if r["type"] == "commit"}
+    if not lines[-1]["complete"] or len(commits) != lines[-1]["commits"]:
+        raise ValueError(f"incomplete history at {rev}: {lines}")
+    return commits
+
+
 def clone(exe, writer, reader):
     """Get the Git history and data separately, without the writer's reflogs."""
     _, git, _ = commands(exe, writer)

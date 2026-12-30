@@ -8,11 +8,12 @@ import io
 import sys
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from git_project import clone, commands, commit
+from git_project import clone, commands, commit, graph
 
 
 KEY = "001004"
@@ -123,7 +124,13 @@ def run(exe, root):
         check_file(dvn, name, versions)
 
 
-def check_merge(exe, root, choice):
+class Save(NamedTuple):
+    rev: str
+    author: str
+    files: dict[str, bytes]
+
+
+def check_merge(exe, root, choice, correct):
     # Each side changes the same key. Resolve the lock in Git and ask a
     # fresh clone about the tagged result, without the writer's reflogs.
     writer = root / "writer"
@@ -134,17 +141,21 @@ def check_merge(exe, root, choice):
     dvn("init", "--bare", "../data.dvn")
     dvn("remote", "add", "origin", "../data.dvn")
 
-    def save(author, rate):
+    other = ("1004", "5.5")
+
+    def save(author, rate, *, resolving=False):
         env["GIT_AUTHOR_NAME"] = author
-        write(writer, [(KEY, rate), ("1004", "5.5")])
+        row = (KEY, rate)
+        write(writer, [other, row] if resolving else [row, other])
         if author == "Base":
             dvn("add", *FILES)
         rev = commit(dvn, author)
         if author == "Base":
             dvn("git", "on")
         git("add", "dvn.lock")
-        git("commit", "-q", "-m", author)
-        return rev, author, {name: (writer / name).read_bytes() for name in FILES}
+        if not resolving:
+            git("commit", "-q", "-m", author)
+        return Save(rev, author, {name: (writer / name).read_bytes() for name in FILES})
 
     base = save("Base", "3.5")
     git("switch", "-c", "side")
@@ -155,33 +166,60 @@ def check_merge(exe, root, choice):
     git("merge", "side", status=1)
     git("checkout", "--" + choice, "--", "dvn.lock")
     git("add", "dvn.lock")
+    parents = {"ours": ours, "theirs": theirs}
+    selected = [base, parents[choice]]
+    edges = {base.rev: (None,), ours.rev: (base.rev,), theirs.rev: (base.rev,)}
+    if correct:
+        # During resolution Git has only changed the lock. Bring the
+        # corresponding bytes along before making another data commit.
+        dvn("checkout", "--lock")
+        correction = save("Resolver", "8.75", resolving=True)
+        edges[correction.rev] = (parents[choice].rev,)
+        parents[choice] = correction
+        selected.append(correction)
     git("commit", "-q", "-m", "resolve")
     git("tag", "result")
     dvn("push")
+    merge = dvn("show", "--json", "git:result")[0]["id"]
+    edges[merge] = (parents["ours"].rev, parents["theirs"].rev)
 
     reader = clone(exe, writer, root / "reader")
-    selected = ours if choice == "ours" else theirs
+    found = graph(reader, "git:result")
+    if found != edges:
+        raise ValueError(f"{choice}: expected graph {edges}, got {found}")
     for name in FILES:
-        expected = []
-        old = None
-        for rev, author, files in (base, selected):
-            data = reader("checkout", rev, "--output", "-", "--", name)
-            if data != files[name]:
-                raise ValueError(f"{name}: wrong bytes at {rev}")
-            (rate,) = [v for k, v in read(name, data) if k == KEY]
-            new = {"rate": rate}
-            expected.append((rev, author, old, new))
-            old = new
-        if (root / "reader" / name).read_bytes() != selected[2][name]:
+        if (root / "reader" / name).read_bytes() != selected[-1].files[name]:
             raise ValueError(f"{name}: wrong working file after choosing {choice}")
-        lines = reader("log", "--json", "git:result", "--key", f"loan={KEY}",
+        check_merged_file(reader, name, selected)
+    reader("verify")
+    reader("fsck")
+
+
+def check_merged_file(reader, name, selected):
+    # The full graph keeps both sides. For each key follow only the
+    # commits that changed its value on the chosen side.
+    expected = {KEY: [], "1004": []}
+    previous = {}
+    for rev, author, files in selected:
+        data = reader("checkout", rev, "--output", "-", "--", name)
+        if data != files[name]:
+            raise ValueError(f"{name}: wrong bytes at {rev}")
+        rows = read(name, data)
+        for key, history in expected.items():
+            (rate,) = [v for k, v in rows if k == key]
+            old = previous.get(key)
+            new = {"rate": rate}
+            if new != old:
+                history.append((rev, author, old, new))
+                previous[key] = new
+
+    for key, history in expected.items():
+        lines = reader("log", "--json", "git:result", "--key", f"loan={key}",
                        "--columns", "rate", "--", name)
         found = [(r["id"], r["author"], r["observation"]["old"], r["observation"]["new"])
                  for r in lines if r["type"] == "commit"]
-        if found != expected[::-1] or lines[-1]["commits"] != 2 or not lines[-1]["complete"]:
-            raise ValueError(f"{name} ({choice}): expected {expected[::-1]}, got {lines}")
-    reader("verify")
-    reader("fsck")
+        if found != history[::-1] or lines[-1]["commits"] != len(history) or not lines[-1]["complete"]:
+            raise ValueError(f"{name} ({key}): expected {history[::-1]}, got {lines}")
 
 
 if __name__ == "__main__":
@@ -189,6 +227,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="dvn-key-history-") as folder:
         run(binary, Path(folder))
     for resolution in ("ours", "theirs"):
-        with tempfile.TemporaryDirectory(prefix="dvn-key-merge-") as folder:
-            check_merge(binary, Path(folder), resolution)
+        for correct in (False, True):
+            with tempfile.TemporaryDirectory(prefix="dvn-key-merge-") as folder:
+                check_merge(binary, Path(folder), resolution, correct)
     print("CSV and Parquet histories and merge authors matched the exported versions")

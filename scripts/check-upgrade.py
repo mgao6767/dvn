@@ -15,7 +15,7 @@ import tempfile
 import urllib.request
 import zipfile
 
-from git_project import clone, commands, commit
+from git_project import clone, commands, commit, graph
 
 
 def executable(folder, name, data):
@@ -46,15 +46,6 @@ def released(folder, version, platform, releases):
     if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError(f"checksum mismatch for {name}")
     return executable(folder / version, name, data)
-
-
-def graph(dvn, rev):
-    lines = dvn("log", "--json", rev)
-    commits = {r["id"]: (r.get("parent"), *r.get("merged", []))
-               for r in lines if r["type"] == "commit"}
-    if not lines[-1]["complete"] or len(commits) != lines[-1]["commits"]:
-        raise ValueError(f"incomplete history at {rev}: {lines}")
-    return commits
 
 
 def check_saves(dvn, saves):

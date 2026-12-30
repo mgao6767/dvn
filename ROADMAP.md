@@ -19,12 +19,12 @@ There is no target date for 1.0. It requires a separate decision.
    upgrade. The [negative controls](docs/investigations/repository.md#check-upgrades-with-published-wheels)
    caught a damaged input and the older unsafe behaviour. Next confirm
    all three jobs in [CI](.github/workflows/test.yml), especially macOS.
-2. **Attribute a third value saved while resolving a Git merge.**
-   Start from each side of the conflict. Reorder CSV and Parquet
-   rows and save a new value. In a fresh clone, compare the tagged
-   graph and filtered history with the author's commits and the
-   [independently read exports](docs/investigations/tables.md#check-keyed-changes-back-to-a-git-tag).
-   Keep the controls that simply choose either side.
+2. **Attribute corrections saved while resolving a Git merge.**
+   The [third-value check](docs/investigations/tables.md#check-keyed-changes-back-to-a-git-tag)
+   passed on Windows and Linux x64 for CSV and Parquet on 30 December.
+   The resolver received credit once. Moving an unchanged row added
+   no history. Next check a correction withdrawn before the Git merge
+   finishes, where the final bytes can hide both changes.
 3. **Keep recovery safe across upgrades.** Repeat the
    [interrupted checkout cases](docs/investigations/repository.md#recover-additions-across-versions)
    when changing a journal or publication step. Reopen twice and

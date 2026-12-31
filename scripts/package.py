@@ -167,7 +167,7 @@ def archive_links(folder, version):
             if target.exists() or not target.is_relative_to(folder):
                 return match.group()
             source = target.relative_to(folder)
-            if source.suffix not in (".rs", ".py") and not source.is_relative_to("docs/investigations"):
+            if source.suffix not in (".rs", ".py"):
                 return match.group()
             if not (ROOT / source).is_file():
                 return match.group()  # check_links will report the broken link.

@@ -122,7 +122,7 @@ If `dvn commit` reports `unprotected-corrections`, run the suggested `dvn tag sa
 2. Copy the ID after `# dvn commit`, if present. Use it in place of `ID` in `dvn log --oneline ID`.
 3. If that history contains the correction, keep it locally with `dvn tag saved-corrections ID`. Use the ID of the correction itself with `dvn checkout CORRECTION --output earlier.csv -- loans.csv` to write a separate copy.
 
-The tag protects the corrections in the author's clone. Git-linked projects refuse `dvn push --tags`. Pushing the same merge after upgrading leaves its published history intact. If the original push omitted a correction, ask the author for the exported file. Check the original clone or a backup before running cleanup. See the [results across versions](investigations/review-2026-12-30.md#corrections-behind-a-git-tag).
+The tag protects the corrections in the author's clone. Git-linked projects refuse `dvn push --tags`. Pushing the same merge after upgrading leaves its published history intact. If the original push omitted a correction, ask the author for the exported file. Check the original clone or a backup before running cleanup.
 
 ### Projects started before 0.8
 

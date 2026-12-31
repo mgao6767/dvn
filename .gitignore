@@ -7,3 +7,16 @@ __pycache__/
 /fuzz/artifacts
 /fuzz/Cargo.lock
 /dvn-cuda/Cargo.lock
+
+# Local instructions, plans and engineering notes
+/AGENTS.md
+/ROADMAP.md
+/docs/engineering.md
+/docs/git-compatibility.md
+/docs/investigations/
+/docs/internal/
+/docs/drafts/
+/docs/plans/
+/docs/superpowers/
+*.local.md
+*.draft.md

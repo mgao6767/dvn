@@ -338,7 +338,7 @@ The next repository open recovers an interrupted checkout under the writer lock.
 
 **If 0.8.0 stopped during checkout**, use the updated dvn for the first open, even for `dvn status`. The old binary can remove a new file that happens to match the intended addition. The updated version leaves ambiguous additions in place. Check `dvn status` afterwards and keep or remove those local files as appropriate.
 
-If you switch back to 0.8.0 during a newer checkout that adds files, it reports an unsupported or corrupt record header. Run `dvn recover` with the newer version before using the older one. See the [recovery tests across versions](investigations/repository.md#recover-additions-across-versions).
+If you switch back to 0.8.0 during a newer checkout that adds files, it reports an unsupported or corrupt record header. Run `dvn recover` with the newer version before using the older one.
 
 If checkout stopped with files on another volume, mount that same volume at its original path before opening the repository. If recovery reports a missing staging directory, reconnect the drive or put the original folder back and run `dvn recover`. Use the updated version for this step. Versions through 0.9.0 cannot read the new external staging locations while checkout is pending. Completed checkouts remain readable.
 

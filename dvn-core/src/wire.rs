@@ -18,7 +18,7 @@ use crate::{
     Error, Limits, Repo, Result,
     format::*,
     pages::Profile,
-    remote::{Accepted, Copied, Info, PushAsk, WAIT, locate, unescaped},
+    remote::{Accepted, Copied, Info, PushAsk, Seen, WAIT, locate, unescaped},
     repo::OpenOptions,
 };
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -284,9 +284,11 @@ impl Info {
             self.bare as u8,
             self.follows_git as u8,
         ];
-        // What this side can do beyond version 1: nothing yet. A reader passes over
-        // what it does not know.
-        body.extend(0u32.to_le_bytes());
+        // Ordinary advertisements are unchanged. Older peers skip capabilities.
+        body.extend(u32::from(self.detached.is_some()).to_le_bytes());
+        if let Some(id) = self.detached {
+            text(&mut body, &format!("detached={}", hex(&id)));
+        }
         match &self.head {
             Some(head) => {
                 body.push(1);
@@ -314,13 +316,22 @@ impl Info {
         if flags[1..].iter().any(|flag| *flag > 1) {
             return Err(confused());
         }
+        let mut detached = None;
         for _ in 0..r.u32()? {
-            r.string()?;
+            if let Some(value) = r.string()?.strip_prefix("detached=") {
+                if detached.is_some() {
+                    return Err(confused());
+                }
+                detached = Some(parse(value).map_err(|_| confused())?);
+            }
         }
         let head = match r.take(1)?[0] {
             0 => None,
             _ => Some(r.string()?),
         };
+        if detached.is_some() && head.is_some() {
+            return Err(confused());
+        }
         let mut lists = [Vec::new(), Vec::new()];
         for list in &mut lists {
             for _ in 0..r.u32()? {
@@ -334,6 +345,7 @@ impl Info {
             bare: flags[2] == 1,
             follows_git: flags[3] == 1,
             head,
+            detached,
             heads,
             tags,
         })
@@ -359,26 +371,48 @@ impl PushAsk {
         }
         body
     }
-    /// A push over HTTP: this, and the commit that the client saw the branch at.
-    pub(crate) fn encode_seen(&self, seen: Option<Id>) -> Vec<u8> {
+    /// An older receiver rejects 2 as a branch presence flag. Appending
+    /// tag IDs alone would let it silently ignore the expected values.
+    pub(crate) fn encode_seen(&self, info: &Info) -> Result<Vec<u8>> {
         let mut body = self.encode();
-        match seen {
-            Some(seen) => {
-                body.push(1);
-                body.extend(seen)
+        let branch = info.tip(&self.branch);
+        if self.force && !self.tags.is_empty() {
+            body.push(2);
+            opt(&mut body, branch);
+            let advertised = crate::tags::by_name(&info.tags)?;
+            for (name, _) in &self.tags {
+                opt(
+                    &mut body,
+                    advertised.get(&name.to_ascii_lowercase()).map(|tag| tag.1),
+                );
             }
-            None => body.push(0),
+        } else {
+            opt(&mut body, branch);
         }
-        body
+        Ok(body)
     }
-    pub(crate) fn decode_seen(body: &[u8]) -> Result<(Self, Option<Id>)> {
+    pub(crate) fn decode_seen(body: &[u8]) -> Result<(Self, Seen)> {
         let mut r = Reader(body);
         let ask = Self::read(&mut r)?;
-        let seen = match r.take(1)?[0] {
-            0 => None,
-            1 => Some(r.id()?),
-            _ => return Err(confused()),
+        let with_tags = r.0.first() == Some(&2);
+        if with_tags {
+            if !ask.force || ask.tags.is_empty() {
+                return Err(confused());
+            }
+            r.take(1)?;
+        }
+        let mut seen = Seen {
+            branch: r.opt().map_err(|_| confused())?,
+            ..Seen::default()
         };
+        if with_tags {
+            for (name, _) in &ask.tags {
+                if let Some(id) = r.opt().map_err(|_| confused())? {
+                    seen.tags.insert(name.to_ascii_lowercase(), id);
+                }
+            }
+            r.end().map_err(|_| confused())?;
+        }
         Ok((ask, seen))
     }
     fn decode(body: &[u8]) -> Result<Self> {
@@ -471,9 +505,11 @@ pub fn answer_other(
 ) -> Result<()> {
     let mut pipe = Pipe::new(input, output);
     pipe.greet()?;
-    let writable = match pipe.next()? {
+    let (writable, repair) = match pipe.next()? {
         // What follows the first byte is for later versions.
-        (OPEN, body) if body.first().is_some_and(|how| *how <= 1) => body[0] == 1,
+        (OPEN, body) if body.first().is_some_and(|how| *how <= 1) => {
+            (body[0] == 1, body.starts_with(&[0, 1]))
+        }
         _ => return Err(confused()),
     };
     if writable && !may_write {
@@ -495,13 +531,13 @@ pub fn answer_other(
     };
     let work = |pipe: &mut Pipe| -> Result<()> {
         let mut repo = open()?;
-        pipe.send(INFO, &repo.info().encode())?;
+        pipe.send(INFO, &repo.info(repair)?.encode())?;
         if writable {
             return match pipe.next()? {
                 (PUSH, body) => {
                     let ask = PushAsk::decode(&body)?;
                     let mut source = Far::new(pipe, &repo.db.join("tmp"))?;
-                    let done = repo.accept_push(&mut source, &ask)?;
+                    let done = repo.accept_push(&mut source, &ask, None)?;
                     pipe.send(DONE, &done.encode())?;
                     pipe.flush()
                 }

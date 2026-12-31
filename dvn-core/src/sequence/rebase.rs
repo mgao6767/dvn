@@ -112,7 +112,7 @@ impl Repo {
         let name = match (upstream, branch.or(self.state.head.as_deref())) {
             (Some(upstream), _) => upstream.to_string(),
             (None, Some(branch)) => match self.state.settings.upstreams.get(branch) {
-                Some((remote, theirs)) => format!("{remote}/{theirs}"),
+                Some((remote, theirs)) => self.tracking_revision(&format!("{remote}/{theirs}")),
                 None => {
                     return Err(Error::invalid(format!(
                         "the branch {branch} follows no branch, so say what to rebase onto"

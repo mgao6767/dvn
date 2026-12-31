@@ -3,7 +3,6 @@
 //! They live in the state record, so one replacement of `HEAD` in the folder of the
 //! repository moves any number of them at once, or none.
 use crate::{Error, FileState, Repo, Result, bad, format::*, model::*, repo::utc};
-use std::collections::HashSet;
 
 /// One part of a name, between slashes.
 fn part(name: &str) -> bool {
@@ -194,8 +193,8 @@ impl Repo {
         if state.encode()? == self.state.encode()? {
             return Ok(false);
         }
-        let key = self.stage_state(&mut state)?;
-        self.switch_refs(key, state, rename, None)?;
+        let staged = self.stage_state(state)?;
+        self.switch_refs(staged, rename, None, |_, _| Ok(()))?;
         Ok(true)
     }
     // Check the final set of names. A rename can free a prefix in the same
@@ -205,8 +204,12 @@ impl Repo {
         if state.refs.keys().all(|name| old.contains_key(name)) {
             return Ok(());
         }
+        self.check_ref_names(state.refs.keys())
+    }
+    pub(crate) fn check_ref_names<'a>(&self, refs: impl Iterator<Item = &'a String>) -> Result<()> {
+        let old = &self.state.refs;
         let mut names = std::collections::HashMap::new();
-        for name in state.refs.keys() {
+        for name in refs {
             if let Some(other) = names.insert(name.to_ascii_lowercase(), name)
                 && (!old.contains_key(name) || !old.contains_key(other))
             {
@@ -226,10 +229,9 @@ impl Repo {
     }
     /// The error for a tag whose name a branch has already.
     pub(crate) fn free_of_branches(&self, name: &str) -> Result<()> {
-        let heads = self.state.refs.keys().filter_map(|k| k.strip_prefix(HEADS));
-        let unborn = self.state.head.as_deref();
-        match heads
-            .chain(unborn)
+        match self
+            .state
+            .branch_names()
             .find(|old| old.eq_ignore_ascii_case(name))
         {
             Some(old) => Err(Error::conflict(format!("there is a branch {old} already"))
@@ -238,9 +240,42 @@ impl Repo {
             None => Ok(()),
         }
     }
+    /// HEAD is detached during replay, but the original branch is still in use.
+    pub(crate) fn not_rebasing(&self, name: &str) -> Result<()> {
+        if let Some((Some(branch), _)) =
+            self.state.sequence.as_ref().and_then(|s| s.rebase.as_ref())
+            && branch == name
+        {
+            return Err(
+                Error::conflict(format!("the branch {name} is being rebased"))
+                    .named("branch-in-use"),
+            );
+        }
+        Ok(())
+    }
+    /// Existing branches remain readable even if their name looks like a full ref.
+    fn new_branch_name(&self, name: &str) -> Result<()> {
+        branch(name)?;
+        self.not_rebasing(name)?;
+        if name.starts_with("refs/") {
+            return Err(
+                Error::invalid(format!("{name:?} looks like a full reference")).named("bad-name"),
+            );
+        }
+        // `origin/main` is where the branch main of the remote origin was last seen.
+        if let Some((remote, _)) = name.split_once('/')
+            && self.state.settings.remotes.contains_key(remote)
+        {
+            return Err(Error::invalid(format!(
+                "{name:?} cannot be a branch: names that start with {remote}/ are the branches of the remote {remote}"
+            ))
+            .named("bad-name"));
+        }
+        Ok(())
+    }
     /// The error for a name that a branch or a tag has already.
     pub(crate) fn free(&self, name: &str) -> Result<()> {
-        branch(name)?;
+        self.new_branch_name(name)?;
         let taken = |what: &str, old: &str| {
             Error::conflict(format!("there is a {what} {old} already"))
                 .named("branch-exists")
@@ -253,19 +288,12 @@ impl Repo {
         {
             return Err(taken("branch", old));
         }
-        if self.tagged(name)?.is_some() {
-            return Err(taken("tag", name));
-        }
-        // `origin/main` is where the branch main of the remote origin was last seen.
-        let remotes = self.state.settings.remotes.keys();
-        if let Some(remote) = remotes.into_iter().find(|remote| {
-            name.strip_prefix(&remote[..])
-                .is_some_and(|rest| rest.starts_with('/'))
-        }) {
-            return Err(Error::invalid(format!(
-                "{name:?} cannot be a branch: names that start with {remote}/ are the branches of the remote {remote}"
-            ))
-            .named("bad-name"));
+        if let Some(old) = self
+            .tag_names()?
+            .iter()
+            .find(|old| old.eq_ignore_ascii_case(name))
+        {
+            return Err(taken("tag", old));
         }
         Ok(())
     }
@@ -274,7 +302,21 @@ impl Repo {
             .named("unknown-revision")
             .next("list the branches", "dvn branch")
     }
+    /// Keep the familiar spelling in messages unless an older repository
+    /// could resolve it as a local branch or a full ref.
+    pub(crate) fn tracking_revision(&self, short: &str) -> String {
+        if self.state.branch(short).is_some() || short.starts_with("refs/") {
+            format!("{REMOTES}{short}")
+        } else {
+            short.to_string()
+        }
+    }
     fn tracking(&self, rev: &str) -> Option<(String, String)> {
+        let rev = match rev.strip_prefix(REMOTES) {
+            Some(short) => short,
+            None if self.state.branch(rev).is_some() || rev.starts_with("refs/") => return None,
+            None => rev,
+        };
         let (remote, branch) = rev.split_once('/')?;
         self.state.refs.get(&format!("{REMOTES}{rev}"))?;
         Some((remote.into(), branch.into()))
@@ -286,7 +328,11 @@ impl Repo {
                 .contains_key(&format!("{REMOTES}{remote}/{name}"))
         });
         let remote = all.next()?;
-        all.next().is_none().then(|| format!("{remote}/{name}"))
+        // The guess already identified a tracking ref. A local branch may
+        // have its short spelling in a clone or an older repository.
+        all.next()
+            .is_none()
+            .then(|| format!("{REMOTES}{remote}/{name}"))
     }
     /// Whether checkout can switch to this branch, including a unique remote match.
     pub fn switchable(&self, name: &str) -> bool {
@@ -315,6 +361,7 @@ impl Repo {
     pub fn branch_delete(&mut self, name: &str, force: bool) -> Result<Branch> {
         self.mutation()?;
         self.leads()?;
+        self.not_rebasing(name)?;
         if self.state.head.as_deref() == Some(name) {
             return Err(
                 Error::conflict(format!("the working files are on the branch {name}"))
@@ -361,6 +408,7 @@ impl Repo {
                     .next("name the branch", "dvn branch -m OLD NEW"));
             }
         };
+        self.not_rebasing(&old)?;
         let current = self.state.head.as_deref() == Some(&old);
         let id = self.state.branch(&old);
         if id.is_none() && !current {
@@ -369,7 +417,7 @@ impl Repo {
         if !old.eq_ignore_ascii_case(new) {
             self.free(new)?
         } else {
-            branch(new)?
+            self.new_branch_name(new)?
         }
         self.update_refs(Some((&old, new)), |state| {
             state.refs.remove(&format!("{HEADS}{old}"));
@@ -437,52 +485,18 @@ impl Repo {
             }
             Start::Detached(rev) => (None, Some(self.resolve(rev)?), false),
         };
-        let was = self.state.tip.filter(|_| self.state.head.is_none());
-        let files = self.switch_head(head, tip, force, follows, None)?;
-        let left = match was {
-            Some(was) if !self.reached()?.contains(&was) => Some(hex(&was)),
-            _ => None,
+        let left = if self.state.head.is_none() {
+            self.left_behind(head.as_deref(), tip)?
+        } else {
+            None
         };
+        let files = self.switch_head(head, tip, force, follows, None)?;
         Ok(Switched {
             head: self.head(),
             created,
             files,
             left,
         })
-    }
-    /// These commits and every one before them, each once: a commit, then its first
-    /// parent and all before it, then what only its other parents lead to.
-    pub(crate) fn before(&self, starts: &[Id]) -> Result<Vec<Id>> {
-        let mut all = Vec::new();
-        self.walk_history(
-            starts,
-            &mut HashSet::new(),
-            |id| self.commit_obj(id),
-            |id, _| all.push(id),
-        )?;
-        Ok(all)
-    }
-    pub(crate) fn walk_history(
-        &self,
-        starts: &[Id],
-        seen: &mut HashSet<Id>,
-        mut read: impl FnMut(Id) -> Result<Commit>,
-        mut visit: impl FnMut(Id, &Commit),
-    ) -> Result<()> {
-        let mut open: Vec<Id> = starts.iter().rev().copied().collect();
-        while let Some(id) = open.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            if seen.len().is_multiple_of(512) {
-                crate::watch::check()?;
-            }
-            let commit = read(id)?;
-            visit(id, &commit);
-            open.extend(commit.merged.iter().rev().copied());
-            open.extend(commit.parent);
-        }
-        Ok(())
     }
     /// These commits as a log has them: each before its parents, and of those that can
     /// come next the newest first. With equal times they stay in the order given.
@@ -492,23 +506,42 @@ impl Repo {
     /// The commits that names start from: `HEAD`, every branch, and every tag that can be
     /// read and whose commit is here.
     pub(crate) fn starts(&self) -> Vec<Id> {
-        let mut starts = self.state.branch_tips();
+        self.named_tips(self.state.tip, None)
+    }
+    fn named_tips(&self, tip: Option<Id>, replacing: Option<&str>) -> Vec<Id> {
+        let mut starts = self.state.branch_tips(tip, replacing);
         let tags = self.tag_commits().into_iter();
         starts.extend(tags.filter(|id| self.commit_obj(*id).is_ok()));
         starts
     }
-    /// Every commit that a name leads to, each once: those of `HEAD` first.
-    pub(crate) fn reached(&self) -> Result<Vec<Id>> {
-        self.before(&self.starts())
+    /// Check the proposed names before publication. An unreadable history
+    /// must not make an already completed reset look safe to retry.
+    pub(crate) fn left_behind(
+        &self,
+        head: Option<&str>,
+        tip: Option<Id>,
+    ) -> Result<Option<String>> {
+        let Some(was) = self.state.tip else {
+            return Ok(None);
+        };
+        if tip == Some(was) {
+            return Ok(None);
+        }
+        let tips = self.named_tips(tip, head);
+        let missing = crate::history::Ancestry::default().unreachable(self, &tips, [was])?;
+        Ok(missing.contains(&was).then(|| hex(&was)))
     }
 }
 
 impl State {
-    pub(crate) fn branch_tips(&self) -> Vec<Id> {
-        let mut starts: Vec<Id> = self.tip.into_iter().collect();
-        // The other side of a merge that is open may have lost its name since.
-        starts.extend(self.merge.as_ref().map(|merge| merge.theirs));
-        starts.extend(self.refs.values());
+    pub(crate) fn branch_tips(&self, tip: Option<Id>, replacing: Option<&str>) -> Vec<Id> {
+        let mut starts: Vec<Id> = tip.into_iter().collect();
+        let replaced = replacing.map(|branch| format!("{HEADS}{branch}"));
+        starts.extend(
+            self.refs
+                .iter()
+                .filter_map(|(name, id)| (Some(name) != replaced.as_ref()).then_some(*id)),
+        );
         starts
     }
 }

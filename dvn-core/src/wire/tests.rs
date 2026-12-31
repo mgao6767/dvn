@@ -138,6 +138,7 @@ fn the_messages_are_pinned() {
         bare: true,
         follows_git: false,
         head: Some("main".into()),
+        detached: None,
         heads: vec![("main".into(), a), ("side".into(), b)],
         tags: vec![("v1".into(), a)],
     };
@@ -159,6 +160,21 @@ fn the_messages_are_pinned() {
     let mut longer = told.clone();
     longer.extend([7; 9]);
     assert_eq!(Info::decode(&longer).unwrap().encode(), told);
+
+    let detached = Info {
+        detached: Some(a),
+        ..Default::default()
+    };
+    let mut encoded = vec![2, 1, 0, 0, 1, 0, 0, 0];
+    put(&mut encoded, &format!("detached={}", hex(&a)));
+    encoded.extend([0; 9]);
+    assert_eq!(detached.encode(), encoded);
+    assert_eq!(Info::decode(&encoded).unwrap().detached, Some(a));
+    let ambiguous = Info {
+        head: Some("main".into()),
+        ..detached
+    };
+    assert!(Info::decode(&ambiguous.encode()).is_err());
 
     let ask = PushAsk {
         branch: "main".into(),
@@ -274,11 +290,16 @@ fn the_messages_over_http_are_pinned() {
     seen.extend(a);
     let mut unseen = pushed.clone();
     unseen.push(0);
-    assert_eq!(ask.encode_seen(Some(a)), seen);
-    assert_eq!(ask.encode_seen(None), unseen);
     for (body, saw) in [(&seen, Some(a)), (&unseen, None)] {
+        let info = Info {
+            heads: saw.map(|id| ("main".into(), id)).into_iter().collect(),
+            ..Default::default()
+        };
+        assert_eq!(&ask.encode_seen(&info).unwrap(), body);
         let (read, was) = PushAsk::decode_seen(body).unwrap();
-        assert_eq!((read.encode_seen(was), was), (body.clone(), saw));
+        assert_eq!(was.branch, saw);
+        assert!(was.tags.is_empty());
+        assert_eq!(&read.encode_seen(&info).unwrap(), body);
     }
     assert!(PushAsk::decode_seen(&pushed).is_err());
     let mut depths = a.to_vec();
@@ -316,6 +337,47 @@ fn the_messages_over_http_are_pinned() {
         HashMap::from([(b, 2)])
     );
     assert!(known(vec![a], &[]).is_err());
+}
+
+#[test]
+fn a_forced_http_push_names_the_old_tags_in_request_order() {
+    let (old, new) = ([1; 32], [2; 32]);
+    let info = Info {
+        heads: vec![("main".into(), new)],
+        tags: vec![("Release".into(), old), ("other".into(), new)],
+        ..Default::default()
+    };
+    let ask = PushAsk {
+        branch: "main".into(),
+        tip: Some(new),
+        force: true,
+        tags: vec![("release".into(), new), ("extra".into(), old)],
+    };
+    let mut expected = ask.encode();
+    let start = expected.len();
+    expected.extend([2, 1]);
+    expected.extend(new);
+    expected.push(1);
+    expected.extend(old);
+    expected.push(0);
+    assert_eq!(ask.encode_seen(&info).unwrap(), expected);
+    let (_, seen) = PushAsk::decode_seen(&expected).unwrap();
+    assert_eq!(seen.branch, Some(new));
+    assert_eq!(seen.tags.len(), 1);
+    assert_eq!(seen.tags["release"], old);
+    for end in start..expected.len() {
+        assert!(PushAsk::decode_seen(&expected[..end]).is_err());
+    }
+    expected.push(0);
+    assert!(PushAsk::decode_seen(&expected).is_err());
+
+    // A version 1 client without tag IDs has seen no tag it can replace.
+    let mut legacy = ask.encode();
+    legacy.push(1);
+    legacy.extend(new);
+    let (_, seen) = PushAsk::decode_seen(&legacy).unwrap();
+    assert_eq!(seen.branch, Some(new));
+    assert!(seen.tags.is_empty());
 }
 
 /// Whatever the other side sends, it is an error and nothing else.

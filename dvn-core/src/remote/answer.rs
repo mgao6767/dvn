@@ -403,7 +403,8 @@ impl Cloned {
             (Some(branch), None, _) => {
                 format!("it has no branch {branch}, so no files are in place: dvn branch -a")
             }
-            (None, _, _) => String::new(),
+            (None, Some(id), _) => format!("HEAD detached at {}", &id[..12]),
+            (None, None, _) => String::new(),
         };
         let _ = writeln!(out, "  {}", paint.soft(&line));
         self.fetched.copied.notes(&mut out, "here", paint);

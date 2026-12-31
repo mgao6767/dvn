@@ -2,6 +2,37 @@
 //! commit after `HEAD`.
 mod rebase;
 
+#[cfg(test)]
+#[test]
+fn abort_keeps_a_branch_moved_by_an_older_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    Repo::init(dir.path()).unwrap();
+    let mut repo = Repo::open(dir.path(), true).unwrap();
+    let file = dir.path().join("a");
+    std::fs::write(&file, "base").unwrap();
+    repo.track(&["a".into()], true).unwrap();
+    repo.commit("base").unwrap();
+    std::fs::write(&file, "main").unwrap();
+    repo.commit("main").unwrap();
+    let main = repo.resolve("main").unwrap();
+    repo.switch_to(crate::Start::New("topic", Some("main~1")), false)
+        .unwrap();
+    std::fs::write(&file, "topic").unwrap();
+    repo.commit("topic").unwrap();
+    let topic = repo.resolve("topic").unwrap();
+    repo.rebase(Some("main"), None, None).unwrap();
+    repo.set(|state| {
+        state.refs.insert("refs/heads/topic".into(), main);
+    })
+    .unwrap();
+    assert!(repo.sequence_skip(true).is_err());
+    repo.sequence_abort(true).unwrap();
+    assert_eq!(repo.state.head, None);
+    assert_eq!(repo.state.tip, Some(topic));
+    assert_eq!(repo.state.branch("topic"), Some(main));
+    assert_eq!(std::fs::read(&file).unwrap(), b"topic");
+}
+
 use crate::{
     Error, Head, Repo, Result, Unmerged, bad,
     checkout::{Goal, Selection},
@@ -134,6 +165,23 @@ impl Repo {
             .next("see where things are", "dvn status")),
         }
     }
+    fn resuming(&self, rebase: bool) -> Result<Sequence> {
+        let sequence = self.sequence_of(rebase)?;
+        // An older writer could have changed the branch while we were stopped.
+        if let Some((Some(branch), _)) = &sequence.rebase
+            && self.state.branch(branch) != Some(sequence.from)
+        {
+            return Err(
+                Error::conflict(format!("the branch {branch} changed during the rebase"))
+                    .named("branch-in-use")
+                    .next(
+                        "return to the original commit with HEAD detached",
+                        "dvn rebase --abort",
+                    ),
+            );
+        }
+        Ok(sequence)
+    }
     /// An error that leaves a sequence open says how to go on.
     fn open_still(&self, e: Error) -> Error {
         match &self.state.sequence {
@@ -245,8 +293,7 @@ impl Repo {
             } else {
                 None
             };
-            let key = self.stage_state(&mut state)?;
-            self.switch_logged(key, state, action)?
+            self.save_state(state, action)?
         }
         Ok(SequenceEnd::Done)
     }
@@ -270,7 +317,7 @@ impl Repo {
             }
         };
         for rev in revs {
-            match crate::RevisionRange::parse(rev) {
+            match self.revision_range(rev)? {
                 Some(crate::RevisionRange {
                     from,
                     to,
@@ -334,7 +381,7 @@ impl Repo {
     pub fn sequence_continue(&mut self, rebase: bool) -> Result<Sequenced> {
         self.worktree()?;
         self.mutation()?;
-        let sequence = self.sequence_of(rebase)?;
+        let sequence = self.resuming(rebase)?;
         let mut commits = Vec::new();
         if let Some(merge) = self.state.merge.clone() {
             self.settled()?;
@@ -347,8 +394,7 @@ impl Repo {
                 // What was settled is what is here already: no commit is left of it.
                 let mut state = self.state.clone();
                 state.merge = None;
-                let key = self.stage_state(&mut state)?;
-                self.switch(key, state)?;
+                self.save_state(state, None)?;
                 None
             } else {
                 Some(self.commit_staged(&merge.message)?.id)
@@ -370,7 +416,7 @@ impl Repo {
     pub fn sequence_skip(&mut self, rebase: bool) -> Result<Sequenced> {
         self.worktree()?;
         self.mutation()?;
-        let sequence = self.sequence_of(rebase)?;
+        let sequence = self.resuming(rebase)?;
         let (_, command) = words(rebase);
         let Some(merge) = self.state.merge.clone() else {
             return Err(
@@ -393,7 +439,10 @@ impl Repo {
         self.mutation()?;
         let sequence = self.sequence_of(rebase)?;
         let head = match &sequence.rebase {
-            Some((branch, _)) => branch.clone(),
+            // Restore the original files without undoing a concurrent ref update.
+            Some((branch, _)) => branch
+                .clone()
+                .filter(|b| self.state.branch(b) == Some(sequence.from)),
             None => self.state.head.clone(),
         };
         let (what, _) = words(rebase);

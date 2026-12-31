@@ -1,5 +1,10 @@
 use super::*;
 
+#[path = "recovery/backups.rs"]
+mod backups;
+#[path = "recovery/withdrawal.rs"]
+mod withdrawal;
+
 #[test]
 fn commands_that_only_read_can_share_the_repository() {
     use std::{sync::mpsc, time::Duration};
@@ -41,31 +46,22 @@ fn commands_that_only_read_can_share_the_repository() {
     });
 }
 
+fn pause(s: &Sandbox, args: &[&str], point: &str) -> std::process::Child {
+    pause_command(
+        Command::new(env!("CARGO_BIN_EXE_dvn"))
+            .args(args)
+            .current_dir(&s.0),
+        point,
+    )
+}
+
 #[test]
 fn a_reader_and_a_second_writer_wait_for_a_restore_to_publish() {
-    use std::{
-        io::{BufRead, BufReader},
-        process::Stdio,
-        time::Duration,
-    };
-
+    use std::time::Duration;
     for point in ["install-0", "before-head", "after-head"] {
         let s = two_versions();
         let head = s.read(".dvn/HEAD");
-        let mut writer = Command::new(env!("CARGO_BIN_EXE_dvn"))
-            .args(["revert", "HEAD"])
-            .current_dir(&s.0)
-            .env("DVN_TEST_STOP", point)
-            .env("DVN_TEST_WAIT", "1")
-            .stdin(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut ready = String::new();
-        BufReader::new(writer.stderr.take().unwrap())
-            .read_line(&mut ready)
-            .unwrap();
-        assert_eq!(ready.trim(), point);
+        let mut writer = pause(&s, &["revert", "HEAD"], point);
         for writable in [false, true] {
             let mut options = dvn_core::OpenOptions::default();
             options.wait = Some(Duration::ZERO);
@@ -95,6 +91,32 @@ fn a_reader_and_a_second_writer_wait_for_a_restore_to_publish() {
             }
         }
         s.ok(&["verify"]);
+    }
+}
+
+#[test]
+fn a_restore_that_loses_its_lock_leaves_the_draft_recoverable() {
+    for point in ["staged-0", "before-head"] {
+        let s = two_versions();
+        s.write("a", b"draft");
+        edit_b_twice(&s);
+        let head = s.read(".dvn/HEAD");
+        let child = pause(&s, &["restore", "--", "a"], point);
+        let newer = replace_lock(&s.0);
+        let out = resume(child);
+        assert_eq!(out.status.code(), Some(3), "{point}: {out:?}");
+        assert_eq!(s.read(".dvn/HEAD"), head);
+        assert!(s.0.join(".dvn/transactions/active").is_file());
+        if point == "staged-0" {
+            assert_eq!(s.read("a"), b"draft");
+        }
+        drop(newer);
+        s.ok(&["recover"]);
+        s.ok(&["recover"]);
+        assert_eq!(s.read("a"), b"draft");
+        assert_eq!(s.read(".dvn/HEAD"), head);
+        check_both_edits(&s);
+        s.ok(&["fsck"]);
     }
 }
 
@@ -233,8 +255,10 @@ fn interrupted_multifile_restore_converges_on_published_generation() {
         "plan",
         "staged-0",
         "staged-1",
+        "moving-0",
         "backup-0",
         "install-0",
+        "moving-1",
         "backup-1",
         "install-1",
         "before-head",
@@ -292,194 +316,72 @@ fn an_interrupted_rm_keeps_the_files_and_index_together() {
 }
 
 #[test]
-fn only_a_prepared_addition_can_be_withdrawn_on_open() {
-    for lose_marker in [false, true] {
+fn an_edit_to_a_draft_before_its_move_needs_no_backup() {
+    for point in ["plan", "staged-0", "moving-0", "install-0"] {
         let s = two_versions();
-        s.ok(&["rm", "--", "a"]);
-        s.ok(&["commit", "-a", "-m", "remove a"]);
-        edit_b_twice(&s);
-        let head = s.read(".dvn/HEAD");
-        crash(&s, &["checkout", "HEAD~1", "--", "a"], "install-0");
-        assert_eq!(s.read(".dvn/transactions/active")[5], b'A');
-        let marker = fs::read_dir(s.0.join(".dvn/transactions"))
-            .unwrap()
-            .map(|e| e.unwrap().path().join("prepared"))
-            .find(|p| p.is_file())
-            .unwrap();
-        if lose_marker {
-            fs::remove_file(&marker).unwrap();
-        }
-        s.ok(&["status", "--short"]);
+        s.write("b", b"draft");
+        crash(&s, &["restore", "--source", "HEAD~1", "--", "."], point);
+        s.write("b", b"new draft");
         s.ok(&["recover"]);
-        assert_eq!(s.read(".dvn/HEAD"), head);
-        if lose_marker {
-            assert_eq!(s.read("a"), b"updated");
-        } else {
-            assert!(!s.0.join("a").exists());
-        }
-        assert!(!marker.parent().unwrap().exists());
-        check_both_edits(&s);
-        s.ok(&["fsck"]);
-    }
-}
-
-#[test]
-fn a_damaged_marker_does_not_authorize_withdrawing_an_addition() {
-    let s = two_versions();
-    s.ok(&["rm", "--", "a"]);
-    s.ok(&["commit", "-a", "-m", "remove a"]);
-    edit_b_twice(&s);
-    let head = s.read(".dvn/HEAD");
-    crash(&s, &["checkout", "HEAD~1", "--", "a"], "plan");
-    s.write("a", b"updated");
-    let journal = ".dvn/transactions/active";
-    let plan = s.read(journal);
-    let marker = fs::read_dir(s.0.join(".dvn/transactions"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| p.is_dir())
-        .unwrap()
-        .join("prepared");
-    let blocked = || {
-        let result = s.run(&["recover"]);
-        assert!(
-            s.0.join("a").exists(),
-            "recovery withdrew an independent file"
-        );
-        assert_eq!(s.read("a"), b"updated");
-        assert!(!result.status.success());
-        assert_eq!(s.read(journal), plan);
-        assert_eq!(s.read(".dvn/HEAD"), head);
-    };
-    fs::write(&marker, b"damaged").unwrap();
-    blocked();
-    assert_eq!(fs::read(&marker).unwrap(), b"damaged");
-    fs::remove_file(&marker).unwrap();
-    fs::create_dir(&marker).unwrap();
-    blocked();
-    fs::remove_dir(&marker).unwrap();
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(s.0.join("empty"), &marker).unwrap();
-        blocked();
-        s.write("empty", b"");
-        blocked();
-        fs::remove_file(&marker).unwrap();
-    }
-    s.ok(&["recover"]);
-    assert_eq!(s.read("a"), b"updated");
-    check_both_edits(&s);
-    s.ok(&["fsck"]);
-}
-
-#[test]
-fn an_independent_file_can_match_the_intended_checkout() {
-    for point in ["plan", "staged-0", "prepared"] {
-        let s = two_versions();
-        s.ok(&["rm", "--", "a"]);
-        s.ok(&["commit", "-a", "-m", "remove a"]);
-        edit_b_twice(&s);
-        let head = s.read(".dvn/HEAD");
-        crash(&s, &["checkout", "HEAD~1", "--", "a"], point);
-        s.write("a", b"updated");
-        for _ in 0..2 {
-            s.ok(&["recover"]);
-            assert_eq!(s.read("a"), b"updated", "{point}");
-            assert_eq!(s.read(".dvn/HEAD"), head, "{point}");
-        }
-        check_both_edits(&s);
-        s.ok(&["verify"]);
-    }
-
-    // The old file has moved, but the replacement is still in staging.
-    let s = two_versions();
-    crash(&s, &["checkout", "HEAD~1", "--", "a"], "backup-0");
-    s.write("a", b"a");
-    assert_eq!(s.run(&["recover"]).status.code(), Some(3));
-    assert_eq!(s.read("a"), b"a");
-    fs::rename(s.0.join("a"), s.0.join("draft")).unwrap();
-    s.ok(&["recover"]);
-    assert_eq!(s.read("draft"), b"a");
-    assert_eq!(s.read("a"), b"updated");
-    s.ok(&["verify"]);
-}
-
-#[test]
-fn a_crash_during_withdrawal_does_not_repeat_the_move() {
-    for added in [true, false] {
-        let s = two_versions();
-        if added {
-            s.ok(&["rm", "--", "a"]);
-            s.ok(&["commit", "-a", "-m", "remove a"]);
-        }
-        edit_b_twice(&s);
-        let head = s.read(".dvn/HEAD");
-        crash(&s, &["checkout", "HEAD~1", "--", "a"], "install-0");
-        let target = s.read("a");
-        crash(&s, &["recover"], "withdraw-0");
-        assert!(!s.0.join("a").exists());
-        s.write("a", &target);
-        if !added {
-            assert_eq!(s.run(&["recover"]).status.code(), Some(3));
-            fs::rename(s.0.join("a"), s.0.join("draft")).unwrap();
-        }
-        for _ in 0..2 {
-            s.ok(&["recover"]);
-            assert_eq!(s.read(if added { "a" } else { "draft" }), target);
-            if !added {
-                assert_eq!(s.read("a"), b"updated");
-            }
-            assert_eq!(s.read(".dvn/HEAD"), head);
-            assert_eq!(
-                fs::read_dir(s.0.join(".dvn/transactions")).unwrap().count(),
-                0
-            );
-        }
-        check_both_edits(&s);
-        s.ok(&["verify"]);
-    }
-}
-
-#[test]
-fn retrying_rollback_keeps_a_file_recreated_after_withdrawal() {
-    let s = two_versions();
-    s.ok(&["rm", "--", "b"]);
-    s.ok(&["commit", "-a", "-m", "remove b"]);
-    let head = s.read(".dvn/HEAD");
-    crash(&s, &["checkout", "HEAD~2", "--", "."], "install-1");
-    assert_eq!(s.read("b"), b"b");
-    s.write("a", b"later");
-    assert_eq!(s.run(&["recover"]).status.code(), Some(3));
-    assert!(!s.0.join("b").exists());
-    fs::rename(s.0.join("a"), s.0.join("draft")).unwrap();
-    s.write("b", b"b");
-    for _ in 0..2 {
         s.ok(&["recover"]);
-        assert_eq!(s.read("draft"), b"later");
         assert_eq!(s.read("a"), b"updated");
-        assert_eq!(s.read("b"), b"b");
-        assert_eq!(s.read(".dvn/HEAD"), head);
+        assert_eq!(s.read("b"), b"new draft");
+        s.ok(&["add", "b"]);
     }
-    s.ok(&["verify"]);
 }
 
-#[test]
-fn unexpected_external_edit_during_recovery_preserves_backups() {
-    let s = two_versions();
-    crash(&s, &["checkout", "HEAD~1", "--", "."], "install-0");
-    s.write("a", b"external");
-    assert_eq!(s.run(&["recover"]).status.code(), Some(3));
-    assert_eq!(s.read("a"), b"external");
-    let journal_dir = fs::read_dir(s.0.join(".dvn/transactions"))
+fn transaction(s: &Sandbox) -> PathBuf {
+    fs::read_dir(s.0.join(".dvn/transactions"))
         .unwrap()
         .map(Result::unwrap)
         .find(|e| e.file_type().unwrap().is_dir())
         .unwrap()
-        .path();
-    assert_eq!(fs::read(journal_dir.join("old-0")).unwrap(), b"updated");
-    s.remove("a");
+        .path()
+}
+
+fn edit_during_restore(s: &Sandbox, point: &str, edit: impl FnOnce()) -> Output {
+    let child = pause(s, &["restore", "--source", "HEAD~1", "--", "a"], point);
+    edit();
+    resume(child)
+}
+
+#[test]
+fn damage_to_the_staged_target_cannot_replace_a_draft() {
+    for point in ["backup-0", "staged-0"] {
+        let s = two_versions();
+        s.write("a", b"draft");
+        let head = s.read(".dvn/HEAD");
+        let out = edit_during_restore(&s, point, || {
+            fs::write(transaction(&s).join("new-0"), b"x").unwrap();
+        });
+        assert_eq!(out.status.code(), Some(4), "{point}: {out:?}");
+        assert_eq!(s.read(".dvn/HEAD"), head);
+        let dir = transaction(&s);
+        assert_eq!(fs::read(dir.join("old-0")).unwrap(), b"draft");
+        assert!(!s.0.join("a").exists());
+        // Rollback restores the draft but preserves the unexpected bytes.
+        assert_eq!(s.run(&["recover"]).status.code(), Some(3));
+        assert_eq!(s.read("a"), b"draft");
+        fs::rename(dir.join("new-0"), s.0.join("rescued")).unwrap();
+        s.ok(&["recover"]);
+        assert_eq!(s.read("rescued"), b"x");
+        assert_eq!(s.read(".dvn/HEAD"), head);
+        assert_eq!(s.read("a"), b"draft");
+    }
+}
+
+#[test]
+fn an_edit_during_progress_publication_stays_in_the_worktree() {
+    let s = two_versions();
+    s.write("a", b"draft");
+    let head = s.read(".dvn/HEAD");
+    let out = edit_during_restore(&s, "moving-0", || s.write("a", b"later"));
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(s.read("a"), b"later");
+    assert_eq!(s.read(".dvn/HEAD"), head);
     s.ok(&["recover"]);
-    assert_eq!(s.read("a"), b"updated");
+    s.ok(&["recover"]);
+    s.ok(&["add", "a"]);
 }
 
 #[test]

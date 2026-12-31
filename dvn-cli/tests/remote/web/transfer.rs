@@ -143,7 +143,7 @@ fn an_unchanged_push_needs_only_the_advertisement() {
 fn repair_from_a_web_server_asks_only_for_what_is_missing() {
     for smart in [false, true] {
         let s = Sandbox::new();
-        let (_, ann, bob) = shared(&s, false);
+        let (hub, ann, bob) = shared(&s, false);
         ann.commit("data.csv", &big(7), "one");
         ann.ok(&["push"]);
         bob.ok(&["pull"]);
@@ -158,6 +158,9 @@ fn repair_from_a_web_server_asks_only_for_what_is_missing() {
         assert!(server.asked().is_empty());
         let db = bob.dir.join(".dvn");
         let (pack, original) = super::super::damage(&db);
+        hub.ok(&["tag", "unrelated"]);
+        hub.write("tags/unrelated", "");
+        hub.write("info/tags", "incomplete");
         fs::remove_file(bob.dir.join("data.csv")).unwrap();
         bob.ok(&args);
         let asked = server.asked();
@@ -170,7 +173,28 @@ fn repair_from_a_web_server_asks_only_for_what_is_missing() {
         assert_eq!(fs::read(pack).unwrap(), original);
         assert!(!bob.dir.join("data.csv").exists());
         bob.ok(&["fsck"]);
+        assert_eq!(bob.failed(&["fetch"]).0, "damaged-data");
     }
+}
+
+#[test]
+fn a_pack_range_must_match_its_index_and_body() {
+    let s = Sandbox::new();
+    let (_, ann, _) = shared(&s, false);
+    ann.commit("a", "bytes", "base");
+    let server = Server::start(&s.0);
+    let root = desk(&s, "", BOB);
+    let url = server.url("ann");
+    let sw = &server.switches;
+    *sw.range_total.lock().unwrap() = Some("1".into());
+    assert_eq!(root.failed(&["clone", &url, "wrong"]).0, "remote-failed");
+    // A server can omit the total length but must still send the exact range.
+    *sw.range_total.lock().unwrap() = Some("*".into());
+    server.set(&sw.long, true);
+    assert_eq!(root.failed(&["clone", &url, "long"]).0, "remote-failed");
+    server.set(&sw.long, false);
+    root.ok(&["clone", &url, "copy"]);
+    assert_eq!(root.read("copy/a"), "bytes");
 }
 
 /// A clone, a fetch, a pull that merges, and a push that is refused, from a bare
@@ -436,12 +460,12 @@ fn a_web_server_that_fails_harms_nothing() {
     dan.ok(&["gc"]);
     dan.ok(&["fsck"]);
     // A server that gives its files to nobody gives nothing.
-    server.set(&sw.refuse, true);
+    server.refuse_prefix(Some("/"));
     let out = root.run(&["clone", &url, "eve"]);
     assert_eq!(out.status.code(), Some(5));
     assert!(String::from_utf8_lossy(&out.stderr).contains("answered 403"));
     assert_eq!(dan.failed(&["fetch"]), ("remote-failed".into(), 5));
-    server.set(&sw.refuse, false);
+    server.refuse_prefix(None);
     // Other bytes than the repository has are refused, wherever they are.
     for (name, spoiled) in [("pack", "packs"), ("index", "packs"), ("commit", "commits")] {
         let bad = format!("{name}.dvn");

@@ -1,5 +1,202 @@
 use super::*;
 
+fn pause_before_head(s: &Sandbox, args: &[&str]) -> std::process::Child {
+    pause_command(
+        Command::new(env!("CARGO_BIN_EXE_dvn"))
+            .current_dir(&s.0)
+            .args(args),
+        "before-head",
+    )
+}
+
+#[test]
+fn a_paused_rollback_cannot_retire_a_later_checkout() {
+    let s = two_versions();
+    s.ok(&["rm", "a"]);
+    s.ok(&["commit", "-m", "removed"]);
+    let head = s.read(".dvn/HEAD");
+    let checkout = ["checkout", "HEAD~1", "--", "a"];
+    crash(&s, &checkout, "install-0");
+    let child = pause_command(
+        Command::new(env!("CARGO_BIN_EXE_dvn"))
+            .current_dir(&s.0)
+            .arg("recover"),
+        "withdrawn",
+    );
+    drop(replace_lock(&s.0));
+    s.ok(&["recover"]);
+    s.write("b", b"draft");
+    crash(&s, &["restore", "--", "b"], "backup-0");
+    let journal = s.read(".dvn/transactions/active");
+    put_lock_back(&s.0);
+    let out = resume(child);
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(s.read(".dvn/transactions/active"), journal);
+    s.ok(&["recover"]);
+    s.ok(&["recover"]);
+    assert_eq!(s.read(".dvn/HEAD"), head);
+    assert_eq!(s.read("b"), b"draft");
+    s.ok(&["fsck"]);
+}
+
+#[test]
+fn an_interrupted_checkout_prevents_another_writers_publication_or_cleanup() {
+    for point in ["before-head", "after-head"] {
+        let s = two_versions();
+        s.write("a", b"draft");
+        let child = pause_command(
+            Command::new(env!("CARGO_BIN_EXE_dvn"))
+                .current_dir(&s.0)
+                .args(["branch", "topic"]),
+            point,
+        );
+        let head = s.read(".dvn/HEAD");
+        drop(replace_lock(&s.0));
+        crash(&s, &["restore", "--", "a"], "before-head");
+        let states = tree_of(&s.0.join(".dvn/states"));
+        assert_eq!(s.read("a"), b"updated");
+        put_lock_back(&s.0);
+        let out = resume(child);
+        assert_eq!(out.status.code(), Some(3), "{point}: {out:?}");
+        assert_eq!(s.read(".dvn/HEAD"), head);
+        assert_eq!(tree_of(&s.0.join(".dvn/states")), states);
+        s.ok(&["recover"]);
+        s.ok(&["recover"]);
+        assert_eq!(s.read("a"), b"draft");
+        s.ok(&["fsck"]);
+    }
+}
+
+fn prepared_state(s: &Sandbox, before: &std::collections::BTreeMap<String, Vec<u8>>) -> PathBuf {
+    let states = s.0.join(".dvn/states");
+    let mut after = tree_of(&states);
+    after.retain(|name, _| !before.contains_key(name));
+    assert_eq!(after.len(), 1);
+    states.join(after.into_keys().next().unwrap())
+}
+
+#[test]
+fn publication_requires_the_exact_prepared_state() {
+    for damage in ["collected", "edited"] {
+        let s = two_versions();
+        s.ok(&["gc"]);
+        let head = s.read(".dvn/HEAD");
+        let states = s.0.join(".dvn/states");
+        let before = tree_of(&states);
+        s.write("a", b"draft");
+        let child = pause_before_head(&s, &["add", "a"]);
+        let candidate = prepared_state(&s, &before);
+        if damage == "collected" {
+            drop(replace_lock(&s.0));
+            s.ok(&["gc"]);
+            put_lock_back(&s.0);
+            assert!(!candidate.exists());
+        } else {
+            let mut bytes = fs::read(&candidate).unwrap();
+            *bytes.last_mut().unwrap() ^= 1;
+            fs::write(candidate, bytes).unwrap();
+        }
+        let out = resume(child);
+        assert_eq!(out.status.code(), Some(4), "{damage}: {out:?}");
+        assert_eq!(s.read(".dvn/HEAD"), head);
+        assert_eq!(s.read("a"), b"draft");
+        s.ok(&["fsck"]);
+        s.ok(&["gc"]);
+        s.ok(&["add", "a"]);
+        s.write("a", b"another edit");
+        s.ok(&["restore", "--", "a"]);
+        assert_eq!(s.read("a"), b"draft");
+    }
+}
+
+#[test]
+fn changed_checkout_records_stop_installation_and_publication() {
+    for (point, damage_state) in [
+        ("staged-0", false),
+        ("before-head", false),
+        ("staged-0", true),
+    ] {
+        let s = two_versions();
+        let before = tree_of(&s.0.join(".dvn/states"));
+        let head = s.read(".dvn/HEAD");
+        s.write("a", b"draft");
+        let child = pause_command(
+            Command::new(env!("CARGO_BIN_EXE_dvn"))
+                .current_dir(&s.0)
+                .args(["restore", "--", "a"]),
+            point,
+        );
+        let record = if damage_state {
+            prepared_state(&s, &before)
+        } else {
+            s.0.join(".dvn/transactions/active")
+        };
+        let original = fs::read(&record).unwrap();
+        let mut edited = original.clone();
+        *edited.last_mut().unwrap() ^= 1;
+        fs::write(&record, &edited).unwrap();
+        let out = resume(child);
+        assert_eq!(out.status.code(), Some(4), "{point}: {out:?}");
+        assert_eq!(s.read(".dvn/HEAD"), head);
+        assert_eq!(fs::read(&record).unwrap(), edited);
+        if point == "staged-0" {
+            assert_eq!(s.read("a"), b"draft");
+        }
+        fs::write(&record, &original).unwrap();
+        s.ok(&["recover"]);
+        s.ok(&["recover"]);
+        assert_eq!(s.read("a"), b"draft");
+        s.ok(&["fsck"]);
+    }
+}
+
+#[test]
+fn a_recovered_checkout_cannot_publish_its_abandoned_state() {
+    let s = two_versions();
+    let head = s.read(".dvn/HEAD");
+    s.write("a", b"draft");
+    let child = pause_before_head(&s, &["restore", "--", "a"]);
+    assert_eq!(s.read("a"), b"updated");
+    drop(replace_lock(&s.0));
+    s.ok(&["recover"]);
+    assert_eq!(s.read("a"), b"draft");
+    put_lock_back(&s.0);
+    let out = resume(child);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert_eq!(s.read(".dvn/HEAD"), head);
+    assert_eq!(s.read("a"), b"draft");
+    s.ok(&["recover"]);
+    s.ok(&["fsck"]);
+}
+
+#[test]
+fn stale_cleanup_cannot_collect_the_next_writers_published_state() {
+    for restore_lock in [false, true] {
+        let s = two_versions();
+        s.write("a", b"change");
+        let child = pause_command(
+            Command::new(env!("CARGO_BIN_EXE_dvn"))
+                .current_dir(&s.0)
+                .args(["add", "a"]),
+            "after-head",
+        );
+        drop(replace_lock(&s.0));
+        s.ok(&["commit", "-m", "later"]);
+        let head = s.read(".dvn/HEAD");
+        if restore_lock {
+            // Restoring the original lock cannot make an old generation current.
+            put_lock_back(&s.0);
+        }
+        let out = resume(child);
+        assert_eq!(out.status.code(), Some(3), "{out:?}");
+        assert_eq!(s.read(".dvn/HEAD"), head);
+        s.ok(&["fsck"]);
+        s.write("a", b"new edit");
+        s.ok(&["restore", "--source", "HEAD", "--", "a"]);
+        assert_eq!(s.read("a"), b"change");
+    }
+}
+
 /// Let another writer claim a name at the exact publication boundary.
 /// Close stdin to interrupt the command, or send '+' to let it finish.
 fn claim_name(s: &Sandbox, args: &[&str], point: &str, fault: &str, dir: &str) -> PathBuf {

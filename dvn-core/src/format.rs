@@ -95,7 +95,7 @@ pub(crate) fn unframe_any<'a>(raw: &'a [u8], kinds: &[u8], expected: Id) -> Resu
 pub fn open_record(path: &Path) -> Result<File> {
     Ok(record(path)?.0)
 }
-fn record(path: &Path) -> Result<(File, fs::Metadata)> {
+fn no_follow() -> fs::OpenOptions {
     let mut opts = File::options();
     opts.read(true);
     #[cfg(windows)]
@@ -111,13 +111,31 @@ fn record(path: &Path) -> Result<(File, fs::Metadata)> {
         // Nonblocking keeps a planted FIFO from hanging the open.
         opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
+    opts
+}
+
+/// Hold the directory itself while an operation owns its contents.
+/// Opening a replacement link must never redirect cleanup.
+pub(crate) fn open_directory(path: &Path) -> Result<File> {
+    let dir = no_follow().open(path)?;
+    let m = dir.metadata()?;
+    if !m.is_dir() || crate::paths::link(&m) {
+        return Err(bad(format!(
+            "expected a repository directory: {}",
+            path.display()
+        )));
+    }
+    Ok(dir)
+}
+
+fn record(path: &Path) -> Result<(File, fs::Metadata)> {
     let ordinary = || {
         bad(format!(
             "expected an ordinary repository record: {}",
             path.display()
         ))
     };
-    let file = opts.open(path).map_err(|e| {
+    let file = no_follow().open(path).map_err(|e| {
         #[cfg(unix)]
         if e.raw_os_error() == Some(libc::ELOOP) {
             return ordinary();
@@ -282,17 +300,29 @@ pub(crate) fn install_bytes(tmp: &Path, path: &Path, data: &[u8], replace: bool)
     Ok(install_temporary(&mut tmp, path, replace)?)
 }
 
+/// Sync the file before renaming it. The caller decides when the
+/// directory is ready to sync, including retries that reuse a record.
+pub(crate) fn install_record(path: &Path, data: &[u8], replace: bool) -> Result<()> {
+    let tmp = path.parent().unwrap().join(format!("tmp-{}", unique()));
+    install_bytes(&tmp, path, data, replace)
+}
+
 pub fn publish(path: &Path, data: &[u8]) -> Result<()> {
-    let parent = path.parent().unwrap();
-    let tmp = parent.join(format!("tmp-{}", unique()));
-    install_bytes(&tmp, path, data, true)?;
+    install_record(path, data, true)?;
     if path.file_name().is_some_and(|n| n == "HEAD") {
         io_fault("head-sync")?;
     }
-    sync_dir(parent)
+    sync_dir(path.parent().unwrap())
 }
 pub fn put(dir: &Path, kind: u8, data: &[u8]) -> Result<Id> {
-    put_with(dir, kind, data, publish)
+    let key = put_with(dir, kind, data, |path, bytes| {
+        install_record(path, bytes, false)
+    })?;
+    // An interrupted writer may have renamed this record without
+    // syncing its directory. Even a verified record needs this barrier.
+    io_fault("record-dir-sync")?;
+    sync_dir(dir)?;
+    Ok(key)
 }
 
 pub(crate) fn put_with(

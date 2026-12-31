@@ -53,15 +53,15 @@ impl Repo {
         options: AddOptions,
         progress: impl FnMut(crate::CommitProgress<'_>) -> std::ops::ControlFlow<()>,
     ) -> Result<Staged> {
-        let (done, Prepared { mut state, .. }) =
+        let (done, Prepared { state, .. }) =
             self.prepare_add(cwd, inputs, options, false, progress)?;
         if state.tracked != self.state.tracked
             || state.staged != self.state.staged
             || state.packs != self.state.packs
             || state.merge != self.state.merge
         {
-            let key = self.stage_stored(&mut state)?;
-            self.switch(key, state)?;
+            let staged = self.stage_stored(state)?;
+            self.publish_state(staged, None)?;
         }
         Ok(done)
     }
@@ -193,7 +193,7 @@ impl Repo {
                     selected.skipped += more;
                     candidates = Some(all);
                 }
-                let mut matched = tracked;
+                let mut matched = tracked || partial && matcher.in_tree(head);
                 for p in candidates.iter().flatten().filter(|p| matcher.matches(p)) {
                     selected.present.insert(p.clone());
                     matched = true;

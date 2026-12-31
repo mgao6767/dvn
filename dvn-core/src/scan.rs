@@ -47,6 +47,13 @@ impl Stamp {
         ))
     }
 }
+/// Directory contents can change while the handle stays open. Compare
+/// only the device and file ID, never size or timestamps.
+pub(crate) fn same_file(a: &File, b: &File) -> Result<bool> {
+    let id = Stamp::from_file(a)?.identity;
+    Ok(id.1 != 0 && id == Stamp::from_file(b)?.identity)
+}
+
 #[cfg(windows)]
 fn windows_identity(file: &File) -> Result<(u64, u64)> {
     use std::os::windows::io::AsRawHandle;

@@ -107,8 +107,7 @@ fn gc_keeps_no_chunk_that_no_file_is_made_of() {
     tip.parent = None;
     let mut state = repo.state.clone();
     state.set_tip(Some(tip.save(&repo.db.join("commits")).unwrap()));
-    let key = repo.stage_state(&mut state).unwrap();
-    repo.switch(key, state).unwrap();
+    repo.save_state(state, None).unwrap();
     // The reflog would keep what was before.
     repo.reflog_expire(crate::Expire::Now).unwrap();
     repo.gc(false).unwrap();
@@ -225,8 +224,7 @@ fn summarises_100_gib_history_without_payload() {
         let tree = save_tree(&repo.db.join("manifests"), &tree).unwrap();
         let mut state = repo.state.clone();
         state.set_tip(Some(repo.new_commit(tree, "synthetic", None).unwrap().0));
-        let key = repo.stage_state(&mut state).unwrap();
-        repo.switch(key, state).unwrap();
+        repo.save_state(state, None).unwrap();
     }
     for (a, b, changed) in [("HEAD~2", "HEAD~1", 100), ("HEAD~2", "HEAD", COUNT)] {
         let mut times = Vec::new();

@@ -4,6 +4,7 @@
 mod bloom;
 mod cache;
 mod log;
+mod reachable;
 mod simplify;
 #[cfg(test)]
 mod tests;
@@ -169,7 +170,9 @@ impl History {
             ..Self::default()
         };
         let mut side = |rev: &str| repo.resolve_with(rev, |id| history.commit(repo, id));
-        if let Some(range) = rev.and_then(crate::RevisionRange::parse) {
+        if let Some(name) = rev
+            && let Some(range) = repo.revision_range(name)?
+        {
             let a = side(range.from)?;
             let b = side(range.to)?;
             return history.between(repo, a, b, range.symmetric, graph);

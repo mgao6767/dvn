@@ -8,7 +8,7 @@ use crate::{
     model::Commit,
     pack::Store,
     pages,
-    remote::{Accepted, Info, PushAsk, Ssh},
+    remote::{Accepted, Access, Info, PushAsk, Ssh},
 };
 use std::{
     collections::{BTreeSet, HashMap},
@@ -262,7 +262,8 @@ impl Session {
         }
     }
     /// Have `ssh` start the dvn there for the repository, to read it or to push to it.
-    pub(crate) fn open(to: &Ssh, writable: bool) -> Result<Self> {
+    pub(crate) fn open(to: &Ssh, access: Access) -> Result<Self> {
+        let writable = access == Access::Push;
         let path = word(&to.path);
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
         // A test build can talk to a program of this machine, without ssh.
@@ -325,7 +326,12 @@ impl Session {
         if let Err(e) = session.pipe.greet() {
             return Err(session.unanswered(&to.host, e));
         }
-        session.pipe.send(OPEN, &[writable as u8])?;
+        let mode: &[u8] = match access {
+            Access::Fetch => &[0],
+            Access::Push => &[1],
+            Access::Repair => &[0, 1],
+        };
+        session.pipe.send(OPEN, mode)?;
         session.info = match session.pipe.next()? {
             (INFO, body) => Info::decode(&body)?,
             (FAILED, body) => return Err(failure(&body)),

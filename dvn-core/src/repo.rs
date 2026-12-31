@@ -1,10 +1,12 @@
 mod commit;
+mod init;
 mod open;
 mod record;
 mod refs;
 mod resolve;
 mod snapshot;
 mod status;
+mod transaction;
 mod verify;
 
 use crate::{
@@ -26,6 +28,8 @@ use std::{
 };
 
 pub use open::OpenOptions;
+pub(crate) use refs::StagedState;
+pub(crate) use transaction::{Journal, Transaction};
 
 /// Gives the notes of a commit when it is made.
 pub type Notes = Box<dyn FnOnce() -> BTreeMap<String, String> + Send>;
@@ -41,7 +45,7 @@ pub struct Repo {
     pub(crate) compact: bool,
     /// Whether packs may hold dense chunks, which commits make.
     pub(crate) dense: bool,
-    _lock: File,
+    lock_file: File,
     pub(crate) writable: bool,
     warning: Option<Error>,
     recovery: Recovery,
@@ -178,15 +182,8 @@ impl Repo {
         }
     }
     pub(crate) fn mutation(&self) -> Result<()> {
-        if crate::checkout::active(&self.db).try_exists()? {
-            Err(Error::conflict(
-                "reopen the repository to recover the pending checkout",
-            ))
-        } else if self.db.join("transactions/refs").try_exists()? {
-            Err(Error::conflict(
-                "reopen the repository to recover the pending references",
-            ))
-        } else if self.writable {
+        if self.writable {
+            self.check_transaction(None)?;
             self.check_incoming_lock()
         } else {
             Err(Error::invalid("operation needs a writer lock"))
@@ -232,8 +229,7 @@ impl Repo {
             self.check_untrack(&done.changed)?;
         }
         if state.tracked != self.state.tracked {
-            let key = self.stage_state(&mut state)?;
-            self.switch(key, state)?;
+            self.save_state(state, None)?;
         }
         Ok(done)
     }
@@ -346,7 +342,7 @@ impl Repo {
 
 #[cfg(test)]
 mod tests {
-    use super::open::DIRS;
+    use super::init::DIRS;
     use super::*;
     #[test]
     fn folders_that_were_empty_may_be_missing() {

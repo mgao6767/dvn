@@ -1,5 +1,5 @@
 //! Receiving a push never relies on what the sender has checked.
-use super::{Accepted, PushAsk, Source};
+use super::{Accepted, PushAsk, Seen, Source};
 use crate::{
     Error, Repo, Result,
     model::HEADS,
@@ -8,10 +8,10 @@ use crate::{
 };
 
 impl Repo {
-    fn incoming_tags(&self, ask: &PushAsk) -> Result<Vec<Update>> {
+    fn incoming_tags(&self, ask: &PushAsk, seen: Option<&Seen>) -> Result<Vec<Update>> {
         let mut updates = Vec::new();
         if !ask.tags.is_empty() {
-            let here = self.tag_list();
+            let here = self.tag_refs()?;
             let by_name = tags::by_name(&here)?;
             for (key, (name, id)) in tags::by_name(&ask.tags)? {
                 let (name, old) = match by_name.get(&key) {
@@ -25,6 +25,17 @@ impl Repo {
                     Some((old, id)) => (old, Some(*id)),
                     None => (name, None),
                 };
+                // Local and SSH senders hold the lock from advertisement
+                // through publication. HTTP must check even an absent tag.
+                if let Some(seen) = seen
+                    && seen.tags.get(&key).copied() != old
+                {
+                    return Err(Error::conflict(format!(
+                        "the tag {name} changed while this push was on its way, and no references were updated"
+                    ))
+                    .named("remote-changed")
+                    .next("see what is there now", "dvn fetch"));
+                }
                 updates.push(Update {
                     name: name.clone(),
                     old,
@@ -45,6 +56,7 @@ impl Repo {
         &mut self,
         source: &mut dyn Source,
         ask: &PushAsk,
+        seen: Option<&Seen>,
     ) -> Result<Accepted> {
         self.mutation()?;
         if self.leads().is_err() {
@@ -55,6 +67,7 @@ impl Repo {
         }
         let branch = &ask.branch;
         names::branch(branch)?;
+        self.not_rebasing(branch)?;
         let full = format!("{HEADS}{branch}");
         let old = self.state.branch(branch);
         let on_it = self.state.head.as_deref() == Some(&branch[..]);
@@ -82,7 +95,7 @@ impl Repo {
         if old.is_none() && !on_it {
             self.free(branch)?;
         }
-        let updates = self.incoming_tags(ask)?;
+        let updates = self.incoming_tags(ask, seen)?;
         let mut tips = vec![tip];
         tips.extend(updates.iter().map(|tag| tag.new));
         // What a branch names is whole, also where it was forgotten once.
@@ -108,8 +121,8 @@ impl Repo {
             || state.packs != self.state.packs
             || state.refs != self.state.refs
         {
-            let key = self.stage_stored(&mut state)?;
-            self.publish_refs(key, state, updates, "push-tags")?
+            let staged = self.stage_stored(state)?;
+            self.publish_refs(staged, updates, "push-tags")?
         } else {
             Vec::new()
         };
@@ -146,7 +159,7 @@ mod tests {
                 force: true,
                 tags: vec![(name.into(), tip)],
             };
-            let error = target.accept_push(&mut source, &ask).unwrap_err();
+            let error = target.accept_push(&mut source, &ask, None).unwrap_err();
             assert_eq!(error.name, "name-taken");
             assert!(target.commit_obj(tip).is_err());
             assert!(target.state.refs.is_empty());

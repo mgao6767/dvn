@@ -20,7 +20,7 @@ impl Repo {
         chunks: Vec<(Id, u32)>,
         repairs: &mut Repairs,
     ) -> Result<()> {
-        let (mut other, _) = self.reach(address, false)?;
+        let (mut other, _) = self.reach(address, super::Access::Repair)?;
         let tmp = self.db.join("tmp");
         // A normal fetch skips chunks in the index, including damaged ones.
         // Hide just those chunks and keep incoming packs apart from the ones in use.

@@ -3,6 +3,7 @@
 
 mod branches;
 mod integrity;
+mod publication;
 mod share;
 mod web;
 

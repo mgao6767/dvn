@@ -1,4 +1,5 @@
-//! Names for commits. A tag is a file with the ID of its commit, and it is never moved.
+//! A tag stores one commit ID. A forced push can replace it.
+use crate::repo::{Journal, Transaction};
 use crate::{Error, Repo, Result, bad, format::*, paths, repo::utc};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -52,6 +53,26 @@ pub(crate) struct Update {
     pub new: Id,
 }
 
+impl Update {
+    /// A retry can find the intended value already installed. Even a forced
+    /// replacement is only authorized against the original tag.
+    fn pending(&self, repo: &Repo, existing: Option<&str>) -> Result<bool> {
+        if existing.is_none_or(|name| name == self.name) {
+            let have = existing.map(|name| repo.read_tag(name)).transpose()?;
+            if have == Some(self.new) {
+                return Ok(false);
+            }
+            if have == self.old {
+                return Ok(true);
+            }
+        }
+        Err(bad(format!(
+            "the tag {} changed during the update",
+            self.name
+        )))
+    }
+}
+
 /// Branches and tags share one case-insensitive namespace. Check the
 /// proposed batch before transfer and again against the state we publish.
 pub(crate) fn check_names<'a, 'b>(
@@ -87,9 +108,8 @@ pub(crate) fn by_name(tags: &[(String, Id)]) -> Result<BTreeMap<String, &(String
 /// files by their names and says nothing of what a folder holds.
 pub(crate) const LIST: &str = "info/tags";
 /// The bytes of the list: a line `ID NAME` for each tag, in the byte order of the names.
-pub(crate) fn listing(tags: &[(String, Id)]) -> Vec<u8> {
-    let mut tags: Vec<&(String, Id)> = tags.iter().collect();
-    tags.sort();
+fn listing(tags: &[(String, Id)]) -> Vec<u8> {
+    // read_tag_refs preserves the byte order of tag_names.
     let mut out = String::new();
     for (name, id) in tags {
         out += &format!("{} {name}\n", hex(id))
@@ -120,16 +140,32 @@ impl Repo {
     /// Make the list of the tags say what the folder of the tags holds. It is written
     /// only if it says something else, and a repository without tags has none.
     pub(crate) fn note_tags(&self) -> Result<()> {
+        // An automatic refresh follows publication. Keep the last complete
+        // list until all tags are readable, including during tag deletion.
+        let Ok(tags) = self.read_tag_refs() else {
+            return Ok(());
+        };
+        // Ordinary state updates also finish interrupted tag changes. If
+        // nothing changed, avoid opening every tagged commit on every write.
+        if let Some(bytes) = self.changed_listing(&tags)?
+            && self.check_tag_targets(&tags).is_ok()
+        {
+            self.write_tag_list(&bytes)?;
+        }
+        Ok(())
+    }
+    fn changed_listing(&self, tags: &[(String, Id)]) -> Result<Option<Vec<u8>>> {
         let path = self.db.join(LIST);
-        let want = listing(&self.tag_list());
+        let want = listing(tags);
         let have = match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e.into()),
             Ok(_) => read_small(&path)?,
         };
-        if have == want {
-            return Ok(());
-        }
+        Ok((have != want).then_some(want))
+    }
+    fn write_tag_list(&self, want: &[u8]) -> Result<()> {
+        let path = self.db.join(LIST);
         let info = self.db.join("info");
         if want.is_empty() {
             fs::remove_file(&path)?;
@@ -141,7 +177,7 @@ impl Repo {
         }
         // Whole under another name first, so that a reader finds the old list or the new.
         let tmp = self.db.join("tmp").join(unique());
-        install_bytes(&tmp, &path, &want, true)?;
+        install_bytes(&tmp, &path, want, true)?;
         sync_dir(&info)
     }
     /// What `dvn update-server-info` does, as in Git: write what a web server needs
@@ -151,8 +187,11 @@ impl Repo {
     /// Returns how many tags the list has.
     pub fn update_server_info(&mut self) -> Result<u64> {
         self.mutation()?;
-        self.note_tags()?;
-        Ok(self.tag_list().len() as u64)
+        let tags = self.tag_refs()?;
+        if let Some(bytes) = self.changed_listing(&tags)? {
+            self.write_tag_list(&bytes)?;
+        }
+        Ok(tags.len() as u64)
     }
     fn tag_dir(&self) -> PathBuf {
         self.db.join("tags")
@@ -197,6 +236,7 @@ impl Repo {
     }
     /// The commit that a tag names, if there is this tag.
     pub(crate) fn tagged(&self, name: &str) -> Result<Option<Id>> {
+        let name = name.strip_prefix("refs/tags/").unwrap_or(name);
         if check(name).is_err() || !self.tag_names()?.iter().any(|n| n == name) {
             return Ok(None);
         }
@@ -220,25 +260,29 @@ impl Repo {
     /// The names of every commit that has a tag.
     pub(crate) fn tags_by_commit(&self) -> Result<BTreeMap<Id, Vec<String>>> {
         let mut all: BTreeMap<Id, Vec<String>> = BTreeMap::new();
-        for name in self.tag_names()? {
-            all.entry(self.read_tag(&name)?).or_default().push(name)
+        for (name, id) in self.read_tag_refs()? {
+            all.entry(id).or_default().push(name)
         }
         Ok(all)
     }
     /// All tags, by name.
     pub fn tags(&self) -> Result<Vec<Tag>> {
-        let names = self.tag_names()?.into_iter();
-        let tag = |name: String| {
-            let id = self.read_tag(&name)?;
-            self.tag_of(name, id)
-        };
-        names.map(tag).collect()
+        self.read_tag_refs()?
+            .into_iter()
+            .map(|(name, id)| self.tag_of(name, id))
+            .collect()
     }
     /// Give a commit a name, which then works wherever a revision does. A tag that exists is
     /// not moved.
     pub fn tag(&mut self, name: &str, rev: &str) -> Result<Tag> {
         self.mutation()?;
         check(name)?;
+        // Older repositories may have one. Keep it visible and removable.
+        if name.contains("..") {
+            return Err(
+                Error::invalid(format!("{name:?} looks like a revision range")).named("bad-name"),
+            );
+        }
         let id = self.resolve(rev)?;
         let exists = |old: &str| {
             Error::conflict(format!("there is a tag {old} already"))
@@ -262,13 +306,31 @@ impl Repo {
         self.note_tags()?;
         Ok(tag)
     }
-    /// Every tag that can be read, with its commit.
-    pub(crate) fn tag_list(&self) -> Vec<(String, Id)> {
-        let names = self.tag_names().unwrap_or_default().into_iter();
-        names
-            .filter_map(|name| Some((self.read_tag(&name).ok()?, name)))
-            .map(|(id, name)| (name, id))
+    /// Never publish a partial set of names when a tag cannot be read.
+    pub(crate) fn tag_refs(&self) -> Result<Vec<(String, Id)>> {
+        let refs = self.read_tag_refs()?;
+        self.check_tag_targets(&refs)?;
+        Ok(refs)
+    }
+    fn read_tag_refs(&self) -> Result<Vec<(String, Id)>> {
+        self.tag_names()?
+            .into_iter()
+            .map(|name| {
+                let id = self.read_tag(&name)?;
+                Ok((name, id))
+            })
             .collect()
+    }
+    fn check_tag_targets(&self, tags: &[(String, Id)]) -> Result<()> {
+        let mut checked = BTreeSet::new();
+        for (name, id) in tags {
+            if checked.insert(*id) {
+                self.commit_obj(*id).map_err(|e| {
+                    e.told(|why| format!("the tag {name} names an unreadable commit: {why}"))
+                })?;
+            }
+        }
+        Ok(())
     }
     // Keep the spelling of an existing tag, also on case-sensitive systems.
     fn write_tag(&self, name: &str, id: Id, replace: bool) -> Result<()> {
@@ -289,40 +351,36 @@ impl Repo {
     // lock. A stop on either side of HEAD is unambiguous on the next open.
     pub(crate) fn publish_refs(
         &mut self,
-        key: Id,
-        state: crate::model::State,
+        mut staged: crate::repo::StagedState,
         tags: Vec<Update>,
         point: &str,
     ) -> Result<Vec<String>> {
         if tags.is_empty() {
-            self.switch(key, state)?;
+            self.publish_state(staged, None)?;
             return Ok(Vec::new());
         }
         let mut plan = self.state_id.to_vec();
-        plan.extend(key);
+        plan.extend(staged.id());
         for tag in &tags {
             string(&mut plan, &tag.name)?;
             opt(&mut plan, tag.old);
             plan.extend(tag.new);
         }
-        self.check_tags(&tags, &state)?;
-        publish(&self.db.join("transactions/refs"), &frame(b'R', &plan)?)?;
-        self.switch(key, state)?;
+        self.check_tags(&tags, staged.state())?;
+        let journal = staged.record_journal(self, Transaction::References, &frame(b'R', &plan)?)?;
+        self.publish_state(staged, None)?;
         stop(point);
-        self.finish_tags(&tags)?;
+        self.finish_tags(journal, &tags)?;
         Ok(tags.into_iter().map(|tag| tag.name).collect())
     }
     pub(crate) fn recover_refs(&self) -> Result<()> {
-        let path = self.db.join("transactions/refs");
-        if !path.try_exists()? {
-            return Ok(());
-        }
-        let raw = read_small(&path)?;
+        let raw = read_small(&Transaction::References.path(&self.db))?;
+        let journal = Transaction::References.journal(&raw);
         let mut r = Reader(unframe(&raw, b'R', None)?);
         let old = r.id()?;
         let new = r.id()?;
         if old == self.state_id {
-            return self.finish_tags(&[]);
+            return self.finish_tags(journal, &[]);
         }
         if new != self.state_id {
             return Err(bad("pending references belong to a different state"));
@@ -336,7 +394,7 @@ impl Repo {
             });
         }
         self.check_tags(&tags, &self.state)?;
-        self.finish_tags(&tags)
+        self.finish_tags(journal, &tags)
     }
     fn check_tags(&self, tags: &[Update], state: &crate::model::State) -> Result<()> {
         check_names(
@@ -350,31 +408,26 @@ impl Repo {
             .collect();
         for tag in tags {
             let lower = tag.name.to_ascii_lowercase();
-            let here = names.get(&lower);
-            let have = here.map(|name| self.read_tag(name)).transpose()?;
-            if here.is_some_and(|name| name != &tag.name)
-                || (have != tag.old && have != Some(tag.new))
-            {
-                return Err(bad(format!(
-                    "the tag {} changed during the update",
-                    tag.name
-                )));
-            }
+            tag.pending(self, names.get(&lower).map(String::as_str))?;
             self.commit_obj(tag.new)?;
         }
         Ok(())
     }
-    fn finish_tags(&self, tags: &[Update]) -> Result<()> {
-        for tag in tags {
-            if self.read_tag(&tag.name).ok() != Some(tag.new) {
-                self.write_tag(&tag.name, tag.new, tag.old.is_some())?;
-            }
-        }
+    fn finish_tags(&self, journal: Journal, tags: &[Update]) -> Result<()> {
         if !tags.is_empty() {
+            let check_pending = journal.watch(self)?;
+            let dir = self.tag_dir();
+            for tag in tags {
+                check_pending()?;
+                let present = dir.join(&tag.name).try_exists()?;
+                if tag.pending(self, present.then_some(tag.name.as_str()))? {
+                    self.write_tag(&tag.name, tag.new, tag.old.is_some())?;
+                }
+            }
+            check_pending()?;
             self.note_tags()?;
         }
-        fs::remove_file(self.db.join("transactions/refs"))?;
-        sync_dir(&self.db.join("transactions"))
+        journal.retire(self)
     }
     /// Remove a tag, and say what it named. The commit stays.
     pub fn untag(&mut self, name: &str) -> Result<Tag> {

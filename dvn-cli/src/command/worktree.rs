@@ -292,19 +292,6 @@ pub(super) fn switch(cx: Context<'_>, args: Switch) -> Result<i32> {
         target,
     } = args;
     let mut repo = cx.write()?;
-    // As in Git, - is where HEAD was before.
-    let (detach, target) = match target.as_deref() {
-        Some("-") => {
-            let before = repo.previous()?.ok_or_else(|| {
-                Error::invalid("HEAD was nowhere else before, so - names nothing")
-                    .named("unknown-revision")
-                    .next("list the branches", "dvn branch")
-            })?;
-            let commit = before.len() == 64 && before.bytes().all(|b| b.is_ascii_hexdigit());
-            (detach || (commit && create.is_none()), Some(before))
-        }
-        _ => (detach, target),
-    };
     let start = match (&create, detach, &target) {
         (Some(name), _, rev) => Start::New(name, rev.as_deref()),
         (None, true, Some(rev)) => Start::Detached(rev),
@@ -319,6 +306,26 @@ pub(super) fn switch(cx: Context<'_>, args: Switch) -> Result<i32> {
 }
 
 fn switch_to(cx: Context<'_>, repo: &mut Repo, start: Start<'_>, force: bool) -> Result<i32> {
+    // Only a plain switch reattaches HEAD. Resolve a starting revision
+    // exactly as log does, even when the previous branch was named stash.
+    let previous;
+    let start = match start {
+        Start::New(name, Some("-")) => Start::New(name, Some("@{-1}")),
+        Start::Detached("-") => Start::Detached("@{-1}"),
+        Start::Branch("-") => {
+            previous = repo.previous()?.ok_or_else(|| {
+                Error::invalid("the previous checkout is unavailable")
+                    .named("unknown-revision")
+                    .next("list the branches", "dvn branch")
+            })?;
+            if repo.switchable(&previous) {
+                Start::Branch(&previous)
+            } else {
+                Start::Detached(&previous)
+            }
+        }
+        other => other,
+    };
     let done = repo.switch_to(start, force)?;
     git::upgraded(repo, cx.json);
     cx.say(|paint| done.painted(paint), || done.json())
@@ -368,30 +375,41 @@ pub(super) fn restore(cx: Context<'_>, args: Restore) -> Result<i32> {
     if let Some(rev) = &source {
         git::name(&mut repo, [&rev[..]])?;
     }
-    if !repo.indexing()? {
-        if staged {
+    let indexing = repo.indexing()?;
+    if staged {
+        if !indexing {
             return Err(follows_git(
                 "to take a file out of the next commit of Git: git restore --staged PATH",
             ));
         }
-        let rev = source.unwrap_or_else(|| "HEAD".into());
-        let done = repo.restore_from(&rev, &names, true)?;
-        return cx.say(|paint| done.painted(paint), || done.json());
+        if !worktree {
+            return unstage(cx, &mut repo, source.as_deref(), &names);
+        }
     }
-    if staged && !worktree {
-        let done = repo.unstage(source.as_deref(), &names)?;
-        git::upgraded(&repo, cx.json);
-        return cx.say(
-            |paint| dvn_core::unstaged(&done, paint),
-            || dvn_core::unstaged_json(&done),
-        );
-    }
-    let done = match staged {
-        true => repo.restore_from(source.as_deref().unwrap_or("HEAD"), &names, true)?,
-        false => repo.restore_worktree(source.as_deref(), &names)?,
+    let done = if indexing && !staged {
+        repo.restore_worktree(source.as_deref(), &names)?
+    } else {
+        repo.restore_from(source.as_deref().unwrap_or("HEAD"), &names, true)?
     };
-    git::upgraded(&repo, cx.json);
+    if indexing {
+        git::upgraded(&repo, cx.json);
+    }
     cx.say(|paint| done.painted(paint), || done.json())
+}
+
+/// Both restore --staged and reset with paths change only the index.
+fn unstage(
+    cx: Context<'_>,
+    repo: &mut Repo,
+    source: Option<&str>,
+    names: &[String],
+) -> Result<i32> {
+    let done = repo.unstage(source, names)?;
+    git::upgraded(repo, cx.json);
+    cx.say(
+        |paint| dvn_core::unstaged(&done, paint),
+        || dvn_core::unstaged_json(&done),
+    )
 }
 
 #[derive(Args)]
@@ -432,12 +450,8 @@ pub(super) fn reset(cx: Context<'_>, args: Reset) -> Result<i32> {
         if !repo.indexing()? {
             return Err(follows_git("to do this in Git: git reset -- PATH"));
         }
-        let done = repo.unstage(rev.as_deref(), &specs(&repo, cx.cwd, &raw)?)?;
-        git::upgraded(&repo, cx.json);
-        return cx.say(
-            |paint| dvn_core::unstaged(&done, paint),
-            || dvn_core::unstaged_json(&done),
-        );
+        let names = specs(&repo, cx.cwd, &raw)?;
+        return unstage(cx, &mut repo, rev.as_deref(), &names);
     }
     let mode = match (soft, hard) {
         (true, _) => ResetMode::Soft,
@@ -520,16 +534,7 @@ pub(super) fn checkout(cx: Context<'_>, args: Checkout) -> Result<i32> {
             )
             .next("list the branches", "dvn branch"));
         };
-        let previous;
-        let rev = if rev == "-" {
-            previous = repo.previous()?.ok_or_else(|| {
-                Error::invalid("HEAD was nowhere else before").named("unknown-revision")
-            })?;
-            &previous
-        } else {
-            rev
-        };
-        let start = match repo.switchable(rev) {
+        let start = match rev == "-" || repo.switchable(rev) {
             true => Start::Branch(rev),
             false => Start::Detached(rev),
         };
@@ -559,10 +564,7 @@ pub(super) fn checkout(cx: Context<'_>, args: Checkout) -> Result<i32> {
     if let Some(dest) = output {
         return export_file(cx, &repo, &rev, &selected[0], &dest);
     }
-    let done = match named.is_empty() {
-        true => repo.checkout(&rev, &[], force)?,
-        false => repo.restore_from(&rev, &named, force)?,
-    };
+    let done = repo.restore_from(&rev, &named, force)?;
     cx.say(|paint| done.painted(paint), || done.json())
 }
 

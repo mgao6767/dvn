@@ -415,8 +415,8 @@ fn the_program_for_a_web_server_answers_one_request() {
         b"DVNP1\nx\0\0\0\0",
     );
     assert!(String::from_utf8_lossy(&odd).contains("remote-failed"));
-    // Force destroys only what its user has seen: a push that names another commit as
-    // the one that the branch was at moves nothing.
+    // A push that names another commit as the one that the branch
+    // was at moves nothing, with or without force.
     let id = |hex: &str| -> Vec<u8> {
         let digits = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).unwrap();
         (0..32).map(|byte| digits(byte * 2)).collect()
@@ -425,26 +425,32 @@ fn the_program_for_a_web_server_answers_one_request() {
     let inner = desk(&s, "served/inner.dvn", BOB);
     let before = inner.ids();
     assert_eq!(before.len(), 2);
-    for seen in [None, Some(&[0x99; 32][..]), Some(&old[..])] {
+    for (seen, force) in [
+        (None, 1),
+        (Some(&[0x99; 32][..]), 1),
+        (Some(&old[..]), 1),
+        (None, 0),
+    ] {
         let answer = ask(
             "POST",
             "/inner.dvn/dvn-receive-pack",
             down,
             Some(USER),
-            &push_request(&old, seen, 1),
+            &push_request(&old, seen, force),
         );
         assert_eq!(status(&answer), "200");
         let text = String::from_utf8_lossy(&answer).to_string();
         assert!(text.contains("remote-changed"), "{text}");
         assert_eq!(inner.ids(), before);
     }
-    // Without force the program asks for the commits first, as for every push.
+    // A matching advertisement allows the usual history request.
+    let current = id(inner.json(&["log"]).0[0]["id"].as_str().unwrap());
     let answer = ask(
         "POST",
         "/inner.dvn/dvn-receive-pack",
         down,
         Some(USER),
-        &push_request(&old, None, 0),
+        &push_request(&old, Some(&current), 0),
     );
     assert!(answer.windows(11).any(|w| w == b"\r\n\r\nDVNP1\nh"));
     assert_eq!(inner.ids(), before);

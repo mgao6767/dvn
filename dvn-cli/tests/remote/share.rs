@@ -1,5 +1,160 @@
 use super::*;
 
+#[test]
+fn a_failed_clone_keeps_files_written_during_transfer_or_checkout() {
+    for (bare, point) in [
+        (false, "clone-named"),
+        (true, "clone-named"),
+        (false, "clone-fetched"),
+    ] {
+        let s = Sandbox::new();
+        let (hub, ann, _) = shared(&s, false);
+        ann.commit("data", "original", "first");
+        ann.ok(&["push"]);
+        let checkout = point == "clone-fetched";
+        if !checkout {
+            damage(&hub.dir);
+        }
+        let root = desk(&s, "", BOB);
+        let mut clone = root.command(&["clone", "shared.dvn", "copy"]);
+        if bare {
+            clone.arg("--bare");
+        } else {
+            fs::create_dir(s.0.join("copy")).unwrap();
+        }
+        let child = crate::pause_command(&mut clone, point);
+        let copy = desk(&s, "copy", BOB);
+        copy.write("data", "independent");
+        let out = crate::resume(child);
+        assert_eq!(
+            out.status.code(),
+            Some(if checkout { 3 } else { 4 }),
+            "{out:?}"
+        );
+        assert_eq!(copy.read("data"), "independent");
+        if checkout {
+            fs::rename(copy.dir.join("data"), copy.dir.join("saved")).unwrap();
+            copy.ok(&["pull"]);
+            assert_eq!(copy.read("data"), "original");
+            assert_eq!(copy.read("saved"), "independent");
+            copy.ok(&["fsck"]);
+        }
+    }
+}
+
+#[test]
+fn a_failed_transfer_never_sweeps_a_changed_clone_database() {
+    let s = Sandbox::new();
+    let (hub, ann, _) = shared(&s, false);
+    ann.commit("data", "original", "first");
+    ann.ok(&["push"]);
+    let (pack, bytes) = damage(&hub.dir);
+    let root = desk(&s, "", BOB);
+    let cases = [
+        ("private", "clone-named", "tmp/keep"),
+        ("late", "clone-discard", "tmp/keep"),
+        ("backup", "clone-named", "transactions/txn-1-2-3/old-0"),
+        ("edited", "clone-named", ".gitignore"),
+        ("late-edit", "clone-discard", ".gitignore"),
+        ("extra-state", "clone-discard", "states/extra"),
+        ("extra-file", "clone-discard", "notes"),
+    ];
+    for (folder, point, entry) in cases {
+        let mut clone = root.command(&["clone", "shared.dvn", folder]);
+        let child = crate::pause_command(&mut clone, point);
+        let db = s.0.join(folder).join(".dvn");
+        let file = db.join(entry);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "independent").unwrap();
+        let head = fs::read(db.join("HEAD")).unwrap();
+        let out = crate::resume(child);
+        assert_eq!(out.status.code(), Some(4), "{out:?}");
+        assert!(file.is_file(), "lost {entry}");
+        assert_eq!(fs::read(&file).unwrap(), b"independent");
+        assert_eq!(fs::read(db.join("HEAD")).unwrap(), head);
+        desk(&s, folder, BOB).ok(&["fsck"]);
+    }
+    // The ordinary failed clone still leaves the name available to retry.
+    assert_eq!(root.failed(&["clone", "shared.dvn", "retry"]).1, 4);
+    assert!(!s.0.join("retry").exists());
+    fs::write(pack, bytes).unwrap();
+    root.ok(&["clone", "shared.dvn", "retry"]);
+    for name in std::iter::once("retry").chain(cases.map(|(name, _, _)| name)) {
+        let copy = desk(&s, name, BOB);
+        copy.ok(&["pull"]);
+        assert_eq!(copy.read("data"), "original");
+        copy.ok(&["fsck"]);
+    }
+}
+
+#[test]
+fn a_clone_that_loses_its_lock_cannot_publish_or_check_out() {
+    let s = Sandbox::new();
+    let (_, ann, _) = shared(&s, false);
+    let root = desk(&s, "", BOB);
+    let check = |point: &str, folder: &str| {
+        let mut clone = root.command(&["clone", "shared.dvn", folder]);
+        let child = crate::pause_command(&mut clone, point);
+        let copy = desk(&s, folder, BOB);
+        let head = copy.read(".dvn/HEAD");
+        let newer = crate::replace_lock(&copy.dir);
+        let out = crate::resume(child);
+        assert_eq!(out.status.code(), Some(3), "{point}: {out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("repository-busy"));
+        assert_eq!(copy.read(".dvn/HEAD"), head);
+        assert!(!copy.dir.join("data").exists());
+        drop(newer);
+        copy.ok(&["fsck"]);
+    };
+    check("clone-named", "unborn");
+    ann.commit("data", "original", "first");
+    ann.ok(&["push"]);
+    for point in [
+        "clone-created",
+        "clone-named",
+        "receive-records",
+        "clone-fetched",
+    ] {
+        check(point, point);
+    }
+}
+
+#[test]
+fn a_failed_clone_leaves_an_empty_replacement_directory_alone() {
+    let s = Sandbox::new();
+    let (hub, ann, _) = shared(&s, false);
+    ann.commit("data", "original", "first");
+    ann.ok(&["push"]);
+    damage(&hub.dir);
+    let root = desk(&s, "", BOB);
+    let mut command = root.command(&["clone", "shared.dvn", "copy"]);
+    // The failed transfer has released the lock and removed its metadata.
+    let child = crate::pause_command(&mut command, "clone-remove");
+    let copy = s.0.join("copy");
+    assert!(fs::read_dir(&copy).unwrap().next().is_none());
+    fs::rename(&copy, s.0.join("original")).unwrap();
+    fs::create_dir(&copy).unwrap();
+    let out = crate::resume(child);
+    assert_eq!(out.status.code(), Some(4), "{out:?}");
+    assert!(fs::read_dir(&copy).unwrap().next().is_none());
+    assert!(s.0.join("original").is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn bare_initialization_leaves_a_link_to_an_empty_directory_alone() {
+    let s = Sandbox::new();
+    let root = desk(&s, "", BOB);
+    let dir = s.0.join("empty");
+    fs::create_dir(&dir).unwrap();
+    std::os::unix::fs::symlink(&dir, s.0.join("copy")).unwrap();
+    assert_eq!(
+        root.failed(&["init", "--bare", "copy"]).0,
+        "destination-exists"
+    );
+    assert!(fs::read_dir(dir).unwrap().next().is_none());
+}
+
 /// The acceptance test of the fourth step of the design.
 fn two_people_share_a_repository_by(far: bool) {
     let s = Sandbox::new();

@@ -1,5 +1,79 @@
 use super::*;
 
+#[test]
+fn a_damaged_tag_stops_clone_and_fetch_before_updating_references() {
+    for far in [false, true] {
+        let s = Sandbox::new();
+        let (hub, ann, bob) = shared(&s, far);
+        ann.commit("data", "original", "first");
+        ann.ok(&["tag", "release"]);
+        ann.ok(&["push", "--tags"]);
+        let id = hub.read("tags/release");
+        hub.write("tags/release", "");
+        let root = desk(&s, "", BOB);
+        let damaged = ("damaged-data".into(), 4);
+        let source = at(&s, "shared.dvn", far);
+        assert_eq!(root.failed(&["clone", &source, "copy"]), damaged);
+        assert!(!s.0.join("copy").exists());
+        assert_eq!(bob.failed(&["fetch"]), damaged);
+        assert!(!bob.ok(&["branch", "-a"]).contains("origin/main"));
+        hub.write("tags/release", &id);
+        bob.ok(&["fetch"]);
+        assert_eq!(bob.read(".dvn/tags/release"), id);
+    }
+}
+
+#[test]
+fn a_damaged_tag_never_replaces_the_complete_server_listing() {
+    let s = Sandbox::new();
+    let (_, ann, _) = shared(&s, false);
+    ann.commit("data", "original", "first");
+    for tag in ["first", "second", "good"] {
+        ann.ok(&["tag", tag]);
+    }
+    let listing = ".dvn/info/tags";
+    let before = ann.read(listing);
+    ann.write(".dvn/tags/first", "");
+    ann.write(".dvn/tags/second", "");
+    assert_eq!(
+        ann.failed(&["update-server-info"]),
+        ("damaged-data".into(), 4)
+    );
+    assert_eq!(ann.read(listing), before);
+    ann.commit("data", "changed", "second");
+    ann.ok(&["tag", "-d", "first"]);
+    assert_eq!(ann.read(listing), before);
+    ann.ok(&["tag", "-d", "second"]);
+    assert_eq!(
+        ann.read(listing),
+        format!("{} good\n", ann.read(".dvn/tags/good"))
+    );
+    assert_eq!(ann.end(&["update-server-info"])["tags"], 1);
+}
+
+#[test]
+fn pushing_all_tags_reports_a_damaged_local_tag() {
+    let s = Sandbox::new();
+    let (hub, ann, _) = shared(&s, false);
+    ann.commit("a", "one", "base");
+    ann.ok(&["push"]);
+    ann.ok(&["tag", "release"]);
+    let original = ann.read(".dvn/tags/release");
+    ann.write(".dvn/tags/release", "");
+    let damaged = ("damaged-data".into(), 4);
+    assert_eq!(ann.failed(&["push", "--tags"]), damaged);
+    let before = hub.ids();
+    ann.commit("a", "two", "edit");
+    ann.ok(&["tag", "another"]);
+    assert_eq!(ann.failed(&["push", "--force", "--tags"]), damaged);
+    assert_eq!(hub.ids(), before);
+    assert!(!hub.dir.join("tags/another").exists());
+    ann.write(".dvn/tags/release", &original);
+    assert_eq!(ann.end(&["push", "--tags"])["tags"], 2);
+    assert_eq!(hub.read("tags/release"), original);
+    hub.ok(&["fsck"]);
+}
+
 /// A repository without working files answers what needs none, and says what it is to
 /// the rest.
 #[test]

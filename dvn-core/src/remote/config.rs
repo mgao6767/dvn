@@ -94,6 +94,14 @@ impl Repo {
                     format!("dvn remote set-url {name} PATH"),
                 ));
         }
+        self.check_remote_prefix(name)?;
+        let address = kept(address, cwd)?;
+        self.set(|state| {
+            state.settings.remotes.insert(name.to_string(), address);
+        })?;
+        Ok(())
+    }
+    fn check_remote_prefix(&self, name: &str) -> Result<()> {
         // `origin/main` would then name two things.
         let start = format!("{name}/");
         if let Some(branch) = self.state.branch_names().find(|b| b.starts_with(&start)) {
@@ -102,10 +110,6 @@ impl Repo {
             ))
             .named("branch-exists"));
         }
-        let address = kept(address, cwd)?;
-        self.set(|state| {
-            state.settings.remotes.insert(name.to_string(), address);
-        })?;
         Ok(())
     }
     /// Change the address of a remote.
@@ -151,6 +155,7 @@ impl Repo {
                 Error::conflict(format!("there is a remote {new} already")).named("remote-exists")
             );
         }
+        self.check_remote_prefix(new)?;
         let start = format!("{REMOTES}{old}/");
         self.set(|state| {
             let settings = &mut state.settings;

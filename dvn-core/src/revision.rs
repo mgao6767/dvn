@@ -52,6 +52,19 @@ impl<'a> Revision<'a> {
 }
 
 impl Repo {
+    /// A tag made by an older version can contain `..`. Prefer the exact
+    /// name, just as for show. Qualify the endpoints to request a range.
+    pub fn revision_range<'a>(&self, word: &'a str) -> Result<Option<RevisionRange<'a>>> {
+        let Some(range) = RevisionRange::parse(word) else {
+            return Ok(None);
+        };
+        let name = word.split(['~', '^']).next().unwrap_or_default();
+        if name.contains("..") && self.tagged(name)?.is_some() {
+            return Ok(None);
+        }
+        Ok(Some(range))
+    }
+
     /// Like the reflog, ORIG_HEAD is a local recovery aid. Record the tip
     /// only after a successful move. It can outlive the object it names.
     pub(crate) fn original_head(&self, id: Id) {
@@ -93,13 +106,8 @@ impl Repo {
                 .ok()
                 .and_then(|n| n.checked_sub(1))
                 .ok_or_else(unknown)?;
-            let previous = self.previous_checkout(n)?.ok_or_else(unknown)?;
-            return self
-                .state
-                .branch(&previous)
-                .or_else(|| parse(&previous).ok())
-                .ok_or_else(unknown)
-                .map(Some);
+            let (_, id) = self.previous_checkout(n)?.ok_or_else(unknown)?;
+            return Ok(Some(id));
         }
         let n = suffix
             .parse::<u64>()

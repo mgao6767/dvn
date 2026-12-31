@@ -1,6 +1,12 @@
 //! The checkout journal and the names that survive an interrupted move.
 use super::{Change, Location, Mount, export::prepare_parents};
-use crate::{Error, Repo, Result, bad, format::*, model::State, paths};
+use crate::{
+    Error, Repo, Result, bad,
+    format::*,
+    model::State,
+    paths,
+    repo::{Journal, StagedState, Transaction},
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -11,6 +17,7 @@ use std::{
 pub(super) const FOLDER: &str = "folder";
 // Older readers must refuse a pending addition before touching working files.
 const ADDITIONS: u8 = b'A';
+const WITHDRAWING: &str = "withdrawing";
 const PREPARED: &str = "prepared";
 const PREPARING: &str = "preparing"; // Earlier development builds.
 pub(super) fn text(path: &Path) -> Result<&str> {
@@ -24,14 +31,66 @@ pub(crate) fn active(db: &Path) -> PathBuf {
 }
 
 const TARGET: &str = "new-";
+const NEXT: &str = "next-";
+pub(super) const REBUILDING: &str = "rebuilding";
+
+/// Both preparation and progress markers influence rollback. Check
+/// even dangling links before allowing a move.
+fn marker_exists(marker: &Path) -> Result<bool> {
+    let marked = match fs::symlink_metadata(marker) {
+        Ok(m) if m.is_file() && !paths::link(&m) && m.len() == 0 => true,
+        Ok(_) => {
+            return Err(bad(format!(
+                "invalid checkout marker: {}",
+                marker.display()
+            )));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e.into()),
+    };
+    Ok(marked)
+}
+
+/// The first change whose original cannot yet have moved. Keep this
+/// beside the journal even when the backup is on another volume.
+fn progress(dir: &Path, count: usize) -> Result<Option<usize>> {
+    let mut next = None;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(number) = name.to_str().and_then(|s| s.strip_prefix(NEXT)) else {
+            continue;
+        };
+        let n = number
+            .parse::<usize>()
+            .map_err(|_| bad("invalid checkout progress"))?;
+        if n > count || number != n.to_string() || next.is_some() || !marker_exists(&entry.path())?
+        {
+            return Err(bad("invalid checkout progress"));
+        }
+        next = Some(n);
+    }
+    Ok(next)
+}
+
+pub(super) fn move_progress(dir: &Path, from: usize, to: usize) -> Result<()> {
+    move_exclusive(
+        &dir.join(format!("{NEXT}{from}")),
+        &dir.join(format!("{NEXT}{to}")),
+    )?;
+    sync_dir(dir)
+}
 
 /// A backup can be the last copy of a working file. Never collect it
 /// or an unfamiliar file in an abandoned transaction.
 pub(crate) fn disposable(name: &str) -> bool {
-    matches!(name, FOLDER | PREPARING | PREPARED)
-        || name
-            .strip_prefix(TARGET)
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    matches!(
+        name,
+        FOLDER | PREPARING | PREPARED | WITHDRAWING | REBUILDING
+    ) || name
+        .strip_prefix(NEXT)
+        .or_else(|| name.strip_prefix(TARGET))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 pub(super) struct Stage {
@@ -40,12 +99,8 @@ pub(super) struct Stage {
 }
 
 impl Stage {
-    pub(super) fn target_name(&self) -> String {
-        format!("{TARGET}{}", self.n)
-    }
-
     pub(super) fn target(&self) -> PathBuf {
-        self.dir.join(self.target_name())
+        self.dir.join(format!("{TARGET}{}", self.n))
     }
 
     pub(super) fn backup(&self) -> PathBuf {
@@ -61,15 +116,40 @@ pub(super) struct Plan {
     pub(super) changes: Vec<Change>,
 }
 
-impl Plan {
-    pub(super) fn preparation(&self, dir: &Path) -> (PathBuf, bool) {
-        // An old preparing marker may need cleanup. Its absence proves
-        // nothing because released J and W writers never created it.
-        if self.kind == ADDITIONS {
-            (dir.join(PREPARED), true)
-        } else {
-            (dir.join(PREPARING), false)
+/// Validated once, before moving any files. Earlier writers could
+/// leave a preparing marker, which only needs cleanup.
+pub(super) struct Markers {
+    pub(super) prepared: bool,
+    preparing: bool,
+    pub(super) withdrawing: bool,
+    pub(super) next: Option<usize>,
+}
+
+impl Markers {
+    /// After the original is back, even next-0 cannot distinguish a
+    /// withdrawn file from a partial staging write. Remember the difference.
+    pub(super) fn begin_withdrawal(&mut self, dir: &Path) -> Result<()> {
+        if !self.withdrawing {
+            synced_new(&dir.join(WITHDRAWING), &[])?;
+            sync_dir(dir)?;
+            self.withdrawing = true;
+            stop("withdrawing");
         }
+        Ok(())
+    }
+
+    pub(super) fn remove_prepared(&mut self, dir: &Path) -> Result<()> {
+        if self.prepared {
+            fs::remove_file(dir.join(PREPARED))?;
+            self.prepared = false;
+        }
+        Ok(())
+    }
+}
+
+impl Plan {
+    pub(super) fn records_additions(&self) -> bool {
+        self.kind == ADDITIONS
     }
 
     pub(super) fn directory(&self, repo: &Repo) -> PathBuf {
@@ -91,14 +171,76 @@ impl Plan {
     }
 
     pub(super) fn prepared(&self, repo: &Repo) -> Result<()> {
-        // Every new-N is durable. From here on, only installation
-        // can take an addition out of its staging directory.
-        if self.kind == ADDITIONS {
+        // Only installation can now take an addition out of staging.
+        if self.records_additions() {
             let dir = self.directory(repo);
             synced_new(&dir.join(PREPARED), &[])?;
             sync_dir(&dir)?;
             stop("prepared");
         }
+        Ok(())
+    }
+
+    pub(super) fn markers(&self, repo: &Repo) -> Result<Markers> {
+        let dir = self.directory(repo);
+        let metadata = fs::symlink_metadata(&dir)?;
+        if !metadata.is_dir() || paths::link(&metadata) {
+            return Err(bad("invalid recovery directory"));
+        }
+        let folder = dir.join(FOLDER);
+        if repo.apart && folder.try_exists()? {
+            let was = read_small(&folder)?;
+            let was = Path::new(std::str::from_utf8(&was).map_err(|_| bad("invalid folder"))?);
+            // A folder that is gone was moved here.
+            if was.is_dir() && was != repo.root.canonicalize()? {
+                let was = was.display().to_string();
+                return Err(Error::conflict(format!(
+                    "a checkout was interrupted in {was}. Open the repository with that folder first"
+                ))
+                .named("recovery-blocked")
+                .about(was));
+            }
+        }
+        Ok(Markers {
+            prepared: marker_exists(&dir.join(PREPARED))?,
+            withdrawing: marker_exists(&dir.join(WITHDRAWING))?,
+            preparing: marker_exists(&dir.join(PREPARING))?,
+            next: progress(&dir, self.changes.len())?,
+        })
+    }
+
+    pub(super) fn retire(&self, repo: &Repo, journal: Journal, mut markers: Markers) -> Result<()> {
+        let dir = self.directory(repo);
+        // Keep staged files until the recovery decision itself is durable.
+        sync_dir(&dir)?;
+        journal.retire(repo)?;
+        for (n, c) in self.changes.iter().enumerate() {
+            let files = self.stage(repo, n);
+            let stage = &files.dir;
+            let p = files.target();
+            if p.try_exists()? {
+                fs::remove_file(p)?
+            }
+            if c.stage != Location::Repository && stage.try_exists()? {
+                fs::remove_dir(stage)?;
+                sync_dir(stage.parent().unwrap())?
+            }
+        }
+        if markers.withdrawing {
+            fs::remove_file(dir.join(WITHDRAWING))?;
+        }
+        markers.remove_prepared(&dir)?;
+        if markers.preparing {
+            fs::remove_file(dir.join(PREPARING))?;
+        }
+        if let Some(at) = markers.next {
+            fs::remove_file(dir.join(format!("{NEXT}{at}")))?;
+        }
+        let folder = dir.join(FOLDER);
+        if folder.try_exists()? {
+            fs::remove_file(folder)?
+        }
+        fs::remove_dir(dir)?;
         Ok(())
     }
 
@@ -125,7 +267,7 @@ impl Plan {
         }
         frame(self.kind, &v)
     }
-    pub(super) fn load(db: &Path) -> Result<Self> {
+    pub(super) fn load(db: &Path) -> Result<(Self, Journal)> {
         let raw = read_small(&active(db))?;
         let kind = match raw.get(5) {
             Some(&ADDITIONS) => ADDITIONS,
@@ -173,21 +315,28 @@ impl Plan {
         }
         r.end()?;
         paths::names(changes.iter().map(|c| &c.path))?;
-        Ok(Self {
-            kind,
-            old,
-            new,
-            dir,
-            changes,
-        })
+        Ok((
+            Self {
+                kind,
+                old,
+                new,
+                dir,
+                changes,
+            },
+            Transaction::Checkout.journal(&raw),
+        ))
     }
 }
 
 impl Repo {
     /// Record both states and every path before staging the first file.
-    pub(super) fn begin_install(&self, state: &mut State, changes: Vec<Change>) -> Result<Plan> {
+    pub(super) fn begin_install(
+        &self,
+        state: State,
+        changes: Vec<Change>,
+    ) -> Result<(Plan, StagedState)> {
         let name = format!("txn-{}", unique());
-        let key = self.stage_state(state)?;
+        let mut staged = self.stage_state(state)?;
         let kind = if changes.iter().any(|c| c.old.is_none() && c.new.is_some()) {
             ADDITIONS
         } else if changes.iter().any(|c| c.stage != Location::Repository) {
@@ -198,12 +347,16 @@ impl Repo {
         let plan = Plan {
             kind,
             old: self.state_id,
-            new: key,
+            new: staged.id(),
             dir: name,
             changes,
         };
         let dir = plan.directory(self);
         fs::create_dir(&dir)?;
+        if plan.changes.iter().any(|c| c.old.is_some()) {
+            synced_new(&dir.join("next-0"), &[])?;
+            sync_dir(&dir)?;
+        }
         if self.apart {
             let root = self.root.canonicalize()?;
             synced_new(&dir.join(FOLDER), text(&root)?.as_bytes())?;
@@ -220,9 +373,9 @@ impl Repo {
             fs::create_dir(&stage)?;
             sync_dir(stage.parent().unwrap())?;
         }
-        publish(&active(&self.db), &plan.bytes()?)?;
+        staged.record_journal(self, Transaction::Checkout, &plan.bytes()?)?;
         stop("plan");
-        Ok(plan)
+        Ok((plan, staged))
     }
 }
 
@@ -260,10 +413,10 @@ mod tests {
             new: None,
             stage: Location::External(mount),
         };
-        let plan = repo
-            .begin_install(&mut repo.state.clone(), vec![change])
+        let (plan, staged) = repo
+            .begin_install(repo.state.clone(), vec![change])
             .unwrap();
-        repo.replace_files(&plan).unwrap();
+        repo.replace_files(&plan, &staged, None).unwrap();
         let journal = active(&repo.db);
         let before = fs::read(&journal).unwrap();
         drop(repo);
@@ -373,7 +526,7 @@ mod tests {
             }
             let raw = frame(kind, &data).unwrap();
             fs::write(&active, &raw).unwrap();
-            let plan = Plan::load(db.path()).unwrap();
+            let (plan, _) = Plan::load(db.path()).unwrap();
             assert_eq!(plan.old, [1; 32]);
             assert_eq!(plan.new, [2; 32]);
             assert_eq!(plan.dir, "txn-7");

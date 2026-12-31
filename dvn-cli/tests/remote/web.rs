@@ -3,6 +3,7 @@
 //! server that starts `dvn http-backend` for a request, which takes a push as well.
 
 mod credentials;
+mod references;
 mod transfer;
 
 use super::{BOB, Desk, big, desk, shared};
@@ -32,8 +33,12 @@ const BASIC: &str = "Basic YW5uOnMzY3JldC13b3Jk";
 struct Switches {
     /// Give the whole file whatever part was asked for, as a server without ranges does.
     whole: AtomicBool,
-    /// Answer 403 to everything.
-    refuse: AtomicBool,
+    /// A path prefix and the HTTP error to return for it.
+    refuse: Mutex<Option<(String, &'static str)>>,
+    /// Give only the first complete line of the tag advertisement.
+    partial_tags: AtomicBool,
+    /// Override the pack length declared in Content-Range.
+    range_total: Mutex<Option<String>>,
     /// Answer 503 this many times before anything else.
     busy: AtomicUsize,
     /// Send half of what a pack request asks for, and end the connection.
@@ -75,6 +80,9 @@ impl Server {
     }
     fn set(&self, switch: &AtomicBool, on: bool) {
         switch.store(on, Ordering::SeqCst)
+    }
+    fn refuse_prefix(&self, prefix: Option<&str>) {
+        *self.switches.refuse.lock().unwrap() = prefix.map(|p| (p.to_owned(), "403 Forbidden"));
     }
     /// The bytes of packs that went out since this was last asked.
     fn packs(&self) -> u64 {
@@ -130,8 +138,14 @@ fn serve(mut stream: TcpStream, root: PathBuf, switches: Arc<Switches>) {
             }
             continue;
         }
-        if switches.refuse.load(Ordering::SeqCst) {
-            if !send("403 Forbidden", "", 0, &[]) {
+        let refusal = switches
+            .refuse
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|(prefix, status)| path.starts_with(prefix).then_some(*status));
+        if let Some(status) = refusal {
+            if !send(status, "", 0, &[]) {
                 return;
             }
             continue;
@@ -168,19 +182,31 @@ fn serve(mut stream: TcpStream, root: PathBuf, switches: Arc<Switches>) {
             }
             continue;
         };
-        let part = range
-            .filter(|_| !switches.whole.load(Ordering::SeqCst))
-            .and_then(|range| {
-                let (from, to) = range.strip_prefix("bytes=")?.split_once('-')?;
-                let (from, to) = (from.parse::<usize>().ok()?, to.parse::<usize>().ok()?);
-                (from <= to && to < bytes.len()).then_some((from, to))
-            });
+        let part = if path.ends_with("/info/tags") && switches.partial_tags.load(Ordering::SeqCst) {
+            bytes.iter().position(|b| *b == b'\n').map(|end| (0, end))
+        } else {
+            range
+                .filter(|_| !switches.whole.load(Ordering::SeqCst))
+                .and_then(|range| {
+                    let (from, to) = range.strip_prefix("bytes=")?.split_once('-')?;
+                    let (from, to) = (from.parse::<usize>().ok()?, to.parse::<usize>().ok()?);
+                    (from <= to && to < bytes.len()).then_some((from, to))
+                })
+        };
         let (status, more, body) = match part {
-            Some((from, to)) => (
-                "206 Partial Content",
-                format!("Content-Range: bytes {from}-{to}/{}\r\n", bytes.len()),
-                &bytes[from..=to],
-            ),
+            Some((from, to)) => {
+                let total = switches
+                    .range_total
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .unwrap_or_else(|| bytes.len().to_string());
+                (
+                    "206 Partial Content",
+                    format!("Content-Range: bytes {from}-{to}/{total}\r\n"),
+                    &bytes[from..=to],
+                )
+            }
             None => ("200 OK", String::new(), &bytes[..]),
         };
         let pack = path.ends_with(".pack");

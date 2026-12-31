@@ -16,7 +16,7 @@ use crate::{
     Error, Limits, Repo, Result,
     format::*,
     pack::Store,
-    remote::{Accepted, Info, PushAsk},
+    remote::{Accepted, Access, Info, PushAsk},
     web::{Advert, Client, Sent},
     wire::{
         self, BASES, CHUNK, CHUNKS, DEPTHS, DONE, END, FAILED, FILES, HISTORY, INFO, MAGIC,
@@ -105,13 +105,14 @@ impl Read for Hearing {
 }
 
 /// Ask whether a dvn answers at a web address, to fetch from it or to push to it.
-pub(crate) fn reach(address: &str, writable: bool) -> Result<Reached> {
+pub(crate) fn reach(address: &str, access: Access) -> Result<Reached> {
+    let writable = access == Access::Push;
     let client = Client::new(address)?;
     let service = match writable {
         true => RECEIVE,
         false => UPLOAD,
     };
-    let told = match client.advertised(service)? {
+    let told = match client.advertised(service, access == Access::Repair)? {
         Advert::Here(told) => told,
         // A dvn answered, and found no repository: no file is to be looked for either.
         Advert::Absent => {
@@ -126,7 +127,7 @@ pub(crate) fn reach(address: &str, writable: bool) -> Result<Reached> {
         found => {
             // Whether a dvn is there at all says why it takes no push.
             let there = matches!(found, Advert::Forbidden)
-                && matches!(client.advertised(UPLOAD)?, Advert::Here(_));
+                && matches!(client.advertised(UPLOAD, false)?, Advert::Here(_));
             let host = client.host();
             return Err(Error::unsupported(match there {
                 true => format!(
@@ -240,11 +241,10 @@ fn requested(asked: &[(u8, Vec<u8>)]) -> Result<(Id, Vec<&[Id]>)> {
 /// until the server has moved the branch or refused.
 pub(crate) fn push(client: &Client, info: &Info, repo: &Repo, ask: &PushAsk) -> Result<Accepted> {
     let mut sending = wire::Sending::locked(repo, ask)?;
-    let seen = info.tip(&ask.branch);
     let mut body = tempfile::tempfile()?;
     let mut request = Pipe::new(std::io::empty(), Kept(body.try_clone()?));
     request.say()?;
-    request.send(PUSH_SEEN, &ask.encode_seen(seen))?;
+    request.send(PUSH_SEEN, &ask.encode_seen(info)?)?;
     request.flush()?;
     let store = repo.store()?;
     let mut told = HashSet::new();
@@ -421,7 +421,8 @@ pub fn backend(
     let work = |pipe: &mut Pipe| -> Result<()> {
         if first {
             let repo = open(&place, false, limits)?;
-            return pipe.send(INFO, &repo.info().encode());
+            let repair = service == UPLOAD && query.split('&').any(|part| part == "repair=1");
+            return pipe.send(INFO, &repo.info(repair)?.encode());
         }
         pipe.hear()?;
         match service {
@@ -478,6 +479,7 @@ mod tests {
         repo.commit("first").unwrap();
         repo.branch("copy", None).unwrap();
         let tip = repo.state.tip.unwrap();
+        let info = repo.info(false).unwrap();
         drop(repo);
 
         // The first message suffices to remove the branch, but the
@@ -489,7 +491,7 @@ mod tests {
             tags: Vec::new(),
         };
         let mut data = MAGIC.to_vec();
-        message(&mut data, PUSH_SEEN, &ask.encode_seen(Some(tip)));
+        message(&mut data, PUSH_SEEN, &ask.encode_seen(&info).unwrap());
         for (missing, expected) in [(1, Some(tip)), (0, None)] {
             let answer = post(root.path(), &data, missing);
             let repo = Repo::open(&path, false).unwrap();

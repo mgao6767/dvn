@@ -37,7 +37,8 @@ enum Answer {
     Refused,
 }
 
-/// A file that a repository need not have.
+/// While locating a repository, a refused probe at one location
+/// still permits looking for its FORMAT at the other.
 pub(super) enum Found {
     Body(Vec<u8>),
     Missing,
@@ -250,8 +251,9 @@ impl Client {
         }
     }
     /// Ask whether a dvn answers at this address, and what its repository says of itself.
-    pub(crate) fn advertised(&self, service: &str) -> Result<Advert> {
-        let url = format!("{}/info/refs?service={service}", self.base);
+    pub(crate) fn advertised(&self, service: &str, repair: bool) -> Result<Advert> {
+        let suffix = if repair { "&repair=1" } else { "" };
+        let url = format!("{}/info/refs?service={service}{suffix}", self.base);
         let kind = format!("application/x-{service}-advertisement");
         self.tried(|| {
             let mut answer = self.call(&|login| {
@@ -268,9 +270,10 @@ impl Client {
                 404 if answer.headers().contains_key("dvn-backend") => {
                     return Ok(Advert::Absent);
                 }
-                429 | 500..=599 => {
+                // A proxy challenge says nothing about which transport the server offers.
+                407 | 429 | 500..=599 => {
                     return Err(Fault {
-                        again: true,
+                        again: status != 407,
                         error: self.failed(format!("{} answered {status} for {url}", self.host)),
                     });
                 }
@@ -385,9 +388,10 @@ impl Client {
         let status = answer.status().as_u16();
         let said = || self.failed(format!("{} answered {status} for {url}", self.host));
         match status {
-            200 | 206 => Ok(Answer::Here(answer)),
+            200 => Ok(Answer::Here(answer)),
+            206 if range.is_some() => Ok(Answer::Here(answer)),
             404 | 410 => Ok(Answer::Missing),
-            403 | 407 => Ok(Answer::Refused),
+            403 => Ok(Answer::Refused),
             429 | 500..=599 => Err(Fault {
                 again: true,
                 error: said(),
@@ -444,8 +448,8 @@ impl Client {
             Answer::Refused => Err(Fault::last(self.refused(&self.url(path)))),
         }
     }
-    /// A whole file of at most `most` bytes, if it is there.
-    pub(super) fn maybe(&self, path: &str, most: u64) -> Result<Found> {
+    /// Probe a possible location before the repository has been found.
+    pub(super) fn probe(&self, path: &str, most: u64) -> Result<Found> {
         self.tried(|| {
             let mut answer = match self.ask(path, None)? {
                 Answer::Here(answer) => answer,
@@ -463,17 +467,22 @@ impl Client {
             }
         })
     }
-    /// A whole file of at most `most` bytes that has to be there.
-    pub(super) fn needed(&self, path: &str, most: u64) -> Result<Vec<u8>> {
-        match self.maybe(path, most)? {
-            Found::Body(body) => Ok(body),
-            Found::Missing => Err(self.gone(path)),
+    /// Only a missing file permits a default. A denied request cannot
+    /// establish that the repository has no tags or forgotten files.
+    pub(super) fn optional(&self, path: &str, most: u64) -> Result<Option<Vec<u8>>> {
+        match self.probe(path, most)? {
+            Found::Body(body) => Ok(Some(body)),
+            Found::Missing => Ok(None),
             Found::Refused => Err(self.refused(&self.url(path))),
         }
     }
+    /// A whole file of at most `most` bytes that has to be there.
+    pub(super) fn needed(&self, path: &str, most: u64) -> Result<Vec<u8>> {
+        self.optional(path, most)?.ok_or_else(|| self.gone(path))
+    }
     /// The bytes `from..from + out.len()` of a file. False if the server gave the whole
     /// file instead, of which nothing is taken here.
-    pub(super) fn part(&self, path: &str, from: u64, out: &mut [u8]) -> Result<bool> {
+    pub(super) fn part(&self, path: &str, length: u64, from: u64, out: &mut [u8]) -> Result<bool> {
         let to = from + out.len() as u64 - 1;
         self.tried(|| {
             let answer = self.ask(path, Some((from, to)))?;
@@ -481,19 +490,32 @@ impl Client {
             if answer.status().as_u16() != 206 {
                 return Ok(false);
             }
-            // `bytes FROM-TO/LENGTH`, and nothing else is what was asked for.
+            // A server can leave the total length unknown. If given, it
+            // must agree with the verified pack index.
             let said = answer.headers().get("content-range");
-            let said = said.and_then(|v| v.to_str().ok()).unwrap_or_default();
-            let wanted = format!("bytes {from}-{to}/");
-            if !said.trim().starts_with(&wanted) {
+            let said = said
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .trim();
+            let wanted = format!("bytes {from}-{to}/{length}");
+            if !said.eq_ignore_ascii_case(&wanted)
+                && !said.eq_ignore_ascii_case(&format!("bytes {from}-{to}/*"))
+            {
                 return Err(Fault::last(self.failed(format!(
                     "{} gave another part of {} than it was asked for: {said:?} and not {wanted}",
                     self.host,
                     self.url(path)
                 ))));
             }
-            let read = answer.body_mut().as_reader().read_exact(out);
-            read.map_err(|e| self.cut(path, e))?;
+            let mut reader = answer.body_mut().as_reader();
+            reader.read_exact(out).map_err(|e| self.cut(path, e))?;
+            if reader.read(&mut [0]).map_err(|e| self.cut(path, e))? != 0 {
+                return Err(Fault::last(self.failed(format!(
+                    "{} returned more bytes than requested for {}",
+                    self.host,
+                    self.url(path)
+                ))));
+            }
             Ok(true)
         })
     }

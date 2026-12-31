@@ -18,7 +18,7 @@ use std::{borrow::Cow, collections::BTreeSet};
 /// remote-tracking names, optionally removing names missing at the source.
 #[derive(Clone, Copy)]
 pub(super) enum Refs {
-    Mirror,
+    Clone { bare: bool, detached: Option<Id> },
     Tracking { prune: bool },
 }
 
@@ -31,8 +31,8 @@ struct Changes {
 impl Refs {
     fn select(self, state: &State, remote: &str, info: &Info) -> Result<Changes> {
         let prefix = match self {
-            Self::Mirror => HEADS.to_string(),
-            Self::Tracking { .. } => format!("{REMOTES}{remote}/"),
+            Self::Clone { bare: true, .. } => HEADS.to_string(),
+            _ => format!("{REMOTES}{remote}/"),
         };
         let mut changes = Changes::default();
         for (branch, id) in &info.heads {
@@ -64,8 +64,8 @@ impl Refs {
         changes: Changes,
     ) -> Result<Vec<RemoteBranch>> {
         let prefix = match self {
-            Self::Mirror => HEADS,
-            Self::Tracking { .. } => REMOTES,
+            Self::Clone { bare: true, .. } => HEADS,
+            _ => REMOTES,
         };
         let mut branches = Vec::new();
         for (full, id) in changes.updates {
@@ -92,8 +92,12 @@ impl Refs {
                 how: NameChange::Deleted,
             });
         }
-        if let Self::Mirror = self {
-            state.to_mut().tip = state.head.as_ref().and_then(|branch| state.branch(branch));
+        if let Self::Clone { bare, detached } = self {
+            if let Some(id) = detached {
+                state.to_mut().set_head(None, Some(id));
+            } else if bare {
+                state.to_mut().tip = state.head.as_ref().and_then(|branch| state.branch(branch));
+            }
         }
         Ok(branches)
     }
@@ -141,14 +145,20 @@ impl Repo {
         refs: Refs,
     ) -> Result<Fetched> {
         let changes = refs.select(&self.state, remote, info)?;
+        let mut tips: Vec<_> = changes.updates.iter().map(|(_, id)| *id).collect();
+        // In a new clone tags and detached HEAD are roots in their own right.
+        // Ordinary fetch continues to follow only tags in branch history.
+        if let Refs::Clone { detached, .. } = refs {
+            tips.extend(detached);
+            tips.extend(info.tags.iter().map(|(_, id)| *id));
+        }
         let Received {
             copied,
             commits,
             trees,
-        } = if changes.updates.is_empty() {
+        } = if tips.is_empty() {
             Received::default()
         } else {
-            let tips: Vec<_> = changes.updates.iter().map(|(_, id)| *id).collect();
             self.receive(&mut *other.source(self)?, &tips, None)?
         };
 
@@ -157,17 +167,34 @@ impl Repo {
             state.to_mut().packs.extend(&copied.packs);
         }
         let branches = refs.apply(self, &mut state, changes)?;
-        let tips: Vec<_> = info.heads.iter().map(|(_, id)| *id).collect();
+        let updates = match refs {
+            // Clone preflights all names and receives each tag as a root.
+            Refs::Clone { .. } => info
+                .tags
+                .iter()
+                .map(|(name, id)| Update {
+                    name: name.clone(),
+                    old: None,
+                    new: *id,
+                })
+                .collect(),
+            Refs::Tracking { .. } => {
+                tips = info.heads.iter().map(|(_, id)| *id).collect();
+                self.following_tags(&state, info, &tips)?
+            }
+        };
         let data = self.fetched_lock(&tips)?;
-        let updates = self.following_tags(&state, info, &tips)?;
-        let tags = if !updates.is_empty() || !branches.is_empty() || !copied.packs.is_empty() {
-            let mut state = state.into_owned();
-            let key = self.stage_state(&mut state)?;
+        let tags = if !updates.is_empty()
+            || !branches.is_empty()
+            || !copied.packs.is_empty()
+            || state.tip != self.state.tip
+        {
+            let staged = self.stage_state(state.into_owned())?;
             if self.lock().is_some() {
                 stop("fetch-lock");
                 self.lock_stands()?;
             }
-            self.publish_refs(key, state, updates, "fetch-tags")?
+            self.publish_refs(staged, updates, "fetch-tags")?
         } else {
             Vec::new()
         };
@@ -196,7 +223,7 @@ impl Repo {
         self.mutation()?;
         self.locked()?;
         let (remote, address) = self.remote(remote)?;
-        let (mut other, info) = self.reach(&address, false)?;
+        let (mut other, info) = self.reach(&address, super::Access::Fetch)?;
         // A tracking ref can outlive its branch. Only this advertisement
         // tells a pull what it may merge, even if no commits are new.
         if let Some(branch) = want

@@ -1,18 +1,69 @@
 //! Publish the new state and update references under the repository lock.
-use super::Repo;
+use super::{Journal, Repo, Transaction};
 use crate::{Error, Result, bad, format::*, model::*, pages::Level};
 use std::fs;
 
+/// One immutable candidate for HEAD. Keep the state, its disk ID and
+/// the generation it was based on together until the writer publishes.
+pub(crate) struct StagedState {
+    base: Id,
+    id: Id,
+    state: State,
+    journal: Option<Journal>,
+}
+
+impl StagedState {
+    pub(crate) fn id(&self) -> Id {
+        self.id
+    }
+
+    pub(crate) fn state(&self) -> &State {
+        &self.state
+    }
+
+    pub(crate) fn record_journal(
+        &mut self,
+        repo: &Repo,
+        kind: Transaction,
+        bytes: &[u8],
+    ) -> Result<Journal> {
+        let journal = kind.record(repo, bytes)?;
+        self.journal = Some(journal);
+        Ok(journal)
+    }
+
+    pub(crate) fn verify(&self, repo: &Repo) -> Result<()> {
+        if repo.state_id != self.base {
+            return Err(
+                Error::conflict("the staged state is out of date. Reopen the repository")
+                    .named("repository-busy"),
+            );
+        }
+        // A second writer may have collected the candidate while leaving
+        // both our old state and the original lock file in place.
+        let record = repo.db.join("states").join(hex(&self.id));
+        unframe(&read_small(&record)?, b'S', Some(self.id))?;
+        repo.check_transaction(self.journal)
+    }
+}
+
 impl Repo {
-    pub(crate) fn stage_state(&self, state: &mut State) -> Result<Id> {
-        self.check_tips(state)?;
+    /// Most updates can publish immediately. Only checkouts and transfers
+    /// need to hold the staged state while they finish other work.
+    pub(crate) fn save_state(&mut self, state: State, action: Option<String>) -> Result<()> {
+        let staged = self.stage_state(state)?;
+        self.publish_state(staged, action)
+    }
+
+    pub(crate) fn stage_state(&self, state: State) -> Result<StagedState> {
+        self.check_tips(&state)?;
         self.stage_stored(state)
     }
     /// Only add, a commit of working files and an incoming push can supply the
     /// missing bytes of a forgotten version. All other writers use stage_state.
-    pub(crate) fn stage_stored(&self, state: &mut State) -> Result<Id> {
+    pub(crate) fn stage_stored(&self, mut state: State) -> Result<StagedState> {
         self.mutation()?;
-        self.check_refs(state)?;
+        self.check_refs(&state)?;
         state.generation = self
             .state
             .generation
@@ -48,29 +99,41 @@ impl Repo {
                 self.branched.store(true, order)
             }
         }
-        put(&self.db.join("states"), b'S', &state.encode()?)
+        let id = put(&self.db.join("states"), b'S', &state.encode()?)?;
+        Ok(StagedState {
+            base: self.state_id,
+            id,
+            state,
+            journal: None,
+        })
     }
-    pub(crate) fn switch(&mut self, key: Id, state: State) -> Result<()> {
-        self.switch_logged(key, state, None)
-    }
+
     /// Carry the reflog message with the state being published. A failed
     /// operation cannot leave a message for another one on this handle.
-    pub(crate) fn switch_logged(
+    pub(crate) fn publish_state(
         &mut self,
-        key: Id,
-        state: State,
+        staged: StagedState,
         action: Option<String>,
     ) -> Result<()> {
-        self.switch_refs(key, state, None, action)
+        self.switch_refs(staged, None, action, |_, _| Ok(()))
     }
+
     pub(crate) fn switch_refs(
         &mut self,
-        key: Id,
-        state: State,
+        staged: StagedState,
         rename: Option<(&str, &str)>,
         action: Option<String>,
+        check: impl FnOnce(&Repo, &State) -> Result<()>,
     ) -> Result<()> {
         stop("before-head");
+        check(self, staged.state())?;
+        staged.verify(self)?;
+        let StagedState {
+            id: key,
+            state,
+            journal,
+            ..
+        } = staged;
         let head = self.db.join("HEAD");
         let next = hex(&key);
         let published = publish(&head, next.as_bytes());
@@ -87,6 +150,13 @@ impl Repo {
             )));
         }
         stop("after-head");
+        // A replacement lock can already have let another writer publish.
+        // Never prune that writer's state or maintain its refs from our snapshot.
+        self.check_transaction(journal).map_err(|error| {
+            error.told(|message| {
+                format!("state {next} was published but cleanup stopped: {message}")
+            })
+        })?;
         self.moved(was, &names, rename, action);
         self.lower();
         self.prune_states(previous);
@@ -126,7 +196,6 @@ impl Repo {
             if to == Level::Notes {
                 self.upgraded.store(true, order)
             }
-            let _ = order;
             *level = to;
         }
         Ok(())

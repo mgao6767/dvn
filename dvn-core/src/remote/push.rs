@@ -127,22 +127,26 @@ impl Destination {
             .next("bring the data history", format!("dvn fetch {r}"))
             .next("merge the branches in Git", "git pull --no-rebase"));
         }
-        Err(Error::conflict(format!(
+        let mut error = Error::conflict(format!(
             "{remote} has commits on {branch} that are not here, and the push would drop them"
         ))
         .named("not-fast-forward")
-        .next("bring them first", format!("dvn fetch {r}"))
-        .next(
-            "merge the fetched branch",
-            format!("dvn merge {remote}/{branch}"),
-        ))
+        .next("bring them first", format!("dvn fetch {r}"));
+        if repo.state.head.as_ref() != Some(branch) {
+            error = error.next(
+                "switch to the branch being pushed",
+                format!("dvn switch {branch}"),
+            );
+        }
+        let fetched = repo.tracking_revision(&format!("{remote}/{branch}"));
+        Err(error.next("merge the fetched branch", format!("dvn merge {fetched}")))
     }
 
     fn tags(&self, repo: &Repo, info: &Info, force: bool) -> Result<Vec<(String, Id)>> {
         let (remote, branch) = (&self.remote, &self.branch);
         let mut send = Vec::new();
         let advertised = tags::by_name(&info.tags)?;
-        for (name, id) in repo.tag_list() {
+        for (name, id) in repo.tag_refs()? {
             let there = advertised.get(&name.to_ascii_lowercase());
             match there {
                 Some((_, old)) if *old == id => continue,
@@ -208,6 +212,58 @@ impl Destination {
 }
 
 impl Repo {
+    /// Push each local branch to the same remote. An error leaves earlier
+    /// pushes published, and names them so the caller can reconcile them.
+    pub fn push_all(
+        &mut self,
+        remote: Option<&str>,
+        options: PushOptions,
+    ) -> Result<(String, Vec<Pushed>)> {
+        self.mutation()?;
+        self.leads()?;
+        if options.tags || options.delete {
+            return Err(
+                Error::invalid("push --all cannot be combined with --tags or --delete")
+                    .named("usage"),
+            );
+        }
+        let (remote, address) = self.remote(remote)?;
+        // Snapshot committed branch tips once. Tracking updates below change
+        // the reference map, but must not change the set we intend to send.
+        let branches = super::local_branches(&self.state);
+        if branches.is_empty() {
+            return Err(
+                Error::invalid("there are no local branches to push").named("unknown-revision")
+            );
+        }
+        let mut done: Vec<Pushed> = Vec::with_capacity(branches.len());
+        for (branch, tip) in branches {
+            let target = Destination {
+                remote: remote.clone(),
+                address: address.clone(),
+                branch: branch.clone(),
+                tip: Some(tip),
+            };
+            let result = self.push_to(target, options).map_err(|e| {
+                if done.is_empty() {
+                    return e;
+                }
+                let published = done
+                    .iter()
+                    .map(|p| p.branch.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                e.told(|why| {
+                    format!(
+                        "push to {remote} completed for {published} before {branch} failed. {why}"
+                    )
+                })
+            })?;
+            done.push(result);
+        }
+        Ok((remote, done))
+    }
+
     /// Send a branch to a remote: every commit that it leads to and that is not there,
     /// and then the branch there is moved to the commit that it has here.
     ///
@@ -221,8 +277,12 @@ impl Repo {
     ) -> Result<Pushed> {
         self.mutation()?;
         let target = Destination::resolve(self, remote, branch, options)?;
+        self.push_to(target, options)
+    }
+
+    fn push_to(&mut self, target: Destination, options: PushOptions) -> Result<Pushed> {
         let address = &target.address;
-        let (mut other, info) = self.reach(address, true)?;
+        let (mut other, info) = self.reach(address, super::Access::Push)?;
         if info.follows_git {
             return Err(Error::invalid(format!(
                 "the repository at {address} follows Git, whose branches say which data is in place there"
@@ -236,6 +296,17 @@ impl Repo {
         let old = info.tip(&target.branch);
         let data = self.lock().map(crate::Lock::data_id).transpose()?;
         let how = target.change(self, &info, old, options.force)?;
+        // Refuse predictable tracking conflicts before the other end commits.
+        let tracking = format!("{REMOTES}{}/{}", target.remote, target.branch);
+        if target.tip.is_some() && !self.state.refs.contains_key(&tracking) {
+            self.check_ref_names(self.state.refs.keys().chain([&tracking]))
+                .map_err(|e| {
+                    e.next(
+                        "refresh tracking branches",
+                        format!("dvn fetch --prune {}", target.remote),
+                    )
+                })?;
+        }
         let tags = if options.tags && target.tip.is_some() {
             target.tags(self, &info, options.force)?
         } else {
@@ -258,7 +329,14 @@ impl Repo {
             other.send(self, &ask)?
         };
         other.end();
-        let follows = target.note(self, options.upstream)?;
+        let follows = target.note(self, options.upstream).map_err(|e| {
+            e.told(|why| {
+                format!(
+                    "{} accepted the push to {}, but updating local tracking failed: {why}",
+                    target.remote, target.branch
+                )
+            })
+        })?;
         Ok(Pushed {
             data,
             remote: target.remote,

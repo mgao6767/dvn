@@ -234,10 +234,10 @@ pub(super) fn receive(
             let request = pipe.buffer_request(limits, remaining)?;
             stop("http-push-buffered");
             let mut repo = open(place, true, limits)?;
-            // Force and removal destroy only what the one who asks has seen. A branch
-            // that is where the push wants it was moved by this push, sent twice.
+            // Even a fast-forward must not recreate a deleted branch.
+            // An already published tip allows a retry after a lost reply.
             let now = repo.state.branch(&ask.branch);
-            if (ask.force || ask.tip.is_none()) && now != seen && now != ask.tip {
+            if now != seen.branch && now != ask.tip {
                 return Err(Error::conflict(format!(
                     "the branch {} was moved here by somebody else while this push was on its way, and nothing was changed",
                     ask.branch
@@ -250,10 +250,10 @@ pub(super) fn receive(
                 &mut Pipe::new(request, std::io::sink()),
                 &repo.db.join("tmp"),
             )?;
-            if ask.tip.is_none() && now.is_none() && seen.is_some() {
+            if ask.tip.is_none() && now.is_none() && seen.branch.is_some() {
                 return pipe.send(DONE, &Accepted::default().encode());
             }
-            match repo.accept_push(&mut fed, &ask) {
+            match repo.accept_push(&mut fed, &ask, Some(&seen)) {
                 Ok(done) => pipe.send(DONE, &done.encode()),
                 Err(_) if !fed.asks.is_empty() => {
                     for (tag, body) in &fed.asks {

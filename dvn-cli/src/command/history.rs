@@ -48,7 +48,7 @@ pub(super) fn log(cx: Context<'_>, args: Log) -> Result<i32> {
     let limit = limit.or((!cx.json).then_some(20));
     let paths = history_paths(&repo, cx.cwd, &raw)?;
     if let Some(rev) = &rev {
-        match dvn_core::RevisionRange::parse(rev) {
+        match repo.revision_range(rev)? {
             Some(range) => git::name_commits(&mut repo, [range.from, range.to])?,
             None => git::name_commits(&mut repo, [rev.as_str()])?,
         }

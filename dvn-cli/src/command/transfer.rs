@@ -303,10 +303,7 @@ pub(super) fn push(cx: Context<'_>, args: Push) -> Result<i32> {
         repo.check_push_branch(committed.as_ref())?;
     }
     if all {
-        let mut done = Vec::new();
-        for branch in repo.branches(false)? {
-            done.push(repo.push(remote.as_deref(), Some(&branch.name), options)?)
-        }
+        let (remote, done) = repo.push_all(remote.as_deref(), options)?;
         git::upgraded(&repo, cx.json);
         return cx.say(
             |paint| done.iter().map(|one| one.painted(paint)).collect(),
@@ -319,7 +316,8 @@ pub(super) fn push(cx: Context<'_>, args: Push) -> Result<i32> {
                     out += &(line.line() + "\n");
                 }
                 let mut end = json::end();
-                end.number("branches", done.len() as u64);
+                end.text("remote", &remote)
+                    .number("branches", done.len() as u64);
                 out + &end.line() + "\n"
             },
         );

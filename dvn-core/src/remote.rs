@@ -11,6 +11,7 @@
 
 mod accept;
 mod answer;
+mod clone;
 mod config;
 mod fetch;
 mod location;
@@ -59,11 +60,41 @@ pub(crate) struct Info {
     pub follows_git: bool,
     /// The branch that `HEAD` names.
     pub head: Option<String>,
+    pub detached: Option<Id>,
     pub heads: Vec<(String, Id)>,
     pub tags: Vec<(String, Id)>,
 }
 
+/// Advertisements and push --all include only local branches with commits.
+fn local_branches(state: &State) -> Vec<(String, Id)> {
+    state
+        .refs
+        .iter()
+        .filter_map(|(name, id)| Some((name.strip_prefix(HEADS)?.to_owned(), *id)))
+        .collect()
+}
+
 impl Info {
+    /// A static server exposes the same references as a live repository.
+    pub(crate) fn from_state(
+        state: &State,
+        profile: Profile,
+        compact: bool,
+        follows_git: bool,
+        tags: Vec<(String, Id)>,
+    ) -> Self {
+        Self {
+            profile,
+            compact,
+            bare: state.settings.bare,
+            follows_git,
+            head: state.head.clone(),
+            detached: state.tip.filter(|_| state.head.is_none()),
+            heads: local_branches(state),
+            tags,
+        }
+    }
+
     pub(crate) fn tip(&self, branch: &str) -> Option<Id> {
         self.heads
             .iter()
@@ -80,6 +111,7 @@ impl Default for Info {
             bare: false,
             follows_git: false,
             head: None,
+            detached: None,
             heads: Vec::new(),
             tags: Vec::new(),
         }
@@ -193,6 +225,14 @@ impl Source for Local<'_> {
     }
 }
 
+/// Repair uses the storage format and chunks, independently of references.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Access {
+    Fetch,
+    Push,
+    Repair,
+}
+
 /// The other repository of a fetch or a push.
 enum Other {
     Near(Box<Repo>),
@@ -201,16 +241,38 @@ enum Other {
 }
 
 impl Other {
-    fn reach(address: &str, writable: bool, limits: crate::Limits) -> Result<Self> {
+    fn reach(address: &str, access: Access, limits: crate::Limits) -> Result<(Self, Info)> {
+        let connect = || {
+            let other = Self::open(address, access, limits)?;
+            let info = match &other {
+                Self::Near(repo) => repo.info(access == Access::Repair)?,
+                Self::Far(session) => session.info.clone(),
+                Self::Web(web) => web.info.clone(),
+            };
+            Ok((other, info))
+        };
+        connect().map_err(|mut e: Error| {
+            if e.name == "damaged-data" {
+                // Recovery commands from a peer would act on the local repository.
+                e.next.clear();
+                e.message = format!("at {address}: {}", e.message);
+            }
+            e
+        })
+    }
+    fn open(address: &str, access: Access, limits: crate::Limits) -> Result<Self> {
         let path = match place(address)? {
-            Where::Ssh(ssh) => return Ok(Self::Far(Box::new(Session::open(&ssh, writable)?))),
+            Where::Ssh(ssh) => return Ok(Self::Far(Box::new(Session::open(&ssh, access)?))),
             // A dvn that the server starts for each request, or the files alone.
             Where::Web(address) => {
-                return Ok(match crate::http::reach(&address, writable)? {
+                return Ok(match crate::http::reach(&address, access)? {
                     Reached::Dvn(session) => Self::Far(session),
-                    Reached::Files(client) => {
-                        Self::Web(Box::new(Web::open(client, &address, limits)?))
-                    }
+                    Reached::Files(client) => Self::Web(Box::new(Web::open(
+                        client,
+                        &address,
+                        limits,
+                        access == Access::Repair,
+                    )?)),
                 });
             }
             Where::Folder(path) => path,
@@ -218,7 +280,7 @@ impl Other {
         let path = path.to_str().ok_or_else(|| elsewhere(address))?;
         let (root, db, alone) = locate(path)?;
         let options = OpenOptions {
-            writable,
+            writable: access == Access::Push,
             limits,
             wait: Some(WAIT),
             ..OpenOptions::default()
@@ -234,13 +296,6 @@ impl Other {
         })?;
         Ok(Self::Near(Box::new(repo)))
     }
-    fn info(&self) -> Info {
-        match self {
-            Self::Near(repo) => repo.info(),
-            Self::Far(session) => session.info.clone(),
-            Self::Web(web) => web.info.clone(),
-        }
-    }
     fn source(&mut self, destination: &Repo) -> Result<Box<dyn Source + '_>> {
         let tmp = destination.db.join("tmp");
         Ok(match self {
@@ -251,7 +306,7 @@ impl Other {
     }
     fn send(&mut self, repo: &Repo, ask: &PushAsk) -> Result<Accepted> {
         match self {
-            Self::Near(other) => other.accept_push(&mut Local::new(repo)?, ask),
+            Self::Near(other) => other.accept_push(&mut Local::new(repo)?, ask, None),
             Self::Far(session) => session.push(repo, ask),
             Self::Web(_) => {
                 Err(Error::unsupported("a web server takes no push").named("read-only"))
@@ -274,6 +329,14 @@ pub(crate) struct PushAsk {
     pub tip: Option<Id>,
     pub force: bool,
     pub tags: Vec<(String, Id)>,
+}
+
+/// Over HTTP the lock is released between requests. Check the names
+/// against the original advertisement on every attempt.
+#[derive(Default)]
+pub(crate) struct Seen {
+    pub branch: Option<Id>,
+    pub tags: std::collections::BTreeMap<String, Id>,
 }
 
 /// What the repository that was pushed to did.
@@ -314,22 +377,24 @@ pub struct Upstream {
 }
 impl Repo {
     /// What this repository says of itself to another one.
-    pub(crate) fn info(&self) -> Info {
-        let heads = self.state.refs.iter();
-        let heads =
-            heads.filter_map(|(name, id)| Some((name.strip_prefix(HEADS)?.to_string(), *id)));
-        Info {
-            profile: self.profile,
-            compact: self.compact,
-            bare: self.bare(),
-            follows_git: self.leads().is_err(),
-            head: self.state.head.clone(),
-            heads: heads.collect(),
-            tags: self.tag_list(),
+    pub(crate) fn info(&self, repair: bool) -> Result<Info> {
+        if repair {
+            return Ok(Info {
+                profile: self.profile,
+                compact: self.compact,
+                ..Info::default()
+            });
         }
+        Ok(Info::from_state(
+            &self.state,
+            self.profile,
+            self.compact,
+            self.leads().is_err(),
+            self.tag_refs()?,
+        ))
     }
     /// Reach the repository that an address names, to exchange commits with it.
-    fn reach(&self, address: &str, writable: bool) -> Result<(Other, Info)> {
+    fn reach(&self, address: &str, access: Access) -> Result<(Other, Info)> {
         // Before it is opened: this program holds the lock of its own repository.
         if let Where::Folder(path) = place(address)?
             && let Some(path) = path.to_str()
@@ -340,8 +405,7 @@ impl Repo {
                 "{address} is this repository itself"
             )));
         }
-        let other = Other::reach(address, writable, self.limits)?;
-        let info = other.info();
+        let (other, info) = Other::reach(address, access, self.limits)?;
         if (info.profile, info.compact) != (self.profile, self.compact) {
             return Err(Error::invalid(format!(
                 "the repository at {address} was made with another --profile or --storage than this one, and the two cannot exchange commits"

@@ -1,12 +1,14 @@
-use super::{Device, Repo};
+//! Locate and lock a repository, read its state, and recover interrupted publication.
+use super::init::{DIRS, separate};
+use super::{Device, Repo, Transaction};
 use crate::{
     Error, Limits, Recovery, Result, bad,
-    checkout::{self, Change},
+    checkout::Change,
     format::*,
     lock::{Current, Lock},
     model::*,
-    pages::{Level, Profile},
-    paths,
+    pages::Profile,
+    paths, scan,
     seen::Seen,
 };
 use std::{
@@ -61,132 +63,56 @@ fn acquire(lock: &File, writable: bool, wait: Option<Duration>) -> Result<()> {
     }
 }
 
-/// Both are full names.
-fn separate(work: &Path, store: &Path) -> Result<()> {
-    if store.starts_with(work) || work.starts_with(store) {
-        return Err(Error::invalid(
-            "the folder for the history has to be outside the working folder, and not around it",
-        )
-        .named("unsupported-path"));
+fn read_head(db: &Path) -> Result<Id> {
+    let bytes = read_small(&db.join("HEAD"))?;
+    parse(std::str::from_utf8(&bytes).map_err(|_| bad("invalid HEAD"))?)
+}
+
+/// A lock only protects the file that was opened. After a rename,
+/// another writer can hold a different lock at the same path.
+fn check_lock(db: &Path, held: &File) -> Result<()> {
+    if !scan::same_file(held, &open_record(&db.join("lock"))?)? {
+        return Err(
+            Error::conflict("the repository lock changed. Reopen the repository")
+                .named("repository-busy"),
+        );
     }
     Ok(())
 }
-pub(super) const DIRS: [&str; 6] = [
-    "commits",
-    "manifests",
-    "states",
-    "packs",
-    "tmp",
-    "transactions",
-];
+
+/// Git and archive tools may omit empty directories. Repair them only
+/// under the lock, so an opener cannot undo another writer's cleanup.
+fn ensure_directories(db: &Path) -> Result<()> {
+    for name in DIRS {
+        let path = db.join(name);
+        let found = match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match fs::create_dir(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
+                _ => fs::symlink_metadata(&path),
+            },
+            found => found,
+        };
+        let m = found.map_err(|e| bad(format!("{name}: {e}")))?;
+        if !m.is_dir() || paths::link(&m) {
+            return Err(bad(format!("unexpected repository entry {name}")));
+        }
+    }
+    Ok(())
+}
+
 impl Repo {
-    pub fn init(cwd: &Path) -> Result<()> {
-        Self::init_with_profile(cwd, Profile::Gear)
+    /// Require both the writer's lock and the generation it is working
+    /// from before replacing files, publishing, or collecting old states.
+    pub(crate) fn check_ownership(&self) -> Result<()> {
+        check_lock(&self.db, &self.lock_file)?;
+        if read_head(&self.db)? != self.state_id {
+            return Err(
+                Error::conflict("HEAD changed. Reopen the repository").named("repository-busy")
+            );
+        }
+        Ok(())
     }
-    pub fn init_with_profile(cwd: &Path, profile: Profile) -> Result<()> {
-        Self::init_with_storage(cwd, profile, true)
-    }
-    pub fn init_with_storage(cwd: &Path, profile: Profile, compact: bool) -> Result<()> {
-        if let Some(root) = paths::existing_repo(cwd)?
-            && !paths::elsewhere(cwd, &root)
-        {
-            if root == cwd {
-                let repo = Self::open(cwd, false)?;
-                if !repo.bare() && repo.profile == profile && repo.compact == compact {
-                    return Ok(());
-                }
-                return Err(Error::conflict(
-                    "the existing repository uses different storage settings",
-                )
-                .named("destination-exists"));
-            }
-            return Err(Error::conflict("this folder is in a repository already")
-                .named("destination-exists"));
-        }
-        // A new history beside the one that rdv kept would hide it.
-        if let Some(earlier) = paths::earlier(cwd) {
-            return Err(earlier);
-        }
-        Self::create(&cwd.join(".dvn"), profile, compact, false)?;
-        sync_dir(cwd)
-    }
-    /// Make the folder `dir` a repository without working files, which others push to
-    /// and clone. The folder is new or empty.
-    pub fn init_bare(dir: &Path, profile: Profile, compact: bool) -> Result<()> {
-        let dir = std::path::absolute(dir)?;
-        if let Some(parent) = dir.parent() {
-            fs::create_dir_all(parent)?
-        }
-        Self::create(&dir, profile, compact, true)?;
-        match dir.parent() {
-            Some(parent) => sync_dir(parent),
-            None => Ok(()),
-        }
-    }
-    /// Keep the history of the folder `work` in the new folder `store`, which is neither
-    /// inside `work` nor around it. Nothing is written to `work`. To open it, name both in
-    /// [`OpenOptions`]. The repository does not record where `work` is, so that can be moved.
-    pub fn init_apart(work: &Path, store: &Path, profile: Profile, compact: bool) -> Result<()> {
-        let unnamed =
-            || Error::invalid("the folder for the history needs a name").named("unsupported-path");
-        let work = work.canonicalize()?;
-        let store = std::path::absolute(store)?;
-        let name = store.file_name().ok_or_else(unnamed)?;
-        let parent = store.parent().ok_or_else(unnamed)?;
-        // Look where it would be before any folder is made.
-        let mut there = parent;
-        while !there.try_exists()? {
-            there = there.parent().ok_or_else(unnamed)?
-        }
-        let rest = store.strip_prefix(there).map_err(|_| unnamed())?;
-        if rest.components().any(|c| c.as_os_str() == "..") {
-            return Err(unnamed());
-        }
-        separate(&work, &there.canonicalize()?.join(rest))?;
-        fs::create_dir_all(parent)?;
-        Self::create(&parent.join(name), profile, compact, false)?;
-        sync_dir(parent)
-    }
-    fn create(db: &Path, profile: Profile, compact: bool, bare: bool) -> Result<()> {
-        let exists = || {
-            let db = db.display().to_string();
-            let what = match bare {
-                true => "exists already and is not empty",
-                false => "exists already",
-            };
-            Error::conflict(format!("{db} {what}"))
-                .named("destination-exists")
-                .about(db)
-        };
-        match fs::create_dir(db) {
-            Ok(()) => {}
-            // A bare repository may take a folder that is there and empty.
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                if !bare || !db.is_dir() || fs::read_dir(db)?.next().is_some() {
-                    return Err(exists());
-                }
-            }
-            Err(e) => return Err(e.into()),
-        }
-        let lock = File::create_new(db.join("lock"))?;
-        lock.lock()?;
-        for dir in DIRS {
-            fs::create_dir(db.join(dir))?
-        }
-        let mut state = State::default();
-        state.settings.bare = bare;
-        let key = put(&db.join("states"), b'S', &state.encode()?)?;
-        publish(&db.join("HEAD"), hex(&key).as_bytes())?;
-        // Data in a folder that Git tracks is not to end up in Git through the back door.
-        synced_new(&db.join(".gitignore"), b"*\n")?;
-        // That it is bare is said in a part of the state, which the header has to allow.
-        let level = match bare {
-            true => Level::Names,
-            false => Level::Notes,
-        };
-        synced_new(&db.join("FORMAT"), &profile.header(compact, level))?;
-        sync_dir(db)
-    }
+
     pub fn open(cwd: &Path, writable: bool) -> Result<Self> {
         Self::open_with(cwd, writable, Limits::default())
     }
@@ -252,45 +178,35 @@ impl Repo {
         alone: bool,
         options: &OpenOptions,
     ) -> Result<Self> {
-        let (limits, writable) = (options.limits.check()?, options.writable);
-        for name in ["lock", "FORMAT", "HEAD"].into_iter().chain(DIRS) {
-            let found = match fs::symlink_metadata(db.join(name)) {
-                // An empty folder holds nothing, so one that is missing is the same. Git,
-                // archives and programs that copy files leave empty folders out.
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound && DIRS.contains(&name) => {
-                    match fs::create_dir(db.join(name)) {
-                        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
-                        _ => fs::symlink_metadata(db.join(name)),
-                    }
-                }
-                found => found,
-            };
-            let m = found.map_err(|e| bad(format!("{name}: {e}")))?;
-            if paths::link(&m)
-                || (if DIRS.contains(&name) {
-                    !m.is_dir()
-                } else {
-                    !m.is_file()
-                })
-            {
-                return Err(bad(format!("unexpected repository entry {name}")));
-            }
-        }
-        let lock = File::open(db.join("lock"))?;
-        acquire(&lock, writable, options.wait)?;
-        if !writable
-            && (checkout::active(&db).try_exists()? || db.join("transactions/refs").try_exists()?)
-        {
+        options.limits.check()?;
+        let lock = open_record(&db.join("lock"))?;
+        acquire(&lock, options.writable, options.wait)?;
+        Self::open_locked(root, db, apart, alone, options, lock)
+    }
+
+    pub(super) fn open_locked(
+        root: PathBuf,
+        db: PathBuf,
+        apart: bool,
+        alone: bool,
+        options: &OpenOptions,
+        lock: File,
+    ) -> Result<Self> {
+        let (writable, limits) = (options.writable, options.limits);
+        check_lock(&db, &lock)?;
+        ensure_directories(&db)?;
+        let mut pending = Transaction::pending(&db)?;
+        if !writable && pending.is_some() {
             lock.unlock()?;
-            acquire(&lock, true, options.wait)?
+            acquire(&lock, true, options.wait)?;
+            check_lock(&db, &lock)?;
+            pending = Transaction::pending(&db)?;
         }
         let (profile, compact, level) = Profile::from_header(&read_small(&db.join("FORMAT"))?)?;
         // Compact packs may hold dense chunks from the first commit.
         let dense = compact;
         limits.apply(dense);
-        let state_id = parse(
-            std::str::from_utf8(&read_small(&db.join("HEAD"))?).map_err(|_| bad("invalid HEAD"))?,
-        )?;
+        let state_id = read_head(&db)?;
         let state = State::decode(&get(&db.join("states"), b'S', state_id)?)?;
         // Its working files are somewhere that only whoever made it knows.
         if alone && !state.settings.bare {
@@ -309,7 +225,7 @@ impl Repo {
             profile,
             compact,
             dense,
-            _lock: lock,
+            lock_file: lock,
             writable,
             warning: None,
             recovery: Recovery::Nothing,
@@ -327,7 +243,11 @@ impl Repo {
             upgraded: std::sync::atomic::AtomicBool::new(false),
             branched: std::sync::atomic::AtomicBool::new(false),
         };
-        repo.recover_refs()?;
+        match pending {
+            Some(Transaction::References) => repo.recover_refs()?,
+            Some(Transaction::Sweep) => repo.recover_sweep()?,
+            _ => {}
+        }
         let (recovery, changes) = match repo.recover() {
             // Published history does not depend on the unresolved working files.
             Err(e) if !writable && e.kind() == crate::ErrorKind::Conflict => {

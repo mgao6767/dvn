@@ -118,7 +118,7 @@ impl Repo {
             // 0.8.0 could record just the files of a resolution. Keep a
             // published merge stable, never a stray copy from a failed push.
             let old = commit.id()?;
-            if self.commit_obj(old).is_ok() && self.kept(false)?.contains(&old) {
+            if self.commit_obj(old).is_ok() && self.kept_commits()?.contains(&old) {
                 return Ok(Some(hex(&old)));
             }
             // A resolution can itself have a history. Preserve corrections
@@ -194,7 +194,7 @@ impl Repo {
         };
         if !self.git.merges.contains_key(&id)
             && !self.starts().contains(&id)
-            && !self.kept(false)?.contains(&id)
+            && !self.kept_commits()?.contains(&id)
         {
             return Ok(None);
         }

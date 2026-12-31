@@ -454,12 +454,11 @@ impl Repo {
         });
         let new = same.is_none();
         if new {
-            let key = self.stage_stored(&mut state)?;
-            self.switch_logged(key, state, action)?;
+            let staged = self.stage_stored(state)?;
+            self.publish_state(staged, action)?;
         } else if state.tracked != self.state.tracked || state.staged != self.state.staged {
             // A checkout leaves no status hints. This scan just verified fresh ones.
-            let key = self.stage_state(&mut state)?;
-            self.switch(key, state)?;
+            self.save_state(state, None)?;
         }
         // HEAD is durable. A retry can finish the lock without a second commit.
         let lock_written = match seen {

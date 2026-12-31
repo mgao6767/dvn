@@ -2,7 +2,7 @@
 use crate::{
     Error, Repo, Result, bad,
     format::*,
-    model::{Commit, HEADS, Settings, State},
+    model::{HEADS, Settings},
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -200,11 +200,15 @@ impl Repo {
             };
             let what = match &doing {
                 Some(doing) => doing.clone(),
-                None if was.1 != *head || head.is_none() => format!(
-                    "checkout: moving from {} to {}",
-                    name(&was.1, was.0),
-                    name(head, tip)
-                ),
+                None if was.1 != *head || head.is_none() => {
+                    let mut from = name(&was.1, was.0);
+                    // Keep the delimiter inside the 150-character subject.
+                    // A branch cannot contain "..", even in older repositories.
+                    if from.len() > 120 {
+                        from = format!("{}...{}", &from[..48], blake3::hash(from.as_bytes()));
+                    }
+                    format!("checkout: moving from {from} to {}", name(head, tip))
+                }
                 None => "moved".into(),
             };
             self.note_move(&self.db.join(FILE), was.0, tip, time, &what)
@@ -282,27 +286,10 @@ impl Repo {
         all.sort();
         Ok(all)
     }
-    /// Where the commits start that the state names: by a branch, a tag or `HEAD`, as
-    /// stashed, or as part of a sequence that is under way.
-    pub(crate) fn protected_starts(&self, state: &State) -> Result<Vec<Id>> {
-        let mut starts = state.branch_tips();
-        // A damaged tag can be the only name keeping a history alive.
-        starts.extend(self.tags_by_commit()?.into_keys());
-        Ok(Self::with_pending(state, starts))
-    }
-    fn with_pending(state: &State, mut starts: Vec<Id>) -> Vec<Id> {
-        starts.extend(&state.stash);
-        if let Some(sequence) = &state.sequence {
-            starts.push(sequence.from);
-            starts.extend(&sequence.todo);
-            starts.extend(sequence.rebase.as_ref().map(|(_, onto)| *onto))
-        }
-        starts
-    }
     /// Older versions could collect a commit and leave its reflog entry.
     /// Only an absent record can be ignored during verification. Read and
     /// check every remaining record, including one with no other name.
-    fn logged_starts(&self, seen: &HashSet<Id>, strict: bool) -> Result<Vec<Id>> {
+    pub(crate) fn logged_starts(&self, seen: &HashSet<Id>, strict: bool) -> Result<Vec<Id>> {
         let mut starts = Vec::new();
         let mut known = HashSet::new();
         let mut files = vec![self.db.join(FILE)];
@@ -330,51 +317,33 @@ impl Repo {
         }
         Ok(starts)
     }
-    /// Walk all named history first. A second walk from the reflogs
-    /// shares the marks and counts only what the reflogs alone keep.
-    pub(crate) fn walk_kept(
-        &self,
-        strict: bool,
-        mut read: impl FnMut(Id) -> Result<Commit>,
-        mut visit: impl FnMut(Id, &Commit),
-    ) -> Result<u64> {
-        let mut seen = HashSet::new();
-        let starts = if strict {
-            self.protected_starts(&self.state)?
-        } else {
-            Self::with_pending(&self.state, self.starts())
-        };
-        self.walk_history(&starts, &mut seen, &mut read, &mut visit)?;
-        let named = seen.len();
-        self.walk_history(&self.logged_starts(&seen, strict)?, &mut seen, read, visit)?;
-        Ok((seen.len() - named) as u64)
-    }
-    /// Roots for damage reporting, which continues past an unreadable commit.
-    pub(crate) fn kept_starts(&self) -> Result<Vec<Id>> {
-        let mut starts = self.protected_starts(&self.state)?;
-        starts.extend(self.logged_starts(&starts.iter().copied().collect(), true)?);
-        Ok(starts)
-    }
-    pub(crate) fn kept(&self, strict: bool) -> Result<Vec<Id>> {
-        let mut ids = Vec::new();
-        self.walk_kept(strict, |id| self.commit_obj(id), |id, _| ids.push(id))?;
-        Ok(ids)
-    }
     /// What `HEAD` named before the last time it went elsewhere: a branch, or the ID of a
     /// commit. It is what `-` stands for.
     pub fn previous(&self) -> Result<Option<String>> {
-        self.previous_checkout(0)
+        Ok(self.previous_checkout(0)?.map(|(name, _)| name))
     }
-    pub(crate) fn previous_checkout(&self, n: usize) -> Result<Option<String>> {
+    pub(crate) fn previous_checkout(&self, n: usize) -> Result<Option<(String, Id)>> {
         let entries = self.reflog_entries(false)?;
-        Ok(entries
+        let previous = entries
             .iter()
             .rev()
-            .filter_map(|entry| {
-                let rest = entry.what.strip_prefix("checkout: moving from ")?;
-                Some(rest.split_once(" to ")?.0.to_string())
-            })
-            .nth(n))
+            .filter_map(|entry| entry.what.strip_prefix("checkout: moving from "))
+            // Count even a truncated entry from an older writer. Skipping it
+            // would silently select a different checkout.
+            .nth(n)
+            .and_then(|rest| rest.split_once(" to ").map(|(from, _)| from));
+        let previous = match previous.and_then(|name| name.split_once("...")) {
+            Some((prefix, digest)) => self.state.branch_names().find(|name| {
+                name.starts_with(prefix)
+                    && blake3::hash(name.as_bytes()).to_hex().as_str() == digest
+            }),
+            None => previous,
+        };
+        // A deleted branch must not become a remote guess or a tag.
+        Ok(previous.and_then(|name| {
+            let id = self.state.branch(name).or_else(|| parse(name).ok())?;
+            Some((name.to_owned(), id))
+        }))
     }
     /// The file of the reflog that a name means: `HEAD`, or a branch of this repository.
     fn log_named(&self, name: &str) -> Result<PathBuf> {

@@ -2,6 +2,7 @@ use crate::{
     Reclaimed, Repo, Result,
     format::*,
     history::{Cache, Trees},
+    repo::Transaction,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -41,6 +42,7 @@ fn staged_file(entry: &fs::DirEntry, disposable: fn(&str) -> bool) -> std::io::R
 /// A transfer owns its records or packs, never a whole directory tree.
 pub(crate) struct Scratch {
     path: PathBuf,
+    directory: fs::File,
     disposable: fn(&str) -> bool,
 }
 
@@ -64,7 +66,12 @@ impl Scratch {
         }
         #[cfg(not(unix))]
         fs::create_dir(&path)?;
-        Ok(Self { path, disposable })
+        let directory = open_directory(&path)?;
+        Ok(Self {
+            path,
+            directory,
+            disposable,
+        })
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -84,8 +91,9 @@ impl Scratch {
         })
     }
 
-    fn clear(&self) -> std::io::Result<()> {
-        if crate::paths::link(&self.path.symlink_metadata()?) {
+    fn clear(&self) -> Result<()> {
+        // A replacement directory can hold ordinary files with valid record names.
+        if !crate::scan::same_file(&self.directory, &open_directory(&self.path)?)? {
             return Ok(());
         }
         for entry in fs::read_dir(&self.path)? {
@@ -94,7 +102,8 @@ impl Scratch {
                 fs::remove_file(entry.path())?;
             }
         }
-        fs::remove_dir(&self.path)
+        fs::remove_dir(&self.path)?;
+        Ok(())
     }
 }
 
@@ -136,11 +145,90 @@ pub(crate) struct Reachable {
     held: u64,
 }
 
+impl Reachable {
+    /// A loose tag can give an otherwise abandoned commit a name
+    /// without moving HEAD. No new root may be missing from the walk.
+    fn check_tags(&self, repo: &Repo) -> Result<()> {
+        if repo
+            .tags_by_commit()?
+            .keys()
+            .any(|id| !self.commits.contains(id))
+        {
+            return Err(crate::Error::conflict(
+                "a tag now protects history outside the collection plan. Run gc again",
+            )
+            .named("repository-busy"));
+        }
+        Ok(())
+    }
+}
+
+/// The exact paths discovered by a walk of the current catalogue.
+/// Enumerate them again if publication adopts any previously loose packs.
+#[derive(Default)]
+struct Garbage {
+    files: Vec<PathBuf>,
+    dirs: Vec<PathBuf>,
+    bytes: u64,
+}
+
+impl Garbage {
+    fn sweep(self, repo: &Repo, objects: &Reachable, graph: Cache) -> Result<()> {
+        repo.check_transaction(None)?;
+        // A saved walk may hold a copy of a commit being pruned.
+        let commits = repo.db.join("commits");
+        let prune = self.files.iter().any(|p| p.parent() == Some(&commits));
+        graph.maintain(repo, prune)?;
+        if self.files.is_empty() && self.dirs.is_empty() {
+            return Ok(());
+        }
+
+        // A new opener retires this sweep before it can give an abandoned
+        // object a name. Check the small claim before each deletion instead
+        // of listing every tag for every commit.
+        let sweep = Transaction::Sweep.record(repo, unique().as_bytes())?;
+        objects.check_tags(repo)?;
+        for path in self.files {
+            repo.check_transaction(Some(sweep))?;
+            fs::remove_file(path)?;
+            stop("gc-sweep");
+        }
+        for dir in self.dirs {
+            repo.check_transaction(Some(sweep))?;
+            fs::remove_dir(dir)?;
+        }
+        for dir in COLLECTED {
+            sync_dir(&repo.db.join(dir))?;
+        }
+        sweep.retire(repo)
+    }
+}
+
+const COLLECTED: [&str; 7] = [
+    "states",
+    "commits",
+    "manifests",
+    "packs",
+    "tmp",
+    "transactions",
+    "",
+];
+
 impl Repo {
+    /// A sweep has no moves to undo. Never resume an old deletion list.
+    pub(crate) fn recover_sweep(&self) -> Result<()> {
+        let kind = Transaction::Sweep;
+        let bytes = read_small(&kind.path(&self.db))?;
+        if !std::str::from_utf8(&bytes).is_ok_and(generated_name) {
+            return Err(crate::bad("invalid collection marker"));
+        }
+        kind.journal(&bytes).retire(self)
+    }
+
     pub(crate) fn reachable(&self, mut graph: Option<&mut Cache>) -> Result<Reachable> {
         let mut keys = HashMap::new();
         let mut order = Vec::new();
-        let held = self.walk_kept(
+        let (commits, held) = self.walk_kept(
             true,
             |id| match &mut graph {
                 Some(cache) => cache.original(self, id),
@@ -155,6 +243,7 @@ impl Repo {
             cache.retain(&keys);
         }
         let mut objects = Reachable {
+            commits,
             held,
             ..Default::default()
         };
@@ -176,7 +265,6 @@ impl Repo {
                     .extend(tree.values().copied().filter(|f| files.insert(*f)));
             }
         }
-        objects.commits = keys.into_keys().collect();
         // What the index holds may have no commit yet.
         objects.files.extend(
             self.state
@@ -205,66 +293,34 @@ impl Repo {
         let plan = source.plan(&live.direct)?;
         let groups = plan.groups;
         let reduction = self.state.packs.len() - groups.len();
-        let (mut garbage, mut empty_dirs, stale_bytes) = self.garbage(&objects)?;
-        let stale_count = garbage.len();
+        let mut garbage = self.garbage(&objects)?;
+        let stale_count = garbage.files.len();
+        let stale_bytes = garbage.bytes;
         // Per removed segment: pack header/footer, framed index/count/digest, state ID.
         let savings =
             plan.dead_bytes + reduction as u64 * (56 + 56 + 32 + if self.compact { 32 } else { 0 });
-        if !dry {
-            let tmp = self.db.join("tmp");
-            let catalogue = if savings > 0 {
-                source.consolidate(&groups, &live, &tmp)?
-            } else {
-                self.state.packs.clone()
-            };
-            if savings > 0 || catalogue != self.state.packs {
-                let load = |catalogue: &[Id]| -> Result<crate::pack::Store> {
-                    let packs = self.db.join("packs");
-                    let store = crate::pack::Store::open(
-                        &packs,
-                        catalogue,
-                        self.profile,
-                        self.compact,
-                        self.limits,
-                    )?;
-                    Ok(store.with_dense(self.dense))
-                };
-                let candidate = load(&catalogue)?;
-                self.verify_files(&candidate, &mut objects)?;
-                stop("gc-sealed");
+        if let Some(graph) = graph {
+            if savings > 0 {
                 let mut state = self.state.clone();
-                state.packs = catalogue;
-                let key = self.stage_state(&mut state)?;
-                self.switch(key, state)?;
-                // Failed earlier compactions may have left the very pack just adopted.
-                // Derive the sweep list again from the published catalogue.
-                (garbage, empty_dirs, _) = self.garbage(&objects)?;
+                state.packs = source.consolidate(&groups, &live, &self.db.join("tmp"))?;
+                stop("gc-sealed");
+                let staged = self.stage_state(state)?;
+                self.switch_refs(staged, None, None, |repo, proposed| {
+                    repo.verify_files(&repo.store_for(proposed)?, &mut objects)?;
+                    objects.check_tags(repo)
+                })?;
+                // Reopen the published files by name before retiring their
+                // predecessors. Compact indexes cover the physical bytes.
+                // Raw packs have only the individual chunk IDs.
+                self.check_replacements(&mut objects).map_err(|e| {
+                    e.told(|why| {
+                        format!("the new catalogue was published but cleanup stopped: {why}")
+                    })
+                })?;
+                garbage = self.garbage(&objects)?;
             }
             drop(source);
-            // A saved walk may hold a copy of a commit being pruned.
-            let commits = self.db.join("commits");
-            let prune = garbage.iter().any(|p| p.parent() == Some(&commits));
-            if let Some(graph) = graph {
-                graph.maintain(self, prune)?;
-            }
-            for p in garbage {
-                fs::remove_file(&p)?;
-                stop("gc-sweep");
-            }
-            for dir in empty_dirs {
-                fs::remove_dir(dir)?
-            }
-            for d in [
-                "states",
-                "commits",
-                "manifests",
-                "packs",
-                "tmp",
-                "transactions",
-                "",
-            ] {
-                sync_dir(&self.db.join(d))?;
-            }
+            garbage.sweep(self, &objects, graph)?;
         }
         Ok(Reclaimed {
             dry,
@@ -275,22 +331,21 @@ impl Repo {
             held: objects.held,
         })
     }
-    fn garbage(&self, objects: &Reachable) -> Result<(Vec<PathBuf>, Vec<PathBuf>, u64)> {
+    fn check_replacements(&self, objects: &mut Reachable) -> Result<()> {
+        let store = self.store()?;
+        if self.compact {
+            store.verify_physical()
+        } else {
+            self.verify_files(&store, objects).map(drop)
+        }
+    }
+
+    fn garbage(&self, objects: &Reachable) -> Result<Garbage> {
         // The directory can report a different spelling of a live ID
         // from the one used to open it on a case-insensitive filesystem.
         let packs: HashSet<_> = self.state.packs.iter().copied().collect();
-        let mut garbage: Vec<PathBuf> = Vec::new();
-        let mut empty_dirs = Vec::new();
-        let mut bytes = 0u64;
-        for dir in [
-            "states",
-            "commits",
-            "manifests",
-            "packs",
-            "tmp",
-            "transactions",
-            "",
-        ] {
+        let mut garbage = Garbage::default();
+        for dir in COLLECTED {
             for item in fs::read_dir(self.db.join(dir))? {
                 let item = item?;
                 let path = item.path();
@@ -314,10 +369,10 @@ impl Repo {
                     }
                     if recognised {
                         for (p, n) in staged {
-                            garbage.push(p);
-                            bytes += n;
+                            garbage.files.push(p);
+                            garbage.bytes += n;
                         }
-                        empty_dirs.push(path);
+                        garbage.dirs.push(path);
                     }
                     continue;
                 }
@@ -332,12 +387,12 @@ impl Repo {
                         _ => false,
                     };
                 if stale && item.file_type()?.is_file() {
-                    bytes += item.metadata()?.len();
-                    garbage.push(path)
+                    garbage.bytes += item.metadata()?.len();
+                    garbage.files.push(path)
                 }
             }
         }
-        Ok((garbage, empty_dirs, bytes))
+        Ok(garbage)
     }
 }
 
@@ -352,6 +407,31 @@ fn incoming_records_are_checked_before_reuse() {
     fs::write(&path, frame(b'T', b"other").unwrap()).unwrap();
     assert!(dir.put(b'T', b"tree").is_err());
     assert_eq!(fs::read(path).unwrap(), frame(b'T', b"other").unwrap());
+}
+
+#[test]
+fn transfer_cleanup_removes_its_own_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let scratch = Scratch::incoming(tmp.path()).unwrap();
+    let path = scratch.path().to_owned();
+    scratch.put(b'T', b"tree").unwrap();
+    drop(scratch);
+    assert!(!path.exists());
+}
+
+#[test]
+fn transfer_cleanup_leaves_a_replacement_directory_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let scratch = Scratch::incoming(tmp.path()).unwrap();
+    let path = scratch.path().to_owned();
+    let id = hex(&scratch.put(b'T', b"tree").unwrap());
+    let moved = tmp.path().join("moved");
+    fs::rename(&path, &moved).unwrap();
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join(&id), b"independent").unwrap();
+    drop(scratch);
+    assert_eq!(fs::read(path.join(&id)).unwrap(), b"independent");
+    assert!(moved.join(id).is_file());
 }
 
 #[test]

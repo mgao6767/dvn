@@ -2,10 +2,10 @@
 use super::{
     Change, Location, Mount, Plan,
     export::prepare_parents,
-    journal::{self, FOLDER},
-    move_synced,
+    journal::{self, Markers, REBUILDING, Stage},
+    move_synced, staged_file,
 };
-use crate::{Error, Recovery, Repo, Result, bad, format::*, paths, scan};
+use crate::{Error, Recovery, Repo, Result, bad, format::*, paths, sink::Steady};
 use std::{fs, path::Path};
 
 /// An external stage can disappear along with its parent directory.
@@ -36,26 +36,96 @@ fn external_stage(root: &Path, stage: &Path, mount: Option<Mount>, path: &str) -
     }
 }
 
+fn discard_partial(stage: &Path) -> Result<()> {
+    let partial = stage.join(REBUILDING);
+    if partial.try_exists()? {
+        fs::remove_file(partial)?;
+    }
+    Ok(())
+}
+
+/// Rollback runs backwards. Once the original is verified in place,
+/// even a conflict at an earlier path must leave later edits alone.
+fn original_in_place(dir: &Path, markers: &mut Markers, n: usize) -> Result<()> {
+    if let Some(at) = markers.next
+        && at > n
+    {
+        journal::move_progress(dir, at, n)?;
+        markers.next = Some(n);
+        stop(&format!("returned-{n}"));
+    }
+    Ok(())
+}
+
 impl Repo {
-    /// A directory that disappeared on the right volume may just have
-    /// moved. Its backups can still be the only copies of unsaved edits.
-    fn check_missing_backups(&self, missing: &[(&str, Id)]) -> Result<()> {
-        if missing.is_empty() {
-            return Ok(());
+    /// No backup may mean that installation never reached this file, or
+    /// that a previous rollback already returned it. Leave later edits alone.
+    fn recover_missing_backup(
+        &self,
+        path: &str,
+        old: Id,
+        next: Option<usize>,
+        n: usize,
+        backup: &Path,
+    ) -> Result<bool> {
+        if next.is_some_and(|at| n >= at) {
+            return Ok(false);
         }
-        let head = self.tree(self.state.tip)?;
-        for &(path, old) in missing {
-            if head.get(path) != Some(&old) && self.state.staged.get(path) != Some(&old) {
-                return Err(Error::conflict(format!(
-                    "the missing checkout directory may hold the only copy of {path}"
-                ))
-                .named("recovery-blocked")
-                .about(path)
-                .next("put the original directory back and retry", "dvn recover"));
+        if self.working_id(path, None)? == Some(old) {
+            if next.is_some() {
+                // A previous rollback may have stopped after renaming the
+                // backup but before syncing either side of the move.
+                sync_dir(backup.parent().unwrap())?;
+                sync_dir(self.root.join(path).parent().unwrap())?;
             }
+            return Ok(false);
         }
-        drop(head);
-        self.check_saved(&self.store()?, missing.iter().copied())
+        if next.is_none() {
+            // Earlier journals cannot prove we touched this path.
+            return Err(
+                Error::conflict(format!("cannot locate the original of {path}"))
+                    .named("recovery-blocked")
+                    .about(path)
+                    .next(
+                        "put the original file or backup back and retry",
+                        "dvn recover",
+                    ),
+            );
+        }
+        self.rebuild_backup(path, old, backup)?;
+        stop(&format!("recovered-backup-{n}"));
+        Ok(true)
+    }
+
+    /// Recreate a lost backup only from a named, saved version. Publish
+    /// it under the ordinary backup name so retries use the same checks.
+    fn rebuild_backup(&self, path: &str, old: Id, backup: &Path) -> Result<()> {
+        if self.state.staged.get(path) != Some(&old)
+            && self.tree(self.state.tip)?.get(path) != Some(&old)
+        {
+            return Err(Error::conflict(format!(
+                "the missing checkout backup may hold the only copy of {path}"
+            ))
+            .named("recovery-blocked")
+            .about(path)
+            .next(
+                "put the original backup or directory back and retry",
+                "dvn recover",
+            ));
+        }
+        let stage = backup.parent().unwrap();
+        if !stage.try_exists()? {
+            prepare_parents(&self.root, path)?;
+            fs::create_dir(stage)?;
+            sync_dir(stage.parent().unwrap())?;
+        }
+        let (file, mut tmp) = temporary(stage.join(REBUILDING))?;
+        let mut writer = Steady::new(file, &tmp);
+        self.restore(&self.store()?, old, self.shares().both(), None, &mut writer)?;
+        writer.finish()?.sync_all()?;
+        stop("rebuilt");
+        install_temporary(&mut tmp, backup, false)?;
+        sync_dir(stage)
     }
 
     /// Pass the published changes to the Git lock check on open. It must
@@ -68,138 +138,169 @@ impl Repo {
         if !active.try_exists()? {
             return Ok((Recovery::Nothing, Vec::new()));
         }
-        let plan = Plan::load(&self.db)?;
+        self.check_ownership()?;
+        let (plan, journal) = Plan::load(&self.db)?;
         let published = self.state_id == plan.new;
         if !published && self.state_id != plan.old {
             return Err(bad("journal does not match HEAD"));
         }
         let dir = plan.directory(self);
-        let metadata = fs::symlink_metadata(&dir)?;
-        if !metadata.is_dir() || paths::link(&metadata) {
-            return Err(bad("invalid recovery directory"));
+        let mut markers = plan.markers(self)?;
+        // A retry can find the real backup back in place. Discard any
+        // incomplete reconstruction even when we no longer need it.
+        if !published && markers.next.is_some() {
+            discard_partial(&dir)?;
         }
-        let folder = dir.join(FOLDER);
-        if self.apart && folder.try_exists()? {
-            let was = read_small(&folder)?;
-            let was = Path::new(std::str::from_utf8(&was).map_err(|_| bad("invalid folder"))?);
-            // A folder that is gone was moved here.
-            if was.is_dir() && was != self.root.canonicalize()? {
-                let was = was.display().to_string();
-                return Err(Error::conflict(format!(
-                    "a checkout was interrupted in {was}. Open the repository with that folder first"
-                ))
-                .named("recovery-blocked")
-                .about(was));
-            }
-        }
-        let (marker, records_preparation) = plan.preparation(&dir);
-        // A marker can authorize withdrawing a working file. Check it
-        // before touching any path, including when the link is dangling.
-        let marked = match fs::symlink_metadata(&marker) {
-            Ok(m) if m.is_file() && !paths::link(&m) && m.len() == 0 => true,
-            Ok(_) => {
-                return Err(bad(format!(
-                    "invalid checkout marker: {}",
-                    marker.display()
-                )));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(e) => return Err(e.into()),
-        };
-        let prepared = records_preparation && marked;
-        let conflict = |p: &str, stage: &Path| {
-            Error::conflict(format!(
-                "an interrupted checkout cannot be undone, because {p} changed since. Move it to a new name first. What it was before is in {}",
-                stage.display()
-            ))
-            .named("recovery-blocked")
-            .about(p)
-            .next("then put it back", "dvn recover")
-        };
-        let mut missing = Vec::new();
         for (n, c) in plan.changes.iter().enumerate().rev() {
             let files = plan.stage(self, n);
             let stage = &files.dir;
             if let Location::External(mount) = c.stage {
-                if !external_stage(&self.root, stage, mount, &c.path)? {
-                    if !published && let Some(old) = c.old {
-                        missing.push((c.path.as_str(), old));
-                    }
+                if !external_stage(&self.root, stage, mount, &c.path)?
+                    && (published || c.old.is_none() || markers.next.is_some_and(|at| n >= at))
+                {
                     continue;
                 }
                 if !published {
                     paths::inspect(&self.root, &c.path)?;
-                }
-            }
-            let backup = files.backup();
-            let temp = files.target();
-            let has_backup = backup.try_exists()?;
-            if has_backup {
-                let file = open_record(&backup)?;
-                let mut builder = crate::pages::Builder::new(self.profile, None);
-                scan::stream(file, self.profile, |i, b| builder.push(i, b.len() as u32))?;
-                if Some(builder.finish()?) != c.old {
-                    return Err(conflict(&c.path, stage));
+                    if markers.next.is_some() {
+                        discard_partial(stage)?;
+                    }
                 }
             }
             if published {
-                // The target is in history, so whatever the working path holds now is an
-                // ordinary pending change. Only the superseded backup remains to clean up.
-                if has_backup {
-                    fs::remove_file(&backup)?;
-                    sync_dir(stage)?;
-                }
-            } else if has_backup || (c.old.is_none() && prepared) {
-                // A backup proves that installation began. For additions
-                // only a durable preparation marker can prove as much.
-                let installed = c.new.is_some() && !temp.try_exists()?;
-                if !installed && !has_backup {
-                    continue;
-                }
-                let work = self.root.join(&c.path);
-                let actual = self.working_id(&c.path, None)?;
-                if installed && actual == c.new {
-                    // Reverse the installation. The staged file tells a
-                    // retry to leave even an identical later edit alone.
-                    move_synced(&work, &temp)?;
-                    stop(&format!("withdraw-{n}"));
-                } else if has_backup && actual.is_some() {
-                    return Err(conflict(&c.path, stage));
-                }
-                if has_backup {
-                    prepare_parents(&self.root, &c.path)?;
-                    move_synced(&backup, &work)?;
-                }
+                self.discard_backup(c, &files)?;
+            } else {
+                self.rollback_file(&plan, n, &files, &dir, &mut markers)?;
             }
         }
-        self.check_missing_backups(&missing)?;
-        // Keep staged files until the recovery decision itself is durable.
-        sync_dir(&dir)?;
-        fs::remove_file(&active)?;
-        sync_dir(active.parent().unwrap())?;
-        for (n, c) in plan.changes.iter().enumerate() {
-            let files = plan.stage(self, n);
-            let stage = &files.dir;
-            let p = files.target();
-            if p.try_exists()? {
-                fs::remove_file(p)?
+        if !published && markers.withdrawing {
+            // All working files are settled. Rescuing an edited new-N
+            // removes it from staging. A retry must no longer interpret
+            // that absence as permission to withdraw an addition.
+            if plan.records_additions() {
+                markers.remove_prepared(&dir)?;
+                sync_dir(&dir)?;
+                stop("withdrawn");
             }
-            if c.stage != Location::Repository && stage.try_exists()? {
-                fs::remove_dir(stage)?;
-                sync_dir(stage.parent().unwrap())?
-            }
+            self.check_withdrawals(&plan)?;
         }
-        if marked {
-            fs::remove_file(marker)?;
-        }
-        if folder.try_exists()? {
-            fs::remove_file(folder)?
-        }
-        fs::remove_dir(dir)?;
+        plan.retire(self, journal, markers)?;
         Ok(match published {
             true => (Recovery::Finished, plan.changes),
             false => (Recovery::Undone, Vec::new()),
         })
+    }
+
+    fn check_backup(&self, change: &Change, backup: &Path) -> Result<()> {
+        if Some(staged_file(backup, self.profile)?.0) != change.old {
+            return Err(Error::conflict(format!(
+                "the checkout backup for {} changed: {}",
+                change.path,
+                backup.display()
+            ))
+            .named("recovery-blocked")
+            .about(&change.path)
+            .next(
+                "save the changed backup and put the original back before retrying",
+                "dvn recover",
+            ));
+        }
+        Ok(())
+    }
+
+    /// After publication the working path belongs to the user. Only
+    /// the superseded backup remains to clean up.
+    fn discard_backup(&self, change: &Change, files: &Stage) -> Result<()> {
+        let backup = files.backup();
+        if backup.try_exists()? {
+            self.check_backup(change, &backup)?;
+            fs::remove_file(backup)?;
+            sync_dir(&files.dir)?;
+        }
+        Ok(())
+    }
+
+    fn rollback_file(
+        &self,
+        plan: &Plan,
+        n: usize,
+        files: &Stage,
+        dir: &Path,
+        markers: &mut Markers,
+    ) -> Result<()> {
+        let change = &plan.changes[n];
+        let backup = files.backup();
+        let has_backup = match (backup.try_exists()?, change.old) {
+            (false, Some(old)) => {
+                self.recover_missing_backup(&change.path, old, markers.next, n, &backup)?
+            }
+            (present, _) => present,
+        };
+        if has_backup {
+            // Never take away the working copy without a verified original.
+            self.check_backup(change, &backup)?;
+        } else if change.old.is_some() {
+            return original_in_place(dir, markers, n);
+        } else if !plan.records_additions() || !markers.prepared {
+            return Ok(());
+        }
+
+        let target = files.target();
+        let installed = change.new.is_some() && !target.try_exists()?;
+        if !installed && !has_backup {
+            return Ok(());
+        }
+        if change.new.is_some() {
+            markers.begin_withdrawal(dir)?;
+        }
+        let work = self.root.join(&change.path);
+        let actual = self.working_id(&change.path, None)?;
+        if installed && actual == change.new {
+            // The staged file tells a retry to leave even an identical later edit alone.
+            move_synced(&work, &target)?;
+            stop(&format!("withdraw-{n}"));
+        } else if has_backup && actual.is_some() {
+            return Err(Error::conflict(format!(
+                "an interrupted checkout cannot be undone, because {} changed since. Move it to a new name first. What it was before is in {}",
+                change.path,
+                files.dir.display()
+            ))
+            .named("recovery-blocked")
+            .about(&change.path)
+            .next("then put it back", "dvn recover"));
+        }
+        if has_backup {
+            prepare_parents(&self.root, &change.path)?;
+            stop(&format!("returning-{n}"));
+            // The original can change through an open handle while the
+            // working file is being checked and moved aside.
+            self.check_backup(change, &backup)?;
+            move_synced(&backup, &work)?;
+            original_in_place(dir, markers, n)?;
+        }
+        Ok(())
+    }
+
+    /// An editor can keep writing to a file after recovery has renamed
+    /// it back to new-N. Do not retire the journal over those edits.
+    fn check_withdrawals(&self, plan: &Plan) -> Result<()> {
+        for (n, change) in plan.changes.iter().enumerate() {
+            let target = plan.stage(self, n).target();
+            if target.try_exists()? && Some(staged_file(&target, self.profile)?.0) != change.new {
+                return Err(Error::conflict(format!(
+                    "a file moved aside for {} changed: {}",
+                    change.path,
+                    target.display()
+                ))
+                .named("recovery-blocked")
+                .about(&change.path)
+                .next(
+                    "move the changed file to a safe name and retry",
+                    "dvn recover",
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -219,12 +320,14 @@ mod tests {
         })
         .unwrap();
         let old = repo.state.staged["draft"];
-        let missing = [("draft", old)];
+        let backup = work.join("old-0");
         let file = repo.db.join("manifests").join(hex(&old));
         let original = fs::read(&file).unwrap();
         fs::write(&file, b"damaged").unwrap();
-        assert!(repo.check_missing_backups(&missing).is_err());
+        assert!(repo.rebuild_backup("draft", old, &backup).is_err());
+        assert!(!backup.exists());
         fs::write(&file, original).unwrap();
-        repo.check_missing_backups(&missing).unwrap();
+        repo.rebuild_backup("draft", old, &backup).unwrap();
+        assert_eq!(fs::read(backup).unwrap(), b"staged");
     }
 }

@@ -18,7 +18,7 @@ use crate::{
     buffer::Buffer,
     codec::Form,
     format::*,
-    model::{Commit, HEADS, State, load_tree},
+    model::{Commit, State, load_tree},
     pack::{self, Store},
     pages::Profile,
     remote::{Have, Info, Source},
@@ -132,7 +132,12 @@ pub(crate) struct Web {
 impl Web {
     /// Find the repository that an address names and read what it says of itself.
     /// `client` has asked there before, and no dvn answered it.
-    pub(crate) fn open(mut client: Client, address: &str, limits: Limits) -> Result<Self> {
+    pub(crate) fn open(
+        mut client: Client,
+        address: &str,
+        limits: Limits,
+        repair: bool,
+    ) -> Result<Self> {
         let none = || {
             Error::invalid(format!("{address} holds no repository of dvn"))
                 .named("not-a-repository")
@@ -145,12 +150,12 @@ impl Web {
             Found::Body(body) if body.starts_with(b"RDV ") => Some(body.clone()),
             _ => None,
         };
-        let first = client.maybe("FORMAT", 4096)?;
+        let first = client.probe("FORMAT", 4096)?;
         let format = match header(&first) {
             Some(format) => format,
             None => {
                 client.base += "/.dvn";
-                let second = client.maybe("FORMAT", 4096)?;
+                let second = client.probe("FORMAT", 4096)?;
                 match (header(&second), &first, &second) {
                     (Some(format), _, _) => format,
                     (None, Found::Refused, _) | (None, _, Found::Refused) => {
@@ -167,34 +172,27 @@ impl Web {
             let head = client.needed("HEAD", 4096)?;
             let id = std::str::from_utf8(&head).ok().and_then(|s| parse(s).ok());
             let id = id.ok_or_else(|| bad(format!("{address} has a HEAD that names no state")))?;
-            if let Found::Body(raw) = client.maybe(&format!("states/{}", hex(&id)), MOST)? {
+            if let Some(raw) = client.optional(&format!("states/{}", hex(&id)), MOST)? {
                 state = Some(State::decode(unframe(&raw, b'S', Some(id))?)?);
                 break;
             }
         }
         let state = state.ok_or_else(|| client.gone("states"))?;
-        let tags = match client.maybe(crate::tags::LIST, MOST)? {
-            Found::Body(raw) => crate::tags::listed(&raw).map_err(|e| {
-                e.told(|message| format!("{message}: {}", client.url(crate::tags::LIST)))
-            })?,
-            _ => Vec::new(),
+        let tags = if repair {
+            Vec::new()
+        } else {
+            match client.optional(crate::tags::LIST, MOST)? {
+                Some(raw) => crate::tags::listed(&raw).map_err(|e| {
+                    e.told(|message| format!("{message}: {}", client.url(crate::tags::LIST)))
+                })?,
+                None => Vec::new(),
+            }
         };
-        let forgotten = match client.maybe("forgotten", MOST)? {
-            Found::Body(raw) => crate::forget::parse(&raw)?,
-            _ => BTreeSet::new(),
+        let forgotten = match client.optional("forgotten", MOST)? {
+            Some(raw) => crate::forget::parse(&raw)?,
+            None => BTreeSet::new(),
         };
-        let heads = state.refs.iter();
-        let heads =
-            heads.filter_map(|(name, id)| Some((name.strip_prefix(HEADS)?.to_string(), *id)));
-        let info = Info {
-            profile,
-            compact,
-            bare: state.settings.bare,
-            follows_git: false,
-            head: state.head.clone(),
-            heads: heads.collect(),
-            tags,
-        };
+        let info = Info::from_state(&state, profile, compact, false, tags);
         Ok(Self {
             client,
             address: address.to_string(),
@@ -309,7 +307,7 @@ impl Web {
         let file = if let Some(file) = local {
             file
         } else {
-            if client.part(&path, span.from, &mut bytes)? {
+            if client.part(&path, length, span.from, &mut bytes)? {
                 return Ok(bytes);
             }
             // One at a time: whoever waited here finds the pack that another brought.

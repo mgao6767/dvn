@@ -1,3 +1,5 @@
+#[path = "workflow/collection.rs"]
+mod collection;
 #[path = "workflow/concurrent.rs"]
 mod concurrent;
 #[path = "workflow/differences.rs"]
@@ -32,6 +34,8 @@ mod index;
 mod later;
 mod merge;
 mod remote;
+#[path = "workflow/selection.rs"]
+mod selection;
 struct Sandbox(PathBuf);
 
 #[test]
@@ -48,6 +52,12 @@ fn failed_writes_preserve_working_data_and_report_publication() {
         assert_eq!(out.status.code(), Some(5));
         String::from_utf8(out.stderr).unwrap()
     };
+    // Both attempts prepare the same state. A pre-existing record
+    // can be the result of the first failed directory sync.
+    for _ in 0..2 {
+        fail("record-dir-sync", &["branch", "topic"]);
+        assert_eq!(s.read(".dvn/HEAD"), head);
+    }
     fail("restore-write", &["checkout", "HEAD~1", "--", "."]);
     assert_eq!(s.read("a"), b"updated");
     assert_eq!(s.read("b"), b"updated");
@@ -307,6 +317,54 @@ fn two_versions() -> Sandbox {
     s.ok(&["commit", "-a", "-m", "second"]);
     s
 }
+fn pause_command(command: &mut Command, point: &str) -> std::process::Child {
+    use std::{
+        io::{BufRead, BufReader},
+        process::Stdio,
+    };
+    let mut child = command
+        .env("DVN_TEST_STOP", point)
+        .env("DVN_TEST_WAIT", "1")
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(child.stderr.as_mut().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert_eq!(ready.trim(), point);
+    child
+}
+
+fn resume(mut child: std::process::Child) -> Output {
+    use std::io::Write;
+    child.stdin.take().unwrap().write_all(b"+").unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// Keep a writer on the replacement lock. The first writer still
+/// holds the original, so both would otherwise believe they can publish.
+fn replace_lock(root: &std::path::Path) -> fs::File {
+    let mut options = dvn_core::OpenOptions::default();
+    options.wait = Some(std::time::Duration::ZERO);
+    options.writable = true;
+    let error = dvn_core::Repo::open_by(root, &options).err().unwrap();
+    assert_eq!(error.name, "repository-busy");
+    let lock = root.join(".dvn/lock");
+    fs::rename(&lock, root.join("old-lock")).unwrap();
+    let newer = fs::File::create_new(&lock).unwrap();
+    newer.try_lock().unwrap();
+    newer
+}
+
+fn put_lock_back(root: &std::path::Path) {
+    let lock = root.join(".dvn/lock");
+    fs::rename(&lock, root.join("new-lock")).unwrap();
+    fs::rename(root.join("old-lock"), lock).unwrap();
+}
+
 fn crash(s: &Sandbox, args: &[&str], point: &str) {
     let out = Command::new(env!("CARGO_BIN_EXE_dvn"))
         .args(args)

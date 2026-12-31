@@ -135,12 +135,6 @@ impl Repo {
         let parent = Saved::base(&self.commit_obj(id)?)?;
         Ok((hex(&parent), hex(&id)))
     }
-    /// An empty path list to checkout would mean every file. If only
-    /// the index or the stash changes, publish just that state.
-    fn publish_stash(&mut self, mut state: State) -> Result<()> {
-        let key = self.stage_state(&mut state)?;
-        self.switch(key, state)
-    }
     /// Let `stash@{n}` go, or with None every entry. What only they held is unused then.
     pub fn stash_drop(&mut self, n: Option<u64>) -> Result<Stashed> {
         self.mutation()?;
@@ -154,7 +148,7 @@ impl Repo {
             None => std::mem::take(&mut state.stash).len() as u64,
         };
         if dropped != 0 {
-            self.publish_stash(state)?
+            self.save_state(state, None)?
         }
         Ok(Stashed {
             end: StashEnd::Dropped,

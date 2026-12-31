@@ -216,8 +216,7 @@ impl Repo {
         state.set_tip(Some(tip));
         // The index stays what it is, and is now what the commit has.
         state.staged.clear();
-        let key = self.stage_state(&mut state)?;
-        self.switch_logged(key, state, Some(action))?;
+        self.save_state(state, Some(action))?;
         Ok(done(self, Some(tip), true, count(&head, &index)))
     }
     /// Let the index have files as a commit has them, `HEAD` if none is named. The working
@@ -301,8 +300,7 @@ impl Repo {
         }
         changed.sort_by(|a, b| a.0.cmp(&b.0));
         if state.tracked != self.state.tracked || state.staged != self.state.staged {
-            let key = self.stage_state(&mut state)?;
-            self.switch(key, state)?;
+            self.save_state(state, None)?;
         }
         Ok(changed)
     }
@@ -426,8 +424,7 @@ impl Repo {
                 }
             }
             settle(&mut state);
-            let key = self.stage_state(&mut state)?;
-            self.switch(key, state)?;
+            self.save_state(state, None)?;
         } else {
             // A removal is a checkout that leaves none of these files. Keep
             // the backups until the index that omits them is published.
@@ -457,6 +454,7 @@ impl Repo {
         let to = self.resolve(name)?;
         let action = format!("reset: moving to {name}");
         let was_tip = self.state.tip;
+        let left = self.left_behind(self.state.head.as_deref(), Some(to))?;
         let mut files = Vec::new();
         if mode == Reset::Hard {
             files = self.move_head(self.state.head.clone(), Some(to), true, action)?
@@ -478,16 +476,11 @@ impl Repo {
                     state.tracked.entry(p.clone()).or_insert(None);
                 }
             }
-            let key = self.stage_state(&mut state)?;
-            self.switch_logged(key, state, Some(action))?;
+            self.save_state(state, Some(action))?;
         }
         if let Some(was) = was_tip {
             self.original_head(was);
         }
-        let left = match was_tip {
-            Some(was) if !self.reached()?.contains(&was) => Some(hex(&was)),
-            _ => None,
-        };
         Ok(Moved {
             head: self.head(),
             files,

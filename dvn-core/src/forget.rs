@@ -347,21 +347,7 @@ impl Repo {
             rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
         };
         let manifests = self.db.join("manifests");
-        // Every tree once, the newest first.
-        let trees = || -> Result<Vec<Id>> {
-            let (mut all, mut seen) = (Vec::new(), BTreeSet::new());
-            self.walk_kept(
-                true,
-                |id| self.commit_obj(id),
-                |_, commit| {
-                    if seen.insert(commit.tree) {
-                        all.push(commit.tree)
-                    }
-                },
-            )?;
-            Ok(all)
-        };
-        let trees = trees()?;
+        let trees = self.kept_trees(true)?;
         let mut found: BTreeMap<String, BTreeSet<Id>> = BTreeMap::new();
         let mut known = vec![false; selected.len()];
         let mut stays = BTreeSet::new();

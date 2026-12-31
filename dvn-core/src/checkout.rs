@@ -129,6 +129,20 @@ fn move_synced(from: &Path, to: &Path) -> Result<()> {
     sync_dir(from.parent().unwrap())?;
     sync_dir(to.parent().unwrap())
 }
+
+/// Read a private checkout file without following links. Use the same
+/// byte check for a target, a backup and a file withdrawn during rollback.
+fn staged_file(path: &Path, profile: Profile) -> Result<(Id, scan::Stamp)> {
+    let file = open_record(path)?;
+    let stamp = scan::Stamp::from_file(&file)?;
+    let mut builder = crate::pages::Builder::new(profile, None);
+    scan::stream(file, profile, |i, b| builder.push(i, b.len() as u32))?;
+    if scan::Stamp::from_file(&open_record(path)?)? != stamp {
+        return Err(scan::changed(&path.display().to_string()));
+    }
+    Ok((builder.finish()?, stamp))
+}
+
 fn file_size(dir: &Path, profile: Profile, key: Id, loaded: Option<&Loaded>) -> Result<u64> {
     Ok(Cursor::open_loaded(dir, profile, key, loaded)?.size)
 }
@@ -202,8 +216,7 @@ impl Repo {
             Goal::Switch(..) | Goal::Merge(..) | Goal::Abort | Goal::Pick(..) | Goal::Stash(..)
         );
         if changes.is_empty() && (whole || matches!(selected, Selection::Paths([]))) {
-            let key = self.stage_state(&mut state)?;
-            self.switch_logged(key, state, action)?;
+            self.save_state(state, action)?;
             return Ok(Vec::new());
         }
         let store = self.store()?;
@@ -213,7 +226,7 @@ impl Repo {
                 .filter_map(|c| Some((c.path.as_str(), c.old?)));
             self.check_saved(&store, replaced)?;
         }
-        let plan = self.begin_install(&mut state, changes)?;
+        let (plan, staged_state) = self.begin_install(state, changes)?;
         let staged = self.stage(&store, &plan);
         drop(store);
         if let Err(error) = staged {
@@ -221,23 +234,10 @@ impl Repo {
             self.recover()?;
             return Err(error);
         }
-        if let Some(seen) = &mut seen {
-            // Moving a file changes neither its size nor its time.
-            for (n, c) in plan.changes.iter().enumerate() {
-                let stamp = match c.new {
-                    Some(_) => {
-                        let stage = plan.stage(self, n);
-                        scan::stamp(&stage.dir, &stage.target_name())?
-                    }
-                    None => None,
-                };
-                seen.note(&c.path, stamp.and_then(|stamp| stamp.hint()), c.new)
-            }
-        }
         // From here on, stopping halfway would help nobody.
         let installed = crate::watch::within(None, || {
-            self.replace_files(&plan)?;
-            self.switch_logged(plan.new, state, action)
+            self.replace_files(&plan, &staged_state, seen.as_mut())?;
+            self.publish_state(staged_state, action)
         });
         // Reopen HEAD during recovery if its rename succeeded but directory sync failed.
         if let Err(e) = installed {
@@ -311,24 +311,63 @@ impl Repo {
         }
         Ok(None)
     }
-    /// Recheck each working file just before replacing it. If one changed
-    /// after preflight, recovery can still restore the earlier paths.
-    fn replace_files(&self, plan: &Plan) -> Result<()> {
+    /// Record the intent before the final read, so time spent syncing
+    /// progress cannot hide an edit. Retract it if we never tried the move.
+    fn check_original(&self, c: &Change, dir: &Path, next: usize, n: usize) -> Result<()> {
+        if c.old.is_some() {
+            journal::move_progress(dir, next, n + 1)?;
+            stop(&format!("moving-{n}"));
+        }
+        let error = match self.working_id(&c.path, None) {
+            Ok(actual) if actual == c.old => return Ok(()),
+            Ok(_) => scan::changed(&c.path),
+            Err(error) => error,
+        };
+        if c.old.is_some() {
+            journal::move_progress(dir, n + 1, next)?;
+        }
+        Err(error)
+    }
+
+    fn replace_files(
+        &self,
+        plan: &Plan,
+        staged: &crate::repo::StagedState,
+        mut seen: Option<&mut crate::seen::Seen>,
+    ) -> Result<()> {
         plan.prepared(self)?;
+        staged.verify(self)?;
+        let dir = plan.directory(self);
+        let mut next = 0;
         for (n, c) in plan.changes.iter().enumerate() {
             prepare_parents(&self.root, &c.path)?;
-            if self.working_id(&c.path, None)? != c.old {
-                return Err(scan::changed(&c.path));
-            }
             let work = self.root.join(&c.path);
             let stage = plan.stage(self, n);
+            self.check_original(c, &dir, next, n)?;
             if c.old.is_some() {
+                next = n + 1;
                 move_synced(&work, &stage.backup())?;
                 stop(&format!("backup-{n}"))
             }
-            if c.new.is_some() {
-                move_synced(&stage.target(), &work)?;
-                stop(&format!("install-{n}"))
+            // Check the actual staged bytes after the backup, as close
+            // as possible to the rename. A failed check leaves old-N safe.
+            let hint = if let Some(expected) = c.new {
+                let target = stage.target();
+                let (actual, stamp) = staged_file(&target, self.profile)?;
+                if actual != expected {
+                    return Err(bad(format!(
+                        "checkout target for {} does not match its ID",
+                        c.path
+                    )));
+                }
+                move_synced(&target, &work)?;
+                stop(&format!("install-{n}"));
+                stamp.hint()
+            } else {
+                None
+            };
+            if let Some(seen) = &mut seen {
+                seen.note(&c.path, hint, c.new);
             }
         }
         Ok(())
@@ -447,7 +486,7 @@ pub(crate) mod tests {
 
     /// Leave the repository as a checkout does that ends after it moved this file away.
     pub fn interrupt(repo: &Repo, path: &str, new: &str) {
-        let plan = Plan {
+        let mut plan = Plan {
             kind: b'J',
             old: repo.state_id,
             new: [7; 32],
@@ -455,13 +494,15 @@ pub(crate) mod tests {
             changes: vec![Change {
                 path: path.into(),
                 old: repo.working_id(path, None).unwrap(),
-                new: Some([9; 32]),
+                new: None,
                 stage: Location::Repository,
             }],
         };
         let dir = repo.db.join("transactions").join(&plan.dir);
         fs::create_dir(&dir).unwrap();
-        fs::write(dir.join("new-0"), new).unwrap();
+        let target = dir.join("new-0");
+        fs::write(&target, new).unwrap();
+        plan.changes[0].new = Some(staged_file(&target, repo.profile).unwrap().0);
         publish(&repo.db.join("transactions/active"), &plan.bytes().unwrap()).unwrap();
         move_synced(&repo.root.join(path), &dir.join("old-0")).unwrap()
     }

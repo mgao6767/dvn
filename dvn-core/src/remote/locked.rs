@@ -83,7 +83,7 @@ impl Repo {
                 .next("record the data", "dvn commit -m MESSAGE"));
         };
         // A stray object left by an interrupted fetch is not a history.
-        let held: BTreeSet<_> = self.kept(false)?.into_iter().collect();
+        let held = self.kept_commits()?;
         if self.git.missing
             || self.before(&[tip]).map_or(true, |ids| {
                 ids.iter()

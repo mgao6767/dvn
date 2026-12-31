@@ -3,6 +3,12 @@ use super::Repo;
 use crate::{Error, Result, format::*, identity::DataIds, model::*, pages::Profile};
 use std::{collections::BTreeSet, fs};
 
+/// Resolving a collision can already prove that the selected history is kept.
+enum Reachability {
+    Kept,
+    Unknown,
+}
+
 impl Repo {
     /// The commit that a branch names, of here or of a remote, by its short or full name.
     pub(crate) fn named(&self, name: &str) -> Option<Id> {
@@ -43,7 +49,7 @@ impl Repo {
         if rev.starts_with("git:") || self.versions.contains_key(rev) {
             return Err(wrong(format!("{rev} names files and no commit of dvn")));
         }
-        if self.state.tip.is_none() && self.state.refs.is_empty() {
+        if self.state.tip.is_none() && self.state.refs.is_empty() && self.tag_names()?.is_empty() {
             return Err(Error::invalid("there are no commits yet").named("unknown-revision"));
         }
         let crate::revision::Revision { name, steps } = crate::revision::Revision::parse(rev)?;
@@ -71,9 +77,11 @@ impl Repo {
                 },
             },
         };
-        // A short commit ID takes the same steps as a branch or tag.
-        let mut tip = match start {
-            Some(id) => id,
+        // Only a loose ID or ORIG_HEAD can name a commit outside the
+        // protected history. Check the final selection after ^ and ~.
+        let (mut tip, reachability) = match start {
+            Some(id) if name == "ORIG_HEAD" && counted.is_some() => (id, Reachability::Unknown),
+            Some(id) => (id, Reachability::Kept),
             None if (8..=64).contains(&name.len())
                 && name.bytes().all(|b| b.is_ascii_hexdigit()) =>
             {
@@ -115,9 +123,12 @@ impl Repo {
             }
             straight &= which == 1;
         }
+        if self.writable && matches!(reachability, Reachability::Unknown) {
+            self.check_recovered_history(tip)?;
+        }
         Ok(tip)
     }
-    fn by_prefix(&self, rev: &str) -> Result<Id> {
+    fn by_prefix(&self, rev: &str) -> Result<(Id, Reachability)> {
         let wrong = |why: String| {
             Error::invalid(why)
                 .named("unknown-revision")
@@ -129,7 +140,7 @@ impl Repo {
         if let Ok(id) = parse(&prefix)
             && self.commit_obj(id).is_ok()
         {
-            return Ok(id);
+            return Ok((id, Reachability::Unknown));
         }
         let mut matches = BTreeSet::new();
         for id in self.git.merges.keys() {
@@ -151,14 +162,24 @@ impl Repo {
         // Prefer a kept commit to one that lost its last name and
         // has not yet been pruned.
         if matches.len() > 1 {
-            let kept: BTreeSet<_> = self.kept(false)?.into_iter().collect();
-            matches.retain(|id| kept.contains(id) || self.git.merges.contains_key(id));
-            if matches.len() != 1 {
+            let kept = self.kept_commits()?;
+            let mut live = matches
+                .into_iter()
+                .filter(|id| kept.contains(id) || self.git.merges.contains_key(id));
+            let (Some(id), None) = (live.next(), live.next()) else {
                 return Err(wrong(format!("more than one commit starts with {rev}")));
-            }
+            };
+            let reachability = if kept.contains(&id) {
+                Reachability::Kept
+            } else {
+                Reachability::Unknown
+            };
+            return Ok((id, reachability));
         }
-        let found = matches.pop_first();
-        found.ok_or_else(|| wrong(format!("no commit starts with {rev}")))
+        matches
+            .pop_first()
+            .map(|id| (id, Reachability::Unknown))
+            .ok_or_else(|| wrong(format!("no commit starts with {rev}")))
     }
     /// The newest commit whose files have this data ID, or one that starts with it.
     fn with_data(&self, data: &str) -> Result<Id> {
@@ -173,32 +194,38 @@ impl Repo {
             )));
         }
         let prefix = data.to_ascii_lowercase();
-        let mut found: Option<(Id, Id)> = None;
+        let mut found: Option<(Id, Id, i64)> = None;
         let mut ids = DataIds::default();
-        for i in self.kept(false)? {
-            let commit = self.commit_obj(i)?;
-            // A fixed repository also accepts citations made before the two profiles
-            // shared data IDs. Two names for the same tree are never ambiguous.
-            let mut matches = hex(&commit.tree).starts_with(&prefix);
-            if !matches && self.profile == Profile::Fixed {
-                let tree = load_tree(&self.db.join("manifests"), commit.tree)?;
-                let (public, _) = ids.data(self, commit.tree, tree)?;
-                matches = hex(&public).starts_with(&prefix);
-            }
-            if matches {
-                if prefix.len() == 64 {
-                    return Ok(i);
+        // A data citation can become the tip of a published branch. Stashes
+        // and reflogs keep objects for recovery, not for implicit selection.
+        self.walk_history(
+            &self.starts(),
+            &mut Default::default(),
+            |i| {
+                let commit = self.commit_obj(i)?;
+                // A fixed repository also accepts citations made before the two profiles
+                // shared data IDs. Two names for the same tree are never ambiguous.
+                let mut matches = hex(&commit.tree).starts_with(&prefix);
+                if !matches && self.profile == Profile::Fixed {
+                    let tree = load_tree(&self.db.join("manifests"), commit.tree)?;
+                    let (public, _) = ids.data(self, commit.tree, tree)?;
+                    matches = hex(&public).starts_with(&prefix);
                 }
-                match found {
-                    None => found = Some((i, commit.tree)),
-                    Some((_, tree)) if tree != commit.tree => {
-                        return Err(wrong(format!("more than one data ID starts with {data}")));
+                if matches {
+                    match found {
+                        Some((_, tree, _)) if tree != commit.tree => {
+                            return Err(wrong(format!("more than one data ID starts with {data}")));
+                        }
+                        // Equal timestamps must also resolve independently of HEAD.
+                        Some((best, _, time)) if (time, best) >= (commit.time, i) => {}
+                        _ => found = Some((i, commit.tree, commit.time)),
                     }
-                    Some(_) => {}
                 }
-            }
-        }
-        let found = found.map(|(commit, _)| commit);
+                Ok(commit)
+            },
+            |_, _| {},
+        )?;
+        let found = found.map(|(commit, _, _)| commit);
         found.ok_or_else(|| wrong(format!("no commit has the data {data}")))
     }
 }

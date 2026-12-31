@@ -476,20 +476,15 @@ impl Repo {
     pub(crate) fn held(&self, mut wanted: BTreeSet<Id>) -> Result<BTreeSet<Id>> {
         let manifests = self.db.join("manifests");
         let mut held = BTreeSet::new();
-        let mut trees = BTreeSet::new();
         wanted.retain(|file| !self.forgotten.contains(file));
-        for id in self.kept(false)? {
+        for (n, tree) in self.kept_trees(false)?.into_iter().enumerate() {
             if wanted.is_empty() {
                 break;
             }
-            let commit = self.commit_obj(id)?;
-            if !trees.insert(commit.tree) {
-                continue;
-            }
-            for file in crate::model::load_tree(&manifests, commit.tree)?.values() {
+            for file in crate::model::load_tree(&manifests, tree)?.values() {
                 held.extend(wanted.take(file))
             }
-            if trees.len() == 1 {
+            if n == 0 {
                 // This spares most walks through the history for what is not here.
                 wanted.retain(|file| manifests.join(hex(file)).is_file())
             }

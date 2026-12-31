@@ -19,6 +19,16 @@ impl<'a> Ignores<'a> {
     /// Whether the rules leave out this file or folder. The rules of a folder come before
     /// those of the folders above it, as in Git.
     pub fn ignored(&mut self, p: &str, folder: bool) -> bool {
+        // A walk never enters an excluded directory. Explicit paths must
+        // observe the same boundary before considering child negations.
+        for (end, _) in p.match_indices('/') {
+            if self.matches(&p[..end], true) {
+                return true;
+            }
+        }
+        self.matches(p, folder)
+    }
+    fn matches(&mut self, p: &str, folder: bool) -> bool {
         let full = self.root.join(p);
         let mut dir = p;
         loop {
@@ -36,7 +46,7 @@ impl<'a> Ignores<'a> {
                 })
             });
             if let Some(rules) = rules {
-                let found = rules.matched_path_or_any_parents(&full, folder);
+                let found = rules.matched(&full, folder);
                 if found.is_ignore() {
                     return true;
                 }

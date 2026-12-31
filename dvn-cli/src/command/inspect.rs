@@ -468,7 +468,7 @@ fn diff_history(cx: Context<'_>, mut args: DiffArgs) -> Result<i32> {
     }
     // A..B compares the tips. A...B starts at their merge base.
     let range = match &args.revs[..] {
-        [one] => dvn_core::RevisionRange::parse(one),
+        [one] => repo.revision_range(one)?,
         _ => None,
     };
     let three = range.is_some_and(|range| range.symmetric);

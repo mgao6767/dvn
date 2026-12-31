@@ -217,6 +217,14 @@ pub(crate) fn chunk_ids(body: &[u8]) -> Result<&[Id]> {
     Ok(ids)
 }
 
+/// Both push and fetch send the decoded length followed by the stored
+/// payload. The pack writer verifies the content after decoding it.
+pub(crate) fn read_chunk(body: &[u8]) -> Result<(Id, u32, &[u8])> {
+    let (key, rest) = body.split_first_chunk().ok_or_else(confused)?;
+    let (len, payload) = rest.split_first_chunk().ok_or_else(confused)?;
+    Ok((*key, u32::from_le_bytes(*len), payload))
+}
+
 /// The question for the commits that lead to `tips`, not past `stops`.
 pub(crate) fn history(tips: &[Id], stops: &[Id]) -> Vec<u8> {
     // More stops than a message holds only cost commits that come twice.

@@ -7,7 +7,7 @@ use crate::{
     repo::OpenOptions,
     wire::{
         self, BASES, CHUNK, CHUNKS, DEPTHS, DEPTHS_NAMED, DONE, END, FILES, HISTORY, MANY,
-        PUSH_SEEN, Pipe, TREES, chunk_ids, confused, read_ids,
+        PUSH_SEEN, Pipe, TREES, chunk_ids, confused, read_chunk, read_ids,
     },
 };
 use std::{
@@ -208,10 +208,9 @@ pub(super) fn receive(
                         None => next()?,
                     };
                     match tag {
-                        CHUNK if body.len() >= 36 => {
-                            let key: Id = body[..32].try_into().unwrap();
-                            let len = u32::from_le_bytes(body[32..36].try_into().unwrap());
-                            take(key, len, Buffer::copy(&body[36..]))?
+                        CHUNK => {
+                            let (key, len, payload) = read_chunk(&body)?;
+                            take(key, len, Buffer::copy(payload))?
                         }
                         END if remaining == 0 => return Ok(()),
                         _ => return Err(confused()),

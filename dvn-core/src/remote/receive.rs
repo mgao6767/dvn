@@ -155,10 +155,7 @@ impl Repo {
 /// Put a record that was read and checked in another repository into this one.
 fn carry(from: &Path, to: &Records, id: Id, kinds: &[u8]) -> Result<()> {
     let raw = read_small(&from.join(hex(&id)))?;
-    let kind = *raw.get(5).ok_or_else(|| bad("a record is cut short"))?;
-    if !kinds.contains(&kind) {
-        return Err(bad("a record is of another kind than its place says"));
-    }
-    to.put(kind, unframe(&raw, kind, Some(id))?)?;
+    let (kind, payload) = unframe_any(&raw, kinds, id)?;
+    to.put(kind, payload)?;
     Ok(())
 }

@@ -441,16 +441,8 @@ impl Transfer<'_> {
             let path = format!("{folder}/{}", hex(id));
             let raw = client.needed(&path, MOST)?;
             let about = |e: Error| e.told(|message| format!("{message}: {}", client.url(&path)));
-            let kind = *raw
-                .get(5)
-                .ok_or_else(|| about(bad("a record is cut short")))?;
-            if !kinds.contains(&kind) {
-                return Err(about(bad(
-                    "a record is of another kind than its place says",
-                )));
-            }
-            let payload = unframe(&raw, kind, Some(*id)).map_err(about)?.to_vec();
-            Ok((kind, payload))
+            let (kind, payload) = unframe_any(&raw, kinds, *id).map_err(about)?;
+            Ok((kind, payload.to_vec()))
         });
         let mut all = Vec::with_capacity(got.len());
         for (id, got) in ids.iter().zip(got) {

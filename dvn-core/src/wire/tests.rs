@@ -108,6 +108,18 @@ fn chunk_requests_are_bounded_before_lookup() {
 }
 
 #[test]
+fn a_chunk_message_keeps_the_decoded_length_separate_from_the_payload() {
+    let key = [7; 32];
+    let mut body = key.to_vec();
+    body.extend([2, 1, 0, 0]);
+    for end in 0..body.len() {
+        assert_eq!(read_chunk(&body[..end]).unwrap_err().name, "remote-failed");
+    }
+    body.extend(b"stored");
+    assert_eq!(read_chunk(&body).unwrap(), (key, 258, &b"stored"[..]));
+}
+
+#[test]
 fn the_decoder_borrows_the_ids_in_the_message() {
     let body = [[3; 32], [4; 32], [3; 32]];
     let decoded = read_ids(body.as_flattened()).unwrap();

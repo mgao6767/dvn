@@ -67,7 +67,7 @@ fn framed(kind: u8, data: &[u8], key: Id) -> Vec<u8> {
 }
 pub fn unframe(raw: &[u8], kind: u8, expected: Option<Id>) -> Result<&[u8]> {
     let mut r = Reader(raw);
-    if r.take(5)? != MAGIC || r.take(3)? != [kind, 0, 0] {
+    if r.take(MAGIC.len())? != MAGIC || r.take(3)? != [kind, 0, 0] {
         return Err(bad("unsupported or corrupt record header"));
     }
     let n = usize::try_from(r.u64()?).map_err(|_| bad("record too large"))?;
@@ -78,6 +78,17 @@ pub fn unframe(raw: &[u8], kind: u8, expected: Option<Id>) -> Result<&[u8]> {
         return Err(bad("record ID mismatch"));
     }
     Ok(data)
+}
+/// The requested ID can name one of several record kinds, for
+/// example an ordinary commit or a merge. Check both before use.
+pub(crate) fn unframe_any<'a>(raw: &'a [u8], kinds: &[u8], expected: Id) -> Result<(u8, &'a [u8])> {
+    let kind = *raw
+        .get(MAGIC.len())
+        .ok_or_else(|| bad("a record is cut short"))?;
+    if !kinds.contains(&kind) {
+        return Err(bad("a record is of another kind than its place says"));
+    }
+    Ok((kind, unframe(raw, kind, Some(expected))?))
 }
 /// Open an ordinary file without following a link in its last component. Checking the
 /// open handle costs one lookup and leaves no gap between the check and the read.
@@ -459,6 +470,19 @@ pub fn io_fault(point: &str) -> Result<()> {
         .into());
     }
     Ok(())
+}
+
+#[test]
+fn a_transferred_record_must_match_its_kind_and_requested_id() {
+    let payload = b"contents";
+    let raw = frame(b'M', payload).unwrap();
+    let key = id(b'M', payload);
+    assert_eq!(unframe_any(&raw, b"CM", key).unwrap(), (b'M', &payload[..]));
+    assert!(unframe_any(&raw, b"FLN", key).is_err());
+    assert!(unframe_any(&raw, b"CM", id(b'C', payload)).is_err());
+    for end in 0..raw.len() {
+        assert!(unframe_any(&raw[..end], b"CM", key).is_err());
+    }
 }
 
 #[test]

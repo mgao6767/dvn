@@ -3,7 +3,7 @@ use super::{
     PUSH, Pipe, RECORD, TREES, chunk_ids, confused, failure, lost, read_ids,
 };
 use crate::{
-    Error, Repo, Result, bad,
+    Error, Repo, Result,
     format::*,
     model::Commit,
     pack::Store,
@@ -53,12 +53,9 @@ pub(crate) fn answer(
 ) -> Result<()> {
     let record = |dir: &str, id: Id, kinds: &[u8]| -> Result<Vec<u8>> {
         let raw = read_small(&repo.db.join(dir).join(hex(&id)))?;
-        let kind = *raw.get(5).ok_or_else(|| bad("a record is cut short"))?;
-        if !kinds.contains(&kind) {
-            return Err(bad("a record is of another kind than its place says"));
-        }
+        let (kind, payload) = unframe_any(&raw, kinds, id)?;
         let mut body = vec![kind];
-        body.extend(unframe(&raw, kind, Some(id))?);
+        body.extend(payload);
         Ok(body)
     };
     match tag {

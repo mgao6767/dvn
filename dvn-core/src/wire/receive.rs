@@ -4,7 +4,7 @@
 
 use super::{
     BASES, CHUNK, CHUNKS, DEPTHS, DEPTHS_NAMED, END, FAILED, FILES, FORGOTTEN, HISTORY, MANY, Pipe,
-    RECORD, TREES, confused, failure, files, history, read_ids,
+    RECORD, TREES, confused, failure, files, history, read_chunk, read_ids,
 };
 use crate::{
     Result,
@@ -212,13 +212,12 @@ impl Source for Far<'_> {
                 loop {
                     let (tag, body) = pipe.answer()?;
                     match tag {
-                        CHUNK if body.len() >= 36 => {
-                            let key: Id = body[..32].try_into().unwrap();
+                        CHUNK => {
+                            let (key, len, payload) = read_chunk(&body)?;
                             if !wanted.contains(&key) {
                                 return Err(confused());
                             }
-                            let len = u32::from_le_bytes(body[32..36].try_into().unwrap());
-                            take(key, len, Buffer::copy(&body[36..]))?
+                            take(key, len, Buffer::copy(payload))?
                         }
                         END => return Ok(()),
                         _ => return Err(confused()),

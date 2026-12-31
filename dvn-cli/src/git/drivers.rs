@@ -1,8 +1,8 @@
 //! Handle the diff and merge requests Git makes for dvn.lock.
 use super::{
-    files::{data, keep_out, lock},
+    files::{data, lock},
     hooks::{advice, are, open, wrong},
-    names, run,
+    keep_out, names, run,
     setup::leave,
 };
 use crate::answer;

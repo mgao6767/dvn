@@ -306,6 +306,75 @@ fn the_history_is_kept_from_git_as_soon_as_there_is_git() {
 }
 
 #[test]
+fn local_exclusions_end_before_user_rules_appended_later() {
+    let w = World::new();
+    let p = w.folder("paper");
+    p.git(&["init", "-q", "-b", "main"]);
+    p.ok(&["init"]);
+    p.ok(&["git", "on"]);
+    p.write("a.csv", A1);
+    p.ok(&["add", "a.csv"]);
+    let path = ".git/info/exclude";
+    p.write(path, &format!("{}/private.env\n", p.read(path)));
+    p.write("b.csv", B1);
+    p.ok(&["add", "b.csv"]);
+    p.ok(&["git", "off"]);
+    let left = p.read(path);
+    assert!(left.ends_with("/private.env\n"), "{left}");
+    assert!(!left.contains("/a.csv") && !left.contains("/b.csv"));
+    assert!(p.ignored("private.env"));
+}
+
+#[test]
+fn upgrading_an_unterminated_exclude_block_does_not_claim_user_rules() {
+    for extend in [false, true] {
+        let w = World::new();
+        let p = w.folder("paper");
+        p.git(&["init", "-q", "-b", "main"]);
+        p.ok(&["init"]);
+        p.ok(&["git", "on"]);
+        p.write("a.csv", A1);
+        p.ok(&["add", "a.csv"]);
+        let path = ".git/info/exclude";
+        // Older writers left the data block open at the end of the file.
+        let old = p.read(path);
+        let (start, _) = old.split_once("/a.csv").unwrap();
+        p.write(path, &format!("{start}/a.csv\n/private.env\n"));
+        if extend {
+            p.write("b.csv", B1);
+            p.ok(&["add", "b.csv"]);
+        }
+        p.ok(&["git", "off"]);
+        let left = p.read(path);
+        assert!(left.contains("/private.env\n"), "{left}");
+        assert!(!left.contains(".csv"), "{left}");
+        assert!(p.ignored("private.env"));
+    }
+}
+
+#[test]
+fn later_git_exceptions_are_preserved_and_exposed_data_is_reported() {
+    let w = World::new();
+    let p = w.folder("paper");
+    p.git(&["init", "-q", "-b", "main"]);
+    p.ok(&["init"]);
+    p.ok(&["git", "on"]);
+    p.write("a.csv", A1);
+    p.ok(&["add", "a.csv"]);
+    p.write(".gitignore", &format!("{}!b.csv\n", p.read(".gitignore")));
+    p.write("b.csv", B1);
+    let out = p.ok(&["add", "b.csv"]);
+    assert!(!p.ignored("b.csv"));
+    assert!(p.read(".gitignore").ends_with("!b.csv\n"));
+    assert!(
+        out.err.contains("b.csv") && out.err.contains("Git"),
+        "{}",
+        out.all
+    );
+    assert!(p.ok(&["git", "on"]).err.contains("b.csv"));
+}
+
+#[test]
 fn the_history_is_kept_from_git_in_any_folder_of_it() {
     let w = World::new();
     let p = w.folder("paper");

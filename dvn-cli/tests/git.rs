@@ -169,7 +169,7 @@ impl Folder {
             .env("GIT_CONFIG_SYSTEM", &empty)
             .env("GIT_CEILING_DIRECTORIES", &self.home)
             .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_EDITOR", "true")
+            .env("GIT_EDITOR", ":")
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
             .env("GIT_AUTHOR_DATE", "2026-01-02T03:04:05Z")

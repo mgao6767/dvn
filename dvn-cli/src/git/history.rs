@@ -1,8 +1,6 @@
 //! Resolve Git revisions and read the locks that connect their data histories.
 use super::{
-    HEADER, asked, command, failed,
-    files::{bare, excluded, lines, named},
-    git, names, refused, said, started,
+    ask_if_available, asked, command, failed, files::named, git, names, refused, said, started,
 };
 use dvn_core::{Error, Lock, Repo, Result};
 use std::{
@@ -473,34 +471,14 @@ pub fn upgraded(repo: &Repo, json: bool) {
         crate::tell(|paint| paint.soft(line) + "\n")
     }
 }
-// ---- The next commit of Git ----
-
-/// Whether a `.gitignore` differs from the one that Git has only by lines of dvn: no line
-/// is gone, and every new one is for a data file.
-pub(super) fn only_ours(had: &[u8], now: &[u8], ours: &BTreeSet<Vec<u8>>) -> bool {
-    let had = lines(had);
-    let mut left = had.iter().map(|line| bare(line)).peekable();
-    for line in lines(now) {
-        let line = bare(line);
-        if left.peek() == Some(&line) {
-            left.next();
-        } else if !(line.is_empty() || line == HEADER.as_bytes() || ours.contains(line)) {
-            return false;
-        }
-    }
-    left.next().is_none()
-}
 // ---- What the branches of Git name ----
 
 /// The locks at the tips of the branches and tags of Git, each with the name of the branch
 /// or tag. `dvn forget` says which of them name what it takes away.
 pub fn tips(repo: &Repo) -> Result<Vec<(String, Lock)>> {
     let root = repo.root();
-    let Some(_) = excluded(root)? else {
-        return Ok(Vec::new());
-    };
     let format = "--format=%(objectname) %(refname) %(refname:short)";
-    let refs = asked(
+    let Some(refs) = ask_if_available(
         root,
         &[
             "for-each-ref",
@@ -509,7 +487,10 @@ pub fn tips(repo: &Repo) -> Result<Vec<(String, Lock)>> {
             "refs/tags",
             "refs/remotes",
         ],
-    )?;
+    )?
+    else {
+        return Ok(Vec::new());
+    };
     let refs = String::from_utf8_lossy(&refs).into_owned();
     // `origin/HEAD` is another name for a branch that is listed anyway.
     let refs: Vec<_> = refs

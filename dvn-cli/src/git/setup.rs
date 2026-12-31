@@ -1,14 +1,11 @@
 //! Install or remove the integration in a Git working tree.
 use super::{
-    HOOKS, SETTINGS, asked, failed,
-    files::{
-        add_attributes, bare, data, drop_attributes, drop_excluded, exclude, has_lock, ignore,
-        insert, lines, lock, of_git, pattern, read, warn, write,
-    },
+    HOOKS, SETTINGS, around, asked,
+    files::{add_attributes, data, drop_attributes, has_lock, lock, of_git, read, warn, write},
     git,
     history::{in_history, notes_later, upgraded},
     hooks::{Place, add_hook, add_setting, drop_hook, drop_setting},
-    listed, names, refused,
+    ignore, listed, names,
 };
 use crate::answer::{self, Connected, Mark, Shared};
 use dvn_core::{Error, Lock, LockState, Profile, Repo, Result};
@@ -22,9 +19,6 @@ use std::{
 
 /// The folder beside Git's own that `.dvn/.git` points to.
 const SHELTER: &str = "dvn";
-
-/// Starts the line of `info/exclude` for the history.
-const SHELTERED: &str = "# The history of dvn, which Git leaves alone";
 
 /// What that folder says about itself. Git refuses to work in a repository with an
 /// extension that it does not know, and so do the programs that ask Git.
@@ -57,66 +51,23 @@ pub(super) fn shelter_of(db: &Path) -> Option<PathBuf> {
 /// is asked only where something is missing, and nothing is done outside a working tree.
 pub fn shelter(root: &Path) -> Result<()> {
     let db = root.join(".dvn");
-    if shelter_of(&db).is_some() || !root.ancestors().any(|dir| dir.join(".git").exists()) {
+    if shelter_of(&db).is_some() {
         return Ok(());
     }
-    let exclude = ["--git-path", "info/exclude"];
-    let args = [
-        &["rev-parse", "--show-prefix"][..],
-        &exclude,
-        &["--git-path", SHELTER],
-    ]
-    .concat();
-    let out = match git(root, &args) {
-        Err(e) if e.name == "git-not-found" => return Ok(()),
-        out => out?,
+    // First the line: otherwise git add stops at a repository without a commit.
+    let Some(shelter) = ignore::exclude_history(root, SHELTER)? else {
+        return Ok(());
     };
-    if !out.status.success() {
-        return Err(refused(root, &out));
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let all: Vec<&str> = text.lines().collect();
-    let [prefix, exclude, shelter] = all[..] else {
-        return Err(failed("git: rev-parse gave no paths"));
-    };
-    // First the line: without it, `git add` stops at a repository that has no commit.
-    let exclude = root.join(exclude);
-    let line = pattern(&format!("{prefix}.dvn")) + "/";
-    let old = read(&exclude)?.unwrap_or_default();
-    let all = lines(&old);
-    if !all.iter().any(|known| bare(known) == line.as_bytes()) {
-        // Beside the lines for other folders of this Git repository, if there are any.
-        let header = all
-            .iter()
-            .rposition(|line| bare(line) == SHELTERED.as_bytes());
-        let (at, added) = match header {
-            Some(header) => {
-                let block = all[header + 1..].iter();
-                let lines = block.take_while(|line| line.starts_with(b"/")).count();
-                (header + 1 + lines, vec![line])
-            }
-            None => {
-                let apart = all.last().is_some_and(|line| !bare(line).is_empty());
-                let blank = apart.then(String::new);
-                let added = blank.into_iter().chain([SHELTERED.to_string(), line]);
-                (all.len(), added.collect())
-            }
-        };
-        if let Some(folder) = exclude.parent() {
-            fs::create_dir_all(folder)?
-        }
-        write(&exclude, &insert(&old, at, &added), false)?
-    }
     // Then the folder, of which HEAD comes last, and then what points to it.
-    let folder = root.join(shelter);
+    let folder = root.join(&shelter);
     fs::create_dir_all(folder.join("objects"))?;
     fs::create_dir_all(folder.join("refs"))?;
     write(&folder.join("config"), SHELTER_CONFIG.as_bytes(), false)?;
     write(&folder.join("HEAD"), b"ref: refs/heads/none\n", false)?;
     // Git names the folder from here or in full. A path from here still holds when the
     // project is moved.
-    let to = match Path::new(shelter).is_absolute() {
-        true => shelter.to_string(),
+    let to = match Path::new(&shelter).is_absolute() {
+        true => shelter,
         false => format!("../{shelter}"),
     };
     write(
@@ -208,20 +159,21 @@ pub fn on(repo: &mut Repo, cwd: &Path, tables: Option<bool>, json: bool) -> Resu
     };
     let mut done = Connected::new(true);
     done.file(Lock::NAME, mark(first));
-    done.ignored = ignore(repo)?;
+    let data = data(repo);
+    done.ignored = ignore::add_shared(&root, &data)?;
     done.file(".gitignore", mark(!done.ignored.is_empty()));
     done.file(".gitattributes", add_attributes(&root)?);
     for name in HOOKS {
         done.file(&place.hook(name).0, add_hook(&place, name)?)
     }
-    done.file(".git/info/exclude", mark(!exclude(repo)?.is_empty()));
+    done.file(".git/info/exclude", mark(ignore::add_local(&root, &data)?));
     for one in SETTINGS {
         done.settings.push((one.0, add_setting(&root, one)?))
     }
     done.first = first;
     done.outside = !place.own;
     let listed = listed(&root)?;
-    let data = data(repo);
+    ignore::check_ignored(&root, &data, json);
     done.in_history = in_history(&root, &data)?;
     done.in_git = data.into_iter().filter(|p| listed.contains(p)).collect();
     let mut look = vec!["ls-files", "-z", "-m", "-o", "--exclude-standard", "--"];
@@ -293,7 +245,7 @@ pub fn choose(
         .filter_map(|name| repo.path(cwd, name).ok())
         .collect();
     // A lock is of use without Git as well.
-    let in_git = match root.ancestors().any(|dir| dir.join(".git").exists()) {
+    let in_git = match around(root) {
         true => listed(root)?,
         false => BTreeSet::new(),
     };
@@ -329,7 +281,7 @@ pub fn off(cwd: &Path) -> Result<Connected> {
     for name in HOOKS {
         done.file(&place.hook(name).0, drop_hook(&place, name)?)
     }
-    done.file(".git/info/exclude", drop_excluded(root)?);
+    done.file(".git/info/exclude", ignore::drop_excluded(root)?);
     let dropped = SETTINGS.map(|(name, _, mark)| (name, drop_setting(&place, name, mark)));
     for (name, mark) in dropped {
         done.settings.push((name, mark?))

@@ -372,6 +372,40 @@ fn a_lock_that_makes_no_sense_is_refused() {
 }
 
 #[test]
+fn hiding_untracked_files_in_git_status_does_not_hide_the_first_lock() {
+    let w = World::new();
+    let p = w.folder("paper");
+    p.git(&["init", "-q", "-b", "main"]);
+    p.git(&["config", "status.showUntrackedFiles", "no"]);
+    p.ok(&["git", "on"]);
+    p.write("a.csv", A1);
+    p.ok(&["add", "a.csv"]);
+    p.ok(&["commit", "-m", "first"]);
+    assert_eq!(p.git(&["ls-files"]).out, ".gitignore\ndvn.lock\n");
+    assert_eq!(p.git(&["show", ":dvn.lock"]).out, p.read("dvn.lock"));
+    assert_eq!(p.git(&["show", ":.gitignore"]).out, p.read(".gitignore"));
+}
+
+#[test]
+fn a_hidden_ignored_lock_and_partial_gitignore_edit_stay_out_of_the_index() {
+    let w = World::new();
+    let p = w.folder("paper");
+    p.git(&["init", "-q", "-b", "main"]);
+    p.git(&["config", "status.showUntrackedFiles", "no"]);
+    p.write(".gitignore", "/dvn.lock\n");
+    p.git(&["add", ".gitignore"]);
+    p.write(".gitignore", "/dvn.lock\n*.log\n");
+    p.ok(&["git", "on"]);
+    p.write("a.csv", A1);
+    p.ok(&["add", "a.csv"]);
+    let answer = p.ok(&["commit", "-m", "first"]);
+    assert_eq!(answer.err, "");
+    assert_eq!(p.git(&["ls-files"]).out, ".gitignore\n");
+    assert_eq!(p.git(&["show", ":.gitignore"]).out, "/dvn.lock\n");
+    assert!(p.read(".gitignore").contains("*.log\n"));
+}
+
+#[test]
 fn a_commit_puts_the_lock_into_the_next_commit_of_git() {
     let w = World::new();
     let p = project(&w);

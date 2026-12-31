@@ -476,6 +476,79 @@ fn on_uses_the_folder_for_hooks_that_git_names() {
 }
 
 #[test]
+fn commit_does_not_stage_user_rules_or_extra_blank_lines() {
+    for edit in ["/a.csv\n", "\n\n"] {
+        let w = World::new();
+        let p = w.folder("paper");
+        p.git(&["init", "-q", "-b", "main"]);
+        p.write(".gitignore", "*.log\n");
+        p.git(&["add", ".gitignore"]);
+        p.ok(&["init"]);
+        p.ok(&["git", "on"]);
+        p.write(".gitignore", &format!("*.log\n{edit}"));
+        p.write("a.csv", A1);
+        p.write("b.csv", B1);
+        p.ok(&["add", "a.csv", "b.csv"]);
+        let working = p.read(".gitignore");
+        p.ok(&["commit", "-m", "first"]);
+        assert_eq!(p.git(&["show", ":.gitignore"]).out, "*.log\n");
+        assert_eq!(p.read(".gitignore"), working);
+        assert!(p.git(&["show", ":dvn.lock"]).out.contains("a.csv"));
+    }
+}
+
+#[test]
+fn only_git_converted_line_endings_can_be_staged_with_new_rules() {
+    for convert in ["false", "true"] {
+        let w = World::new();
+        let p = w.folder("paper");
+        p.git(&["init", "-q", "-b", "main"]);
+        p.git(&["config", "core.autocrlf", convert]);
+        p.write(".gitignore", "*.log\n");
+        p.git(&["add", ".gitignore"]);
+        p.ok(&["init"]);
+        p.ok(&["git", "on"]);
+        p.write(".gitignore", "*.log\r\n");
+        p.write("a.csv", A1);
+        p.ok(&["add", "a.csv"]);
+        let working = p.read(".gitignore");
+        p.ok(&["commit", "-m", "first"]);
+        assert_eq!(p.read(".gitignore"), working);
+        let index = p.git(&["show", ":.gitignore"]).out;
+        if convert == "true" {
+            assert_eq!(index, working.replace("\r\n", "\n"));
+        } else {
+            assert_eq!(index, "*.log\n");
+        }
+    }
+}
+
+#[test]
+fn removing_data_rules_preserves_matching_user_exclusions() {
+    let w = World::new();
+    let p = w.folder("paper");
+    p.git(&["init", "-q", "-b", "main"]);
+    let path = ".git/info/exclude";
+    p.write(path, "# user\r\n/a.csv\r\n");
+    p.ok(&["init"]);
+    p.ok(&["git", "on"]);
+    p.write("a.csv", A1);
+    p.write("b.csv", B1);
+    p.write("c.csv", C);
+    p.ok(&["add", "a.csv", "b.csv", "c.csv"]);
+    // Git already ignored a. A user later adds their own rule for b.
+    let before = p.read(path);
+    assert!(before.contains("/b.csv\r\n/c.csv\r\n"));
+    let before = format!("{before}# user again\r\n/b.csv");
+    p.write(path, &before);
+    p.ok(&["rm", "--cached", "--", "a.csv", "b.csv"]);
+    let after = before.replace("/b.csv\r\n", "");
+    assert_eq!(p.read(path), after);
+    p.ok(&["git", "off"]);
+    assert_eq!(p.read(path), after.replace("/c.csv\r\n", ""));
+}
+
+#[test]
 fn off_takes_back_what_on_did_but_the_lock() {
     let w = World::new();
     let p = two_branches(&w);
@@ -527,4 +600,71 @@ fn a_repository_with_blocks_of_one_size_has_no_lock() {
     }
     p.write("dvn.lock", "version = 1\n");
     p.refused(&["status"], "unsupported");
+}
+
+#[test]
+fn staging_the_lock_preserves_a_staged_deletion_of_gitignore() {
+    let w = World::new();
+    let p = project(&w);
+    p.git(&["rm", "-q", ".gitignore"]);
+    p.write("data/c.csv", C);
+    p.ok(&["add", "data/c.csv"]);
+    let working = p.read(".gitignore");
+    assert!(working.contains("/data/c.csv"));
+    p.ok(&["commit", "-m", "add c"]);
+    assert_eq!(p.read(".gitignore"), working);
+    assert_eq!(p.git(&["ls-files", ".gitignore"]).out, "");
+    assert!(p.git(&["show", ":dvn.lock"]).out.contains("data/c.csv"));
+}
+
+#[test]
+fn staging_the_lock_leaves_an_unstaged_mode_change_alone() {
+    let w = World::new();
+    let p = w.folder("paper");
+    p.git(&["init", "-q", "-b", "main"]);
+    p.write(".gitignore", "*.log\n");
+    // Give the index an executable file and leave its working copy
+    // non-executable, even on systems where chmod is unavailable.
+    p.git(&["add", "--chmod=+x", ".gitignore"]);
+    p.git(&["commit", "-qm", "rules"]);
+    p.git(&["config", "core.filemode", "true"]);
+    let before = p.git(&["ls-files", "-s", ".gitignore"]).out;
+    assert!(before.starts_with("100755 "));
+    p.ok(&["init"]);
+    p.ok(&["git", "on"]);
+    p.write("a.csv", A1);
+    p.ok(&["add", "a.csv"]);
+    assert!(p.read(".gitignore").contains("/a.csv"));
+    p.ok(&["commit", "-m", "first"]);
+    assert_eq!(p.git(&["ls-files", "-s", ".gitignore"]).out, before);
+    assert!(p.git(&["show", ":dvn.lock"]).out.contains("a.csv"));
+}
+
+#[cfg(unix)]
+#[test]
+fn staging_the_first_lock_respects_the_mode_of_a_new_gitignore() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for filemode in ["true", "false"] {
+        let w = World::new();
+        let p = w.folder("paper");
+        p.git(&["init", "-q", "-b", "main"]);
+        p.git(&["config", "core.filemode", filemode]);
+        p.ok(&["git", "on"]);
+        p.write("a.csv", A1);
+        p.ok(&["add", "a.csv"]);
+        let path = p.dir.join(".gitignore");
+        let rules = p.read(".gitignore");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o744)).unwrap();
+        p.ok(&["commit", "-m", "first"]);
+        assert_eq!(p.read(".gitignore"), rules);
+        assert_ne!(fs::metadata(&path).unwrap().permissions().mode() & 0o100, 0);
+        assert!(p.git(&["show", ":dvn.lock"]).out.contains("a.csv"));
+        let entry = p.git(&["ls-files", "-s", ".gitignore"]).out;
+        if filemode == "true" {
+            assert!(entry.is_empty(), "{entry}");
+        } else {
+            assert!(entry.starts_with("100644 "), "{entry}");
+        }
+    }
 }

@@ -8,11 +8,12 @@ mod drivers;
 mod files;
 mod history;
 mod hooks;
+mod ignore;
 mod setup;
 
 use dvn_core::{Error, Lock, Repo, Result};
-use files::{data, has_lock, pattern, read};
-use history::{Batch, only_ours};
+use files::has_lock;
+use history::Batch;
 use std::{
     collections::BTreeSet,
     io,
@@ -22,13 +23,11 @@ use std::{
 };
 
 pub use drivers::{compare, driver, merge};
-pub use files::{around, include, keep_ignored, keep_out, linked, untracked, warn};
+pub use files::{around, linked, untracked, warn};
 pub use history::{history, lock_at, name, name_commits, notes_later, split, tips, upgraded};
 pub use hooks::hooked;
+pub use ignore::{include, keep_ignored, keep_out};
 pub use setup::{choose, off, on, shelter, shelter_or_warn, start};
-
-/// Starts the lines of `.gitignore` that dvn adds.
-const HEADER: &str = "# Data files, tracked by dvn";
 
 /// The second line keeps the data files that both sides of a merge added.
 const ATTRIBUTES: [&str; 2] = [
@@ -134,6 +133,18 @@ fn asked(folder: &Path, args: &[&str]) -> Result<Vec<u8>> {
     }
 }
 
+/// A lock can travel without Git. Only the absence of Git or a working
+/// tree makes the query optional. Propagate failures from an existing one.
+fn ask_if_available(root: &Path, args: &[&str]) -> Result<Option<Vec<u8>>> {
+    if !around(root) {
+        return Ok(None);
+    }
+    match asked(root, args) {
+        Err(e) if e.name == "git-not-found" => Ok(None),
+        result => result.map(Some),
+    }
+}
+
 /// The files in the index of Git, seen from this folder.
 fn listed(root: &Path) -> Result<BTreeSet<String>> {
     Ok(names(&asked(root, &["ls-files", "-z"])?))
@@ -146,9 +157,39 @@ fn names(out: &[u8]) -> BTreeSet<String> {
         .map(|name| String::from_utf8_lossy(name).into_owned())
         .collect()
 }
+
+/// The fields needed from git status --porcelain=v2 --no-renames -z.
+/// Split only the fixed fields. A parent directory can contain spaces.
+struct Status<'a> {
+    name: &'a [u8],
+    xy: &'a [u8],
+    same_mode: bool,
+}
+
+fn status_entry(entry: &[u8]) -> Option<Status<'_>> {
+    let count = match entry.first()? {
+        b'1' => 9,  // ordinary
+        b'u' => 11, // unmerged
+        b'?' => 2,  // untracked
+        _ => return None,
+    };
+    let fields: Vec<_> = entry.splitn(count, |b| *b == b' ').collect();
+    let (xy, same_mode, path) = match fields.as_slice() {
+        [b"1", xy, _, _, index, work, _, _, path] => (*xy, index == work, *path),
+        [b"u", xy, .., path] => (*xy, false, *path),
+        [b"?", path] => (&b"??"[..], true, *path),
+        _ => return None,
+    };
+    Some(Status {
+        name: path.rsplit(|b| *b == b'/').next()?,
+        xy,
+        same_mode,
+    })
+}
+
 fn staged(repo: &Repo) -> Result<Vec<String>> {
     let root = repo.root();
-    if !has_lock(repo) || !root.ancestors().any(|dir| dir.join(".git").exists()) {
+    if !has_lock(repo) || !around(root) {
         return Ok(Vec::new());
     }
     let ignore = ".gitignore";
@@ -156,9 +197,11 @@ fn staged(repo: &Repo) -> Result<Vec<String>> {
         root,
         &[
             "status",
-            "--porcelain=v1",
+            "--porcelain=v2",
             "-z",
             "--no-renames",
+            // A display preference must not hide a new lock or ignore file.
+            "--untracked-files=all",
             "--",
             Lock::NAME,
             ignore,
@@ -174,32 +217,28 @@ fn staged(repo: &Repo) -> Result<Vec<String>> {
     if !out.status.success() {
         return Err(refused(root, &out));
     }
+    let entries: Vec<_> = out
+        .stdout
+        .split(|b| *b == 0)
+        .filter_map(status_entry)
+        .collect();
     let mut add = Vec::new();
-    // Each entry has the state in the index, the state of the file, a space and the path. A
-    // file that Git ignores is not listed.
-    for entry in out.stdout.split(|b| *b == 0) {
-        let [index, file, b' ', path @ ..] = entry else {
-            continue;
-        };
-        let name = path.rsplit(|b| *b == b'/').next().unwrap_or(path);
-        if name == Lock::NAME.as_bytes() && *file != b' ' {
-            add.insert(0, Lock::NAME)
-        }
-        let new = (*index, *file) == (b'?', b'?');
-        let changed = *file == b'M' && b" MA".contains(index);
-        if name == ignore.as_bytes() && (new || changed) {
-            let had = match new {
-                true => Vec::new(),
-                false => asked(root, &["show", &format!(":./{ignore}")])?,
-            };
-            let now = read(&root.join(ignore))?.unwrap_or_default();
-            let ours = data(repo)
-                .into_iter()
-                .map(|path| pattern(&path).into_bytes());
-            if only_ours(&had, &now, &ours.collect()) {
-                add.push(ignore)
-            }
-        }
+    if entries
+        .iter()
+        .any(|s| s.name == Lock::NAME.as_bytes() && !s.xy.ends_with(b"."))
+    {
+        add.push(Lock::NAME);
+    }
+    // A staged deletion and an untracked replacement produce two entries
+    // for the same name. Adding the replacement would undo the deletion.
+    let mut rules = entries.iter().filter(|s| s.name == ignore.as_bytes());
+    if let Some(rule) = rules.next()
+        && rules.next().is_none()
+        && rule.same_mode
+        && matches!(rule.xy, b"??" | b".M" | b"MM" | b"AM")
+        && ignore::can_stage(repo, rule.xy == b"??")?
+    {
+        add.push(ignore);
     }
     if !add.is_empty() {
         asked(root, &[&["add", "--"][..], &add].concat())?;
@@ -240,7 +279,7 @@ pub fn way_out(root: &Path, e: &mut Error) {
 }
 fn whole_locks(root: &Path) -> Result<Option<Vec<(&'static str, String)>>> {
     let name = Lock::NAME;
-    if !root.ancestors().any(|dir| dir.join(".git").exists()) {
+    if !around(root) {
         return Ok(None);
     }
     // In a commit, or with nothing before the colon, in what is added for the next one.

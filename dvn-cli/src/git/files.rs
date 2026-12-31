@@ -1,11 +1,11 @@
-use super::{ATTRIBUTES, HEADER, asked, git, refused};
+use super::{ATTRIBUTES, asked};
 use crate::answer::Mark;
 use dvn_core::{Error, Lock, Repo, Result};
 use std::{
     collections::BTreeSet,
     fs,
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 // ---- Files of the user, in which a few lines are dvn's ----
@@ -103,20 +103,7 @@ pub(super) fn insert(bytes: &[u8], at: usize, new: &[String]) -> Vec<u8> {
     out.extend(all[at..].concat());
     out
 }
-// ---- .gitignore and .gitattributes ----
-
-/// A pattern for exactly this file, seen from the folder of `.gitignore`.
-pub(super) fn pattern(path: &str) -> String {
-    let mut out = String::from("/");
-    for c in path.chars() {
-        // Paths of dvn have no other character with a meaning, and none ends in a space.
-        if "[*?\\".contains(c) {
-            out.push('\\')
-        }
-        out.push(c)
-    }
-    out
-}
+// ---- Files shared with Git ----
 
 /// Whether this file is Git's business, whoever else tracks it.
 pub(super) fn of_git(path: &str) -> bool {
@@ -150,9 +137,9 @@ pub(super) fn data(repo: &Repo) -> BTreeSet<String> {
     all
 }
 
-/// With a lock, a new file that neither program tracks can be an output
-/// that a script meant to save. Leave out code in Git and both ignore lists.
-pub fn untracked(repo: &Repo) -> Result<Vec<String>> {
+/// Ask Git for the untracked files it would accept, including any
+/// exceptions to ignore rules in a subdirectory.
+pub(super) fn others(root: &Path) -> Result<Vec<u8>> {
     // Git's --exclude-per-directory would replace .gitignore.
     let args = [
         "ls-files",
@@ -161,12 +148,16 @@ pub fn untracked(repo: &Repo) -> Result<Vec<String>> {
         "--exclude-standard",
         "--exclude=.dvn/",
     ];
-    let out = match asked(repo.root(), &args) {
-        Err(e) if e.name == "git-not-found" || e.name == "not-a-repository" => {
-            return Ok(Vec::new());
-        }
-        out => out?,
-    };
+    match asked(root, &args) {
+        Err(e) if e.name == "git-not-found" || e.name == "not-a-repository" => Ok(Vec::new()),
+        out => out,
+    }
+}
+
+/// With a lock, a new file that neither program tracks can be an output
+/// that a script meant to save. Leave out code in Git and both ignore lists.
+pub fn untracked(repo: &Repo) -> Result<Vec<String>> {
+    let out = others(repo.root())?;
     let tracked = data(repo);
     let mut ignores = dvn_core::Ignores::new(repo.root());
     let files = out
@@ -182,35 +173,6 @@ pub fn untracked(repo: &Repo) -> Result<Vec<String>> {
     });
     Ok(files.map(String::from).collect())
 }
-
-/// Let Git ignore the data files. Lines are only added. Returns the files that are new
-/// there.
-pub fn ignore(repo: &Repo) -> Result<Vec<String>> {
-    list_in(&repo.root().join(".gitignore"), "", data(repo))
-}
-
-/// The same in the list of this clone, which does not change with the branch. Otherwise a
-/// file that stays on the disk would be added to Git where `.gitignore` does not name it.
-pub fn exclude(repo: &Repo) -> Result<Vec<String>> {
-    match excluded(repo.root())? {
-        Some((path, prefix)) => {
-            if let Some(folder) = path.parent() {
-                fs::create_dir_all(folder)?
-            }
-            list_in(&path, &prefix, data(repo))
-        }
-        None => Ok(Vec::new()),
-    }
-}
-
-/// The same for data that a lock brings.
-pub fn keep_out(repo: &Repo) -> Result<()> {
-    match has_lock(repo) {
-        true => exclude(repo).map(|_| ()),
-        false => Ok(()),
-    }
-}
-// ---- Who commits ----
 
 /// `Name <email>` as two parts. Without the brackets all of it is the name.
 pub(super) fn named(text: &str) -> (Option<String>, Option<String>) {
@@ -236,108 +198,6 @@ pub fn linked(folder: &Path) -> bool {
     text.is_some_and(|text| text.replace('\\', "/").contains("/worktrees/"))
 }
 
-/// That list, and how it names this folder.
-pub(super) fn excluded(root: &Path) -> Result<Option<(PathBuf, String)>> {
-    if !root.ancestors().any(|dir| dir.join(".git").exists()) {
-        return Ok(None);
-    }
-    let args = ["rev-parse", "--show-prefix", "--git-path", "info/exclude"];
-    let out = match git(root, &args) {
-        // A lock is of use without Git as well.
-        Err(e) if e.name == "git-not-found" => return Ok(None),
-        out => out?,
-    };
-    if !out.status.success() {
-        return Err(refused(root, &out));
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let all: Vec<&str> = text.lines().collect();
-    Ok(match all[..] {
-        [prefix, path] => Some((root.join(path), prefix.into())),
-        _ => None,
-    })
-}
-
-/// Take files out of that list which dvn does not track any more.
-pub fn include(repo: &Repo, files: &[String]) -> Result<()> {
-    if !has_lock(repo) {
-        return Ok(());
-    }
-    let Some((path, prefix)) = excluded(repo.root())? else {
-        return Ok(());
-    };
-    let old = read(&path)?.unwrap_or_default();
-    let names = files.iter().map(|file| pattern(&(prefix.clone() + file)));
-    let names: BTreeSet<Vec<u8>> = names.map(String::into_bytes).collect();
-    let mut left = lines(&old);
-    left.retain(|line| !names.contains(bare(line)));
-    match left.concat() {
-        left if left == old => Ok(()),
-        left => write(&path, &left, false),
-    }
-}
-
-/// Take back all of dvn's lines for this folder there.
-pub(super) fn drop_excluded(root: &Path) -> Result<Mark> {
-    let Some((path, prefix)) = excluded(root)? else {
-        return Ok(Mark::Unchanged);
-    };
-    let old = read(&path)?.unwrap_or_default();
-    let start = pattern(&prefix).into_bytes();
-    let mut block = false;
-    let mut left = lines(&old);
-    left.retain(|line| {
-        block = bare(line) == HEADER.as_bytes() || block && line.starts_with(b"/");
-        !(block && line.starts_with(&start))
-    });
-    match left.concat() {
-        left if left == old => Ok(Mark::Unchanged),
-        left => write(&path, &left, false).map(|()| Mark::Written),
-    }
-}
-
-/// Add lines for these files, whose names follow `prefix` there.
-fn list_in(path: &Path, prefix: &str, files: BTreeSet<String>) -> Result<Vec<String>> {
-    let old = read(path)?.unwrap_or_default();
-    let all = lines(&old);
-    let known: BTreeSet<&[u8]> = all.iter().map(|line| bare(line)).collect();
-    let line = |file: &String| pattern(&(prefix.to_string() + file));
-    let mut new: Vec<String> = files.into_iter().collect();
-    new.retain(|file| !known.contains(line(file).as_bytes()));
-    if new.is_empty() {
-        return Ok(new);
-    }
-    let mut added: Vec<String> = new.iter().map(line).collect();
-    let header = all.iter().rposition(|line| bare(line) == HEADER.as_bytes());
-    let at = match header {
-        Some(header) => {
-            let block = all[header + 1..].iter();
-            header + 1 + block.take_while(|line| line.starts_with(b"/")).count()
-        }
-        None => {
-            added.insert(0, HEADER.into());
-            if all.last().is_some_and(|line| !bare(line).is_empty()) {
-                added.insert(0, String::new())
-            }
-            all.len()
-        }
-    };
-    write(path, &insert(&old, at, &added), false)?;
-    Ok(new)
-}
-
-/// The same after a command that did its work. A failure is only worth a warning then.
-pub fn keep_ignored(repo: &Repo, json: bool) -> Vec<String> {
-    if !has_lock(repo) {
-        return Vec::new();
-    }
-    let done = ignore(repo).and_then(|new| exclude(repo).map(|_| new));
-    done.unwrap_or_else(|mut e| {
-        e.message = format!("Git may not ignore all data files yet: {}", e.message);
-        warn(&e, json);
-        Vec::new()
-    })
-}
 pub fn warn(e: &Error, json: bool) {
     match json {
         true => eprintln!("{}", e.warning_json()),

@@ -11,7 +11,8 @@ pub(super) fn git(dir: &Path, args: &[&str]) -> Output {
             "advice.detachedHead=false",
         ])
         .args(["-c", "merge.renames=false", "-c", "diff.renames=false"])
-        .args(["-c", "core.editor=true"])
+        // Git handles ":" itself, without launching an external editor.
+        .env("GIT_EDITOR", ":")
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", dir.join(".git").join("none"))

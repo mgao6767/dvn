@@ -27,9 +27,9 @@ No. dvn works on its own. If you do use Git for your code, [the two work togethe
 
 ### How does dvn differ from DVC and Dolt?
 
-Choose **dvn** to keep the exact files you received and review changes inside supported tables. Choose **DVC** to track the data, models and pipeline behind a training run. Choose **Dolt** when your team works directly in SQL and wants to branch and merge database tables.
+With **dvn**, you can see which observations changed in a revised survey and restore the exact file your analysis used. Your Stata, R or Python script keeps reading the same file format.
 
-[Compare the three tools side by side](/guide/compare-tools/) and follow one corrected value through each workflow.
+Two common alternatives serve different needs. **DVC** tracks the data and models behind a training run. **Dolt** lets a team review and merge changes to SQL tables. See [dvn and alternative solutions](/guide/compare-tools/) for a side-by-side comparison.
 
 ### Can I push and pull with dvn? What about S3?
 

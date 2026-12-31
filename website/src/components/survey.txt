@@ -1,0 +1,54 @@
+$ dvn status
+on main
+up to date with origin/main
+not staged: 1 file
+  modified  survey.csv
+  To commit them: dvn add PATH and then dvn commit, or dvn commit -a
+
+$ dvn diff
+modified  survey.csv  rows: 1 added, 1 removed, 3 changed (113,912 -> 113,912 bytes)
+  changed in: insured (3)
+  #  line  @@    id  state  insured
+  1    43  ->    42  NY     yes->no
+  2   106  +++  105  NY     yes
+  3   179  ->   178  NJ     no->yes
+  4   203  ---  203  NY     no
+  5   366  ->   366  OR     yes->no
+
+$ dvn add survey.csv
+staged 1 file; 294 bytes stored
+  modified  survey.csv
+
+$ dvn commit -m "Update insurance coverage"
+committed b186c2c6e144  0 added, 1 modified, 0 removed; 0 bytes stored  on main
+
+$ dvn log --graph --oneline
+* b186c2c6e144 (HEAD, main) Update insurance coverage
+* d18ab23bea0b (origin/main) First survey release
+
+$ dvn show HEAD:survey.csv --rows 41:43
+HEAD:survey.csv  csv  10,001 lines, 3 columns, 113,912 bytes
+  columns: id, state, insured
+  line  id  state  insured
+    41  40  CA     no
+    42  41  IL     yes
+    43  42  NY     no
+  lines 41 to 43 of 10,001. Next: --rows 44:46
+
+$ dvn checkout HEAD~1 --output previous.csv -- survey.csv
+wrote 113,912 bytes to previous.csv
+$ dvn show previous.csv --rows 43
+previous.csv  csv  10,001 lines, 3 columns, 113,912 bytes
+  columns: id, state, insured
+  line  id  state  insured
+    43  42  NY     yes
+  line 43 of 10,001. Next: --rows 44
+
+$ dvn push
+pushed main to origin, d18ab23bea0b -> b186c2c6e144: 1 commit, 1 chunk, 294 bytes
+
+$ dvn pull
+fetched origin: 1 commit, 1 chunk, 294 bytes
+  forward  origin/main  d18ab23bea0b -> b186c2c6e144
+moved main forward to b186c2c6e144: 1 file changed
+  modified  survey.csv

@@ -62,7 +62,7 @@ for (const [file, slug, title, description] of pages) {
 
 // Render the README's comparison on the homepage and in the guide.
 const readme = read('README.md');
-const comparison = readme.match(/^\| Compare \|.*\n(?:\|.*\n)+/m)?.[0];
+const comparison = readme.match(/^\| Feature \|.*\n(?:\|.*\n)+/m)?.[0];
 if (!comparison) throw new Error('Missing tool comparison in README.md');
 writeFileSync(new URL('../src/components/ComparisonTable.md', import.meta.url),
 	comparison.replaceAll('src="docs/images/', 'src="/images/'));

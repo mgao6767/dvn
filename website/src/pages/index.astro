@@ -98,7 +98,7 @@ const schema = {
 			<section class="wide example" id="example" aria-labelledby="example-title">
 				<div>
 					<h2 id="example-title">What changed?</h2>
-					<p>Both versions of <code>data.csv</code> have 10,000 rows and the same file size. Five rows differ.</p>
+					<p>Both releases of <code>survey.csv</code> have 10,000 rows and the same file size. Whose insurance status changed?</p>
 					<a class="link" href="/guide/compare-two-files/">Compare your own files <Icon name="arrow" /></a>
 				</div>
 				<Versions />
@@ -125,10 +125,10 @@ const schema = {
 
 			<section class="wide compare" id="compare" aria-labelledby="compare-title">
 				<div class="heading">
-					<h2 id="compare-title">dvn, DVC or Dolt?</h2>
-					<a class="link" href="/guide/compare-tools/">See the same edit in all three <Icon name="arrow" /></a>
+					<h2 id="compare-title">dvn and alternative solutions</h2>
+					<a class="link" href="/guide/compare-tools/">Compare use cases <Icon name="arrow" /></a>
 				</div>
-				<p>dvn shows which row changed from <del>12.4</del> to <ins>12.8</ins> and lets you restore the original CSV byte for byte.</p>
+				<p><strong>dvn shows changes row by row and restores files byte for byte.</strong> Review a revised survey, rerun a published regression or share a replication package with a co-author.</p>
 				<Comparison />
 			</section>
 		</main>
@@ -258,10 +258,8 @@ const schema = {
 	.compare { padding-block: var(--space); border-top: 1px solid var(--line); }
 	.compare .heading { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem 2rem; flex-wrap: wrap; }
 	.compare .link :global(svg) { color: var(--accent); }
-	.compare p { margin: 0.9rem 0 2rem; font-size: 1.06rem; }
-	.compare :is(del, ins) { padding: 0.1em 0.35em; font: 500 0.95em var(--mono); }
-	.compare del { color: var(--del); background: var(--del-bg); }
-	.compare ins { color: var(--add); background: var(--add-bg); text-decoration: none; }
+	.compare p { max-width: 50rem; margin: 0.9rem 0 2rem; font-size: 1.06rem; text-wrap: pretty; }
+	.compare strong { display: block; font-weight: 620; }
 	footer { border-top: 1px solid var(--line); background: var(--panel); padding-block: 2.75rem; font-size: 0.92rem; }
 	.bottom { display: grid; grid-template-columns: 1.6fr 1fr 1.15fr 0.8fr; gap: 2rem; }
 	footer p { margin: 1.25rem 0 0; color: var(--muted); }

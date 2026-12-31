@@ -1,45 +1,33 @@
 ---
-title: dvn, DVC or Dolt?
-description: Compare the three tools on one corrected CSV, see what each one saves and learn how to share versions with a team.
-sidebar:
-  label: dvn, DVC or Dolt?
+title: dvn and alternative solutions
+description: Compare dvn for statistical data files with two alternatives, DVC for machine learning pipelines and Dolt for versioned SQL databases.
 ---
 
 import Comparison from '../../../components/Comparison.astro';
 
-You receive a revised dataset. Do you need the exact file behind a published result, the inputs to a training run, or a database you can query as it was last week?
+**dvn** versions the data files your scripts already read. Other tools focus on different parts of a project. For example, **DVC** tracks the inputs and outputs of a training run, and **Dolt** versions SQL tables.
 
 <Comparison />
 
-## One correction, three workflows
+## Which tool fits your work?
 
-Suppose a colleague sorts `data.csv` and changes the measurement for ID **42** from **12.4** to **12.8**. The file size stays the same.
+### dvn for a research paper
 
-### dvn shows the value inside the file
+A statistics agency revises a survey after you submit your paper. [Compare the two Stata files](/recipes/compare-two-stata-dta-files/) to find the households whose responses changed. You can do this directly, before creating a repository or converting any files.
 
-Download <a href="/samples/before.csv" download>before.csv</a> and <a href="/samples/after.csv" download>after.csv</a> into the same folder. Run this command there to match rows by their unique `id`, even when the order changes. You can do this before creating a repository.
+If you [tagged the data at submission](/guide/papers/), you can also recover the original `.dta` byte for byte and rerun your regression. With Git integration, `dvn.lock` records which data version goes with each revision of your code.
 
-```sh
-dvn diff --no-index before.csv after.csv --key id
-```
+### DVC for a machine learning pipeline
 
-```text title="dvn answers" wrap
-modified  before.csv -> after.csv  rows: 0 added, 0 removed, 1 changed; 2 rows, 3 columns (35 -> 35 bytes)
-  changed in: value (1)
-  rows that both versions have are in another order
-  #  line  @@   id  group  value
-  1     2  ->   42  C      12.4->12.8
-```
+Your team trains an image classifier. A teammate needs the training images, preprocessing steps and model weights behind a particular run. [DVC pipelines](https://doc.dvc.org/start/data-pipelines/data-pipelines) connect those inputs and outputs to the code in Git.
 
-Once you [commit a file](/start/first-project/), you can [restore its exact bytes](/guide/go-back/), including the original row order. dvn can store any file. Row comparisons depend on the [file format](/guide/compare-two-files/).
+For ordinary files, [`dvc diff`](https://doc.dvc.org/command-reference/diff) lists which paths changed. DVC also has separate commands to compare [metrics](https://doc.dvc.org/command-reference/metrics/diff) and [plots](https://doc.dvc.org/command-reference/plots/diff) across runs.
 
-### DVC identifies the changed input
+### Dolt for an application database
 
-If you track `data.csv` with DVC, [`dvc diff`](https://doc.dvc.org/command-reference/diff) reports that the file changed. You can follow its place in a [pipeline](https://doc.dvc.org/start/data-pipelines/data-pipelines) and compare [metrics](https://doc.dvc.org/command-reference/metrics/diff) or [plots](https://doc.dvc.org/command-reference/plots/diff) from the two runs. To check the individual correction, retrieve both files and run the dvn command above.
+Your application reads prices from a SQL table. A colleague updates the catalogue on a branch. With [Dolt](https://www.dolthub.com/docs/introduction/what-is-dolt/), you can [query the changed rows](https://www.dolthub.com/docs/sql-reference/version-control/dolt-sql-functions/) and review the proposed prices before merging the branch.
 
-### Dolt shows the change in the database
-
-Import the first CSV into a [Dolt table](https://www.dolthub.com/docs/introduction/what-is-dolt/) with `id` as the primary key. Commit it, then update the same table with the revised rows. [`DOLT_DIFF`](https://www.dolthub.com/docs/sql-reference/version-control/dolt-sql-functions/) can show the old and new measurements side by side. The database keeps the table history. If you also need the original CSV with its exact formatting, keep that file separately.
+Dolt versions the database tables. If you import a supplier's CSV and also need to reproduce the original file exactly, keep a copy of that file.
 
 ## Where can my team share data?
 

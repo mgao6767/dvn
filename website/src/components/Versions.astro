@@ -1,17 +1,17 @@
 ---
 import Icon from './Icon.astro';
 import { colours } from '../../scripts/colours.mjs';
-import transcript from './measurements.txt?raw';
+import transcript from './survey.txt?raw';
 
-// Captured with dvn 0.8.0 on a generated CSV. The pull runs in a second clone.
+// Captured with dvn 0.9.0 on a generated CSV. The pull runs in a second clone.
 const notes = {
-	status: 'The working copy of data.csv has changes that haven’t been staged yet.',
-	diff: 'For ID 42, the value changed from 12.4 to 12.8.',
-	add: 'Stage the current version of data.csv for the next commit.',
+	status: 'The working copy of survey.csv has changes that haven’t been staged yet.',
+	diff: 'Three respondents have a different insurance status. One record was added and one removed.',
+	add: 'Stage the current version of survey.csv for the next commit.',
 	commit: 'Save the staged version with a message describing the change.',
 	log: 'Read the history from the latest commit back to the first.',
 	show: 'Read lines 41 to 43 of the latest commit without changing the working file.',
-	checkout: 'Restore the earlier version as previous.csv. The current data.csv stays in place.',
+	checkout: 'Restore the earlier version as previous.csv. The current survey.csv stays in place.',
 	push: 'Send the new commit to the shared repository.',
 	pull: 'Bring a second copy of the dataset up to date.',
 };
@@ -44,14 +44,14 @@ function highlight(session: string) {
 	<div class="bar">
 		<div class="tabs">
 			<button class="earlier" type="button" aria-label="Show earlier commands" aria-controls="commands"><Icon name="chevron" /></button>
-			<div id="commands" role="tablist" aria-label="dvn commands on data.csv">
+			<div id="commands" role="tablist" aria-label="dvn commands on survey.csv">
 				{examples.map((item, i) => (
 					<button type="button" role="tab" id={`tab-${i}`} aria-controls={`version-${i}`} aria-selected={item.command === initial ? 'true' : 'false'} tabindex={item.command === initial ? 0 : -1}>{item.command}</button>
 				))}
 			</div>
 			<button class="later" type="button" aria-label="Show later commands" aria-controls="commands"><Icon name="chevron" /></button>
 		</div>
-		<small>dvn 0.8.0 output · Sample data</small>
+		<small>dvn 0.9.0 output · Sample data</small>
 	</div>
 	{examples.map((item, i) => (
 		<div role="tabpanel" id={`version-${i}`} aria-labelledby={`tab-${i}`} aria-hidden={item.command !== initial ? 'true' : 'false'}>

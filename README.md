@@ -17,7 +17,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-78716c.svg)](LICENSE)
 [![Rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-d9480f.svg)](https://www.rust-lang.org)
 
-[Website and guide](https://mgao6767.github.io/dvn/) · [Compare tools](#dvn-dvc-or-dolt) · [Install](#install) · [Quick start](#quick-start) · [Comparing data](#comparing-data) · [With Git](#with-git) · [Scripts and AI agents](#scripts-and-ai-agents) · [Commands](#commands) · [How it works](#how-it-works)
+[Website and guide](https://mgao6767.github.io/dvn/) · [Compare tools](#dvn-and-alternative-solutions) · [Install](#install) · [Quick start](#quick-start) · [Comparing data](#comparing-data) · [With Git](#with-git) · [Scripts and AI agents](#scripts-and-ai-agents) · [Commands](#commands) · [How it works](#how-it-works)
 
 </div>
 
@@ -40,19 +40,20 @@ dvn gives a folder of data files a history and an ID that fixes every byte. Star
 - **Works with Git.** A small text file ties each Git commit to its data. Switch the branch, and the data follows.
 - **Made for scripts too.** Every command takes `--json`, and errors name the next step.
 
-### dvn, DVC or Dolt?
+### dvn and alternative solutions
 
-**Choose dvn when you need both the original file and a readable diff.** You can see which loan rate changed in a Stata dataset and restore the exact `.dta` behind a published result.
+**dvn shows changes row by row and restores files byte for byte.** Compare two survey releases, recover the exact Stata file behind a regression or build a replication package.
 
-| Compare | <img src="docs/images/file-table.svg" width="22" alt=""> dvn | <img src="docs/images/pipeline.svg" width="22" alt=""> DVC | <img src="docs/images/database.svg" width="22" alt=""> Dolt |
+| Feature | <img src="docs/images/file-table.svg" width="22" alt=""> dvn | <img src="docs/images/pipeline.svg" width="22" alt=""> DVC <small>(Data Version Control)</small> | <img src="docs/images/database.svg" width="22" alt=""> Dolt |
 |---|---|---|---|
-| **Best fit** | Reproduce an analysis from the original files | Track data and models in machine learning pipelines | Query and merge versions of a SQL database |
-| **What you save** | Files in any format, byte for byte | Files and directories, including model weights | Tables, rows and schemas in a MySQL-compatible database |
-| **What changed?** | `dvn diff` shows rows, columns and values in supported tables | `dvc diff` lists changed paths and optional hashes | `dolt diff` shows row and schema changes |
-| **Where history lives** | A `.dvn` repository. Optionally pin a version in Git with `dvn.lock` | File contents in a DVC cache, metadata usually in Git | Database commits and branches managed by Dolt |
-| **How you share** | Push and pull via a shared folder, SSH or a dvn HTTPS server | Share metadata via Git and data via a remote such as S3 or Azure | Push and pull via DoltHub, DoltLab or another Dolt remote |
+| **Core Architecture** | Local-first CLI for versioning data files (Rust) | Data versioning and cloud sync alongside Git (Python) | Version-controlled SQL database (MySQL-compatible) |
+| **What It Tracks** | Any file, including Stata, SAS, R, CSV, Parquet and Excel datasets | Large files and directories, including images, videos and model weights | Database tables, rows and schemas |
+| **Diffing Granularity** | **Format-aware** diffs show changed rows, columns and values in supported files | **File-level** diffs list changed paths and optional hashes | **Cell-level** changes and schema diffs via SQL or the command line |
+| **Storage Backend** | Local repository with optional remotes on a shared drive or server | Local cache and optional remotes (S3, GCS, Azure, SSH, Google Drive) | Database storage engine and optional remotes (DoltHub, DoltLab) |
+| **Collaboration Model** | Push and pull via a shared folder, SSH or a dvn HTTPS server. Link to Git with `dvn.lock` | Share metadata through Git and sync data with `dvc push` and `dvc pull` | Multi-user SQL server, branches and merges, with pull requests on DoltHub |
+| **Primary Use Case** | Academic research, econometrics and statistical scripts | Machine learning pipelines, MLOps and large unstructured datasets | Application backends, feature stores and collaborative data engineering |
 
-For an ordinary CSV, [DVC reports the changed file](https://doc.dvc.org/command-reference/diff). It also has separate tools for [metrics](https://doc.dvc.org/command-reference/metrics/diff) and [plots](https://doc.dvc.org/command-reference/plots/diff). [Dolt](https://www.dolthub.com/docs/introduction/what-is-dolt/) lets you query and compare the rows you import. With dvn, [compare two files directly](#comparing-data), even before you create a repository. [See how each tool handles one CSV correction](https://mgao6767.github.io/dvn/guide/compare-tools/).
+For a model training run, [DVC](https://doc.dvc.org/start/data-pipelines/data-pipelines) connects the training data, code and model weights. For an application database, [Dolt](https://www.dolthub.com/docs/introduction/what-is-dolt/) lets you review changes to SQL tables before merging them. [Compare use cases](https://mgao6767.github.io/dvn/guide/compare-tools/).
 
 Already using [Git LFS](https://git-lfs.com/)? Keep storing large files through Git LFS and use `dvn diff --no-index` on two copies to inspect the values inside.
 

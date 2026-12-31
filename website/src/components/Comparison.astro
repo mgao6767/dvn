@@ -42,6 +42,7 @@ import { Content as Table } from './ComparisonTable.md';
 		margin-inline-end: 0.3em;
 		vertical-align: -0.21em;
 	}
+	.tool-comparison th small { display: inline-block; color: var(--soft); font: 450 0.7em var(--body); }
 	.tool-comparison table th:first-child {
 		width: 17%;
 		font: 520 0.78rem var(--mono);
@@ -61,6 +62,8 @@ import { Content as Table } from './ComparisonTable.md';
 	.tool-comparison table tbody tr:hover td:nth-child(2) { background: var(--chg-bg); }
 	@container (max-width: 58rem) {
 		.tool-comparison table { font-size: 0.93rem; }
+		.tool-comparison table th:first-child { width: 20%; }
+		.tool-comparison th small { display: block; margin-top: 0.2em; }
 		.tool-comparison table :is(th, td) { padding: 0.9rem 0.8rem; }
 	}
 	/* Keep the three answers together for each question on narrow screens. */

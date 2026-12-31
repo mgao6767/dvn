@@ -44,7 +44,7 @@ If you know Git, you know these already. If you don't, you don't need to learn i
 
 dvn is made for tables that change a little at a time: a new delivery, corrected values, a filter, one more variable. It can keep other files too.
 
-If you need to recover the original file and see which values changed inside it, start with dvn. For a machine learning pipeline or a database you query in SQL, [compare dvn, DVC and Dolt](/guide/compare-tools/) using the same correction.
+For example, dvn lets you review a revised survey and recover the exact file used in a paper. If you work with machine learning pipelines or SQL databases, see [dvn and alternative solutions](/guide/compare-tools/).
 
 It is less useful for files that change completely each time, such as zip archives, and it is not a backup. [Keep your data safe](/guide/keep-it-safe/) explains the difference. Co-authors can exchange versions with `dvn push` and `dvn pull`: see [work with co-authors](/guide/coauthors/).
 

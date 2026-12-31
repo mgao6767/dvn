@@ -1,6 +1,65 @@
 use super::*;
 
 #[test]
+fn a_damaged_stash_index_cannot_be_applied_or_consume_the_stash() {
+    for working in ["base", "edited"] {
+        let s = Sandbox::new();
+        s.ok(&["init", "--profile", "fixed", "--storage", "raw"]);
+        commit(&s, &[("a", "base")], "first");
+        s.write("a", b"only staged");
+        s.ok(&["add", "a"]);
+        s.write("a", working.as_bytes());
+        s.ok(&["stash"]);
+        let head = s.read(".dvn/HEAD");
+        let stash = json(&s, &["stash", "list"]);
+        crate::damage_pack(&s, 1, 11);
+        assert_eq!(s.run(&["fsck"]).status.code(), Some(4));
+        for args in [
+            ["stash", "apply", "--index"],
+            ["stash", "pop", "--index"],
+            ["stash", "branch", "rescue"],
+        ] {
+            assert_eq!(s.run(&args).status.code(), Some(4), "{args:?}");
+            assert_eq!(s.read(".dvn/HEAD"), head);
+            assert_eq!(s.read("a"), b"base");
+            assert_eq!(json(&s, &["stash", "list"]), stash);
+        }
+        // A worktree-only apply can still use the good version.
+        s.ok(&["stash", "apply"]);
+        assert_eq!(s.read("a"), working.as_bytes());
+        assert_eq!(json(&s, &["stash", "list"]), stash);
+        s.ok(&["restore", "a"]);
+        crate::damage_pack(&s, 1, 11);
+        s.ok(&["stash", "branch", "rescue"]);
+        assert_eq!(s.read("a"), working.as_bytes());
+        s.ok(&["restore", "a"]);
+        assert_eq!(s.read("a"), b"only staged");
+        s.ok(&["gc"]);
+        s.ok(&["fsck"]);
+    }
+}
+
+#[test]
+fn stash_branch_checks_working_and_untracked_versions_before_switching() {
+    for path in ["a", "loose"] {
+        let s = Sandbox::new();
+        s.ok(&["init", "--storage", "raw"]);
+        commit(&s, &[("a", "base")], "first");
+        s.write(path, b"put aside");
+        s.ok(&["stash", "push", "-u"]);
+        commit(&s, &[("a", "later")], "second");
+        let head = s.read(".dvn/HEAD");
+        crate::damage_pack(&s, 1, 9);
+        let out = s.run(&["stash", "branch", "rescue"]);
+        assert_eq!(out.status.code(), Some(4), "{out:?}");
+        assert_eq!(s.read(".dvn/HEAD"), head);
+        assert_eq!(s.read("a"), b"later");
+        assert!(!s.0.join("loose").exists());
+        assert_eq!(end(&json(&s, &["stash", "list"]))["stashes"], 1);
+    }
+}
+
+#[test]
 fn a_stash_pattern_saves_both_versions_and_only_matching_untracked_files() {
     let s = Sandbox::new();
     s.ok(&["init"]);

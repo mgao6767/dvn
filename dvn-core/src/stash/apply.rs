@@ -1,35 +1,32 @@
 //! Merge the working and staged versions separately. All checks, including
 //! whether pop would lose a version, precede the first working file change.
-use super::{Saved, StashEnd, Stashed};
+use super::{Saved, Stash, StashEnd, Stashed};
 use crate::{
     Error, Repo, Result, bad,
     checkout::{Goal, Selection},
-    format::Id,
+    format::{Id, hex},
     merge::three_way,
-    model::{Commit, State, Tree, changed_paths, load_tree},
+    model::{Commit, State, Tree, changed_paths, changes, load_tree},
+    names::Start,
 };
 
 impl Saved {
-    fn read(repo: &Repo, commit: &Commit) -> Result<(Tree, Self)> {
+    fn read(repo: &Repo, commit: &Commit) -> Result<Self> {
         let broken = || bad("a stash is not as dvn writes it");
-        let base = repo.tree(Some(commit.parent.ok_or_else(broken)?))?;
         let work = load_tree(&repo.db.join("manifests"), commit.tree)?;
         let staged = repo.tree(Some(*commit.merged.first().ok_or_else(broken)?))?;
         let loose = match commit.merged.get(1) {
             Some(loose) => repo.tree(Some(*loose))?,
             None => Tree::new(),
         };
-        Ok((
-            base,
-            Self {
-                index: staged,
-                work,
-                loose,
-            },
-        ))
+        Ok(Self {
+            index: staged,
+            work,
+            loose,
+        })
     }
 
-    fn check_index(&self, repo: &Repo, base: &Tree, name: &str) -> Result<()> {
+    fn check_forgotten_index(&self, repo: &Repo, base: &Tree, name: &str) -> Result<()> {
         if !repo.forgotten.is_empty() {
             for (path, &id) in &self.index {
                 if base.get(path) != Some(&id) && repo.forgotten.contains(&id) {
@@ -144,6 +141,19 @@ impl Plan {
         })
     }
 
+    /// Checkout reads every changed working file before publication. An index
+    /// version that differs from the working target has no such read.
+    fn verify_index(&self, repo: &Repo, head: &Tree, index: &Tree) -> Result<()> {
+        let mut staged = changes(head, index)
+            .filter_map(|(p, _, new)| Some((p.as_str(), new?)))
+            .filter(|(p, id)| self.target.get(*p) != Some(id))
+            .peekable();
+        if staged.peek().is_some() {
+            repo.check_saved(&repo.store()?, staged)?;
+        }
+        Ok(())
+    }
+
     fn protect(&mut self, state: &State, head: &Tree) -> Result<()> {
         // The stash starts from the last commit, in the index as well.
         let apart = |p: &String| {
@@ -190,7 +200,17 @@ impl Plan {
     }
 }
 
+enum Destination<'a> {
+    Here { index: bool, pop: bool },
+    Branch(&'a str),
+}
+
 impl Repo {
+    /// Start a branch at the commit the stash was made on and restore both versions.
+    pub fn stash_branch(&mut self, name: &str, n: u64) -> Result<Stashed> {
+        self.restore_stash(n, Destination::Branch(name))
+    }
+
     /// Bring what `stash@{n}` holds into the working files: each file that was changed
     /// when it was stashed, and that no commit changed since, is again what it was then.
     /// The changes are not staged, but a file that the stash added is. With `index`, what
@@ -200,36 +220,75 @@ impl Repo {
     /// A file that changed in the stash and in the commits since refuses it all: nothing
     /// in a data file can show two versions at once.
     pub fn stash_apply(&mut self, n: u64, index: bool, pop: bool) -> Result<Stashed> {
+        self.restore_stash(n, Destination::Here { index, pop })
+    }
+
+    fn restore_stash(&mut self, n: u64, destination: Destination<'_>) -> Result<Stashed> {
         self.worktree()?;
         self.mutation()?;
         self.leads()?;
         self.not_merging()?;
         let id = self.stashed(n)?;
         let commit = self.commit_obj(id)?;
-        let (base, saved) = Saved::read(self, &commit)?;
-        let entry = Self::describe_stash(n, id, commit);
-        let head = self.tree(self.state.tip)?;
+        let parent = Saved::base(&commit)?;
+        let base = self.tree(Some(parent))?;
+        let saved = Saved::read(self, &commit)?;
         let name = format!("stash@{{{n}}}");
-        if index || pop {
-            saved.check_index(self, &base, &name)?;
-        }
-        let work = saved.merge_work(&base, &head, &name)?;
-        let mut plan = Plan::new(&self.state, &head, work, &saved.loose, &name)?;
-        if index {
-            plan.index = Some(saved.merge_index(&base, &head, &name)?);
-        }
-        plan.protect(&self.state, &head)?;
-        if pop && !index {
-            saved.check_pop(&base, &head, n, &name)?;
-        }
-        let set = |state: &mut State| {
-            Plan::update(state, &head, plan.index.as_ref(), &plan.added);
-            if pop {
-                state.stash.remove(n as usize);
+        let (head, plan, pop) = match destination {
+            Destination::Here { index, pop } => {
+                if index || pop {
+                    saved.check_forgotten_index(self, &base, &name)?;
+                }
+                let head = self.tree(self.state.tip)?;
+                let work = saved.merge_work(&base, &head, &name)?;
+                let mut plan = Plan::new(&self.state, &head, work, &saved.loose, &name)?;
+                if index {
+                    let after = saved.merge_index(&base, &head, &name)?;
+                    plan.verify_index(self, &head, &after)?;
+                    plan.index = Some(after);
+                }
+                plan.protect(&self.state, &head)?;
+                if pop && !index {
+                    saved.check_pop(&base, &head, n, &name)?;
+                }
+                (head, plan, pop)
+            }
+            Destination::Branch(branch) => {
+                if !self.forgotten.is_empty() {
+                    self.whole_at(id)?;
+                    for &other in &commit.merged {
+                        self.whole_at(other)?;
+                    }
+                }
+                saved.verify(self, &self.state, &base)?;
+                self.switch_to(Start::New(branch, Some(&hex(&parent))), false)?;
+                // At the original base the saved trees need no three-way merge.
+                let mut plan = Plan::new(&self.state, &base, saved.work, &saved.loose, &name)?;
+                plan.index = Some(saved.index);
+                plan.protect(&self.state, &base)?;
+                (base, plan, true)
             }
         };
-        let target = self.committed(name.clone(), plan.target);
-        let goal = Goal::Worktree(&name);
+        let entry = Self::describe_stash(n, id, commit);
+        self.install_stash(&name, entry, &head, plan, pop)
+    }
+
+    fn install_stash(
+        &mut self,
+        name: &str,
+        entry: Stash,
+        head: &Tree,
+        plan: Plan,
+        pop: bool,
+    ) -> Result<Stashed> {
+        let set = |state: &mut State| {
+            Plan::update(state, head, plan.index.as_ref(), &plan.added);
+            if pop {
+                state.stash.remove(entry.n as usize);
+            }
+        };
+        let target = self.committed(name.to_owned(), plan.target);
+        let goal = Goal::Worktree(name);
         let files = self.install(
             &target,
             Selection::Paths(&plan.selected),

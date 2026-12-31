@@ -42,17 +42,6 @@ impl Saved {
         }
         Ok(Self { index, work, loose })
     }
-
-    /// Both versions must be readable, even when only the index differs.
-    fn verify(&self, repo: &Repo, staged: &State, head: &Tree) -> Result<()> {
-        let saved = self
-            .index
-            .iter()
-            .chain(&self.work)
-            .chain(&self.loose)
-            .filter_map(|(p, id)| (head.get(p) != Some(id)).then_some((p.as_str(), *id)));
-        repo.check_saved(&repo.store_for(staged)?, saved)
-    }
 }
 
 impl Repo {

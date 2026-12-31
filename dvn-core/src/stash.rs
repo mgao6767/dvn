@@ -6,7 +6,6 @@ use crate::{
     Error, FileState, Repo, Result, bad,
     format::{Id, hex},
     model::{Commit, State, Tree},
-    names::Start,
 };
 
 /// Git's stash has one tree for each kind of work. Untracked files
@@ -15,6 +14,26 @@ struct Saved {
     index: Tree,
     work: Tree,
     loose: Tree,
+}
+
+impl Saved {
+    fn base(commit: &Commit) -> Result<Id> {
+        commit
+            .parent
+            .ok_or_else(|| bad("a stash without the commit it was made on"))
+    }
+
+    /// Before publishing a stash or moving HEAD to its base, check everything
+    /// the stash contributes, including versions held only by its index.
+    fn verify(&self, repo: &Repo, staged: &State, head: &Tree) -> Result<()> {
+        let saved = self
+            .index
+            .iter()
+            .chain(&self.work)
+            .chain(&self.loose)
+            .filter_map(|(p, id)| (head.get(p) != Some(id)).then_some((p.as_str(), *id)));
+        repo.check_saved(&repo.store_for(staged)?, saved)
+    }
 }
 
 /// One entry of the stash: `stash@{n}`.
@@ -113,8 +132,7 @@ impl Repo {
     /// two is what was put aside.
     pub fn stash_revs(&self, n: u64) -> Result<(String, String)> {
         let id = self.stashed(n)?;
-        let parent = self.commit_obj(id)?.parent;
-        let parent = parent.ok_or_else(|| bad("a stash without the commit it was made on"))?;
+        let parent = Saved::base(&self.commit_obj(id)?)?;
         Ok((hex(&parent), hex(&id)))
     }
     /// An empty path list to checkout would mean every file. If only
@@ -144,20 +162,5 @@ impl Repo {
             files: Vec::new(),
             dropped,
         })
-    }
-    /// Start a branch at the commit that `stash@{n}` was made on, go there, and bring
-    /// the stash back with its index. There it always fits.
-    pub fn stash_branch(&mut self, name: &str, n: u64) -> Result<Stashed> {
-        let (base, _) = self.stash_revs(n)?;
-        // Check the working files and both extra parents before moving HEAD.
-        if !self.forgotten.is_empty() {
-            let stash = self.stashed(n)?;
-            self.whole_at(stash)?;
-            for id in self.commit_obj(stash)?.merged {
-                self.whole_at(id)?;
-            }
-        }
-        self.switch_to(Start::New(name, Some(&base)), false)?;
-        self.stash_apply(n, true, true)
     }
 }

@@ -319,3 +319,76 @@ fn exchange_locks_over_http() {
     reader.ok(&["checkout", "--lock"]);
     assert_eq!(reader.read("a.csv"), "k\n1\n");
 }
+
+#[test]
+fn a_short_http_push_can_retry_its_chunks_and_final_update() {
+    // At 32 MiB the receiver can keep 1.5 MiB of the request in memory.
+    for kib in [896, 1792] {
+        let s = Sandbox::new();
+        let (hub, ann, bob) = shared(&s, false);
+        ann.commit("a.csv", "x\n1\n", "first");
+        ann.ok(&["push"]);
+        let before = hub.json(&["log"]);
+        let packs = packed(&hub.dir);
+        ann.write("a.csv", "x\n2\n");
+        // Size a real history record without depending on command line limits.
+        let tip = dvn_core::Repo::open(&ann.dir, true)
+            .unwrap()
+            .commit(&"m".repeat(kib << 10))
+            .unwrap()
+            .id;
+        ann.ok(&["tag", "second"]);
+
+        // First interrupt a nonempty batch. On retry let those chunks
+        // through, then interrupt the request that would move the branch.
+        let root = s.0.clone();
+        let batches = AtomicUsize::new(0);
+        let (sent, cuts) = std::sync::mpsc::channel();
+        let server = Listener::start(move |mut stream| {
+            let mut pending = Vec::new();
+            while let Some(request) = Request::next(&mut stream, &mut pending) {
+                let body = &request.body;
+                let short = if body.starts_with(b"DVNP1\nc") {
+                    batches.fetch_add(1, Ordering::SeqCst) == 0
+                } else {
+                    body.starts_with(b"DVNP1\nP") && batches.load(Ordering::SeqCst) == 2
+                };
+                let mut vars = vec![("DVN_MEMORY".into(), "32MiB".into())];
+                if short {
+                    // EOF between complete messages, one byte short of the promise.
+                    vars.push(("CONTENT_LENGTH".into(), (body.len() + 1).to_string()));
+                    sent.send((body[6], body.len())).unwrap();
+                }
+                let response = cgi(&root, &request, Some(USER), &vars);
+                if stream.write_all(&response).is_err() {
+                    return;
+                }
+            }
+        });
+        ann.ok(&["remote", "set-url", "origin", &server.url("shared.dvn")]);
+        for kind in *b"cP" {
+            assert_eq!(ann.failed(&["push", "--tags"]), ("remote-failed".into(), 5));
+            let (tag, len) = cuts.try_recv().unwrap();
+            assert_eq!(tag, kind);
+            if tag == b'c' {
+                assert_eq!(packed(&hub.dir), packs);
+            } else {
+                assert_eq!(len / 1024, kib);
+                assert!(packed(&hub.dir) > packs);
+            }
+            assert_eq!(hub.json(&["log"]), before);
+            assert!(hub.ok(&["tag"]).starts_with("no tags yet"));
+            assert_eq!(fs::read_dir(hub.dir.join("tmp")).unwrap().count(), 0);
+            hub.ok(&["fsck"]);
+        }
+        let server = Server::with_dvn(&s.0, &[("DVN_HTTP_RECEIVE", "1"), ("DVN_MEMORY", "32MiB")]);
+        through(&server, &[&ann, &bob]);
+        assert_eq!(ann.end(&["push", "--tags"])["chunks"], 0);
+        hub.ok(&["gc"]);
+        hub.ok(&["fsck"]);
+        bob.ok(&["pull"]);
+        assert_eq!(bob.json(&["log"]).0[0]["id"], tip);
+        assert!(bob.ok(&["tag"]).starts_with("second "));
+        assert_eq!(bob.read("a.csv"), "x\n2\n");
+    }
+}

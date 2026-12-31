@@ -400,7 +400,7 @@ fn a_buffered_request_rewinds_on_both_sides_of_the_memory_limit() {
         memory_mib: 32,
         ..Limits::default()
     };
-    let room = (limits.ahead() - Incoming::ROOM) / 2;
+    let room = limits.ahead() - Incoming::ROOM;
     for len in [0, room, room + 1] {
         let bytes: Vec<_> = (0..len).map(|i| (i % 251) as u8).collect();
         let mut pipe = Pipe::new(std::io::Cursor::new(bytes.clone()), std::io::sink());
@@ -409,6 +409,9 @@ fn a_buffered_request_rewinds_on_both_sides_of_the_memory_limit() {
         let mut read = Vec::new();
         body.read_to_end(&mut read).unwrap();
         assert_eq!(read, bytes);
+        // Reserving space must never supply missing bytes to the receiver.
+        let mut pipe = Pipe::new(std::io::Cursor::new(bytes), std::io::sink());
+        assert!(pipe.buffer_request(limits, len as u64 + 1).is_err());
     }
 }
 

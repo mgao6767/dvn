@@ -484,7 +484,7 @@ fn a_buffered_push_checks_for_an_overlapping_update_under_the_lock() {
     // Force against an empty branch. Send enough to spill to disk.
     let mut body = push_request(&[0x11; 32], None, 1);
     body.extend(b"t\0\0\0\0r");
-    let size = 1u32 << 20;
+    let size = 2u32 << 20;
     body.extend((size + 1).to_le_bytes());
     body.push(b'T');
     body.resize(body.len() + size as usize, 0);

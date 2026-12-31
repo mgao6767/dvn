@@ -113,15 +113,22 @@ impl Pipe {
         self.w.flush().map_err(broke)
     }
     /// Read the bounded HTTP request before taking the writer lock.
-    /// Reserve room for incoming pages and buffer growth. Larger requests
-    /// spill to an anonymous file, closed even on exit.
+    /// Leave room for incoming pages. The declared length lets us size
+    /// the buffer once or write straight to an anonymous file.
     pub(crate) fn buffer_request(
         &mut self,
         limits: Limits,
         remaining: u64,
     ) -> Result<tempfile::SpooledTempFile> {
         use std::io::Seek;
-        let mut body = tempfile::spooled_tempfile((limits.ahead() - Incoming::ROOM) / 2);
+        let room = limits.ahead() - Incoming::ROOM;
+        let mut body = tempfile::spooled_tempfile(room);
+        if remaining <= room as u64 {
+            body.set_len(remaining)?;
+        } else {
+            body.roll()?;
+        }
+        // Only bytes read from the connection count, even after set_len.
         if std::io::copy(&mut self.r, &mut body)? != remaining {
             return Err(lost());
         }

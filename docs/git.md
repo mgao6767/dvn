@@ -166,7 +166,8 @@ bytes = 81340211
 
 `dvn commit` rewrites the lock and adds it to the index of Git, as `git add dvn.lock` does. So the next `git commit` has it, also if you add nothing yourself, and `git status` lists it under the changes to be committed. `dvn revert` does the same.
 
-- `.gitignore` goes along if all that Git does not have of it yet are lines of dvn. If you changed it as well, it stays yours to add.
+- dvn stages `.gitignore` only when its generated rules account for the whole edit. A staged deletion stays staged. If you also edited the file or changed its executable bit, review it with `git diff -- .gitignore` and stage it yourself.
+- A later rule or another `.gitignore` in a subdirectory can make a data file visible to Git. When you enable integration or dvn adds rules, a `not-ignored` warning names an exposed file. Review `git ls-files --others --exclude-standard` before staging files in Git.
 - Until the Git commit, `git diff --cached` shows the rows that changed. `git diff` alone shows nothing more, because the lock is staged.
 - If you want the lock out of the next commit, run `git restore --staged dvn.lock`. Git then says before each commit that the lock is not in it.
 - Where Git ignores `dvn.lock`, nothing is added. If Git refuses, the data is committed all the same, and a warning named `not-staged` gives the command.
@@ -254,7 +255,7 @@ A repository from dvn 0.3.0 or before says nobody until the first commit that do
 - **`git clean -x` and `git stash --all` take your data files away,** because Git ignores them. Commit with dvn first: what is not committed is lost. After the stash, dvn puts back at once every file that a commit holds. After `git clean -x`, `dvn checkout --lock` does. Without `-x` they are safe.
 - **The history in `.dvn` stays.** Git leaves a folder alone that is a repository of its own, and dvn marks `.dvn` as one: the file `.dvn/.git` points to the small folder `dvn` in Git's own, and a line in `info/exclude` makes Git ignore `.dvn`. Any command of dvn writes them if they are missing, in a new clone or after `git init`, and none asks Git where they are in place. Until one has run in a new Git repository, nothing keeps `git clean -x` from the history, so run `dvn status` once after `git init`. Git itself refuses to work inside `.dvn`. **`git clean -ff`, with the force given twice, deletes the history as well.** So does deleting the folder. Git 2.45 and 2.53 were tested.
 - **Another working tree of Git,** from `git worktree add`, has no data. Compare with `dvn status --lock`, or run `dvn init` in it and put the data there. **`git worktree remove` then deletes that data and its history without asking.** `git worktree lock .` makes Git refuse.
-- `dvn git off` takes back the hooks, the configuration, and its lines for data files in `info/exclude` and `.gitattributes`. What keeps Git from the history stays.
+- `dvn git off` removes the hooks, configuration and generated data rules from `info/exclude` and `.gitattributes`. It leaves history protection in place. Older versions left the data block in `info/exclude` without a closing comment. For those blocks, dvn removes only rules also found in its block in the current `.gitignore`. If an old rule still hides a file, run `git check-ignore -v -- PATH` to locate it.
 
 > **What others can see.** The lock shows names, sizes and IDs of your data files to everybody who can see the Git repository. An ID does not reveal the content, but whoever has the same file can recognise it.
 

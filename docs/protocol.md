@@ -77,7 +77,7 @@ The client opens:
 
 | kind | body | meaning |
 |---|---|---|
-| `o` | 1 byte: 0 to read, 1 to push | open the repository at `PATH` |
+| `o` | 0 to read, 1 to push (one byte). For repair send 0 followed by 1 | open the repository at `PATH` |
 
 To push, the server takes the lock of the repository, and waits up to 30 seconds for
 it. `dvn upload-pack` answers 1 with `e`, named `read-only`. The server answers with `i`, or with `e` and ends.
@@ -87,11 +87,19 @@ it. `dvn upload-pack` answers 1 with `e`, named `read-only`. The server answers 
 | `i` | profile (1 fixed, 2 gear), compact (0 or 1), bare (0 or 1), follows Git (0 or 1); the number of capabilities in 4 bytes and each as a text; 1 and the branch that `HEAD` names as a text, or 0; the number of branches in 4 bytes and for each its name as a text and its ID; the same for the tags |
 | `e` | the exit code in 4 bytes; the name of the error and its message as texts; the number of next steps in 4 bytes and for each its purpose and its command as texts |
 
-Version 1 has no capabilities. A reader passes over the ones that it does not know, and
-over bytes that follow what it knows in `o` and `i`. That is how a later version adds
-to this one.
+Version 1 readers skip unknown capabilities and trailing bytes in `o` and `i`.
+When `HEAD` is detached, `i` carries the capability `detached=ID` with the
+64 hexadecimal digits of the commit. It must occur at most once, with no
+branch selected. For an older server that sends neither a branch nor this
+capability, clone needs an explicit `--branch`.
+
+For repair the client needs only the profile and compression setting.
+The server returns those in `i` with other fields zero or empty. This lets
+a client recover chunks even when the server cannot read its tags.
 
 `e` may come in place of any answer, from either side. The connection ends after it.
+If the server cannot read a tag, it sends `e` in place of `i`. A client must
+be able to distinguish a missing name from an unreadable one.
 
 ## Asking for records
 
@@ -185,7 +193,10 @@ the next part describes. If none does, it reads the files as follows.
 The address is `https://HOST[:PORT]/PATH`, or `http://` and the same. It names the
 folder of a bare repository, or a working folder, whose repository is in `.dvn` below
 it: the client asks for `PATH/FORMAT`, and if that is not there for `PATH/.dvn/FORMAT`.
-If neither is there, the address holds no repository. An address with a login, `?` or
+A 403 for the first `FORMAT` also permits the second probe. Once the repository
+is found, only 404 and 410 count as missing. Denied access to `info/tags` or
+`forgotten` stops the transfer. A proxy authentication error (407) stops
+even the first probe. An address with a login, `?` or
 `#` is refused before anything is asked.
 
 What the client asks for, below that folder:
@@ -194,18 +205,25 @@ What the client asks for, below that folder:
 |---|---|
 | `FORMAT` | first. The header says the profile and the storage, as for any remote |
 | `HEAD`, then `states/ID` | the state that the 64 digits in `HEAD` name, for the branches. If the state is gone because the repository moved on between the two, both are asked for again |
-| `info/tags` | the tags. Missing means none |
+| `info/tags` | the tags. Missing means none. Repair skips this file |
 | `forgotten` | the list of what was forgotten there. Missing means nothing |
 | `commits/ID` | each commit that is not here, from the tips back to one that is |
 | `manifests/ID` | trees, file records and pages, level by level, each only if it is not here |
 | `packs/ID.idx` | the index of a pack that the state names, starting with the newest, until every chunk that is wanted was found |
 | `packs/ID.pack` | with `Range: bytes=FROM-TO`, the records of the chunks that are wanted and of those that they are stored as a difference from, if those are not here |
 
+If a tag becomes unreadable, automatic updates leave the previous `info/tags`
+in place. A static server can therefore serve an older list. Run
+`dvn update-server-info` before publishing to check that every tag can be read
+and to refresh the list.
+
 Records that lie closer than 64 KiB in a pack are asked for as one range, and one
 request has one range. A server that answers a range with the whole file (200 and not
 206) is asked once more for all of it, which then goes to a file, and the records are
 read from there. An answer 206 has to say `Content-Range: bytes FROM-TO/...` with the
-numbers that were asked for.
+numbers that were asked for. Its body must contain exactly that range. If
+the server supplies the total length, it must match the pack length from
+the index. A 206 without a range request fails the transfer.
 
 Nothing that arrives is believed, as with a second dvn. A record is filed only if its
 frame is whole and its ID is the one in its name. An index is checked as the index of
@@ -218,7 +236,7 @@ says, and `remote-failed` (5) if it is missing though the repository named it.
 The client follows redirects, uses the proxy that the environment names (`https_proxy`
 and the like) and the certificates that the system trusts. It sends no cookie and no header about
 the user, and a login only to a server that asks for one with 401, as the next part
-describes. An answer 403 says that the server gives the file to nobody. A request that fails by its connection, or with
+describes. A request that fails by its connection, or with
 429 or a 5xx, is made up to three times. Up to 8 requests run at a time, fewer with a
 lower `--threads`.
 
@@ -244,7 +262,7 @@ no port is opened by dvn, and nothing is kept in memory from one request to the 
 | `DVN_PROJECT_ROOT` | the folder below which the repositories are. Nothing outside it is reached |
 | `PATH_INFO` | `/REPOSITORY/info/refs`, `/REPOSITORY/dvn-upload-pack` or `/REPOSITORY/dvn-receive-pack` |
 | `REQUEST_METHOD` | `GET` for the first, `POST` for the other two |
-| `QUERY_STRING` | for the first: `service=dvn-upload-pack` or `service=dvn-receive-pack` |
+| `QUERY_STRING` | for the first: `service=dvn-upload-pack` (optionally with `&repair=1`) or `service=dvn-receive-pack` |
 | `CONTENT_TYPE`, `CONTENT_LENGTH` | of a `POST`. The length has to be there |
 | `REMOTE_USER` | the login that the web server has checked, if it checked one |
 | `DVN_HTTP_RECEIVE` | `1` lets everyone push who gets this far, for a server that checks in another way |
@@ -276,6 +294,7 @@ the message `e`, as over ssh.
 | Request | Content type of the request | of the answer |
 |---|---|---|
 | `GET REPOSITORY/info/refs?service=dvn-upload-pack` | | `application/x-dvn-upload-pack-advertisement` |
+| `GET REPOSITORY/info/refs?service=dvn-upload-pack&repair=1` | | The same type, with the repair reply described for `i` |
 | `GET REPOSITORY/info/refs?service=dvn-receive-pack` | | `application/x-dvn-receive-pack-advertisement` |
 | `POST REPOSITORY/dvn-upload-pack` | `application/x-dvn-upload-pack-request` | `application/x-dvn-upload-pack-result` |
 | `POST REPOSITORY/dvn-receive-pack` | `application/x-dvn-receive-pack-request` | `application/x-dvn-receive-pack-result` |
@@ -325,10 +344,28 @@ in its earlier answers, each exactly as it was asked and each followed by its an
 
 | kind | body |
 |---|---|
-| `P` | the body of `p`; then 1 and the ID of the commit at which the client saw the branch in `i`, or 0 if it saw no such branch |
+| `P` | the body of `p` followed by the advertised branch value, or the extended form below for forced tag updates |
 
-The server takes the lock of the repository, waits up to 30 seconds for it, and does
-what it does for `p`. Where it would ask over ssh, it looks for the question among those
+An advertised value is 1 and the 32-byte commit ID from `i`, or 0
+if the name was absent. For a forced push that sends tags, write 2
+after the body of `p`, then the advertised branch value, then one
+advertised value per tag in the order in `p`. Match advertised tag
+names without regard to ASCII case. Repeat the original values in
+every request, including retries.
+
+A 0.9.0 receiver rejects 2 as an invalid branch flag (`remote-failed`).
+This prevents it from ignoring the expected tag values. When a 0.9.0
+sender provides only a branch value, the updated receiver treats
+each requested tag as previously absent. It can create tags and
+recognise completed updates, but refuses to replace an existing tag
+at a different commit (`remote-changed`). Use updated peers at both
+ends for forced tag replacement over HTTP. Ordinary tag creation
+with `push --tags` still uses the original form.
+
+The server reads the entire declared request before taking the repository lock.
+Even if the last message is complete, an early EOF fails the push. The server
+waits up to 30 seconds for the lock and does what it does for `p`.
+Where it would ask over ssh, it looks for the question among those
 of the request. If it is there, it goes on with the answer. If not, its answer to the
 request is that question, and all others of the same kind that it can tell it lacks,
 and the request ends without anything having a name. The client adds the answers and
@@ -343,15 +380,18 @@ sends the request again. So the answer to a push request is one of:
 
 Nothing is held between two requests, also no lock. So the request that moves the
 branch decides everything again from what the repository is at that moment: what it
-lacks, whether the branch only moves forward, whether a tag is free. With force, or to
-remove a branch, the branch has to be where `P` says the client saw it, or where the
-push wants it. Otherwise somebody else pushed in between, and the answer is `e` with
-the name `remote-changed`: force destroys only what the one who used it has seen.
+lacks, whether the branch only moves forward, whether a tag is free.
+Every push checks the branch against the advertised value, including
+absence. A forced tag update checks each requested tag the same way.
+A name already at the requested value allows a retry after a lost
+reply. Any other mismatch returns `e` with `remote-changed` and
+publishes none of the requested references.
 
 **Depths** starts with `q`: the chunks that the client would build on. The answer is
 `d`, as over ssh. The server only reads.
 
-**Chunks** starts with `c`: any number of them, and `.`. The server takes the lock,
+**Chunks** starts with `c`: any number of them, and `.`. The end of `.` must
+coincide with the declared end of the request. The server takes the lock,
 checks each record as it does over ssh, reads each chunk back and compares it with its
 ID, and names the new pack in the state of the repository. The branches stay where
 they are. The answer is `w` with the chunks and the stored bytes that were new, and

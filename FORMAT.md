@@ -163,6 +163,8 @@ OLD NEW TIME<tab>WHAT<newline>
 
 `OLD` and `NEW` are the commits before and after as 64 hexadecimal digits each, and 64 zeros where there was none. `TIME` is in nanoseconds since 1970 in UTC, as decimal digits. `WHAT` is one line of at most 200 characters without control characters, such as `commit: Add the 2024 wave`. The line is added after the state is published. So a line may be missing after a crash, and then `OLD` of the next one is not `NEW` of the last: a reader takes each line by itself. A last line without its end is no entry. [Reflog fixture](dvn-core/tests/fixtures/reflog.txt)
 
+For `checkout: moving from FROM to TO`, a source branch longer than 120 bytes is recorded as its first 48 bytes, `...` and the 64 hexadecimal digits of the BLAKE3 hash of its full name. Branch names are ASCII and cannot contain `..`. This keeps the source identifiable within the subject limit for `@{-1}` and `switch -`.
+
 Renaming a branch moves its reflog to the new name and adds an entry with the same commit ID in `OLD` and `NEW`. It also records the rename in `logs/HEAD` if the branch is current.
 
 A commit that a line of the reflog names, and that is still in the repository, is kept with all it needs, like a commit that a name leads to: this is what makes an amended, reset or rebased commit come back. `dvn gc` first removes the lines that are older than 90 days, or than 30 days if the commit of `HEAD`, or for the file of a branch the commit of that branch, does not come from their `NEW`, as Git does. A version of dvn that passes the file over removes such commits when its `gc` runs, and afterwards the lines name commits that are gone, which a reader accepts. If the record is still there but damaged, `fsck`, `gc` and `forget` report the damage. A tag must be readable and lead to a valid commit for these checks. If a complete line is malformed, `dvn fsck` reports the error and `dvn gc` and `dvn forget` stop before removing objects, because what the file keeps cannot be told. `NAME@{N}` is the `NEW` of the line that is N lines before the last one, in `logs/HEAD` for `HEAD` and in the file of the branch for a branch. A bare repository has no reflog. Since 0.8 a working repository that follows Git keeps a local reflog of data commits, including those made between Git commits.
@@ -310,7 +312,13 @@ All integers are little-endian. Finding two tables with one ID means finding row
 
 HEAD contains exactly the hexadecimal S ID with no newline. States and commits use their IDs as filenames. Trees and files share the manifests directory. Commit writes page and file records under `tmp-*` names, syncs them, and only then renames them, so a record with its final name is complete. Objects can exist on disk before HEAD references them. Once HEAD is durable, a writer deletes all state records except the current one and its predecessor. The active state's pack list controls lookup.
 
-On a fetch or push with tag updates, dvn publishes a framed R record at `transactions/refs` before replacing `HEAD`. Under the writer lock, the old state discards the plan and the intended state completes it. A reader that finds a plan takes the writer lock before recovery. Each loose tag is installed by rename, after checking the name, old value and target. An already installed tag is accepted. The tag listing is refreshed before removing the plan. A static web server does not take that lock and can see an older list during the update.
+The file named `lock` stays in the repository. An OS lock on the old file does not protect a replacement. Before installing working files or publishing HEAD, verify the proposed S record against its ID. Sync the states directory even when the record already existed. A previous writer may have stopped after renaming it.
+
+At most one of `transactions/active`, `transactions/refs` and `transactions/sweep` may exist. Install the record without replacing an existing one. Before installation, publication and cleanup, require the expected record bytes or the absence of all three records for an operation without one. Check that the lock path still names the held file and HEAD still names the expected state. After publication the expected state is the new one. Check the record again before removing it.
+
+Before deleting unused objects, `gc` writes and syncs `transactions/sweep`. It contains the process ID, Unix time in nanoseconds and a process-local counter as three nonempty decimal numbers joined by hyphens, with no newline. The collector checks this value before each removal. A new opener under the writer lock validates and removes the marker. It never resumes a deletion list. A later `gc` must work out what is still unused.
+
+On a fetch or push with tag updates, dvn publishes a framed R record at `transactions/refs` before replacing `HEAD`. Under the writer lock, the old state discards the plan and the intended state completes it. A reader that finds a plan takes the writer lock before recovery. Each loose tag is installed by rename, after checking the name, old value and target. An already installed tag is accepted. Check the plan’s file identity and the expected old tag again before each installation. A later deletion can retire the plan and remove a tag without moving HEAD. The tag listing is refreshed before removing the plan. A static web server does not take that lock and can see an older list during the update.
 
 `ORIG_HEAD` is an optional local file containing the 64 hexadecimal digits of the tip before a reset, merge or rebase. It is written after the state change on a best-effort basis. It does not keep an object alive.
 
@@ -328,9 +336,25 @@ The durable journal precedes reconstruction and all working file moves.
 For a checkout adding a working file, use A even when all location
 flags are zero. After all `new-N` files are durable, create and sync
 an empty `prepared` file in the transaction directory and sync that
-directory before the first move. Keep the marker until the active
-journal is retired. Older readers reject A before attempting rollback.
+directory before the first move. Keep the marker throughout installation
+and until every rollback move is complete or the new HEAD is published.
+Older readers reject A before attempting rollback.
 Completed checkouts need no new repository format.
+
+For a checkout with originals to move, create and sync an empty
+`next-0` file in the central transaction directory before publishing
+the journal. At change N, rename the marker to `next-(N+1)` and sync
+the directory, then recheck the original immediately before moving it.
+If that check fails, restore and sync the previous marker before
+reporting the error. Check each staged target against its file ID
+immediately before installing it. Additions use the separate
+preparation rule above.
+
+During rollback, move the marker back to `next-N` after returning the
+original or verifying that it is already in place. Sync both sides
+of a possible rename first. A retry must leave later edits to this
+path alone. Keep the marker until removal of the active journal is
+durable.
 
 Old HEAD rolls back changes in reverse order. For an addition, only
 an A journal with `prepared` permits a missing `new-N` to indicate
@@ -340,13 +364,39 @@ Leave ambiguous additions in place as local changes.
 J and W writers could stop before staging, with no evidence left
 to distinguish this from installation. Some development builds left
 an empty `preparing` marker during staging. Remove it during cleanup.
-For a replacement, the backup proves installation began. To withdraw an
-installed file, its contents must match the target. Move it back to
-`new-N` so recovery can resume without withdrawing a later edit.
-An existing `old-N` must match the recorded original. Restore it
-only to an empty path. If a working file blocks that move, preserve
+For a replacement, the backup proves installation began. Before
+rolling back the first replacement or installed addition, create
+and sync an empty `withdrawing` file in the central transaction
+directory and sync that directory. Reuse this marker on retries.
+It never authorizes withdrawing an addition. To withdraw an installed
+file, its contents must match the target. Move it back to `new-N` so
+recovery can resume without withdrawing a later edit.
+
+After completing all rollback moves with `withdrawing` present, remove
+`prepared` from an A transaction and sync the directory before asking
+the user to move any changed `new-N` aside. The missing `new-N` then
+cannot cause a retry to withdraw a newly created working file.
+Keep `withdrawing` until the journal is retired.
+With `withdrawing` present, check every remaining `new-N` against
+its target ID before retiring the journal, even after returning all
+originals. A writer may have edited a file through an open handle.
+On mismatch keep the file and journal for a retry. Without this
+marker, an interrupted staging write can leave an incomplete target.
+An existing `old-N` must match the recorded original. Check its ID
+before withdrawing a working file and again immediately before
+restoring the backup. Restore it only to an empty path.
+If a working file blocks that move, preserve
 both files and report the conflict. With no backup, leave an existing
-original alone.
+original alone. Without a backup, `next-K` means files at positions
+K and later have no outstanding original to restore. Preserve any
+edits there. For an earlier missing original, reconstruct it only if
+the recorded file ID matches the same path in HEAD or the index.
+Write it to `rebuilding` in the staging directory, sync it, install it
+exclusively as `old-N` and verify its ID like any other backup. A retry
+can discard a partial `rebuilding` file. If the original cannot be
+accounted for, keep the journal. Older journals have no progress
+marker. When both the original and its backup are missing, these
+journals cannot establish that checkout ever moved the file.
 
 New HEAD completes cleanup, whatever the working files hold by then.
 Keep staged files until removal of the active journal is durable.

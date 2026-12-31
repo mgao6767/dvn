@@ -88,7 +88,15 @@ impl<'a> Writer<'a> {
         let len = bytes.len() as u32;
         self.append(key, len, encoded.payload.unwrap_or(bytes))
     }
+    pub(super) fn check_lengths(&self, stored: usize, len: u32) -> Result<()> {
+        if !super::valid_lengths(self.store.profile, self.store.compact, stored, len) {
+            return Err(crate::bad("invalid chunk lengths"));
+        }
+        Ok(())
+    }
+
     pub(super) fn append(&mut self, key: Id, len: u32, payload: Buffer) -> Result<()> {
+        self.check_lengths(payload.len(), len)?;
         self.choose()?;
         let stored = payload.len() as u32;
         let size = 36 + u64::from(stored);

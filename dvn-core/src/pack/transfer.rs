@@ -1,30 +1,136 @@
 //! Choose which chunks to send and accept them into the receiving store.
-use super::{
-    Store, TARGET_ENTRIES, Writer,
-    compact::{FAR, Foreign},
-    write::Lanes,
-};
+use super::{Store, Writer, compact::FAR, index::Record, write::Lanes};
 use crate::{
     Limits, Profile, Result, bad,
     buffer::Buffer,
     codec::{self, Form},
     format::*,
 };
-use std::{fs, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::Path,
+};
+
+type Emit<'a> = dyn FnMut(Id, u32, &[u8]) -> Result<()> + 'a;
+
+/// A local copy can read missing bases from either store. A sender
+/// only knows the depths advertised by its peer and must expand locally.
+enum Destination<'a, 'store> {
+    Local(&'a mut Writer<'store>),
+    Remote {
+        known: &'a HashMap<Id, u8>,
+        emit: &'a mut Emit<'a>,
+    },
+}
+
+impl Destination<'_, '_> {
+    fn depth(&self, base: &Id) -> Result<Option<u8>> {
+        match self {
+            Self::Local(writer) => writer.store.depth_if_present(base),
+            Self::Remote { known, .. } => Ok(known.get(base).copied()),
+        }
+    }
+
+    fn independent(&self, from: &Store, key: Id, len: u32) -> Result<Buffer> {
+        let (raw, compact) = match self {
+            Self::Local(writer) => (
+                Store::across(&[from, writer.store], key, Some(len), FAR)?,
+                writer.store.compact,
+            ),
+            Self::Remote { .. } => (from.read(key, len)?, from.compact),
+        };
+        Ok(if compact {
+            codec::independent(&raw).unwrap_or(raw)
+        } else {
+            raw
+        })
+    }
+
+    fn send(&mut self, key: Id, len: u32, payload: Buffer) -> Result<()> {
+        match self {
+            Self::Local(writer) => writer.append(key, len, payload),
+            Self::Remote { emit, .. } => emit(key, len, &payload),
+        }
+    }
+}
+
+fn transfer_depth(
+    form: &Form,
+    sent: &HashMap<Id, u8>,
+    depth: impl Fn(&Id) -> Result<Option<u8>>,
+) -> Result<Option<u8>> {
+    form.depth_with(|base| match sent.get(base) {
+        Some(d) => Ok(Some(*d)),
+        None => depth(base),
+    })
+}
 
 impl Store {
-    /// Take over from the store of another repository the chunks of `wanted` that are not
-    /// here, into new packs in `dir`. Returns the packs, and how many chunks and stored
-    /// bytes they got.
-    ///
-    /// A record is copied as it is if all that it builds on is here, or came before it, in
-    /// a form that keeps it within the depth that a reader allows. Otherwise the chunk is
-    /// read from wherever its parts are and stored standing alone. No chunk is stored
-    /// twice: a record must come after what it builds on, and a second copy of a chunk in
-    /// a later pack would come after records that build on the first.
-    ///
-    /// Sealing reads every new chunk back with the packs of this store, and so checks each
-    /// against its ID. After an error the new packs are removed.
+    /// Read in physical order. If a pack was gathered from another
+    /// repository, a base can follow its child. Defer that child until
+    /// the next pass. Each chunk is emitted once, after all its bases.
+    fn transfer(&self, wanted: &[Id], mut to: Destination<'_, '_>) -> Result<u64> {
+        let mut todo = Vec::new();
+        let mut pending = HashSet::new();
+        for &key in wanted {
+            if let Destination::Local(writer) = &to
+                && writer.store.contains(&key)?
+            {
+                continue;
+            }
+            if !pending.insert(key) {
+                continue;
+            }
+            let entry = self
+                .find(&key)?
+                .ok_or_else(|| bad(format!("missing chunk {}", hex(&key))))?;
+            todo.push((entry.segment, entry.record(key)));
+        }
+        todo.sort_unstable_by_key(|(segment, r)| (*segment, r.offset));
+        let limits = match &to {
+            Destination::Local(writer) => (writer.threads, writer.room),
+            Destination::Remote { .. } => (1, 0),
+        };
+        let mut sent = HashMap::new();
+        while !todo.is_empty() {
+            let before = todo.len();
+            let mut later = Vec::new();
+            crate::parallel::ordered(
+                limits,
+                |(_, r): &(usize, Record)| crate::buffer::footprint(r.stored as usize),
+                |(segment, r)| {
+                    let payload = r.read(self, self.segments[segment].pack)?;
+                    Ok((segment, r, payload))
+                },
+                |(segment, r, payload)| {
+                    let form = Form::of(&payload, r.len)?;
+                    if form.bases().iter().any(|base| pending.contains(base)) {
+                        later.push((segment, r));
+                        return Ok(());
+                    }
+                    let (depth, payload) =
+                        match transfer_depth(&form, &sent, |base| to.depth(base))? {
+                            Some(d) => (d, payload),
+                            None => (0, to.independent(self, r.id, r.len)?),
+                        };
+                    to.send(r.id, r.len, payload)?;
+                    sent.insert(r.id, depth);
+                    pending.remove(&r.id);
+                    Ok(())
+                },
+                |push| todo.into_iter().try_for_each(push),
+            )?;
+            if later.len() == before {
+                return Err(bad("chunks build on each other in a circle"));
+            }
+            todo = later;
+        }
+        Ok(sent.len() as u64)
+    }
+
+    /// Copy missing chunks into verified local packs. On failure
+    /// discard the new packs and leave the previous store usable.
     pub fn adopt(
         &mut self,
         from: &Store,
@@ -32,163 +138,11 @@ impl Store {
         dir: &Path,
         tmp: &Path,
     ) -> Result<(Vec<Id>, u64, u64)> {
-        // Where each chunk lies, in the order in which the records lie.
-        let mut todo: Vec<Foreign> = Vec::new();
-        let mut listed = std::collections::HashSet::new();
-        for key in wanted {
-            if self.contains(key)? || !listed.insert(*key) {
-                continue;
-            }
-            let e = from
-                .find(key)?
-                .ok_or_else(|| bad(format!("missing chunk {}", hex(key))))?;
-            todo.push((e.segment, e.offset, e.pack, *key, e.stored, e.len))
-        }
-        drop(listed);
-        todo.sort_unstable();
-        let compact = self.compact;
-        // How deep each new chunk is: how many others lie between it and one that stands
-        // alone.
-        let mut depths: std::collections::HashMap<Id, u8> = std::collections::HashMap::new();
-        let mut bytes = 0u64;
-        let mut pass = |writer: &mut Writer<'_>, todo: Vec<Foreign>| -> Result<Vec<Foreign>> {
-            let coming: std::collections::HashSet<Id> = todo.iter().map(|item| item.3).collect();
-            let mut later = Vec::new();
-            crate::parallel::ordered(
-                (writer.threads, writer.room),
-                |item: &Foreign| crate::buffer::footprint(item.4 as usize),
-                |item: Foreign| {
-                    let (_, offset, pack, key, stored, len) = item;
-                    let mut record = Buffer::new(36 + stored as usize);
-                    read_at(&*from.pack_file(pack)?, &mut record, offset)?;
-                    if record[..32] != key || record[32..36] != len.to_le_bytes() {
-                        return Err(bad("pack and index disagree on a chunk"));
-                    }
-                    record.skip(36);
-                    Ok((item, record))
-                },
-                |(item, record)| {
-                    let (_, _, _, key, stored, len) = item;
-                    let form = match stored == len {
-                        true => Form::Alone,
-                        false => codec::form(&record[..record.len().min(codec::START)])?,
-                    };
-                    let bases: &[Id] = match &form {
-                        Form::Alone => &[],
-                        Form::Delta(base) => std::slice::from_ref(base),
-                        Form::Dense(bases) => bases,
-                    };
-                    // What it builds on comes in this turn, further on, or in the next.
-                    if bases
-                        .iter()
-                        .any(|base| coming.contains(base) && !depths.contains_key(base))
-                    {
-                        later.push(item);
-                        return Ok(());
-                    }
-                    // How deep a chunk is on which a new one may build. None if it is not here.
-                    let depth = |base: &Id| -> Result<Option<u8>> {
-                        match depths.get(base) {
-                            Some(depth) => Ok(Some(*depth)),
-                            None if writer.store.contains(base)? => {
-                                writer.store.depth(*base).map(Some)
-                            }
-                            None => Ok(None),
-                        }
-                    };
-                    let fits = match &form {
-                        Form::Alone => Some(0),
-                        Form::Delta(base) => depth(base)?
-                            .map(|depth| depth + 1)
-                            .filter(|depth| *depth <= codec::MAX_DEPTH),
-                        Form::Dense(bases) => {
-                            let mut alone = true;
-                            for base in bases {
-                                alone &= depth(base)? == Some(0)
-                            }
-                            alone.then_some(1)
-                        }
-                    };
-                    let (depth, payload) = match fits {
-                        Some(depth) => (depth, record),
-                        None => {
-                            let all = [from, &*writer.store];
-                            let raw = Self::across(&all, key, Some(len), FAR)?;
-                            let alone = match compact {
-                                true => codec::independent(&raw).unwrap_or(raw),
-                                false => raw,
-                            };
-                            (0, alone)
-                        }
-                    };
-                    depths.insert(key, depth);
-                    bytes += payload.len() as u64;
-                    writer.append(key, len, payload)
-                },
-                |push| todo.into_iter().try_for_each(push),
-            )?;
-            Ok(later)
-        };
-        let packs = self.receive(dir, tmp, |writer| {
-            while !todo.is_empty() {
-                let before = todo.len();
-                todo = pass(writer, std::mem::take(&mut todo))?;
-                if todo.len() == before {
-                    return Err(bad("chunks build on each other in a circle"));
-                }
-            }
-            Ok(())
-        })?;
-        Ok((packs, depths.len() as u64, bytes))
+        self.receive(dir, tmp, |writer| {
+            from.transfer(wanted, Destination::Local(writer))
+        })
     }
-    /// The entries of the index of a pack as another repository gives it out, checked as
-    /// `include` checks an index of this one: the chunk, where its record starts, and its
-    /// stored and its own length. The pack itself is not looked at.
-    pub(crate) fn listed(
-        raw: &[u8],
-        pack: Id,
-        profile: Profile,
-        compact: bool,
-    ) -> Result<Vec<(Id, u64, u32, u32)>> {
-        let longest = match profile {
-            Profile::Gear => crate::pages::CDC_MAX,
-            _ => BLOCK,
-        };
-        let kind = if compact { b'K' } else { b'I' };
-        let mut r = Reader(unframe(raw, kind, Some(pack))?);
-        if compact {
-            r.id()?;
-        }
-        let count = r.u64()?;
-        if count > TARGET_ENTRIES as u64 || count * 48 != r.0.len() as u64 {
-            return Err(bad("invalid index size"));
-        }
-        let mut entries: Vec<(Id, u64, u32, u32)> = Vec::with_capacity(count as usize);
-        for _ in 0..count {
-            let (object, offset, stored, len) = (r.id()?, r.u64()?, r.u32()?, r.u32()?);
-            if stored == 0
-                || stored > len
-                || (!compact && stored != len)
-                || len as usize > longest
-                || entries.last().is_some_and(|last| last.0 >= object)
-            {
-                return Err(bad("invalid index entry"));
-            }
-            entries.push((object, offset, stored, len))
-        }
-        let mut intervals: Vec<(u64, u32)> = entries.iter().map(|e| (e.1, e.2)).collect();
-        intervals.sort_unstable();
-        let mut end = 8u64;
-        for (offset, stored) in intervals {
-            if offset != end {
-                return Err(bad("overlapping or missing pack record"));
-            }
-            end = end
-                .checked_add(36 + u64::from(stored))
-                .ok_or_else(|| bad("pack length overflow"))?;
-        }
-        Ok(entries)
-    }
+
     /// A store in `dir` of records as another repository holds them, each once, for
     /// `adopt` to take over from. Nothing in it is believed: no record is read back, and
     /// one may build on a chunk that is not in it. `adopt` compares with its ID whatever
@@ -205,11 +159,12 @@ impl Store {
             .limited(limits);
         store.receive(dir, tmp, |writer| {
             writer.checked = false;
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = HashSet::new();
             feed(&mut |key, len, payload| match seen.insert(key) {
                 true => writer.append(key, len, payload),
                 false => Ok(()),
-            })
+            })?;
+            Ok(seen.len() as u64)
         })?;
         Ok(store)
     }
@@ -219,19 +174,22 @@ impl Store {
         &mut self,
         dir: &Path,
         tmp: &Path,
-        write: impl FnOnce(&mut Writer<'_>) -> Result<()>,
-    ) -> Result<Vec<Id>> {
+        write: impl FnOnce(&mut Writer<'_>) -> Result<u64>,
+    ) -> Result<(Vec<Id>, u64, u64)> {
         let first = self.segments.len();
         let shares = self.limits.writing(dir);
         let lanes = Lanes::from(shares).in_order();
         let mut writer = Writer::new(dir, tmp, self, (shares.workers, shares.room), lanes);
-        if let Err(error) = write(&mut writer).and_then(|()| writer.seal()) {
-            drop(writer);
-            self.discard_from(dir, first);
-            return Err(error);
+        match write(&mut writer).and_then(|count| writer.seal().map(|()| count)) {
+            Ok(count) => Ok((std::mem::take(&mut writer.packs), count, writer.payload)),
+            Err(error) => {
+                drop(writer);
+                self.discard_from(dir, first);
+                Err(error)
+            }
         }
-        Ok(std::mem::take(&mut writer.packs))
     }
+
     /// Remove the packs of a store that `gather` made.
     pub(crate) fn discard(mut self) {
         let dir = self.dir.clone();
@@ -254,186 +212,234 @@ impl Store {
     }
     /// What the records of these chunks build on, without the chunks themselves.
     pub(crate) fn bases_outside(&self, wanted: &[Id]) -> Result<Vec<Id>> {
-        let inside: std::collections::HashSet<Id> = wanted.iter().copied().collect();
+        let inside: HashSet<Id> = wanted.iter().copied().collect();
         let mut outside = std::collections::BTreeSet::new();
         for key in wanted {
             let e = self
                 .find(key)?
                 .ok_or_else(|| bad(format!("missing chunk {}", hex(key))))?;
             let form = self.form(e)?;
-            let bases: &[Id] = match &form {
-                Form::Alone => &[],
-                Form::Delta(base) => std::slice::from_ref(base),
-                Form::Dense(bases) => bases,
-            };
-            outside.extend(bases.iter().filter(|base| !inside.contains(*base)))
+            outside.extend(form.bases().iter().filter(|base| !inside.contains(*base)))
         }
         Ok(outside.into_iter().collect())
     }
     /// How deep each of these chunks is here: how many others lie between it and one that
     /// stands alone. None for a chunk that is not here.
     pub(crate) fn depths(&self, ids: &[Id]) -> Result<Vec<Option<u8>>> {
-        let depth = |id: &Id| match self.contains(id)? {
-            true => self.depth(*id).map(Some),
-            false => Ok(None),
-        };
-        ids.iter().map(depth).collect()
+        ids.iter().map(|id| self.depth_if_present(id)).collect()
     }
-    /// Give the records of these chunks to a store that is elsewhere, in an order and a
-    /// form in which it can append each as it comes. `known` says how deep the chunks are
-    /// there that these build on and that are not among them.
-    ///
-    /// This is the half of `adopt` that reads. A record goes as it is if all that it
-    /// builds on is there, or went before it, within the depth that a reader allows.
-    /// Otherwise the chunk is read here, compared with its ID, and goes standing alone.
+
+    fn depth_if_present(&self, id: &Id) -> Result<Option<u8>> {
+        if self.contains(id)? {
+            self.depth(*id).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Send the requested records in an order the receiver can append.
     pub(crate) fn offer(
         &self,
         wanted: &[Id],
-        known: &std::collections::HashMap<Id, u8>,
+        known: &HashMap<Id, u8>,
         mut emit: impl FnMut(Id, u32, &[u8]) -> Result<()>,
     ) -> Result<()> {
-        let mut todo: Vec<Foreign> = Vec::new();
-        let mut listed = std::collections::HashSet::new();
-        for key in wanted {
-            if !listed.insert(*key) {
-                continue;
-            }
-            let e = self
-                .find(key)?
-                .ok_or_else(|| bad(format!("missing chunk {}", hex(key))))?;
-            todo.push((e.segment, e.offset, e.pack, *key, e.stored, e.len))
-        }
-        drop(listed);
-        todo.sort_unstable();
-        let mut depths: std::collections::HashMap<Id, u8> = std::collections::HashMap::new();
-        while !todo.is_empty() {
-            let coming: std::collections::HashSet<Id> = todo.iter().map(|item| item.3).collect();
-            let before = todo.len();
-            let mut later = Vec::new();
-            for item in std::mem::take(&mut todo) {
-                let (_, offset, pack, key, stored, len) = item;
-                let mut record = Buffer::new(36 + stored as usize);
-                read_at(&*self.pack_file(pack)?, &mut record, offset)?;
-                if record[..32] != key || record[32..36] != len.to_le_bytes() {
-                    return Err(bad("pack and index disagree on a chunk"));
-                }
-                record.skip(36);
-                let form = match stored == len {
-                    true => Form::Alone,
-                    false => codec::form(&record[..record.len().min(codec::START)])?,
-                };
-                let bases: &[Id] = match &form {
-                    Form::Alone => &[],
-                    Form::Delta(base) => std::slice::from_ref(base),
-                    Form::Dense(bases) => bases,
-                };
-                if bases
-                    .iter()
-                    .any(|base| coming.contains(base) && !depths.contains_key(base))
-                {
-                    later.push(item);
-                    continue;
-                }
-                let depth = |base: &Id| depths.get(base).or_else(|| known.get(base)).copied();
-                let fits = match &form {
-                    Form::Alone => Some(0),
-                    Form::Delta(base) => depth(base)
-                        .map(|depth| depth + 1)
-                        .filter(|depth| *depth <= codec::MAX_DEPTH),
-                    Form::Dense(bases) => {
-                        bases.iter().all(|base| depth(base) == Some(0)).then_some(1)
-                    }
-                };
-                match fits {
-                    Some(depth) => {
-                        depths.insert(key, depth);
-                        emit(key, len, &record)?
-                    }
-                    None => {
-                        let raw = self.read(key, len)?;
-                        let alone = match self.compact {
-                            true => codec::independent(&raw).unwrap_or(raw),
-                            false => raw,
-                        };
-                        depths.insert(key, 0);
-                        emit(key, len, &alone)?
-                    }
-                }
-            }
-            if later.len() == before {
-                return Err(bad("chunks build on each other in a circle"));
-            }
-            todo = later
-        }
+        self.transfer(
+            wanted,
+            Destination::Remote {
+                known,
+                emit: &mut emit,
+            },
+        )?;
         Ok(())
     }
-    /// Take the records that `feed` hands over into new packs in `dir`: the half of
-    /// `adopt` that writes. Returns the packs, and how many chunks and stored bytes they
-    /// got.
-    ///
-    /// Nothing is believed. A record that builds on what is not here, or too deeply, is
-    /// refused, and sealing reads every new chunk back and compares it with its ID. After
-    /// an error the new packs are removed.
+
+    /// Accept records in wire order. A receiver cannot ask the sender
+    /// to re-encode a patch here. Reject an unusable base before writing,
+    /// and check each decoded chunk against its ID when sealing the pack.
     pub(crate) fn accept(
         &mut self,
         dir: &Path,
         tmp: &Path,
         feed: impl FnOnce(&mut dyn FnMut(Id, u32, Buffer) -> Result<()>) -> Result<()>,
     ) -> Result<(Vec<Id>, u64, u64)> {
-        let longest = self.max_chunk();
-        let mut depths: std::collections::HashMap<Id, u8> = std::collections::HashMap::new();
-        let mut bytes = 0u64;
-        let packs = self.receive(dir, tmp, |writer| {
-            let mut take = |key: Id, len: u32, payload: Buffer| -> Result<()> {
-                if len as usize > longest || payload.len() > len as usize {
-                    return Err(bad("a chunk came longer than a chunk can be"));
-                }
-                // No chunk is stored twice.
+        self.receive(dir, tmp, |writer| {
+            let mut depths = HashMap::new();
+            feed(&mut |key, len, payload| {
+                // Even a duplicate must be a legal record for this store.
                 if depths.contains_key(&key) || writer.store.contains(&key)? {
-                    return Ok(());
+                    return writer.check_lengths(payload.len(), len);
                 }
-                let form = match payload.len() == len as usize {
-                    true => Form::Alone,
-                    false => codec::form(&payload[..payload.len().min(codec::START)])?,
-                };
-                let depth = |base: &Id| -> Result<Option<u8>> {
-                    match depths.get(base) {
-                        Some(depth) => Ok(Some(*depth)),
-                        None if writer.store.contains(base)? => writer.store.depth(*base).map(Some),
-                        None => Ok(None),
-                    }
-                };
-                let fits = match &form {
-                    Form::Alone => Some(0),
-                    Form::Delta(base) => depth(base)?
-                        .map(|depth| depth + 1)
-                        .filter(|depth| *depth <= codec::MAX_DEPTH),
-                    Form::Dense(bases) => {
-                        let mut alone = true;
-                        for base in bases.iter() {
-                            alone &= depth(base)? == Some(0)
-                        }
-                        alone.then_some(1)
-                    }
-                };
+                let form = Form::of(&payload, len)?;
+                let fits =
+                    transfer_depth(&form, &depths, |base| writer.store.depth_if_present(base))?;
                 let Some(depth) = fits else {
                     return Err(bad(
                         "a chunk came in a form that builds on what is not here",
                     ));
                 };
                 depths.insert(key, depth);
-                bytes += payload.len() as u64;
                 writer.append(key, len, payload)
-            };
-            feed(&mut take)
-        })?;
-        Ok((packs, depths.len() as u64, bytes))
+            })?;
+            Ok(depths.len() as u64)
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base_depths_use_the_encoding_sent_in_this_transfer_first() {
+        let a = [1; 32];
+        let b = [2; 32];
+        let patch = Form::Delta(a);
+        let dense = Form::Dense(vec![a, b]);
+        let mut sent = HashMap::new();
+        for (known, expected) in [
+            (None, None),
+            (Some(0), Some(1)),
+            (Some(1), Some(2)),
+            (Some(2), None),
+        ] {
+            assert_eq!(
+                transfer_depth(&patch, &sent, |_| Ok(known)).unwrap(),
+                expected
+            );
+        }
+        // Re-encoding a base as independent makes a dense child usable
+        // only if every other base is independent too.
+        sent.insert(a, 0);
+        assert_eq!(
+            transfer_depth(&patch, &sent, |_| unreachable!()).unwrap(),
+            Some(1)
+        );
+        for known in [None, Some(0), Some(1)] {
+            let actual = transfer_depth(&dense, &sent, |id| {
+                assert_eq!(id, &b);
+                Ok(known)
+            })
+            .unwrap();
+            assert_eq!(actual, (known == Some(0)).then_some(1));
+        }
+    }
+
+    #[test]
+    fn invalid_lengths_never_publish_a_pack_or_its_index() {
+        for (compact, len, bytes) in [(true, 0, &b""[..]), (false, 64, &[0][..])] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path();
+            let mut store = Store::load(dir, &[], Profile::Fixed, compact).unwrap();
+            let send = |take: &mut dyn FnMut(Id, u32, Buffer) -> Result<()>| {
+                take(id(b'B', bytes), len, Buffer::copy(bytes))
+            };
+            assert!(store.accept(dir, dir, send).is_err());
+            assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+            assert!(
+                Store::gather(dir, dir, (Profile::Fixed, compact), Limits::default(), send)
+                    .is_err()
+            );
+            assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn cyclic_records_cannot_escape_a_gathered_pack() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        let a = vec![3; 4096];
+        let mut b = a.clone();
+        b[64] = 4;
+        let ka = id(b'B', &a);
+        let kb = id(b'B', &b);
+        let len = a.len() as u32;
+        let gathered = Store::gather(
+            src.path(),
+            src.path(),
+            (Profile::Fixed, true),
+            Limits::default(),
+            |take| {
+                take(ka, len, codec::delta(&a, &b, kb, 0, a.len()).unwrap())?;
+                take(kb, len, codec::delta(&b, &a, ka, 0, b.len()).unwrap())
+            },
+        )
+        .unwrap();
+        let wanted = [ka, kb];
+        let mut store = Store::load(dst.path(), &[], Profile::Fixed, true).unwrap();
+        let local = store
+            .adopt(&gathered, &wanted, dst.path(), dst.path())
+            .unwrap_err();
+        let remote = gathered
+            .offer(&wanted, &HashMap::new(), |_, _, _| {
+                panic!("sent cyclic record")
+            })
+            .unwrap_err();
+        assert_eq!(local.message, remote.message);
+        assert!(local.message.contains("circle"));
+        assert_eq!(fs::read_dir(dst.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn local_and_streamed_transfers_order_bases_and_reencode_missing_ones() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let base = vec![42; 4096];
+        let mut changed = base.clone();
+        changed[123] = 9;
+        let parent = id(b'B', &base);
+        let child = id(b'B', &changed);
+        let len = base.len() as u32;
+        let patch = || codec::delta(&changed, &base, parent, 0, changed.len()).unwrap();
+        for include_base in [true, false] {
+            // Gathering can run ahead of a base. A source that has to
+            // expand a patch must itself be readable in catalogue order.
+            let src = Store::gather(
+                dir,
+                dir,
+                (Profile::Fixed, true),
+                Limits::default(),
+                |take| {
+                    if include_base {
+                        take(child, len, patch())?;
+                    }
+                    take(parent, len, Buffer::copy(&base))?;
+                    if !include_base {
+                        take(child, len, patch())?;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            let wanted = if include_base {
+                vec![child, parent, child]
+            } else {
+                vec![child, child]
+            };
+            let mut results = Vec::new();
+            for local in [true, false] {
+                let dst = tempfile::tempdir().unwrap();
+                let out = dst.path();
+                let mut store = Store::load(out, &[], Profile::Fixed, true).unwrap();
+                let taken = if local {
+                    store.adopt(&src, &wanted, out, out)
+                } else {
+                    store.accept(out, out, |take| {
+                        src.offer(&wanted, &Default::default(), |key, n, payload| {
+                            take(key, n, Buffer::copy(payload))
+                        })
+                    })
+                }
+                .unwrap();
+                assert_eq!(taken.1, if include_base { 2 } else { 1 });
+                assert_eq!(store.depth(child).unwrap(), u8::from(include_base));
+                assert_eq!(&*store.read(child, len).unwrap(), changed);
+                results.push(taken);
+            }
+            assert_eq!(results[0], results[1]);
+            src.discard();
+        }
+    }
 
     #[test]
     fn a_failed_repair_discards_only_the_incoming_copy() {
@@ -453,7 +459,8 @@ mod tests {
             writer.append(key, 4, b"data".to_vec().into())?;
             writer.seal()?;
             assert_eq!(writer.packs, packs);
-            writer.append(id(b'B', b"last"), 4, b"oops".to_vec().into())
+            writer.append(id(b'B', b"last"), 4, b"oops".to_vec().into())?;
+            Ok(2)
         });
         assert!(result.is_err());
         assert!(repair.incoming.as_ref().unwrap().packs.is_empty());

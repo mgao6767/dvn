@@ -1,6 +1,6 @@
 use super::{
     Columns, Encoded, Group, INDEX_PAGE, Known, SETTLED, STRETCHES, Store, TARGET, TARGET_ENTRIES,
-    Writer, alone, write::Lanes,
+    Writer, alone, index::Record, write::Lanes,
 };
 use crate::{
     Result, bad,
@@ -10,10 +10,6 @@ use crate::{
     map::Near,
 };
 use std::{path::Path, sync::Arc};
-
-/// A record in the store of another repository that is to be taken over: where it lies,
-/// its pack, the chunk, and its stored and its own length.
-pub(super) type Foreign = (usize, u64, Id, Id, u32, u32);
 
 /// How many chunks may lie between a chunk and one that stands alone where it is read
 /// across two repositories. Each stores none deeper than the codec allows.
@@ -302,27 +298,22 @@ impl Store {
                 continue;
             }
             let read = || -> Result<Buffer> {
-                let mut record = Buffer::new(36 + e.stored as usize);
-                read_at(&*store.pack_file(e.pack)?, &mut record, e.offset)?;
-                if record[..32] != i || record[32..36] != e.len.to_le_bytes() {
-                    return Err(bad("invalid chunk header"));
-                }
+                let record = e.read(store, i)?;
                 let data = if e.stored == e.len {
-                    record.skip(36);
                     record
                 } else {
                     if steps == 0 {
                         return Err(bad("chunks build on each other too deeply"));
                     }
-                    if matches!(record.get(36), Some(&(codec::DENSE | codec::TABLE)))
+                    if matches!(record.first(), Some(&(codec::DENSE | codec::TABLE)))
                         && !store.dense
                     {
                         return Err(bad("unsupported chunk codec"));
                     }
-                    let mut room = store.max_chunk() * codec::BASE_CHUNKS;
+                    let mut room = store.profile.max_chunk() * codec::BASE_CHUNKS;
                     // A base was compared with its ID where it was read, so the decoder
                     // is told that it stands alone.
-                    let decoded = codec::decode(&record[36..], e.len, 1, |key, len, shape| {
+                    let decoded = codec::decode(&record, e.len, 1, |key, len, shape| {
                         let bytes = Self::across(stores, key, len, steps - 1)?;
                         room = room
                             .checked_sub(bytes.len())
@@ -388,15 +379,10 @@ impl Store {
     /// Whether a record builds on a chunk that no file is made of. What it builds on is
     /// then content that was forgotten, and it has to go.
     fn builds_on_orphan(&self, start: &[u8], direct: &Marks) -> Result<bool> {
-        let bases = match codec::form(&start[..start.len().min(codec::START)])? {
-            Form::Alone => return Ok(false),
-            Form::Delta(base) => vec![base],
-            Form::Dense(bases) => bases,
-        };
-        for base in bases {
+        for base in codec::form(start)?.bases() {
             let e = self
-                .find(&base)?
-                .ok_or_else(|| bad(format!("missing chunk {}", hex(&base))))?;
+                .find(base)?
+                .ok_or_else(|| bad(format!("missing chunk {}", hex(base))))?;
             if !marked(&direct[e.segment], e.position) {
                 return Ok(true);
             }
@@ -434,34 +420,27 @@ impl Store {
                         let data = self.page(seg, page, &mut cache)?;
                         for (n, entry) in data.as_chunks::<48>().0.iter().enumerate() {
                             if marked(&marks[index], page * INDEX_PAGE as u32 + n as u32) {
-                                let mut r = Reader(entry);
-                                let (key, offset) = (r.id()?, r.u64()?);
-                                live.push((offset, key, r.u32()?, r.u32()?));
+                                live.push(self.cached_record(seg, entry)?);
                             }
                         }
                     }
                 }
-                live.sort_unstable();
+                live.sort_unstable_by_key(|r| r.offset);
                 crate::parallel::ordered(
                     (threads, shares.room),
-                    |(_, _, stored, _)| crate::buffer::footprint(*stored as usize),
-                    |(offset, key, stored, len): (u64, Id, u32, u32)| {
-                        let mut record = Buffer::new(36 + stored as usize);
-                        read_at(&*self.pack_file(seg.pack)?, &mut record, offset)?;
-                        if record[..32] != key || record[32..36] != len.to_le_bytes() {
-                            return Err(bad("pack/index mismatch during compaction"));
-                        }
-                        record.skip(36);
-                        if alive.orphans
-                            && stored != len
-                            && self.builds_on_orphan(&record, marks)?
+                    |r: &Record| crate::buffer::footprint(r.stored as usize),
+                    |r| {
+                        let payload = r.read(self, seg.pack)?;
+                        let payload = if alive.orphans
+                            && r.stored != r.len
+                            && self.builds_on_orphan(&payload, marks)?
                         {
-                            // It stands alone from here on.
-                            let raw = self.read(key, len)?;
-                            let alone = codec::independent(&raw).unwrap_or(raw);
-                            return Ok((key, len, alone));
-                        }
-                        Ok((key, len, record))
+                            let raw = self.read(r.id, r.len)?;
+                            codec::independent(&raw).unwrap_or(raw)
+                        } else {
+                            payload
+                        };
+                        Ok((r.id, r.len, payload))
                     },
                     |(key, len, payload)| writer.append(key, len, payload),
                     |push| live.into_iter().try_for_each(push),

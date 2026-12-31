@@ -16,10 +16,10 @@ mod client;
 use crate::{
     Error, Limits, Result, bad,
     buffer::Buffer,
-    codec::{self, Form},
+    codec::Form,
     format::*,
     model::{Commit, HEADS, State, load_tree},
-    pack::Store,
+    pack::{self, Store},
     pages::Profile,
     remote::{Have, Info, Source},
     wire::Incoming,
@@ -37,10 +37,6 @@ pub(crate) use client::{Advert, Client, Sent};
 
 /// The longest record of metadata that is taken, as between two machines.
 const MOST: u64 = (64 << 20) + 4096;
-
-/// The longest index of a pack: its frame, the checksum of the pack, the count and
-/// 65,536 entries.
-const INDEX: u64 = 16 + 32 + 8 + 48 * 65536 + 32;
 
 /// Records of one pack that lie this close are asked for in one request.
 const GAP: u64 = 64 << 10;
@@ -251,22 +247,20 @@ impl Web {
             let read = crate::parallel::map(self.threads, &numbers, |number| {
                 let pack = packs[*number];
                 let path = format!("packs/{}.idx", hex(&pack));
-                let raw = client.needed(&path, INDEX)?;
+                let raw = client.needed(&path, pack::INDEX_LIMIT)?;
                 Store::listed(&raw, pack, profile, compact)
                     .map_err(|e| e.told(|message| format!("{message}: {}", client.url(&path))))
             });
             // The newest pack that has a chunk is the one that a reader there finds it in.
             for (number, entries) in numbers.iter().zip(read) {
-                let entries = entries?;
-                // The eight bytes that a pack starts with, its records, and its footer.
-                let records: u64 = entries.iter().map(|e| 36 + u64::from(e.2)).sum();
-                self.lengths.insert(*number as u32, 8 + records + 48);
-                for (id, offset, stored, len) in entries {
-                    self.index.entry(id).or_insert(Place {
+                let (length, entries) = entries?;
+                self.lengths.insert(*number as u32, length);
+                for record in entries {
+                    self.index.entry(record.id).or_insert(Place {
                         pack: *number as u32,
-                        offset,
-                        stored,
-                        len,
+                        offset: record.offset,
+                        stored: record.stored,
+                        len: record.len,
                     });
                 }
             }
@@ -365,23 +359,14 @@ impl Web {
                         for (id, place) in &span.records {
                             let start = (place.offset - span.from) as usize;
                             let record = &body[start..start + 36 + place.stored as usize];
-                            if record[..32] != *id || record[32..36] != place.len.to_le_bytes() {
+                            if !pack::header_matches(record, id, place.len) {
                                 return Err(bad(format!(
                                     "a pack and its index disagree on a chunk at {}",
                                     self.address
                                 )));
                             }
                             let payload = &record[36..];
-                            let form = match place.stored == place.len {
-                                true => Form::Alone,
-                                false => codec::form(&payload[..payload.len().min(codec::START)])?,
-                            };
-                            let bases: &[Id] = match &form {
-                                Form::Alone => &[],
-                                Form::Delta(base) => std::slice::from_ref(base),
-                                Form::Dense(bases) => bases,
-                            };
-                            for base in bases {
+                            for base in Form::of(payload, place.len)?.bases() {
                                 if !asked.contains(base) && !store.contains(base)? {
                                     asked.insert(*base);
                                     next.push(*base)

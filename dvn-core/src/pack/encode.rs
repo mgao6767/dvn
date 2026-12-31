@@ -245,21 +245,16 @@ impl Store {
         recent: &Recent,
     ) -> Result<(Arc<Buffer>, u8)> {
         let len = e.len;
-        let mut record = Buffer::new(36 + e.stored as usize);
-        read_at(&*self.pack_file(e.pack)?, &mut record, e.offset)?;
-        if record[..32] != i || record[32..36] != len.to_le_bytes() {
-            return Err(bad("invalid chunk header"));
-        }
+        let record = e.read(self, i)?;
         let (data, depth) = if e.stored == len {
-            record.skip(36);
             (record, 0)
         } else {
-            if matches!(record.get(36), Some(&(codec::DENSE | codec::TABLE))) && !self.dense {
+            if matches!(record.first(), Some(&(codec::DENSE | codec::TABLE))) && !self.dense {
                 return Err(bad("unsupported chunk codec"));
             }
             // A reader sets memory aside for bases of at most this length.
-            let mut room = self.max_chunk() * codec::BASE_CHUNKS;
-            codec::decode(&record[36..], len, remaining, |key, len, shape| {
+            let mut room = self.profile.max_chunk() * codec::BASE_CHUNKS;
+            codec::decode(&record, len, remaining, |key, len, shape| {
                 let base = self.entry(&key, len, (e.segment, e.offset))?;
                 room = room
                     .checked_sub(base.len as usize)

@@ -189,6 +189,44 @@ pub(crate) enum Form {
     Dense(Vec<Id>),
 }
 
+impl Form {
+    /// Raw bytes have no codec tag, even when the first byte looks like one.
+    pub(crate) fn of(payload: &[u8], len: u32) -> Result<Self> {
+        if payload.len() == len as usize {
+            Ok(Self::Alone)
+        } else {
+            form(payload)
+        }
+    }
+
+    pub(crate) fn bases(&self) -> &[Id] {
+        match self {
+            Self::Alone => &[],
+            Self::Delta(base) => std::slice::from_ref(base),
+            Self::Dense(bases) => bases,
+        }
+    }
+
+    /// Depth if the encoded record can be reused at the destination.
+    /// A missing or too-deep base requires an independent encoding.
+    pub(crate) fn depth_with(
+        &self,
+        depth: impl Fn(&Id) -> Result<Option<u8>>,
+    ) -> Result<Option<u8>> {
+        match self {
+            Self::Alone => Ok(Some(0)),
+            Self::Delta(base) => Ok(depth(base)?.filter(|d| *d < MAX_DEPTH).map(|d| d + 1)),
+            Self::Dense(bases) => {
+                let mut independent = true;
+                for base in bases {
+                    independent &= depth(base)? == Some(0);
+                }
+                Ok(independent.then_some(1))
+            }
+        }
+    }
+}
+
 /// Bytes that `form` needs at most.
 pub(crate) const START: usize = 2 + 32 * MAX_BASES;
 

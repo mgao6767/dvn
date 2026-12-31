@@ -34,6 +34,13 @@ pub(crate) enum Level {
 }
 
 impl Profile {
+    pub(crate) fn max_chunk(self) -> usize {
+        match self {
+            Self::Gear => CDC_MAX,
+            Self::Fixed => BLOCK,
+        }
+    }
+
     /// What the FORMAT file of a repository holds. `notes` says that commits may have
     /// notes, such as who made them, which a reader from before them takes for damage.
     pub(crate) fn header(self, compact: bool, level: Level) -> Vec<u8> {

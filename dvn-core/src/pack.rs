@@ -17,6 +17,7 @@ use crate::{
     tree,
 };
 use compact::marked;
+pub(crate) use index::{INDEX_LIMIT, header_matches};
 use multi::Multi;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -177,6 +178,12 @@ const COMPACT: &[u8; 8] = b"RDVP\x02CMP";
 const END: &[u8; 8] = b"RDVEND\x01\0";
 const TARGET: u64 = 512 * 1024 * 1024;
 const TARGET_ENTRIES: usize = 65536;
+
+/// Writers and readers must agree before any pack can be published.
+fn valid_lengths(profile: Profile, compact: bool, stored: usize, len: u32) -> bool {
+    let len = len as usize;
+    stored != 0 && stored <= len && (compact || stored == len) && len <= profile.max_chunk()
+}
 
 /// Packs of this size stay as they are while everything in them is in use. Copying them
 /// to save one file header is not worth it.
@@ -417,18 +424,12 @@ impl Store {
     /// Memory that the bases of one dense chunk may take. A writer picks bases whose
     /// buffers fit in here, which is a little stricter than the limit on their length.
     fn base_room(&self) -> usize {
-        codec::BASE_CHUNKS * crate::buffer::footprint(self.max_chunk())
+        codec::BASE_CHUNKS * crate::buffer::footprint(self.profile.max_chunk())
     }
     fn bases_room(&self) -> Room {
         Room {
-            bytes: self.max_chunk() * codec::BASE_CHUNKS,
+            bytes: self.profile.max_chunk() * codec::BASE_CHUNKS,
             buffers: self.base_room(),
-        }
-    }
-    fn max_chunk(&self) -> usize {
-        match self.profile {
-            Profile::Gear => crate::pages::CDC_MAX,
-            _ => BLOCK,
         }
     }
     fn directory(&self, pack: &Id) -> &Path {

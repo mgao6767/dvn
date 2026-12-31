@@ -1,0 +1,48 @@
+---
+title: dvn, DVC or Dolt?
+description: Compare the three tools on one corrected CSV, see what each one saves and learn how to share versions with a team.
+sidebar:
+  label: dvn, DVC or Dolt?
+---
+
+import Comparison from '../../../components/Comparison.astro';
+
+You receive a revised dataset. Do you need the exact file behind a published result, the inputs to a training run, or a database you can query as it was last week?
+
+<Comparison />
+
+## One correction, three workflows
+
+Suppose a colleague sorts `data.csv` and changes the measurement for ID **42** from **12.4** to **12.8**. The file size stays the same.
+
+### dvn shows the value inside the file
+
+Download <a href="/samples/before.csv" download>before.csv</a> and <a href="/samples/after.csv" download>after.csv</a> into the same folder. Run this command there to match rows by their unique `id`, even when the order changes. You can do this before creating a repository.
+
+```sh
+dvn diff --no-index before.csv after.csv --key id
+```
+
+```text title="dvn answers" wrap
+modified  before.csv -> after.csv  rows: 0 added, 0 removed, 1 changed; 2 rows, 3 columns (35 -> 35 bytes)
+  changed in: value (1)
+  rows that both versions have are in another order
+  #  line  @@   id  group  value
+  1     2  ->   42  C      12.4->12.8
+```
+
+Once you [commit a file](/start/first-project/), you can [restore its exact bytes](/guide/go-back/), including the original row order. dvn can store any file. Row comparisons depend on the [file format](/guide/compare-two-files/).
+
+### DVC identifies the changed input
+
+If you track `data.csv` with DVC, [`dvc diff`](https://doc.dvc.org/command-reference/diff) reports that the file changed. You can follow its place in a [pipeline](https://doc.dvc.org/start/data-pipelines/data-pipelines) and compare [metrics](https://doc.dvc.org/command-reference/metrics/diff) or [plots](https://doc.dvc.org/command-reference/plots/diff) from the two runs. To check the individual correction, retrieve both files and run the dvn command above.
+
+### Dolt shows the change in the database
+
+Import the first CSV into a [Dolt table](https://www.dolthub.com/docs/introduction/what-is-dolt/) with `id` as the primary key. Commit it, then update the same table with the revised rows. [`DOLT_DIFF`](https://www.dolthub.com/docs/sql-reference/version-control/dolt-sql-functions/) can show the old and new measurements side by side. The database keeps the table history. If you also need the original CSV with its exact formatting, keep that file separately.
+
+## Where can my team share data?
+
+- **dvn** works offline. [Push and pull](/guide/coauthors/) through a shared folder, SSH or a server running [`dvn http-backend`](/recipes/share-a-repository-over-https/). A [static site or bucket](/recipes/publish-a-dataset-on-a-website/) served over HTTPS supports read-only access. Direct `s3://` remotes are planned.
+- **DVC** usually keeps metadata with code in Git. [`dvc push`](https://doc.dvc.org/command-reference/push) sends the data to [separate storage](https://doc.dvc.org/command-reference/remote/add), such as Amazon S3, Google Cloud Storage or Azure Blob Storage.
+- **Dolt** lets collaborators push and pull database commits through [DoltHub, self-hosted DoltLab and other remotes](https://www.dolthub.com/docs/concepts/dolt/git/remotes/).

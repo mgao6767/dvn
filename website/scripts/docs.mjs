@@ -60,8 +60,15 @@ for (const [file, slug, title, description] of pages) {
 	write(slug, title, description, file, text.replace(/^# .*\n/, ''));
 }
 
+// Render the README's comparison on the homepage and in the guide.
+const readme = read('README.md');
+const comparison = readme.match(/^\| Compare \|.*\n(?:\|.*\n)+/m)?.[0];
+if (!comparison) throw new Error('Missing tool comparison in README.md');
+writeFileSync(new URL('../src/components/ComparisonTable.md', import.meta.url),
+	comparison.replaceAll('src="docs/images/', 'src="/images/'));
+
 // The README explains how dvn works. Its diagram is drawn by GitHub only.
-const how = /<summary><b>The details<\/b><\/summary>\s*<br>\n([\s\S]*?)<\/details>/.exec(read('README.md'));
+const how = /<summary><b>The details<\/b><\/summary>\s*<br>\n([\s\S]*?)<\/details>/.exec(readme);
 if (!how) throw new Error('README.md has no section with the details any more');
 write('how-it-works', 'How it works', 'Cutting, naming, storing, publishing, reading back and comparing.', 'README.md',
 	'dvn cuts each file into pieces, stores every different piece once, and remembers which pieces make up which version.\n'

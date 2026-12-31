@@ -25,6 +25,18 @@ Not one you are likely to meet. Files don't have to fit into memory.
 
 No. dvn works on its own. If you do use Git for your code, [the two work together](/guide/coauthors/).
 
+### How does dvn differ from DVC and Dolt?
+
+Choose **dvn** to keep the exact files you received and review changes inside supported tables. Choose **DVC** to track the data, models and pipeline behind a training run. Choose **Dolt** when your team works directly in SQL and wants to branch and merge database tables.
+
+[Compare the three tools side by side](/guide/compare-tools/) and follow one corrected value through each workflow.
+
+### Can I push and pull with dvn? What about S3?
+
+Yes. You can work offline, then [push and pull](/guide/coauthors/) through a shared folder, SSH or [a web server running dvn](/recipes/share-a-repository-over-https/). With Git integration, [share the data and the Git commit separately](/guide/coauthors/#share-the-history-of-a-git-branch).
+
+You can also [publish a read-only repository](/recipes/publish-a-dataset-on-a-website/) from a bucket served over HTTPS. Others can clone it and pull updates. Direct `s3://` support is planned.
+
 ### Why not just put the data into Git?
 
 Git is made for source code. It keeps data as text or as a block without structure, GitHub refuses files above 100 MB, and a comparison shows long lines and not rows and columns.

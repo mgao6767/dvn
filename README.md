@@ -17,7 +17,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-78716c.svg)](LICENSE)
 [![Rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-d9480f.svg)](https://www.rust-lang.org)
 
-[Website and guide](https://mgao6767.github.io/dvn/) · [Install](#install) · [Quick start](#quick-start) · [Comparing data](#comparing-data) · [With Git](#with-git) · [Scripts and AI agents](#scripts-and-ai-agents) · [Commands](#commands) · [How it works](#how-it-works)
+[Website and guide](https://mgao6767.github.io/dvn/) · [Compare tools](#dvn-dvc-or-dolt) · [Install](#install) · [Quick start](#quick-start) · [Comparing data](#comparing-data) · [With Git](#with-git) · [Scripts and AI agents](#scripts-and-ai-agents) · [Commands](#commands) · [How it works](#how-it-works)
 
 </div>
 
@@ -31,27 +31,30 @@
 
 > A table in your paper says 0.42. A year later the same code gives 0.39. The code is in Git, so you can show that it has not changed. The data is `loans_final_v3.csv`, and you can show nothing.
 
-dvn gives a folder of data files what Git gives source code: a history, and an ID that fixes every byte. It works on ordinary files on your own disk, and it is a single program without a server, an account or a configuration file.
+dvn gives a folder of data files a history and an ID that fixes every byte. Start locally with one program, no server and no account. When you want to collaborate, [push and pull](#sharing-a-repository) with a shared repository.
 
 - **Readable changes.** dvn shows the rows and columns that changed in CSV, SAS, Stata, R, Parquet and Excel files.
 - **Fast.** A CSV file of 79 MB with 2 million rows takes 0.1 seconds to commit for the first time. Comparing two versions of it takes 0.3 seconds or less.
-- **Small.** That file takes 15 MB to store. 100 inserted rows add 0.03 MB.
+- **Small.** dvn stores each distinct chunk once. That file takes 15 MB to store. Adding 100 rows takes another 0.03 MB.
 - **Careful.** Every byte that is read from the history is checked against its BLAKE3 hash. An interrupted commit leaves the old version or the new one, never half of each.
 - **Works with Git.** A small text file ties each Git commit to its data. Switch the branch, and the data follows.
 - **Made for scripts too.** Every command takes `--json`, and errors name the next step.
 
-### Beside Git LFS and DVC
+### dvn, DVC or Dolt?
 
-Git LFS and DVC keep large files out of Git and move them between computers and servers. dvn keeps the history of the data itself, with the branches, merges and remotes of Git, and does what they leave out.
+**Choose dvn when you need both the original file and a readable diff.** You can see which loan rate changed in a Stata dataset and restore the exact `.dta` behind a published result.
 
-| | Git LFS | DVC | dvn |
+| Compare | <img src="docs/images/file-table.svg" width="22" alt=""> dvn | <img src="docs/images/pipeline.svg" width="22" alt=""> DVC | <img src="docs/images/database.svg" width="22" alt=""> Dolt |
 |---|---|---|---|
-| A changed file is stored | whole again | whole again | as the parts that changed |
-| Shows which rows and columns changed | no | no | yes |
-| Needs a server or remote storage | yes | for sharing | no: a shared folder or an `ssh` login is enough |
-| Copies data to co-authors | yes | yes | yes, with `dvn push` and `dvn pull` |
+| **Best fit** | Reproduce an analysis from the original files | Track data and models in machine learning pipelines | Query and merge versions of a SQL database |
+| **What you save** | Files in any format, byte for byte | Files and directories, including model weights | Tables, rows and schemas in a MySQL-compatible database |
+| **What changed?** | `dvn diff` shows rows, columns and values in supported tables | `dvc diff` lists changed paths and optional hashes | `dolt diff` shows row and schema changes |
+| **Where history lives** | A `.dvn` repository. Optionally pin a version in Git with `dvn.lock` | File contents in a DVC cache, metadata usually in Git | Database commits and branches managed by Dolt |
+| **How you share** | Push and pull via a shared folder, SSH or a dvn HTTPS server | Share metadata via Git and data via a remote such as S3 or Azure | Push and pull via DoltHub, DoltLab or another Dolt remote |
 
-They also work together: dvn keeps the history and shows what changed, and the other tool can still move the files where your group already uses it.
+For an ordinary CSV, [DVC reports the changed file](https://doc.dvc.org/command-reference/diff). It also has separate tools for [metrics](https://doc.dvc.org/command-reference/metrics/diff) and [plots](https://doc.dvc.org/command-reference/plots/diff). [Dolt](https://www.dolthub.com/docs/introduction/what-is-dolt/) lets you query and compare the rows you import. With dvn, [compare two files directly](#comparing-data), even before you create a repository. [See how each tool handles one CSV correction](https://mgao6767.github.io/dvn/guide/compare-tools/).
+
+Already using [Git LFS](https://git-lfs.com/)? Keep storing large files through Git LFS and use `dvn diff --no-index` on two copies to inspect the values inside.
 
 ### Beside Delta Lake, Iceberg and lakeFS
 
@@ -275,7 +278,7 @@ $ dvn pull                                    # fast-forward to the shared branc
 
 `dvn push` moves the branch there only forward. If a coauthor pushed first, run `dvn fetch` and review `dvn log --graph --oneline HEAD...origin/main`. When both of you have new commits, `dvn pull` stops after fetching. Choose `dvn merge origin/main` to keep both lines of history or `dvn pull --rebase` to replay your local commits. A file that both of you changed is [unmerged](docs/guide.md#commands) and stays as you have it until you say what it should be. `dvn status` says whether your branch is ahead of the shared one or behind it.
 
-Every chunk is checked against its ID when it arrives, and a push or a fetch that is interrupted leaves both repositories as they were. Put the shared repository on a real disk or a network drive, not in a folder that Dropbox, OneDrive or a similar service copies.
+Every chunk is checked against its ID when it arrives. If a push loses its connection, the remote may already have accepted the update. Run `dvn fetch` and `dvn status` before retrying. Use a local disk or a network drive for the shared repository. Avoid folders that Dropbox, OneDrive or a similar service syncs.
 
 The shared repository can also be on another machine that you reach with `ssh`. Name it as Git does:
 
@@ -306,7 +309,7 @@ $ rsync -a ../loans.dvn/ ann@www.example.org:public_html/loans.dvn/
 $ dvn clone https://www.example.org/~ann/loans.dvn         # everybody else
 ```
 
-No dvn runs on that server, as with Git's "dumb" HTTP transport: dvn asks for the files of the repository by name, for the parts of the packs that it lacks, and checks every record against its ID. Nothing is ever sent to such a server but requests for files. To publish a newer version, `dvn push` to the folder and upload it again.
+Static hosting is read-only. dvn requests the repository files and pack ranges it needs and checks every record against its ID. To publish a newer version, `dvn push` to the folder and upload it again. A bucket served over HTTPS works this way today. Direct `s3://` remotes are planned for a future release.
 
 ## With Git
 

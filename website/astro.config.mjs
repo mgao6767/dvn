@@ -33,7 +33,7 @@ export default defineConfig({
 				Pagination: './src/components/Pagination.astro',
 			},
 			sidebar: [
-				{ label: 'Start here', items: ['start/what-is-dvn', 'start/install', 'start/first-project'] },
+				{ label: 'Start here', items: ['start/what-is-dvn', 'start/install', 'start/first-project', 'guide/compare-tools'] },
 				{
 					label: 'Tutorials',
 					items: [

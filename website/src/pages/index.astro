@@ -9,6 +9,7 @@ import Icon from '../components/Icon.astro';
 import Install from '../components/Install.astro';
 import Formats from '../components/Formats.astro';
 import Versions from '../components/Versions.astro';
+import Comparison from '../components/Comparison.astro';
 import ThemeProvider from '../components/ThemeProvider.astro';
 import ThemeToggle from '../components/ThemeToggle.astro';
 import { github, navigation, release } from '../project';
@@ -18,7 +19,7 @@ const dark = 'data:image/svg+xml,' + encodeURIComponent(darkLogo);
 const light = 'data:image/svg+xml,' + encodeURIComponent(lightLogo);
 const home = new URL(base, site).href;
 const title = 'dvn | Version control for data';
-const description = 'Open-source data versioning for CSV, Excel, Stata, Parquet and more. Track changes locally, compare rows and restore any saved file byte for byte with dvn.';
+const description = 'Version data files with dvn. Compare rows in CSV, Excel, Stata and Parquet, restore exact files and share changes with push and pull.';
 const schema = {
 	'@context': 'https://schema.org',
 	'@graph': [
@@ -121,6 +122,15 @@ const schema = {
 					</nav>
 				</section>
 			</div>
+
+			<section class="wide compare" id="compare" aria-labelledby="compare-title">
+				<div class="heading">
+					<h2 id="compare-title">dvn, DVC or Dolt?</h2>
+					<a class="link" href="/guide/compare-tools/">See the same edit in all three <Icon name="arrow" /></a>
+				</div>
+				<p>dvn shows which row changed from <del>12.4</del> to <ins>12.8</ins> and lets you restore the original CSV byte for byte.</p>
+				<Comparison />
+			</section>
 		</main>
 		<footer>
 			<div class="wide bottom">
@@ -131,6 +141,7 @@ const schema = {
 				<nav aria-label="Learn">
 					<b>Learn</b>
 					<a href="/start/what-is-dvn/">Guide</a>
+					<a href="#compare">Compare tools</a>
 					<a href="/tutorials/">Tutorials</a>
 					<a href="/recipes/compare-two-stata-dta-files/">Compare Stata files</a>
 					<a href="/help/commands/">Command reference</a>
@@ -236,7 +247,7 @@ const schema = {
 	.actions .link :global(svg) { transform: rotate(90deg); }
 	.example, .learn { display: grid; gap: clamp(2.5rem, 5vw, 5rem); padding-block: var(--space); }
 	.example { grid-template-columns: 1fr minmax(0, 2.3fr); }
-	.example h2 { font-size: clamp(2rem, 2.95vw, 2.6rem); letter-spacing: -0.024em; line-height: 1.1; }
+	.example h2, .compare h2 { font-size: clamp(2rem, 2.95vw, 2.6rem); letter-spacing: -0.024em; line-height: 1.1; }
 	.example p { max-width: 42rem; margin: 1.25rem 0 0.6rem; font-size: 1.06rem; }
 	.example code { font-size: 0.9em; }
 	.example :global(svg), .learn nav :global(svg) { color: var(--accent); }
@@ -244,6 +255,13 @@ const schema = {
 	.learn { grid-template-columns: 1.3fr 1fr; }
 	.learn nav { margin-top: 1.5rem; }
 	.learn nav a { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; border-top: 1px solid var(--line); padding-block: 1rem; font-weight: 540; }
+	.compare { padding-block: var(--space); border-top: 1px solid var(--line); }
+	.compare .heading { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem 2rem; flex-wrap: wrap; }
+	.compare .link :global(svg) { color: var(--accent); }
+	.compare p { margin: 0.9rem 0 2rem; font-size: 1.06rem; }
+	.compare :is(del, ins) { padding: 0.1em 0.35em; font: 500 0.95em var(--mono); }
+	.compare del { color: var(--del); background: var(--del-bg); }
+	.compare ins { color: var(--add); background: var(--add-bg); text-decoration: none; }
 	footer { border-top: 1px solid var(--line); background: var(--panel); padding-block: 2.75rem; font-size: 0.92rem; }
 	.bottom { display: grid; grid-template-columns: 1.6fr 1fr 1.15fr 0.8fr; gap: 2rem; }
 	footer p { margin: 1.25rem 0 0; color: var(--muted); }

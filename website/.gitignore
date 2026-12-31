@@ -3,4 +3,5 @@
 /.astro/
 # Written by scripts/docs.mjs from the files in docs
 /src/content/docs/developers/
+/src/components/ComparisonTable.md
 /public/images/

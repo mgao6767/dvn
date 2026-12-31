@@ -191,6 +191,62 @@ fn mutated_records_never_panic() {
     drop(repo);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn an_unchanged_empty_file_still_needs_a_sound_manifest() {
+    use crate::{AddOptions, ErrorKind, Limits, Profile, Repo};
+    use std::{fs, ops::ControlFlow};
+
+    for (profile, compact) in [
+        (Profile::Fixed, false),
+        (Profile::Fixed, true),
+        (Profile::Gear, false),
+        (Profile::Gear, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        Repo::init_with_storage(root, profile, compact).unwrap();
+        let mut repo = Repo::open(root, true).unwrap();
+        let names = ["a".into(), "b".into()];
+        fs::write(root.join("a"), b"").unwrap();
+        fs::write(root.join("b"), b"old").unwrap();
+        repo.track(&names, true).unwrap();
+        repo.commit("first").unwrap();
+
+        // No historical chunk is reused. Only a's file record and empty leaf are.
+        fs::write(root.join("b"), b"new").unwrap();
+        let empty = repo.tree(repo.state.tip).unwrap()["a"];
+        let head = repo.db.join("HEAD");
+        let before = fs::read(&head).unwrap();
+        for key in [empty, id(b'L', &0u64.to_le_bytes())] {
+            let path = repo.db.join("manifests").join(hex(&key));
+            let good = fs::read(&path).unwrap();
+            fs::write(&path, b"damaged").unwrap();
+            for threads in [1, 2] {
+                repo.set_limits(Limits {
+                    threads,
+                    memory_mib: 256,
+                    ..Limits::default()
+                })
+                .unwrap();
+                let add = repo.add(root, &names, AddOptions::default(), |_| {
+                    ControlFlow::Continue(())
+                });
+                assert_eq!(add.unwrap_err().kind(), ErrorKind::Integrity);
+                assert_eq!(
+                    repo.commit("second").unwrap_err().kind(),
+                    ErrorKind::Integrity
+                );
+                assert_eq!(fs::read(&head).unwrap(), before);
+                assert!(repo.state.staged.is_empty());
+            }
+            fs::write(&path, good).unwrap();
+        }
+        assert!(repo.commit("second").unwrap().new);
+        repo.verify().unwrap();
+    }
+}
+
 // Payload damage below the checksums: verify or decoding must notice every flipped bit.
 #[test]
 fn any_flipped_pack_byte_fails_verification() {

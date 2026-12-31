@@ -241,18 +241,21 @@ impl Source<'_> {
                 Ok(())
             },
         )?;
-        // The ID alone shows that nothing changed. This spares reading the
-        // old records, which costs more than hashing a small file.
-        let mut unchanged = self.old.get(p).copied();
-        if unchanged.is_some() {
+        // A matching ID lets us reuse the manifest. Its chunks trigger
+        // check_saved. An empty file has no chunks, so the manifest writer
+        // must check its file record and leaf just as in a serial scan.
+        let reused_manifest = if let Some(&old) = self.old.get(p)
+            && !parts.is_empty()
+        {
             let mut builder = Builder::new(repo.profile, None);
             for (key, bytes) in &parts {
                 builder.push(*key, bytes.len() as u32)?;
             }
-            let id = builder.finish()?;
-            unchanged = unchanged.filter(|old| *old == id);
-        }
-        let mut bases = match unchanged {
+            (builder.finish()? == old).then_some(old)
+        } else {
+            None
+        };
+        let mut bases = match reused_manifest {
             Some(_) => None,
             None => Some(Bases::new(self.manifests, repo.profile, self.base(p))?),
         };
@@ -274,7 +277,7 @@ impl Source<'_> {
             .collect::<Result<_>>()?;
         Ok(SmallFile {
             chunks,
-            unchanged,
+            reused_manifest,
             size,
             stamp,
         })
@@ -290,7 +293,7 @@ impl Source<'_> {
         mut progress: impl FnMut(u64, u64) -> Result<()>,
     ) -> Result<(Id, u64, scan::Stamp)> {
         let repo = self.repo;
-        let unchanged = small.as_ref().and_then(|file| file.unchanged);
+        let reused_manifest = small.as_ref().and_then(|file| file.reused_manifest);
         let mut builder = Builder::new(repo.profile, Some(records));
         let mut offset = 0u64;
         let budget = BaseBudget::default();
@@ -298,7 +301,7 @@ impl Source<'_> {
             budget.record(encoded.delta);
             let len = bytes.len();
             writer.add(key, bytes, encoded)?;
-            if unchanged.is_none() {
+            if reused_manifest.is_none() {
                 builder.push(key, len as u32)?;
             }
             offset = offset
@@ -337,7 +340,7 @@ impl Source<'_> {
                 accept,
             )?
         };
-        let id = match unchanged {
+        let id = match reused_manifest {
             Some(id) => id,
             None => builder.finish()?,
         };
@@ -347,8 +350,8 @@ impl Source<'_> {
 
 struct SmallFile {
     chunks: Vec<(Id, Buffer, Encoded)>,
-    /// The file's ID if its last committed version is the same.
-    unchanged: Option<Id>,
+    /// The existing manifest to keep in place of writing one.
+    reused_manifest: Option<Id>,
     size: u64,
     stamp: scan::Stamp,
 }

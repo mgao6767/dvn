@@ -1,5 +1,59 @@
 use super::*;
 
+#[test]
+fn state_preserves_pack_order_and_rejects_duplicates_in_both_directions() {
+    use crate::model::State;
+    let (first, second) = ([0xff; 32], [0x11; 32]);
+    let mut state = State {
+        packs: vec![first, second],
+        ..State::default()
+    };
+    // Before optional parts, the last count and the ordered pack IDs end the state.
+    let mut bytes = vec![0; 17];
+    bytes.extend(2u64.to_le_bytes());
+    bytes.extend(first);
+    bytes.extend(second);
+    assert_eq!(state.encode().unwrap(), bytes);
+    assert!(State::decode(&bytes).unwrap() == state);
+
+    // A count that would wrap to two IDs when converted to bytes.
+    bytes[17..25].copy_from_slice(&((1u64 << 59) + 2).to_le_bytes());
+    assert!(State::decode(&bytes).is_err());
+
+    bytes[17..25].copy_from_slice(&3u64.to_le_bytes());
+    bytes.extend(first);
+    state.packs.push(first);
+    assert!(State::decode(&bytes).is_err());
+    assert!(state.encode().is_err());
+}
+
+#[test]
+fn a_stopped_cherry_pick_validates_the_merge_after_reading_the_sequence() {
+    use crate::model::{Merging, Sequence, State};
+    let tip = [1; 32];
+    let mut state = State::default();
+    state.set_tip(Some(tip));
+    state.merge = Some(Merging {
+        theirs: tip,
+        message: "already applied".into(),
+        conflicts: Default::default(),
+    });
+    assert!(state.encode().is_err());
+    state.sequence = Some(Sequence {
+        from: tip,
+        rebase: None,
+        done: 0,
+        todo: vec![],
+        how: vec![],
+        now: PICK,
+    });
+    let bytes = state.encode().unwrap();
+    assert!(State::decode(&bytes).unwrap() == state);
+    // Without the final sequence part this would be a merge of HEAD with itself.
+    let sequence_len = 1 + 8 + 1 + 32 + 8 + 8;
+    assert!(State::decode(&bytes[..bytes.len() - sequence_len]).is_err());
+}
+
 /// A state with staged files is written in one way.
 #[test]
 fn a_state_with_an_index_is_pinned() {

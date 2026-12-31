@@ -12,6 +12,7 @@
 
 mod columns;
 mod compare;
+mod decoded;
 mod display;
 #[path = "ident.rs"]
 pub(crate) mod ident;
@@ -45,7 +46,9 @@ pub(crate) use crate::Value;
 pub(super) use columns::differ;
 pub(crate) use columns::{matched, place, still};
 pub(crate) use compare::{compare, filled};
+pub(super) use decoded::{Comparison, all_rows, compare_decoded, open_pair};
 pub(crate) use display::{SKIPPED, Sheet, not_readable};
+pub(super) use summary::{column_list, note_columns};
 
 /// What the rows themselves do not tell the walker.
 pub(crate) struct Plan<'a> {

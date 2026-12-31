@@ -5,7 +5,7 @@ use super::{
     source::{PART, sides, size},
 };
 use crate::{
-    Error, Result, bad,
+    Error, Result,
     format::*,
     list::Kept,
     report::Report,
@@ -30,6 +30,17 @@ pub(super) enum Table {
     Refused(String),
     /// They are no such tables, or not both.
     Other { delimited: bool },
+}
+
+impl Table {
+    /// Only a reader's refusal allows a fallback to bytes. An I/O error
+    /// must reach the caller even when no rows have been reported yet.
+    fn reported<E: Into<String>>(result: Result<std::result::Result<(), E>>) -> Result<Self> {
+        Ok(match result? {
+            Ok(()) => Self::Told,
+            Err(why) => Self::Refused(why.into()),
+        })
+    }
 }
 
 /// Describe two versions of a table that is no text. `now` reads the new version.
@@ -68,17 +79,15 @@ pub(super) fn table_of<'a>(
     if report.opts.sheet.is_some() {
         return Err(no_workbook());
     }
+    // Each worker needs its own view of the requested version.
+    let open = |which: bool| Ok(if which { new } else { old }.side()?.pair());
+    let sizes = (size(old), size(new));
     match (before.ipac.as_deref(), after.ipac.as_deref()) {
         (Some(a), Some(b)) => {
-            let open = |which: bool| Ok(if which { new } else { old }.side()?.pair());
-            return Ok(
-                match table::ipac::describe((a, b), (size(old), size(new)), &open, TABLE, report) {
-                    Ok(Ok(())) => Table::Told,
-                    Ok(Err(why)) => Table::Refused(why),
-                    Err(e) if e.name == "not-a-table" => Table::Refused(e.to_string()),
-                    Err(e) => return Err(e),
-                },
-            );
+            return match table::ipac::describe((a, b), sizes, &open, TABLE, report) {
+                Err(e) if e.name == "not-a-table" => Ok(Table::Refused(e.to_string())),
+                result => Table::reported(result),
+            };
         }
         (None, None) => {}
         _ => {
@@ -106,60 +115,49 @@ pub(super) fn table_of<'a>(
             ));
         }
     };
-    if format.alone() {
-        // Every worker reads for itself.
-        let open = |which: bool| Ok(if which { new } else { old }.side()?.pair());
-        let (sizes, room) = ((size(old), size(new)), (limits, TABLE));
-        if let Known::Array(format) = format {
-            let told = table::array::describe(format, sizes, &open, TABLE, report)?;
-            return Ok(match told {
-                Ok(()) => Table::Told,
-                Err(why) => Table::Refused(why.into()),
-            });
+    let room = (limits, TABLE);
+    match format {
+        Known::Array(format) => {
+            Table::reported(table::array::describe(format, sizes, &open, TABLE, report))
         }
-        if format == Known::Feather {
-            let told = table::feather::describe(sizes, &open, room, report)?;
-            return Ok(match told {
-                Ok(()) => Table::Told,
-                Err(why) => Table::Refused(why),
-            });
-        }
-        if format == Known::Spss {
-            let told = table::spss::describe(sizes, &open, room, report)?;
-            return Ok(match told {
-                Ok(()) => Table::Told,
-                Err(why) => Table::Refused(why),
-            });
-        }
-        if format == Known::Rds {
-            let told = table::r_table::describe(sizes, &open, room, report)?;
-            return Ok(match told {
-                Ok(()) => Table::Told,
-                Err(why) => Table::Refused(why),
-            });
-        }
-        return Ok(
+        Known::Feather => Table::reported(table::feather::describe(sizes, &open, room, report)),
+        Known::Spss => Table::reported(table::spss::describe(sizes, &open, room, report)),
+        Known::Rds => Table::reported(table::r_table::describe(sizes, &open, room, report)),
+        Known::Parquet => Ok(
             match table::parquet::describe(sizes, &open, room, report)? {
                 true => Table::Told,
                 false => Table::Refused("a Parquet footer cannot be read".into()),
             },
-        );
+        ),
+        Known::Sas | Known::Xpt | Known::Stata => {
+            fixed_rows((old, new), (&mut was, now), ranges, (limits, most), report)
+        }
     }
+}
+
+/// SAS, XPORT and Stata can share a comparison even across formats.
+/// Reuse the views that already read the headers for format detection.
+fn fixed_rows<'a>(
+    (left, right): (&'a Source<'_>, &'a Source<'_>),
+    (was, now): (&mut Side<'a>, &mut Side<'a>),
+    ranges: &[Span],
+    (limits, most): ((usize, usize), u64),
+    report: &mut Report<'_>,
+) -> Result<Table> {
     let read = |side: &mut Side<'_>, size, which| {
-        let layout = layout(side, size)?;
+        let layout = Laid::read(side, size)?;
         Ok::<_, Error>(
             layout.map_err(|why| format!("the {which} is no table that diff can read: {why}")),
         )
     };
     let (a, b) = match (
-        read(&mut was, size(old), "old version")?,
-        read(now, size(new), "new version")?,
+        read(was, size(left), "old version")?,
+        read(now, size(right), "new version")?,
     ) {
         (Ok(a), Ok(b)) => (a, b),
         (Err(why), _) | (_, Err(why)) => return Ok(Table::Refused(why)),
     };
-    let (left, right) = (old, new);
-    let (old, new) = ((&a, &mut was), (&b, now));
+    let (old, new) = ((&a, was), (&b, now));
     let count = |which: bool, packed: &Packed, pages: &[Range<u64>]| {
         page_rows(limits, if which { right } else { left }, packed, pages)
     };
@@ -175,11 +173,7 @@ pub(super) fn table_of<'a>(
         cost: &cost,
     };
     let room = (TABLE, most, Some(&readers));
-    let told = packed::describe(old, new, ranges, room, &count, report)?;
-    Ok(match told {
-        Ok(()) => Table::Told,
-        Err(why) => Table::Refused(why.to_string()),
-    })
+    Table::reported(packed::describe(old, new, ranges, room, &count, report))
 }
 
 /// That a sheet was asked for of files that have none.
@@ -292,39 +286,13 @@ pub(super) fn workbook(
         notes: &notes,
         same,
     };
-    let told = table::csv::tables(sizes, &open, (TABLE, &readers), Some(&book), report)?;
-    Ok(match told {
-        Ok(()) => Table::Told,
-        Err(why) => Table::Refused(why),
-    })
-}
-
-/// The layout of a table, or why there is none. That the file cannot be read, or that it
-/// changed, is an error and no reason.
-pub(super) fn layout(side: &mut Side<'_>, size: u64) -> Result<table::diff::Answer<Laid>> {
-    let mut failed = None;
-    let layout = Laid::open(size, |into, at| {
-        let mut filled = 0;
-        while filled < into.len() {
-            let at = at + filled as u64;
-            match Side::after(side, at, size) {
-                Ok(part) => {
-                    let n = part.len().min(into.len() - filled);
-                    into[filled..filled + n].copy_from_slice(&part[..n]);
-                    filled += n
-                }
-                Err(error) => {
-                    failed = Some(error);
-                    return Err(bad("the table cannot be read"));
-                }
-            }
-        }
-        Ok(())
-    });
-    match failed {
-        Some(error) => Err(error),
-        None => Ok(layout),
-    }
+    Table::reported(table::csv::tables(
+        sizes,
+        &open,
+        (TABLE, &readers),
+        Some(&book),
+        report,
+    ))
 }
 
 /// Rows on each of these stretches of pages of a compressed table. None if there is a page

@@ -357,7 +357,6 @@ struct Page<'a> {
     /// Threads for what is worked out of all rows.
     workers: usize,
 }
-type Opens<'a, T> = dyn Fn(bool) -> Result<T> + Sync + 'a;
 enum Reading<'a, 'q> {
     Show(&'a mut dyn Sink<ShowItem>),
     Table(&'a mut Query<'q>),

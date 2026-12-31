@@ -12,6 +12,24 @@ use crate::{
     rows::{self, group},
 };
 
+/// Show the first names in a reader's note. Parquet can supply the
+/// count without formatting the names that will be omitted.
+pub(in crate::table) fn column_list(names: impl ExactSizeIterator<Item = String>) -> String {
+    const LIMIT: usize = 12;
+    let more = names.len().saturating_sub(LIMIT);
+    let mut text = names.take(LIMIT).collect::<Vec<_>>().join(", ");
+    if more != 0 {
+        text.push_str(&format!(" and {} more", group(more as u64)))
+    }
+    text
+}
+
+pub(in crate::table) fn note_columns(notes: &mut Vec<String>, what: &str, names: Vec<String>) {
+    if !names.is_empty() {
+        notes.push(format!("{what}: {}", column_list(names.into_iter())))
+    }
+}
+
 /// Columns without a partner, in the order in which each file stores them.
 fn unmatched(all: &[(show::Column, Option<usize>)]) -> (Vec<usize>, Vec<usize>) {
     let (mut removed, mut added) = (Vec::new(), Vec::new());

@@ -59,6 +59,22 @@ pub(crate) enum Laid {
 }
 
 impl Laid {
+    /// A header can decline a format, but failure to read its bytes must
+    /// propagate to both preview and diff with the original diagnostic.
+    pub(crate) fn read(text: &mut impl Text, size: u64) -> Result<Answer<Self>> {
+        let mut failed = None;
+        let layout = Self::open(size, |into, at| {
+            text.fill(into, at, size).map_err(|error| {
+                failed = Some(error);
+                crate::bad("the table cannot be read")
+            })
+        });
+        match failed {
+            Some(error) => Err(error),
+            None => Ok(layout),
+        }
+    }
+
     /// As `Layout::open`, and for compressed files as well.
     pub fn open(
         size: u64,

@@ -4,6 +4,9 @@ use super::layout::{Column, Format, Kind};
 use crate::{Error, Result, Value, report};
 use std::{borrow::Cow, ops::Range};
 
+/// Open an independent view of the old version, or the new one if true.
+pub(crate) type Opens<'a, T> = dyn Fn(bool) -> Result<T> + Sync + 'a;
+
 /// What was asked for, or the reason why there is none.
 pub(crate) type Answer<T> = std::result::Result<T, &'static str>;
 
@@ -189,6 +192,10 @@ pub(crate) trait Rows: Decode + Coverage {
     /// Replace what is in `into` by whole rows, one after another. False if they are not
     /// where they should be or their bytes make no sense.
     fn read(&mut self, rows: Range<u64>, into: &mut Vec<u8>) -> Result<bool>;
+    /// A more specific explanation when `read` returned false.
+    fn read_error(&self) -> Option<&'static str> {
+        None
+    }
     /// Where a row starts in the file. Only asked if the plan has no numbers.
     fn offset(&mut self, row: u64) -> Result<Option<u64>>;
     /// The number of the line on which a row starts, if the format has lines.

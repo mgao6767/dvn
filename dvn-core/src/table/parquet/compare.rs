@@ -2,7 +2,7 @@ use super::{
     super::{
         diff::Answer,
         parquet_rows::{self, LARGE, LIMIT, READER, SMALL, Stretches, WINDOW},
-        parquet_table::Opens,
+        reader::Opens,
     },
     Compared, Match, PART, Pair,
     footer::{Chunk, Footer, Path},

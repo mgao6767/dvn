@@ -14,9 +14,10 @@ mod compare;
 mod footer;
 
 use super::{
-    diff::Answer,
+    diff::{Answer, column_list},
     parquet_rows::{Cells, NESTED, Stretches},
-    parquet_table::{self, Opens},
+    parquet_table,
+    reader::Opens,
     show,
 };
 use crate::{
@@ -40,9 +41,6 @@ const PATHS: usize = 64 << 20;
 
 /// Deepest nesting of columns, and of fields that are skipped.
 const DEPTH: usize = 64;
-
-/// Most columns named on one line.
-const NAMES: usize = 12;
 
 /// Most characters of one name.
 const NAME: usize = 80;
@@ -86,16 +84,6 @@ fn count(n: usize, what: &str) -> String {
 fn name(path: &Path<'_>) -> String {
     let names: Vec<&[u8]> = path.iter().map(|n| n.name).collect();
     shown(&names.join(&b'.'), NAME)
-}
-
-/// The first of some names, and how many there are besides.
-fn list(all: impl ExactSizeIterator<Item = String>) -> String {
-    let more = all.len().saturating_sub(NAMES);
-    let mut out = all.take(NAMES).collect::<Vec<_>>().join(", ");
-    if more != 0 {
-        out.push_str(&format!(" and {} more", group(more as u64)))
-    }
-    out
 }
 
 /// Describe two Parquet files of these sizes, the old and the new one, as
@@ -269,7 +257,7 @@ fn stored(b: &Footer<'_>, which: &[&Pair], groups: usize, what: &str) -> String 
         let differs = group(p.differs as u64);
         format!("{} ({differs} of {of})", name(&b.columns[p.new]))
     });
-    list(names)
+    column_list(names)
 }
 
 /// What is said below a table in which `rows` rows differ. `deep` are the nested columns,
@@ -282,7 +270,7 @@ fn notes(
 ) -> Vec<String> {
     let mut notes = Vec::new();
     let aligned = a.groups == b.groups;
-    let names = |which: &[&Pair]| list(which.iter().map(|p| name(&b.columns[p.new])));
+    let names = |which: &[&Pair]| column_list(which.iter().map(|p| name(&b.columns[p.new])));
     let some =
         |f: &dyn Fn(&Pair) -> bool| -> Vec<&Pair> { found.pairs.iter().filter(|p| f(p)).collect() };
     let types = some(&|p| a.columns[p.old] != b.columns[p.new]);
@@ -326,7 +314,7 @@ fn notes(
 fn lines(a: &Footer<'_>, b: &Footer<'_>, found: &Match, compared: &Compared) -> Vec<String> {
     let mut lines = Vec::new();
     let aligned = a.groups == b.groups;
-    let all = |of: &[Path<'_>], which: &[usize]| list(which.iter().map(|&n| name(&of[n])));
+    let all = |of: &[Path<'_>], which: &[usize]| column_list(which.iter().map(|&n| name(&of[n])));
     if !found.added.is_empty() {
         lines.push(format!("columns added: {}", all(&b.columns, &found.added)))
     }
@@ -366,7 +354,7 @@ fn lines(a: &Footer<'_>, b: &Footer<'_>, found: &Match, compared: &Compared) -> 
                     count(rows as usize, "row")
                 )
             });
-            lines.push(format!("values differ in: {}", list(names)))
+            lines.push(format!("values differ in: {}", column_list(names)))
         }
         let same = some(&|p| p.differs != 0 && p.values == Some(Ok(0)));
         if !same.is_empty() {
@@ -393,7 +381,7 @@ fn lines(a: &Footer<'_>, b: &Footer<'_>, found: &Match, compared: &Compared) -> 
             }
             let which = some(&|p| p.differs == 0 && p.values == Some(Err(why)));
             if !which.is_empty() {
-                let names = list(which.iter().map(|p| name(&b.columns[p.new])));
+                let names = column_list(which.iter().map(|p| name(&b.columns[p.new])));
                 lines.push(format!("values not compared in: {names} ({why})"))
             }
         }

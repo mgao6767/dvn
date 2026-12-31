@@ -73,6 +73,26 @@ pub(crate) const FRAME: Frame = Frame {
 pub(crate) trait Text {
     /// Bytes from `at` to the end of its piece, or to `end`.
     fn after(&mut self, at: u64, end: u64) -> Result<&[u8]>;
+    /// Copy exactly the requested bytes into a header or record buffer.
+    /// Do not ask a piece index for the position after its last byte.
+    fn fill(&mut self, into: &mut [u8], at: u64, size: u64) -> Result<()> {
+        let outside = || crate::bad("read outside a file");
+        let end = at
+            .checked_add(into.len() as u64)
+            .filter(|&end| end <= size)
+            .ok_or_else(outside)?;
+        let mut filled = 0;
+        while filled < into.len() {
+            let part = self.after(at + filled as u64, end)?;
+            if part.is_empty() {
+                return Err(outside());
+            }
+            let n = part.len().min(into.len() - filled);
+            into[filled..filled + n].copy_from_slice(&part[..n]);
+            filled += n;
+        }
+        Ok(())
+    }
     /// Append the range a piece at a time. A short read leaves the
     /// available prefix in the buffer and returns false.
     fn append_range(&mut self, range: Range<u64>, into: &mut Vec<u8>) -> Result<bool> {

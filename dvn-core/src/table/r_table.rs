@@ -1,16 +1,16 @@
 //! The rows of R data frames, for `diff` and `show`.
 use super::{
     calendar::{day_of, timestamp},
-    diff::{self, Answer, Number, Plan, Value},
+    diff::{self, Answer, Number, Value},
     layout::{Column, Format, Kind as Shown, plain},
     r::{self, Active, Frame, Kind, ROWS},
-    reader::{Coverage, Decode, Schema, Step, Stop, answer},
+    reader::{Coverage, Decode, Opens, Schema, Step, Stop, answer},
 };
 use crate::{
     Result,
     diff::Span,
     report::Report,
-    rows::{self, Text, group},
+    rows::{self, Text},
 };
 use std::borrow::Cow;
 use std::{
@@ -19,7 +19,6 @@ use std::{
     sync::Mutex,
 };
 
-type Opens<'a, T> = dyn Fn(bool) -> Result<T> + Sync + 'a;
 /// What is to be said besides the rows, given how many of them differ.
 type Notes<'a> = dyn Fn(u64) -> Vec<String> + 'a;
 /// What stands for a missing value, as in R.
@@ -349,6 +348,9 @@ impl<T: Text + Send> diff::Rows for Side<'_, T> {
         }
         Ok(true)
     }
+    fn read_error(&self) -> Option<&'static str> {
+        self.why
+    }
     /// A row is in as many places as there are columns.
     fn offset(&mut self, _: u64) -> Result<Option<u64>> {
         Ok(None)
@@ -386,19 +388,10 @@ fn suspects(a: &Frame, b: &Frame, pairs: &[(usize, usize)]) -> Vec<Span> {
 fn notes(a: &Frame, b: &Frame, pairs: &[(usize, usize)], rows: u64) -> Vec<String> {
     let mut notes = Vec::new();
     let both = || pairs.iter().map(|&(i, j)| (&a.columns[i], &b.columns[j]));
-    let mut say = |what: &str, names: Vec<String>| {
-        if !names.is_empty() {
-            let more = names.len().saturating_sub(12);
-            let mut text = names[..names.len() - more].join(", ");
-            if more != 0 {
-                text.push_str(&format!(" and {} more", group(more as u64)))
-            }
-            notes.push(format!("{what}: {text}"))
-        }
-    };
     let name = |c: &r::Column| rows::show(&c.name, 48);
     let types = both().filter(|(x, y)| x.says() != y.says());
-    say(
+    diff::note_columns(
+        &mut notes,
         "columns of another type",
         types
             .map(|(x, y)| {
@@ -408,12 +401,14 @@ fn notes(a: &Frame, b: &Frame, pairs: &[(usize, usize)], rows: u64) -> Vec<Strin
             .collect(),
     );
     let levels = both().filter(|(x, y)| x.levels_differ(y));
-    say(
+    diff::note_columns(
+        &mut notes,
         "factors with other levels",
         levels.map(|(_, y)| name(y)).collect(),
     );
     let other = both().filter(|(x, y)| x.others != y.others);
-    say(
+    diff::note_columns(
+        &mut notes,
         "columns with other attributes",
         other
             .map(|(x, y)| {
@@ -432,7 +427,8 @@ fn notes(a: &Frame, b: &Frame, pairs: &[(usize, usize)], rows: u64) -> Vec<Strin
         (true, "but their stored bytes are the same"),
     ] {
         let which = both().filter(|(x, y)| (nested(x) || nested(y)) && x.same(y) == same);
-        say(
+        diff::note_columns(
+            &mut notes,
             &format!("nested columns are not compared, {what}"),
             which.map(|(_, y)| name(y)).collect(),
         )
@@ -441,7 +437,8 @@ fn notes(a: &Frame, b: &Frame, pairs: &[(usize, usize)], rows: u64) -> Vec<Strin
     let which = all
         .into_iter()
         .filter(|&k| a.others.get(k) != b.others.get(k));
-    say(
+    diff::note_columns(
+        &mut notes,
         "the table has other attributes",
         which.map(|k| rows::show(k.as_bytes(), 48)).collect(),
     );
@@ -471,21 +468,12 @@ pub(crate) fn describe<T: Text + Send>(
     open: &Opens<'_, T>,
     ((threads, _), memory): ((usize, usize), usize),
     report: &mut Report<'_>,
-) -> Result<std::result::Result<(), String>> {
-    let mut frames = crate::parallel::map(threads, &[false, true], |&new| {
-        let size = if new { sizes.1 } else { sizes.0 };
-        answer(Frame::read(size, &mut open(new)?))
-    })
-    .into_iter();
-    let mut next = |which| -> Result<std::result::Result<Frame, String>> {
-        let frame = frames.next().transpose()?;
-        let frame = frame.unwrap_or(Err(r::DAMAGED));
-        let told = |why| format!("the {which} version is an R file that cannot be read: {why}");
-        Ok(frame.map_err(told))
-    };
-    let (a, b) = match (next("old")?, next("new")?) {
-        (Ok(a), Ok(b)) => (a, b),
-        (Err(why), _) | (_, Err(why)) => return Ok(Err(why)),
+) -> diff::Comparison<()> {
+    let (a, b) = match diff::open_pair("an R", sizes, open, threads, |size, mut text| {
+        Frame::read(size, &mut text)
+    })? {
+        Ok(pair) => pair,
+        Err(why) => return Ok(Err(why)),
     };
     let names = |frame: &Frame| -> Vec<String> {
         let names = frame.columns.iter().map(|c| rows::spelled(&c.name));
@@ -506,19 +494,14 @@ pub(crate) fn describe<T: Text + Send>(
     let mut new = Side::new((&b, true), open, &y, threads)?;
     let notes = |rows| notes(&a, &b, &shared, rows);
     new.notes = Some(&notes);
-    if let Err(why) = diff::filled(&old, &new) {
-        return Ok(Err(why.into()));
-    }
-    let plan = Plan {
-        parts: match report.opts.key.is_empty() {
-            true => suspects(&a, &b, &compared),
-            false => Vec::new(),
-        },
-        outside: (false, false),
-        numbers: &mut diff::counted,
-    };
-    let told = diff::compare(&mut old, &mut new, plan, memory, None, report)?;
-    Ok(told.map_err(|why| old.why.or(new.why).unwrap_or(why).to_string()))
+    Ok(diff::compare_decoded(
+        &mut old,
+        &mut new,
+        |_, _| suspects(&a, &b, &compared),
+        memory,
+        report,
+    )?
+    .map_err(String::from))
 }
 /// Do a job with the rows of one file.
 pub(crate) fn single<T: Text + Send>(

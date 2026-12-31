@@ -5,12 +5,12 @@
 //! versions have are decoded for every row that may differ, and all others only for the
 //! rows that are shown.
 use super::{
-    diff::{self, Answer, Number, Plan, Value},
+    diff::{self, Answer, Number, Value},
     layout::{Column, Format, Kind},
     parquet::{Footer, Path},
     parquet_rows::{Cells, LIMIT, NESTED, READER, Rows, SMALL, WINDOW},
 };
-use crate::table::reader::{Coverage, Decode, NULL, Schema};
+use crate::table::reader::{Coverage, Decode, NULL, Opens, Schema};
 use crate::{Result, diff::Span, report::Report, rows::Text};
 use std::borrow::Cow;
 use std::{
@@ -22,8 +22,6 @@ use std::{
 const AHEAD: u64 = 8 << 20;
 const BLOCK: u64 = 8 * WINDOW;
 
-/// Opens the old version, or the new one if this is true.
-pub(crate) type Opens<'a, T> = dyn Fn(bool) -> Result<T> + Sync + 'a;
 /// What is to be said besides the rows, given how many of them differ.
 pub(super) type Notes<'a> = dyn Fn(u64) -> Vec<String> + 'a;
 
@@ -277,6 +275,9 @@ impl<T: Text + Send> diff::Rows for Side<'_, '_, T> {
         self.why = read.err();
         Ok(read.is_ok())
     }
+    fn read_error(&self) -> Option<&'static str> {
+        self.why
+    }
     /// Rows are not in one place of the file. They have numbers instead.
     fn offset(&mut self, _: u64) -> Result<Option<u64>> {
         Ok(None)
@@ -334,16 +335,7 @@ pub(super) fn describe<T: Text + Send>(
     let mut old = Side::new((a, false), open, cells.0, x, limits)?;
     let mut new = Side::new((b, true), open, cells.1, y, limits)?;
     new.notes = Some(notes);
-    if let Err(why) = diff::filled(&old, &new) {
-        return Ok(Err(why));
-    }
-    let plan = Plan {
-        parts,
-        outside: (false, false),
-        numbers: &mut diff::counted,
-    };
-    let told = diff::compare(&mut old, &mut new, plan, memory, None, report)?;
-    Ok(told.map_err(|why| old.why.or(new.why).unwrap_or(why)))
+    diff::compare_decoded(&mut old, &mut new, |_, _| parts, memory, report)
 }
 
 /// Do a job with the rows of one file.

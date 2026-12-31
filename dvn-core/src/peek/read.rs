@@ -1,6 +1,6 @@
-use super::{Facts, MARKED, NAMED, Opens, Page, Reading, lines::fill};
+use super::{Facts, MARKED, NAMED, Page, Reading};
 use crate::{
-    Error, Result, bad,
+    Error, Result,
     found::{FileInfo, ShowItem, Sink, give},
     json,
     paint::BOLD,
@@ -9,10 +9,12 @@ use crate::{
     table::{
         diff::Rows,
         excel::{self, Opened},
+        layout::Format,
         packed::{self, Laid},
         parquet,
         probe::{Known, probe},
         r_table,
+        reader::{Answer, Opens},
         show::Left,
     },
 };
@@ -82,81 +84,45 @@ impl Page<'_> {
             Reading::Show(out) => self.sheet(rows, note, *out),
             Reading::Table(query) => query.find(rows),
         };
-        match head.format.filter(|_| why.is_none()) {
-            Some(Known::Parquet) => {
-                let mut job = |rows: &mut dyn Rows| sheet(rows, None);
-                match parquet::single(self.size, open, limits, &mut job)? {
-                    Ok(()) => return Ok(()),
-                    Err(reason) => why = Some(("parquet", reason)),
-                }
-            }
-            Some(Known::Array(format)) => {
-                match crate::table::array::open(format, self.size, open(true)?, limits.1)? {
-                    Ok(mut array) => {
-                        let note = array.note();
-                        return sheet(&mut array, Some(note));
-                    }
-                    Err(reason) => why = Some((format.name(), reason)),
-                }
-            }
-            Some(Known::Feather) => {
-                let mut job = |rows: &mut dyn Rows| sheet(rows, None);
-                match crate::table::feather::single(self.size, open, limits.1, &mut job)? {
-                    Ok(()) => return Ok(()),
-                    Err(reason) => why = Some(("feather", reason)),
-                }
-            }
-            Some(Known::Spss) => {
-                let mut job = |rows: &mut dyn Rows| sheet(rows, None);
-                match crate::table::spss::single(self.size, open, &mut job)? {
-                    Ok(()) => return Ok(()),
-                    Err(reason) => why = Some(("spss", reason)),
-                }
-            }
-            Some(Known::Rds) => {
-                let mut job = |rows: &mut dyn Rows| sheet(rows, None);
-                match r_table::single(self.size, open, &mut job)? {
-                    Ok(()) => return Ok(()),
-                    Err(reason) => why = Some(("rds", reason)),
-                }
-            }
-            Some(format) => {
-                let mut failed = None;
-                let laid = Laid::open(self.size, |into, at| {
-                    let read = fill(&mut text, into, at, self.size);
-                    read.map_err(|e| {
-                        failed = Some(e);
-                        bad("the table cannot be read")
-                    })
-                });
-                if let Some(e) = failed {
-                    return Err(e);
-                }
-                let format = match format {
-                    Known::Sas => "sas",
-                    Known::Xpt => "xpt",
-                    _ => "stata",
-                };
-                match laid {
-                    Err(reason) => why = Some((format, reason)),
-                    Ok(laid) => {
-                        let (_, last) = self.opts.range(1);
-                        let mut other = open(true)?;
-                        match packed::single(&laid, &mut text, &mut other, last)? {
-                            Ok(mut rows) => return sheet(&mut *rows, None),
-                            Err(reason) => why = Some((format, reason)),
+        if let Some(format) = head.format.filter(|_| why.is_none()) {
+            let mut job = |rows: &mut dyn Rows| sheet(rows, None);
+            let (format, result) = match format {
+                Known::Parquet => (
+                    Format::Parquet,
+                    parquet::single(self.size, open, limits, &mut job)?,
+                ),
+                Known::Feather => (
+                    Format::Feather,
+                    crate::table::feather::single(self.size, open, limits.1, &mut job)?,
+                ),
+                Known::Spss => (
+                    Format::Spss,
+                    crate::table::spss::single(self.size, open, &mut job)?,
+                ),
+                Known::Rds => (Format::Rds, r_table::single(self.size, open, &mut job)?),
+                Known::Sas => (Format::Sas, self.fixed(&mut text, open, &mut job)?),
+                Known::Xpt => (Format::Xpt, self.fixed(&mut text, open, &mut job)?),
+                Known::Stata => (Format::Stata, self.fixed(&mut text, open, &mut job)?),
+                Known::Array(format) => {
+                    match crate::table::array::open(format, self.size, open(true)?, limits.1)? {
+                        Ok(mut array) => {
+                            let note = array.note();
+                            return sheet(&mut array, Some(note));
                         }
+                        Err(reason) => (format, Err(reason)),
                     }
                 }
+            };
+            match result {
+                Ok(()) => return Ok(()),
+                Err(reason) => why = Some((format.name(), reason)),
             }
+        } else if why.is_none() && table {
             // A table ID and a row history both need the whole table.
-            None if why.is_none() && table => {
-                match self.delimited((self.size, None), &|| open(false), None, &mut read)? {
-                    Ok(()) => return Ok(()),
-                    Err(_) => why = Some(("text", "the text is no table of delimited values")),
-                }
+            match self.delimited((self.size, None), &|| open(false), None, &mut read)? {
+                Ok(()) => return Ok(()),
+                Err(_) => why = Some(("text", "the text is no table of delimited values")),
             }
-            None => {}
         }
         let Reading::Show(out) = read else {
             let why = why.map_or("no table that dvn can read", |(_, why)| why);
@@ -188,6 +154,25 @@ impl Page<'_> {
         self.start(&facts, &[], out)?;
         self.finish(&facts, None, Left::default(), None, out)
     }
+    /// Reuse the view that read the signature for fixed and packed rows.
+    fn fixed<T: Text>(
+        &self,
+        text: &mut T,
+        open: &Opens<'_, T>,
+        job: &mut dyn FnMut(&mut dyn Rows) -> Result<()>,
+    ) -> Result<Answer<()>> {
+        let laid = match Laid::read(text, self.size)? {
+            Ok(laid) => laid,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let (_, last) = self.opts.range(1);
+        let mut other = open(true)?;
+        match packed::single(&laid, text, &mut other, last)? {
+            Ok(mut rows) => job(&mut *rows).map(Ok),
+            Err(reason) => Ok(Err(reason)),
+        }
+    }
+
     /// The columns that were asked for.
     pub(super) fn choose(&self, columns: &[(Option<String>, Option<&str>)]) -> Result<Vec<usize>> {
         let wanted = &self.opts.columns;

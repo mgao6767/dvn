@@ -14,14 +14,14 @@ mod key;
 mod values;
 
 use super::{
-    diff::{self, Answer, Number, Plan, Rows, Value},
+    diff::{self, Answer, Number, Rows, Value},
     layout::{Column, Format, Kind as Shown},
-    reader::{Coverage, Decode, Schema, answer},
+    reader::{Coverage, Decode, Opens, Schema, answer},
 };
 use crate::{
     Result,
     report::Report,
-    rows::{self, Text, group},
+    rows::{self, Text},
 };
 use arrow_array::RecordBatch;
 use arrow_ipc::{Block, reader::FileDecoder};
@@ -215,6 +215,9 @@ impl<T: Text> Rows for Side<T> {
             }
         }
     }
+    fn read_error(&self) -> Option<&'static str> {
+        self.why
+    }
     /// A row is in as many places as there are columns.
     fn offset(&mut self, _: u64) -> Result<Option<u64>> {
         Ok(None)
@@ -224,20 +227,11 @@ impl<T: Text> Rows for Side<T> {
 /// What is said below the table about the columns that both versions have.
 fn notes<T>(a: &Side<T>, b: &Side<T>, pairs: &[(usize, usize)]) -> Vec<String> {
     let mut notes = Vec::new();
-    let mut say = |what: &str, names: Vec<String>| {
-        if !names.is_empty() {
-            let more = names.len().saturating_sub(12);
-            let mut text = names[..names.len() - more].join(", ");
-            if more != 0 {
-                text.push_str(&format!(" and {} more", group(more as u64)))
-            }
-            notes.push(format!("{what}: {text}"))
-        }
-    };
     let both = || pairs.iter().map(|&(i, j)| (&a.fields[i], &b.fields[j], j));
     let name = |j: usize| rows::show(b.columns[j].name.as_bytes(), 48);
     let types = both().filter(|(x, y, _)| x.says != y.says);
-    say(
+    diff::note_columns(
+        &mut notes,
         "columns of another type",
         types
             .map(|(x, y, j)| {
@@ -247,13 +241,13 @@ fn notes<T>(a: &Side<T>, b: &Side<T>, pairs: &[(usize, usize)]) -> Vec<String> {
             .collect(),
     );
     let nested = both().filter(|(x, y, _)| x.kind == Kind::Other || y.kind == Kind::Other);
-    say(
+    diff::note_columns(
+        &mut notes,
         "nested columns are not compared",
         nested.map(|(_, _, j)| name(j)).collect(),
     );
     notes
 }
-type Opens<'a, T> = dyn Fn(bool) -> Result<T> + Sync + 'a;
 
 /// Report what changed between two files, as `super::diff::describe` does. `memory` is for
 /// windows of rows, and `room` for the batches. Returns why they cannot be compared if that
@@ -263,22 +257,14 @@ pub(crate) fn describe<T: Text + Send>(
     open: &Opens<'_, T>,
     ((threads, room), memory): ((usize, usize), usize),
     report: &mut Report<'_>,
-) -> Result<std::result::Result<(), String>> {
-    let mut sides = crate::parallel::map(threads, &[false, true], |&new| {
-        let size = if new { sizes.1 } else { sizes.0 };
-        answer(Side::open(size, open(new)?, room / 2))
-    })
-    .into_iter();
-    let mut next = |which| -> Result<std::result::Result<Side<T>, String>> {
-        let side = sides.next().transpose()?.unwrap_or(Err(DAMAGED));
-        let told =
-            |why| format!("the {which} version is a Feather file that cannot be read: {why}");
-        Ok(side.map_err(told))
-    };
-    let (mut old, mut new) = match (next("old")?, next("new")?) {
-        (Ok(a), Ok(b)) => (a, b),
-        (Err(why), _) | (_, Err(why)) => return Ok(Err(why)),
-    };
+) -> diff::Comparison<()> {
+    let (mut old, mut new) =
+        match diff::open_pair("a Feather", sizes, open, threads, |size, text| {
+            Side::open(size, text, room / 2)
+        })? {
+            Ok(pair) => pair,
+            Err(why) => return Ok(Err(why)),
+        };
     let names = |side: &Side<T>| -> Vec<String> {
         let names = side.columns.iter().map(|c| crate::visible(&c.name));
         names.collect()
@@ -309,19 +295,10 @@ pub(crate) fn describe<T: Text + Send>(
     new.plain = shared.len() == was.len()
         && shared.len() == now.len()
         && shared.is_sorted_by_key(|(_, j)| j);
-    if let Err(why) = diff::filled(&old, &new) {
-        return Ok(Err(why.into()));
-    }
-    let plan = Plan {
-        parts: match report.opts.key.is_empty() {
-            true => vec![(0..old.count(), 0..new.count())],
-            false => Vec::new(),
-        },
-        outside: (false, false),
-        numbers: &mut diff::counted,
-    };
-    let told = diff::compare(&mut old, &mut new, plan, memory, None, report)?;
-    Ok(told.map_err(|why| old.why.or(new.why).unwrap_or(why).to_string()))
+    Ok(
+        diff::compare_decoded(&mut old, &mut new, diff::all_rows, memory, report)?
+            .map_err(String::from),
+    )
 }
 
 /// Do a job with the rows of one file. `room` is the memory for its batches.

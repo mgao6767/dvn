@@ -15,9 +15,9 @@
 mod dictionary;
 
 use super::{
-    diff::{self, Answer, Number, Plan, Rows, Value},
+    diff::{self, Answer, Number, Rows, Value},
     layout::{Column, Format, Layout},
-    reader::{Coverage, Decode, Schema, Step, Stop, answer},
+    reader::{Coverage, Decode, Opens, Schema, Step, Stop, answer},
 };
 use crate::{Result, report::Report, rows::Text};
 use std::borrow::Cow;
@@ -489,12 +489,14 @@ impl<T: Text> Rows for Side<T> {
             }
         }
     }
+    fn read_error(&self) -> Option<&'static str> {
+        self.why
+    }
     /// A packed row is nowhere that could be named.
     fn offset(&mut self, _: u64) -> Result<Option<u64>> {
         Ok(None)
     }
 }
-type Opens<'a, T> = dyn Fn(bool) -> Result<T> + Sync + 'a;
 
 /// Report what changed between two files, as `super::diff::describe` does. `memory` is for
 /// windows of rows. Returns why they cannot be compared if that is so, and then nothing was
@@ -504,35 +506,16 @@ pub(crate) fn describe<T: Text + Send>(
     open: &Opens<'_, T>,
     ((threads, _), memory): ((usize, usize), usize),
     report: &mut Report<'_>,
-) -> Result<std::result::Result<(), String>> {
-    let mut sides = crate::parallel::map(threads, &[false, true], |&new| {
-        let size = if new { sizes.1 } else { sizes.0 };
-        answer(Side::open(size, open(new)?))
-    })
-    .into_iter();
-    let mut next = |which| -> Result<std::result::Result<Side<T>, String>> {
-        let side = sides.next().transpose()?.unwrap_or(Err(DAMAGED));
-        let told = |why| format!("the {which} version is an SPSS file that cannot be read: {why}");
-        Ok(side.map_err(told))
-    };
-    let (mut old, mut new) = match (next("old")?, next("new")?) {
-        (Ok(a), Ok(b)) => (a, b),
-        (Err(why), _) | (_, Err(why)) => return Ok(Err(why)),
+) -> diff::Comparison<()> {
+    let (mut old, mut new) = match diff::open_pair("an SPSS", sizes, open, threads, Side::open)? {
+        Ok(pair) => pair,
+        Err(why) => return Ok(Err(why)),
     };
     new.other = old.table.digest != new.table.digest;
-    if let Err(why) = diff::filled(&old, &new) {
-        return Ok(Err(why.into()));
-    }
-    let plan = Plan {
-        parts: match report.opts.key.is_empty() {
-            true => vec![(0..old.count(), 0..new.count())],
-            false => Vec::new(),
-        },
-        outside: (false, false),
-        numbers: &mut diff::counted,
-    };
-    let told = diff::compare(&mut old, &mut new, plan, memory, None, report)?;
-    Ok(told.map_err(|why| old.why.or(new.why).unwrap_or(why).to_string()))
+    Ok(
+        diff::compare_decoded(&mut old, &mut new, diff::all_rows, memory, report)?
+            .map_err(String::from),
+    )
 }
 
 /// Do a job with the rows of one file.

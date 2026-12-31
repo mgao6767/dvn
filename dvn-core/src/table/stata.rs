@@ -73,11 +73,9 @@ pub(super) fn layout(file: &mut Head<'_>) -> Answer<Layout> {
     };
     let parts = if tagged {
         sections(&mut walk)?
-    } else if matches!((version, order, kind), (113..=115, 1 | 2, 1)) {
+    } else if early || matches!((version, order, kind), (113..=115, 1 | 2, 1)) {
+        // Version 102 has no byte order field and is little endian.
         plain(&mut walk, version)?
-    } else if early {
-        // Version 102 has no order of bytes and is written with the lowest one first.
-        old(&mut walk, version)?
     } else {
         return Err("not a Stata file");
     };
@@ -177,38 +175,6 @@ fn sections(w: &mut Walk<'_, '_>) -> Answer<Parts> {
         age: 0,
     })
 }
-/// Versions 113 to 115. The first has shorter display formats and is the same otherwise.
-fn plain(w: &mut Walk<'_, '_>, version: u8) -> Answer<Parts> {
-    let format = if version == 113 { 12 } else { 49 };
-    w.skip(4)?;
-    let count = counted(w.number(2)?)?;
-    let rows = w.number(4)?;
-    // A label and the time of writing.
-    w.skip(81 + 18)?;
-    let types = w.take(count)?.to_vec();
-    let names = w.take(33 * count)?.to_vec();
-    w.skip(2 * (count as u64 + 1))?;
-    let formats = w.take(format * count)?.to_vec();
-    // Names of value labels, and labels of columns.
-    w.skip((33 + 81) * count as u64)?;
-    // Notes and the like, each with its type and length, until one that is all zero.
-    loop {
-        match (w.number(1)?, w.number(4)?) {
-            (0, 0) => break,
-            (0, _) => return Err("unknown part of the header"),
-            (_, len) => w.skip(len)?,
-        }
-    }
-    Ok(Parts {
-        rows,
-        types,
-        names,
-        formats,
-        count,
-        start: w.at,
-        age: 0,
-    })
-}
 /// Whether a file starts like one of a version before 113: the version, the order of
 /// bytes, and a 1.
 pub(crate) fn early(head: &[u8]) -> bool {
@@ -217,9 +183,14 @@ pub(crate) fn early(head: &[u8]) -> bool {
         [102, 0, 1, ..] | [103..=105 | 108 | 110 | 111, 1 | 2, 1, ..]
     )
 }
-/// The versions before 113. The parts are those of 113 in the same order, and some are
-/// shorter the older the version is.
-fn old(w: &mut Walk<'_, '_>, version: u8) -> Answer<Parts> {
+/// Untagged headers have the same field order from version 102 through 115.
+/// Field widths and the interpretation of missing values changed over time.
+fn plain(w: &mut Walk<'_, '_>, version: u8) -> Answer<Parts> {
+    let format = match version {
+        ..105 => 7,
+        105..114 => 12,
+        _ => 49,
+    };
     let name: usize = if version < 110 { 9 } else { 33 };
     let label: u64 = if version < 108 { 32 } else { 81 };
     w.skip(4)?;
@@ -244,18 +215,11 @@ fn old(w: &mut Walk<'_, '_>, version: u8) -> Answer<Parts> {
     }
     let names = w.take(name * count)?.to_vec();
     w.skip(2 * (count as u64 + 1))?;
-    let formats = w.take(if version < 105 { 7 } else { 12 } * count)?.to_vec();
+    let formats = w.take(format * count)?.to_vec();
     // Names of value labels, and labels of columns.
     w.skip((name as u64 + label) * count as u64)?;
-    // Notes and the like from version 105 on, each with its type and length, until one
-    // that is all zero.
-    let mut notes = version >= 105;
-    while notes {
-        match (w.number(1)?, w.number(if version < 110 { 2 } else { 4 })?) {
-            (0, 0) => notes = false,
-            (0, _) => return Err("unknown part of the header"),
-            (_, len) => w.skip(len)?,
-        }
+    if version >= 105 {
+        skip_notes(w, if version < 110 { 2 } else { 4 })?;
     }
     Ok(Parts {
         rows,
@@ -264,9 +228,25 @@ fn old(w: &mut Walk<'_, '_>, version: u8) -> Answer<Parts> {
         formats,
         count,
         start: w.at,
-        age: if version <= 105 { 2 } else { 1 },
+        age: match version {
+            ..=105 => 2,
+            106..113 => 1,
+            _ => 0,
+        },
     })
 }
+
+/// Each note has a type and a length. Only the pair of zeros ends the list.
+fn skip_notes(w: &mut Walk<'_, '_>, width: usize) -> Answer<()> {
+    loop {
+        match (w.number(1)?, w.number(width)?) {
+            (0, 0) => return Ok(()),
+            (0, _) => return Err("unknown part of the header"),
+            (_, len) => w.skip(len)?,
+        }
+    }
+}
+
 /// The columns, and the bytes of a row.
 fn columns(parts: &Parts, big: bool) -> Answer<(Vec<Column>, u32)> {
     let mut columns = Vec::with_capacity(parts.count);

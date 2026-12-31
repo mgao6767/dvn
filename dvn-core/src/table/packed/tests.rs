@@ -37,6 +37,32 @@ fn mem(file: &[u8]) -> Mem<'_> {
     Mem(file, vec![false; file.len() / PIECE as usize + 1])
 }
 
+#[test]
+fn a_short_header_or_io_error_is_not_a_format_refusal() {
+    struct Partial(bool);
+    impl Text for Partial {
+        fn after(&mut self, at: u64, _: u64) -> Result<&[u8]> {
+            match at {
+                0 => Ok(b"abc"),
+                3 if self.0 => Err(crate::bad("read failed")),
+                3 => Ok(&[]),
+                _ => unreachable!(),
+            }
+        }
+        fn before(&mut self, _: u64, _: u64) -> Result<&[u8]> {
+            unreachable!()
+        }
+        fn piece(&self, _: u64) -> (Id, u64, u64) {
+            unreachable!()
+        }
+    }
+    for (fail, reason) in [(false, "read outside a file"), (true, "read failed")] {
+        let error = Laid::read(&mut Partial(fail), 4096).err().unwrap();
+        assert_eq!(error.to_string(), reason);
+    }
+    assert!(Laid::read(&mut mem(&[0; 4096]), 4096).unwrap().is_err());
+}
+
 /// Bytes until one is repeated at least `least` times, and that run.
 fn split(d: &[u8], least: usize) -> (&[u8], &[u8]) {
     let mut at = 0;

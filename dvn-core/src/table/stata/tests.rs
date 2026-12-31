@@ -214,6 +214,25 @@ fn reads_all_versions() {
     }
 }
 #[test]
+fn notes_end_only_with_a_zero_type_and_a_zero_length() {
+    for version in [105, 108, 110, 111, 113, 114, 115] {
+        let width = if version < 110 { 2 } else { 4 };
+        for big in [false, true] {
+            let (mut file, start) = old(version, big);
+            let end = start - width - 1;
+            // A second note may be empty and still precede the terminator.
+            let mut note = vec![0; width + 1];
+            note[0] = 1;
+            file.splice(end..end, note);
+            let layout = open(&file).unwrap();
+            assert_eq!(layout.start as usize, start + width + 1);
+            put(&mut file, big, start + 1, 1, width);
+            assert!(open(&file).is_none(), "version {version}, big endian {big}");
+        }
+    }
+}
+
+#[test]
 fn reads_a_file_of_a_few_bytes() {
     // Shorter than the header of a SAS file, which is looked for first.
     let mut file = vec![104, 2, 1, 0, 1, 0, 2, 0, 0, 0];

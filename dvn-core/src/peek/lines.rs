@@ -1,5 +1,5 @@
 use crate::{
-    Result, bad,
+    Result,
     found::{ShowItem, Sink},
     list::Entry,
     rows::{self, Form, Text},
@@ -71,7 +71,7 @@ impl Page<'_> {
         let (head, lines) = record(text, 0, most, true)?;
         let (end, _) = record(text, head, most, true)?;
         let mut start = vec![0; end as usize];
-        fill(text, &mut start, 0, size)?;
+        text.fill(&mut start, 0, size)?;
         let form = Form::read(
             &start,
             &start,
@@ -153,7 +153,7 @@ fn record<T: Text>(text: &mut T, from: u64, size: u64, quoted: bool) -> Result<(
     let mut at = from;
     let stop = size.min(from.saturating_add(rows::FRAME.most as u64));
     while quoted && at < stop {
-        let part = text.after(at, stop)?;
+        let part = rows::required(text.after(at, stop))?;
         if let Some(n) = row.end(part, false) {
             return Ok((at + n as u64, row.breaks + 1));
         }
@@ -164,7 +164,7 @@ fn record<T: Text>(text: &mut T, from: u64, size: u64, quoted: bool) -> Result<(
     }
     at = from;
     while at < size {
-        let part = text.after(at, size)?;
+        let part = rows::required(text.after(at, size))?;
         if let Some(n) = memchr::memchr(b'\n', part) {
             return Ok((at + n as u64 + 1, 1));
         }
@@ -177,23 +177,10 @@ fn record<T: Text>(text: &mut T, from: u64, size: u64, quoted: bool) -> Result<(
 pub(super) fn count<T: Text>(text: &mut T, size: u64) -> Result<u64> {
     let (mut at, mut lines, mut open) = (0, 0, false);
     while at < size {
-        let part = text.after(at, size)?;
+        let part = rows::required(text.after(at, size))?;
         lines += memchr::memchr_iter(b'\n', part).count() as u64;
         open = part.last() != Some(&b'\n');
         at += part.len() as u64
     }
     Ok(lines + u64::from(open))
-}
-pub(super) fn fill<T: Text>(text: &mut T, into: &mut [u8], at: u64, size: u64) -> Result<()> {
-    let mut filled = 0;
-    while filled < into.len() {
-        let part = text.after(at + filled as u64, size)?;
-        if part.is_empty() {
-            return Err(bad("read outside a file"));
-        }
-        let n = part.len().min(into.len() - filled);
-        into[filled..filled + n].copy_from_slice(&part[..n]);
-        filled += n
-    }
-    Ok(())
 }

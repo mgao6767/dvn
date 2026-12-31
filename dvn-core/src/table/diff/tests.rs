@@ -9,6 +9,52 @@ use crate::table::test_data::Mem;
 
 type Rows = Vec<Vec<String>>;
 
+#[test]
+fn a_column_note_limits_names_without_hiding_the_count() {
+    let mut notes = Vec::new();
+    note_columns(&mut notes, "none", Vec::new());
+    let names: Vec<_> = (1..=12).map(|n| format!("c{n}")).collect();
+    note_columns(&mut notes, "all", names.clone());
+    let first = names.join(", ");
+    assert_eq!(notes, [format!("all: {first}")]);
+    let many = (1..1013).map(|n| {
+        assert!(n <= 12, "formatted a name outside the listing");
+        format!("c{n}")
+    });
+    assert_eq!(column_list(many), format!("{first} and 1,000 more"));
+}
+
+#[test]
+fn a_read_error_on_either_side_outweighs_a_format_refusal() {
+    use crate::table::{feather, r_table, spss};
+    let readers = [feather::describe::<Mem>, spss::describe, r_table::describe];
+    for (format, describe) in ["a Feather", "an SPSS", "an R"].into_iter().zip(readers) {
+        for threads in [1, 2] {
+            let run = |fail| {
+                let open = |new| {
+                    if fail == Some(new) {
+                        return Err(crate::bad("read failed"));
+                    }
+                    Ok(Mem(Vec::new(), 0))
+                };
+                let (result, line, below) = report::tests::told(5, 80, |report| {
+                    describe((0, 0), &open, ((threads, 1 << 20), 1 << 20), report)
+                });
+                assert!(line.is_empty() && below.is_empty());
+                result
+            };
+            let why = run(None).unwrap().unwrap_err();
+            assert!(
+                why.starts_with(&format!("the old version is {format} file")),
+                "{why}"
+            );
+            for new in [false, true] {
+                assert_eq!(run(Some(new)).unwrap_err().to_string(), "read failed");
+            }
+        }
+    }
+}
+
 /// A file with these columns, given as name and width. A name in capitals is text,
 /// any other one a number.
 fn file(columns: &[(&str, u32)], rows: &Rows, header: usize, paged: bool) -> (Layout, Mem) {

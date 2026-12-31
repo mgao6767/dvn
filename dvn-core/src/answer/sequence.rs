@@ -1,4 +1,4 @@
-use super::{FileState, label, lines, list};
+use super::{LISTED, conflict_advice, conflict_lines, conflicts, lines, list, warn_left};
 use crate::{
     json::{self, Object},
     paint::{Paint, Tone},
@@ -51,19 +51,8 @@ impl crate::Merged {
             ),
         };
         if self.end == MergeEnd::Conflicts {
-            let width = self.unmerged.iter().map(|(_, how)| how.words().len());
-            let width = width.max().unwrap_or(0);
-            for (path, how) in &self.unmerged {
-                let how = paint.tone(Tone::Bad, &format!("{:width$}", how.words()));
-                let _ = writeln!(out, "  {how}  {}", label(path));
-            }
-            for line in [
-                "Each is here as this branch has it. The other side: dvn diff --theirs",
-                "Make the file right, or take a side whole: dvn restore --theirs PATH",
-                "Then: dvn add PATH, and dvn merge --continue. To go back: dvn merge --abort",
-            ] {
-                let _ = writeln!(out, "  {}", paint.soft(line));
-            }
+            conflicts(&mut out, &self.unmerged, self.unmerged.len(), paint);
+            conflict_advice(&mut out, "other", None, paint);
             if count != 0 {
                 let _ = writeln!(
                     out,
@@ -73,8 +62,7 @@ impl crate::Merged {
                 );
             }
         }
-        let all: Vec<_> = self.files.iter().map(|(p, s)| (&p[..], *s)).collect();
-        list(&mut out, &all, None, paint);
+        list(&mut out, &self.files, LISTED, paint);
         out
     }
     pub fn json(&self) -> String {
@@ -84,13 +72,8 @@ impl crate::Merged {
     pub(crate) fn json_with(&self, more: impl FnOnce(&mut Object)) -> String {
         use crate::MergeEnd;
         let mut out = String::new();
-        let rows: Vec<(&str, FileState)> = self.files.iter().map(|(p, s)| (&p[..], *s)).collect();
-        lines(&mut out, &rows);
-        for (path, how) in &self.unmerged {
-            let mut line = Object::new("unmerged");
-            line.text("path", path).text("how", how.name());
-            let _ = writeln!(out, "{}", line.line());
-        }
+        lines(&mut out, &self.files);
+        conflict_lines(&mut out, &self.unmerged);
         let mut end = json::end();
         end.text(
             "merge",
@@ -152,14 +135,9 @@ impl crate::Switched {
             let _ = write!(out, ": {} changed", files(count));
         }
         out.push('\n');
-        let all: Vec<_> = self.files.iter().map(|(p, s)| (&p[..], *s)).collect();
-        list(&mut out, &all, None, paint);
+        list(&mut out, &self.files, LISTED, paint);
         if let Some(left) = &self.left {
-            let short = &left[..12];
-            let line = format!(
-                "The commit {short} is on no branch now, and dvn gc removes it once the reflog lets it go. To keep it: dvn branch NAME {short}"
-            );
-            let _ = writeln!(out, "{}", paint.tone(Tone::Care, &line));
+            warn_left(&mut out, left, paint);
         }
         if self.head.branch.is_none() {
             let _ = writeln!(
@@ -174,8 +152,7 @@ impl crate::Switched {
     }
     pub fn json(&self) -> String {
         let mut out = String::new();
-        let all: Vec<_> = self.files.iter().map(|(p, s)| (&p[..], *s)).collect();
-        lines(&mut out, &all);
+        lines(&mut out, &self.files);
         let mut end = json::end();
         match &self.head.branch {
             Some(name) => end.text("branch", name),
@@ -190,18 +167,22 @@ impl crate::Switched {
             None => end.raw("left", "null"),
         };
         end.flag("created", self.created)
-            .number("files", all.len() as u64);
+            .number("files", self.files.len() as u64);
         out + &end.line() + "\n"
+    }
+}
+
+fn sequence_words(rebase: bool) -> (&'static str, &'static str) {
+    match rebase {
+        true => ("rebase", "dvn rebase"),
+        false => ("cherry-pick", "dvn cherry-pick"),
     }
 }
 
 impl crate::Sequencing {
     /// What it is called, and its command.
     pub fn words(&self) -> (&'static str, &'static str) {
-        match self.rebase {
-            true => ("rebase", "dvn rebase"),
-            false => ("cherry-pick", "dvn cherry-pick"),
-        }
+        sequence_words(self.rebase)
     }
 }
 
@@ -209,16 +190,10 @@ impl crate::Sequenced {
     pub fn text(&self) -> String {
         self.painted(Paint(false))
     }
-    fn words(&self) -> (&'static str, &'static str) {
-        match self.rebase {
-            true => ("rebase", "dvn rebase"),
-            false => ("cherry-pick", "dvn cherry-pick"),
-        }
-    }
     #[doc(hidden)]
     pub fn painted(&self, paint: Paint) -> String {
         use crate::SequenceEnd;
-        let (what, command) = self.words();
+        let (what, command) = sequence_words(self.rebase);
         let short = |id: &str| paint.id(&id[..id.len().min(12)]);
         let at = match &self.head.commit {
             Some(id) => paint.id(id),
@@ -313,22 +288,8 @@ impl crate::Sequenced {
         };
         out = head + &out;
         if self.end == SequenceEnd::Stopped && !self.unmerged.is_empty() {
-            let width = self.unmerged.iter().map(|(_, how)| how.words().len());
-            let width = width.max().unwrap_or(0);
-            for (path, how) in &self.unmerged {
-                let how = paint.tone(Tone::Bad, &format!("{:width$}", how.words()));
-                let _ = writeln!(out, "  {how}  {}", label(path));
-            }
-            let then = format!(
-                "Then: dvn add PATH, and {command} --continue. To pass over the commit: {command} --skip. To go back: {command} --abort"
-            );
-            for line in [
-                "Each is here as this branch has it. The commit's side: dvn diff --theirs",
-                "Make the file right, or take a side whole: dvn restore --theirs PATH",
-                &then,
-            ] {
-                let _ = writeln!(out, "  {}", paint.soft(line));
-            }
+            conflicts(&mut out, &self.unmerged, self.unmerged.len(), paint);
+            conflict_advice(&mut out, "commit's", Some(command), paint);
         }
         out
     }
@@ -345,11 +306,7 @@ impl crate::Sequenced {
             line.text("subject", &commit.subject);
             let _ = writeln!(out, "{}", line.line());
         }
-        for (path, how) in &self.unmerged {
-            let mut line = Object::new("unmerged");
-            line.text("path", path).text("how", how.name());
-            let _ = writeln!(out, "{}", line.line());
-        }
+        conflict_lines(&mut out, &self.unmerged);
         let mut end = json::end();
         end.text(
             match self.rebase {
@@ -426,15 +383,13 @@ impl crate::Stashed {
                 ),
             },
         };
-        let all: Vec<_> = self.files.iter().map(|(p, s)| (&p[..], *s)).collect();
-        list(&mut out, &all, None, paint);
+        list(&mut out, &self.files, LISTED, paint);
         out
     }
     pub fn json(&self) -> String {
         use crate::StashEnd;
         let mut out = String::new();
-        let rows: Vec<(&str, FileState)> = self.files.iter().map(|(p, s)| (&p[..], *s)).collect();
-        lines(&mut out, &rows);
+        lines(&mut out, &self.files);
         let mut end = json::end();
         end.text(
             "stash",

@@ -74,29 +74,82 @@ pub(crate) fn label(path: &str) -> String {
 }
 
 /// Lines with a state and a path, at most `limit` of them.
-fn list(out: &mut String, all: &[(&str, FileState)], limit: Option<u64>, paint: Paint) {
-    let limit = limit.map_or(LISTED, |n| usize::try_from(n).unwrap_or(usize::MAX));
+fn list(out: &mut String, all: &[(impl AsRef<str>, FileState)], limit: usize, paint: Paint) {
     let shown = &all[..all.len().min(limit)];
     let width = shown.iter().map(|(_, state)| state.name().len()).max();
     let width = width.unwrap_or(0);
     for (path, state) in shown {
         let state = paint.tone(state.tone(), &format!("{:width$}", state.name()));
-        let _ = writeln!(out, "  {state}  {}", label(path));
+        let _ = writeln!(out, "  {state}  {}", label(path.as_ref()));
     }
-    if shown.len() < all.len() {
-        let (n, all) = (group(shown.len() as u64), group(all.len() as u64));
+    truncated(out, shown.len(), all.len(), paint);
+}
+
+fn truncated(out: &mut String, shown: usize, total: usize, paint: Paint) {
+    if shown < total {
+        let (n, all) = (group(shown as u64), group(total as u64));
         let line = format!("{n} of {all} files listed. All of them: --json");
         let _ = writeln!(out, "  {}", paint.soft(&line));
     }
 }
 
 /// Lines of JSON for the same, without a limit.
-fn lines(out: &mut String, all: &[(&str, FileState)]) {
+fn lines(out: &mut String, all: &[(String, FileState)]) {
     for (path, state) in all {
         let mut line = Object::new("file");
         line.text("path", path).text("state", state.name());
         let _ = writeln!(out, "{}", line.line());
     }
+}
+
+/// Status may limit the list, but aligns it across all conflicts.
+fn conflicts(out: &mut String, all: &[(String, crate::Unmerged)], limit: usize, paint: Paint) {
+    let width = all
+        .iter()
+        .map(|(_, how)| how.words().len())
+        .max()
+        .unwrap_or(0);
+    let shown = &all[..all.len().min(limit)];
+    for (path, how) in shown {
+        let how = paint.tone(Tone::Bad, &format!("{:width$}", how.words()));
+        let _ = writeln!(out, "  {how}  {}", label(path));
+    }
+    truncated(out, shown.len(), all.len(), paint);
+}
+
+/// Only a cherry-pick or rebase can skip the conflicting commit.
+fn conflict_advice(out: &mut String, side: &str, sequence: Option<&str>, paint: Paint) {
+    let then = match sequence {
+        Some(command) => format!(
+            "Then: dvn add PATH, and {command} --continue. To pass over the commit: {command} --skip. To go back: {command} --abort"
+        ),
+        None => {
+            "Then: dvn add PATH, and dvn merge --continue. To go back: dvn merge --abort".into()
+        }
+    };
+    for line in [
+        &format!("Each is here as this branch has it. The {side} side: dvn diff --theirs"),
+        "Make the file right, or take a side whole: dvn restore --theirs PATH",
+        &then,
+    ] {
+        let _ = writeln!(out, "  {}", paint.soft(line));
+    }
+}
+
+fn conflict_lines(out: &mut String, all: &[(String, crate::Unmerged)]) {
+    for (path, how) in all {
+        let mut line = Object::new("unmerged");
+        line.text("path", path).text("how", how.name());
+        let _ = writeln!(out, "{}", line.line());
+    }
+}
+
+fn warn_left(out: &mut String, left: &str, paint: Paint) {
+    let short = &left[..left.len().min(12)];
+    let line = format!(
+        "The commit {short} is on no branch now, and dvn gc removes it once the reflog lets it go. To keep it: dvn branch NAME {short}"
+    );
+    let _ = writeln!(out, "{}", paint.tone(Tone::Care, &line));
 }
 
 /// The state of every file that is tracked or was in the last commit, by path.

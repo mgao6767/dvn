@@ -1,4 +1,4 @@
-use super::{FileState, label, lines, list};
+use super::{FileState, LISTED, label, lines, list};
 use crate::{
     json::{self, Object, quote},
     paint::{Paint, Tone},
@@ -168,14 +168,12 @@ impl Restored {
             let _ = write!(out, ": {} changed", files(count));
         }
         out.push('\n');
-        let all: Vec<_> = self.files.iter().map(|(p, s)| (&p[..], *s)).collect();
-        list(&mut out, &all, None, paint);
+        list(&mut out, &self.files, LISTED, paint);
         out
     }
     pub fn json(&self) -> String {
         let mut out = String::new();
-        let all: Vec<_> = self.files.iter().map(|(p, s)| (&p[..], *s)).collect();
-        lines(&mut out, &all);
+        lines(&mut out, &self.files);
         let mut end = json::end();
         end.text("from", &self.from);
         match &self.commit {
@@ -185,7 +183,7 @@ impl Restored {
         if let Some(id) = &self.undone {
             end.text("undone", id);
         }
-        end.number("files", all.len() as u64);
+        end.number("files", self.files.len() as u64);
         out + &end.line() + "\n"
     }
 }

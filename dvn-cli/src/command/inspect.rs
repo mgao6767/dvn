@@ -164,14 +164,47 @@ pub(crate) struct ShowArgs {
     width: Option<u16>,
 }
 
-pub(super) fn show(cx: Context<'_>, args: ShowArgs) -> Result<i32> {
-    // As in Git, a revision alone is its commit and what it changed. A file of
-    // that name on the disk comes first, as it did before.
-    let commit = !cx.cwd.join(&args.file).exists() && git::split(&args.file).is_none();
-    if commit && let Some(done) = show_commit(cx, &args)? {
-        return Ok(done);
-    }
-    show_file_or_revision(cx, args)
+pub(super) fn show(cx: Context<'_>, args: ShowArgs, local: bool) -> Result<i32> {
+    // An existing file takes precedence over any revision of the same name.
+    // A drive letter such as C: also names a local path.
+    let stored = match git::split(&args.file) {
+        _ if local => None,
+        Some((rev, path)) if rev.len() > 1 => {
+            let mut repo = cx.read()?;
+            git::history(&mut repo, false)?;
+            let path = repo.path(cx.cwd, path)?;
+            git::name(&mut repo, [rev])?;
+            Some((repo, rev, path))
+        }
+        Some(_) => None,
+        None => {
+            if let Some(done) = show_commit(cx, &args)? {
+                return Ok(done);
+            }
+            if args.file.starts_with("git:") {
+                let why = format!("{} names no file. Expected git:REV:PATH", args.file);
+                return Err(Error::invalid(why));
+            }
+            None
+        }
+    };
+    let mut opts = ShowOptions::default();
+    opts.rows = args.rows;
+    opts.limit = args.limit;
+    opts.columns = flat(args.columns);
+    opts.sheet = args.sheet;
+    opts.full = args.full;
+    opts.table_id = args.table_id;
+    opts.json = cx.json;
+    opts.width = args.width.map_or_else(terminal, usize::from);
+    answer(anstream::ColorChoice::Auto, !cx.json, |color, out| {
+        opts.color = color;
+        match &stored {
+            Some((repo, rev, path)) => repo.show(rev, path, &opts, out),
+            None => show_file(Path::new(&args.file), cx.limits, &opts, out),
+        }
+    })?;
+    Ok(0)
 }
 
 pub(super) fn show_stash(cx: Context<'_>, n: u64) -> Result<i32> {
@@ -250,46 +283,6 @@ fn show_commit(cx: Context<'_>, args: &ShowArgs) -> Result<Option<i32>> {
         repo.diff(&revs, &[], &opts, out)
     })?;
     Ok(Some(0))
-}
-
-fn show_file_or_revision(cx: Context<'_>, args: ShowArgs) -> Result<i32> {
-    let mut opts = ShowOptions::default();
-    opts.rows = args.rows;
-    opts.limit = args.limit;
-    opts.columns = flat(args.columns);
-    opts.sheet = args.sheet;
-    opts.full = args.full;
-    opts.table_id = args.table_id;
-    opts.json = cx.json;
-    opts.width = args.width.map_or_else(terminal, usize::from);
-    let file = Path::new(&args.file);
-    // A drive such as C: is no revision.
-    let stored = match git::split(&args.file) {
-        None if args.file.starts_with("git:") && !cx.cwd.join(file).exists() => {
-            let why = format!("{} names no file. Expected git:REV:PATH", args.file);
-            return Err(Error::invalid(why));
-        }
-        Some((rev, path)) if rev.len() > 1 && !cx.cwd.join(file).exists() => Some((rev, path)),
-        _ => None,
-    };
-    let repo = match stored {
-        Some((rev, path)) => {
-            let mut repo = cx.read()?;
-            git::history(&mut repo, false)?;
-            let path = repo.path(cx.cwd, path)?;
-            git::name(&mut repo, [rev])?;
-            Some((repo, path))
-        }
-        None => None,
-    };
-    answer(anstream::ColorChoice::Auto, !cx.json, |color, out| {
-        opts.color = color;
-        match (&repo, stored) {
-            (Some((repo, path)), Some((rev, _))) => repo.show(rev, path, &opts, out),
-            _ => show_file(file, cx.limits, &opts, out),
-        }
-    })?;
-    Ok(0)
 }
 
 pub(super) const DIFF: &str = "\

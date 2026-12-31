@@ -1,4 +1,7 @@
-use super::{FileState, LISTED, Status, label, lines, list};
+use super::{
+    FileState, LISTED, Status, conflict_advice, conflict_lines, conflicts, label, lines, list,
+    warn_left,
+};
 use crate::{
     json::{self, Object},
     paint::{Paint, Tone},
@@ -7,11 +10,19 @@ use crate::{
 };
 use std::{collections::BTreeMap, fmt::Write};
 
+#[derive(Default)]
+struct Change {
+    staged: Option<FileState>,
+    unstaged: Option<FileState>,
+    unmerged: Option<crate::Unmerged>,
+}
+
 impl Status {
-    fn pending(&self) -> Vec<(&str, FileState)> {
-        let all = self.files.iter().map(|(path, state)| (&path[..], *state));
-        all.filter(|(_, state)| *state != FileState::Unchanged)
-            .collect()
+    fn pending(&self) -> impl Iterator<Item = (&str, FileState)> {
+        self.files
+            .iter()
+            .filter(|(_, state)| *state != FileState::Unchanged)
+            .map(|(path, state)| (path.as_str(), *state))
     }
     /// The state of one file.
     pub fn of(&self, path: &str) -> Option<FileState> {
@@ -20,61 +31,61 @@ impl Status {
     pub fn text(&self, limit: Option<u64>) -> String {
         self.painted(limit, Paint(false))
     }
+    /// A file can have changes on both sides of the index. Count it only once.
+    fn changes(&self) -> BTreeMap<&str, Change> {
+        let mut changes: BTreeMap<&str, Change> = BTreeMap::new();
+        if self.head.is_none() {
+            // With dvn.lock Git owns the index.
+            for (path, state) in self.pending() {
+                changes.entry(path).or_default().unstaged = Some(state);
+            }
+        } else {
+            for (path, state) in &self.staged {
+                changes.entry(path).or_default().staged = Some(*state);
+            }
+            for (path, state) in &self.unstaged {
+                changes.entry(path).or_default().unstaged = Some(*state);
+            }
+        }
+        for (path, how) in &self.unmerged {
+            changes.entry(path).or_default().unmerged = Some(*how);
+        }
+        changes
+    }
+    fn clean(&self) -> bool {
+        self.staged.is_empty()
+            && self.unstaged.is_empty()
+            && self.unmerged.is_empty()
+            && self.merging.is_none()
+            && self.sequence.is_none()
+    }
     /// One line for each file that is staged, changed or untracked, as `git status -s` has
     /// them: the first letter is what is staged, and the second what is not.
     pub fn short(&self) -> String {
-        let letter = |state: Option<&FileState>| match state {
+        let letter = |state: Option<FileState>| match state {
             Some(FileState::Added) => 'A',
             Some(FileState::Modified) => 'M',
             Some(FileState::Removed | FileState::Missing) => 'D',
             _ => ' ',
         };
-        let staged: BTreeMap<&str, &FileState> =
-            self.staged.iter().map(|(p, s)| (&p[..], s)).collect();
-        let unstaged: BTreeMap<&str, &FileState> =
-            self.unstaged.iter().map(|(p, s)| (&p[..], s)).collect();
-        let mut rows: BTreeMap<&str, String> = BTreeMap::new();
-        for (path, state) in &self.files {
-            let (x, y) = match self.head {
-                Some(_) => (
-                    letter(staged.get(&path[..]).copied()),
-                    letter(unstaged.get(&path[..]).copied()),
-                ),
-                None => (
-                    ' ',
-                    letter(Some(state).filter(|s| **s != FileState::Unchanged)),
-                ),
-            };
-            if (x, y) != (' ', ' ') {
-                rows.insert(path, format!("{x}{y}"));
-            }
-        }
-        for (path, how) in &self.unmerged {
-            rows.insert(path, how.letters().into());
-        }
         let mut out = String::new();
-        for (path, letters) in rows {
-            let _ = writeln!(out, "{letters} {}", label(path));
+        for (path, change) in self.changes() {
+            if let Some(how) = change.unmerged {
+                let _ = writeln!(out, "{} {}", how.letters(), label(path));
+            } else {
+                let x = letter(change.staged);
+                let y = letter(change.unstaged);
+                if (x, y) != (' ', ' ') {
+                    let _ = writeln!(out, "{x}{y} {}", label(path));
+                }
+            }
         }
         for path in &self.untracked {
             let _ = writeln!(out, "?? {}", label(path));
         }
         out
     }
-    /// How many files are staged or differ from what is staged.
-    fn open(&self) -> u64 {
-        let mut all: Vec<&str> = self
-            .staged
-            .iter()
-            .chain(&self.unstaged)
-            .map(|(p, _)| &p[..])
-            .collect();
-        all.extend(self.unmerged.iter().map(|(p, _)| &p[..]));
-        all.sort_unstable();
-        all.dedup();
-        all.len() as u64
-    }
-    fn sections(&self, head: &crate::Head, limit: Option<u64>, paint: Paint) -> String {
+    fn sections(&self, head: &crate::Head, limit: usize, paint: Paint) -> String {
         let mut out = match (&head.branch, &head.commit) {
             (Some(branch), Some(_)) => format!("on {}\n", paint.strong(branch)),
             (Some(branch), None) => {
@@ -153,43 +164,12 @@ impl Status {
                 paint.head(Tone::Bad, "unmerged:"),
                 files(self.unmerged.len() as u64)
             );
-            let width = self.unmerged.iter().map(|(_, how)| how.words().len());
-            let width = width.max().unwrap_or(0);
-            let shown = limit.map_or(LISTED, |n| usize::try_from(n).unwrap_or(usize::MAX));
-            for (path, how) in self.unmerged.iter().take(shown) {
-                let how = paint.tone(Tone::Bad, &format!("{:width$}", how.words()));
-                let _ = writeln!(out, "  {how}  {}", label(path));
-            }
-            if self.unmerged.len() > shown {
-                let line = format!(
-                    "{} of {} files listed. All of them: --json",
-                    group(shown as u64),
-                    group(self.unmerged.len() as u64)
-                );
-                let _ = writeln!(out, "  {}", paint.soft(&line));
-            }
-            let command = self
-                .sequence
-                .as_ref()
-                .map_or("dvn merge", |way| way.words().1);
-            let then = match self.sequence {
-                Some(_) => format!(
-                    "Then: dvn add PATH, and {command} --continue. To pass over the commit: {command} --skip. To go back: {command} --abort"
-                ),
-                None => format!(
-                    "Then: dvn add PATH, and {command} --continue. To go back: {command} --abort"
-                ),
-            };
-            for line in [
-                "Each is here as this branch has it. The other side: dvn diff --theirs",
-                "Make the file right, or take a side whole: dvn restore --theirs PATH",
-                &then,
-            ] {
-                let _ = writeln!(out, "  {}", paint.soft(line));
-            }
+            conflicts(&mut out, &self.unmerged, limit, paint);
+            let sequence = self.sequence.as_ref().map(|way| way.words().1);
+            conflict_advice(&mut out, "other", sequence, paint);
         }
         let all = self.files.len() as u64;
-        if self.open() == 0 && self.merging.is_none() && self.sequence.is_none() {
+        if self.clean() {
             let clean = paint.head(Tone::Good, "clean:");
             let _ = match all {
                 0 => writeln!(
@@ -210,8 +190,7 @@ impl Status {
                 paint.head(tone, head),
                 files(rows.len() as u64)
             );
-            let rows: Vec<(&str, FileState)> = rows.iter().map(|(p, s)| (&p[..], *s)).collect();
-            list(out, &rows, limit, paint);
+            list(out, rows, limit, paint);
         };
         part(&mut out, "staged:", Tone::Good, &self.staged);
         part(&mut out, "not staged:", Tone::Care, &self.unstaged);
@@ -230,14 +209,13 @@ impl Status {
                 paint.strong("untracked:"),
                 group(count as u64)
             );
-            let shown = limit.map_or(LISTED, |n| usize::try_from(n).unwrap_or(usize::MAX));
-            for path in self.untracked.iter().take(shown) {
+            for path in self.untracked.iter().take(limit) {
                 let _ = writeln!(out, "  {}", label(path));
             }
-            if count > shown {
+            if count > limit {
                 let line = format!(
                     "{} of {} listed. All of them: --json",
-                    group(shown as u64),
+                    group(limit as u64),
                     group(count as u64)
                 );
                 let _ = writeln!(out, "  {}", paint.soft(&line));
@@ -247,11 +225,13 @@ impl Status {
     }
     #[doc(hidden)]
     pub fn painted(&self, limit: Option<u64>, paint: Paint) -> String {
+        let limit = limit.map_or(LISTED, |n| usize::try_from(n).unwrap_or(usize::MAX));
         if let Some(head) = &self.head {
             return self.sections(head, limit, paint);
         }
         let clean = paint.head(Tone::Good, "clean:");
-        let (pending, all) = (self.pending(), self.files.len() as u64);
+        let pending: Vec<_> = self.pending().collect();
+        let all = self.files.len() as u64;
         if all == 0 {
             let command = paint.strong("dvn add PATH");
             return format!("{clean} no files are tracked. To track some: {command}\n");
@@ -271,41 +251,34 @@ impl Status {
     pub fn json(&self) -> String {
         let mut out = String::new();
         let Some(head) = &self.head else {
-            let all = self.files.iter().map(|(path, state)| (&path[..], *state));
-            lines(&mut out, &all.collect::<Vec<_>>());
-            let pending = self.pending().len() as u64;
+            lines(&mut out, &self.files);
+            let pending = self.pending().count() as u64;
             let mut end = json::end();
             end.number("files", self.files.len() as u64)
                 .number("pending", pending)
                 .flag("clean", pending == 0);
             return out + &end.line() + "\n";
         };
-        let staged: BTreeMap<&str, FileState> =
-            self.staged.iter().map(|(p, s)| (&p[..], *s)).collect();
-        let unstaged: BTreeMap<&str, FileState> =
-            self.unstaged.iter().map(|(p, s)| (&p[..], *s)).collect();
+        let changes = self.changes();
         for (path, state) in &self.files {
             let mut line = Object::new("file");
             line.text("path", path).text("state", state.name());
-            if let Some(state) = staged.get(&path[..]) {
-                line.text("staged", state.name());
-            }
-            if let Some(state) = unstaged.get(&path[..]) {
-                line.text("unstaged", state.name());
+            if let Some(change) = changes.get(path.as_str()) {
+                if let Some(state) = change.staged {
+                    line.text("staged", state.name());
+                }
+                if let Some(state) = change.unstaged {
+                    line.text("unstaged", state.name());
+                }
             }
             let _ = writeln!(out, "{}", line.line());
         }
-        for (path, how) in &self.unmerged {
-            let mut line = Object::new("unmerged");
-            line.text("path", path).text("how", how.name());
-            let _ = writeln!(out, "{}", line.line());
-        }
+        conflict_lines(&mut out, &self.unmerged);
         for path in &self.untracked {
             let mut line = Object::new("untracked");
             line.text("path", path);
             let _ = writeln!(out, "{}", line.line());
         }
-        let pending = self.open();
         let mut end = json::end();
         if let Some(branch) = &head.branch {
             end.text("branch", branch);
@@ -314,7 +287,7 @@ impl Status {
             end.text("head", commit);
         }
         end.number("files", self.files.len() as u64)
-            .number("pending", pending)
+            .number("pending", changes.len() as u64)
             .number("staged", self.staged.len() as u64)
             .number("unstaged", self.unstaged.len() as u64)
             .number("untracked", self.untracked.len() as u64);
@@ -336,8 +309,7 @@ impl Status {
                 .number("ahead", up.ahead)
                 .number("behind", up.behind);
         }
-        let open = self.merging.is_some() || self.sequence.is_some();
-        end.flag("clean", pending == 0 && !open);
+        end.flag("clean", self.clean());
         out + &end.line() + "\n"
     }
 }
@@ -358,8 +330,7 @@ impl crate::Staged {
                 group(self.stored_bytes)
             ),
         };
-        let rows: Vec<(&str, FileState)> = self.files.iter().map(|(p, s)| (&p[..], *s)).collect();
-        list(&mut out, &rows, None, paint);
+        list(&mut out, &self.files, LISTED, paint);
         if self.unchanged != 0 {
             let line = format!("in the index as they are: {}", files(self.unchanged));
             let _ = writeln!(out, "  {}", paint.soft(&line));
@@ -381,8 +352,7 @@ impl crate::Staged {
     }
     pub fn json(&self) -> String {
         let mut out = String::new();
-        let rows: Vec<(&str, FileState)> = self.files.iter().map(|(p, s)| (&p[..], *s)).collect();
-        lines(&mut out, &rows);
+        lines(&mut out, &self.files);
         let mut end = json::end();
         end.number("staged", self.files.len() as u64)
             .number("unchanged", self.unchanged)
@@ -409,16 +379,14 @@ pub fn unstaged(changed: &[(String, FileState)], paint: Paint) -> String {
             files(n)
         ),
     };
-    let rows: Vec<(&str, FileState)> = changed.iter().map(|(p, s)| (&p[..], *s)).collect();
-    list(&mut out, &rows, None, paint);
+    list(&mut out, changed, LISTED, paint);
     out
 }
 
 #[doc(hidden)]
 pub fn unstaged_json(changed: &[(String, FileState)]) -> String {
     let mut out = String::new();
-    let rows: Vec<(&str, FileState)> = changed.iter().map(|(p, s)| (&p[..], *s)).collect();
-    lines(&mut out, &rows);
+    lines(&mut out, changed);
     let mut end = json::end();
     end.number("changed", changed.len() as u64);
     out + &end.line() + "\n"
@@ -439,21 +407,15 @@ impl crate::Moved {
             None => String::new(),
         };
         let mut out = format!("{} is now at {at}{on}\n", paint.head(Tone::Good, "HEAD"));
-        let rows: Vec<(&str, FileState)> = self.files.iter().map(|(p, s)| (&p[..], *s)).collect();
-        list(&mut out, &rows, None, paint);
+        list(&mut out, &self.files, LISTED, paint);
         if let Some(left) = &self.left {
-            let short = &left[..left.len().min(12)];
-            let line = format!(
-                "The commit {short} is on no branch now, and dvn gc removes it once the reflog lets it go. To keep it: dvn branch NAME {short}"
-            );
-            let _ = writeln!(out, "{}", paint.tone(Tone::Care, &line));
+            warn_left(&mut out, left, paint);
         }
         out
     }
     pub fn json(&self) -> String {
         let mut out = String::new();
-        let rows: Vec<(&str, FileState)> = self.files.iter().map(|(p, s)| (&p[..], *s)).collect();
-        lines(&mut out, &rows);
+        lines(&mut out, &self.files);
         let mut end = json::end();
         if let Some(branch) = &self.head.branch {
             end.text("branch", branch);

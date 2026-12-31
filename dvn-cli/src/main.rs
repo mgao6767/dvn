@@ -280,11 +280,22 @@ fn report(e: &Error, json: bool) {
         false => tell(|paint| e.painted(paint)),
     }
 }
-/// Where the repository is, if not here. Paths in errors start there.
-fn root(cwd: &Path) -> Option<&Path> {
-    let mut above = cwd.ancestors();
-    let root = above.find(|dir| dir.join(".dvn").is_dir())?;
-    (root != cwd).then_some(root)
+/// Advice from the repository uses root-relative paths. A command on
+/// local files already names them from the current directory.
+fn advise(cwd: &Path, local: bool, mut e: Error) -> Error {
+    if e.name != "bad-lock" && (local || e.next.is_empty()) {
+        return e;
+    }
+    if let Some(root) = cwd.ancestors().find(|dir| dir.join(".dvn").is_dir()) {
+        if e.name == "bad-lock" {
+            git::way_out(root, &mut e);
+        }
+        if !local && root != cwd && e.next.iter().any(|(_, command)| command.contains(" -- ")) {
+            let root = dvn_core::word(&root.display().to_string());
+            e.next.insert(0, ("first go to", format!("cd {root}")));
+        }
+    }
+    e
 }
 fn main() {
     // The same room for the work on every system: the first thread of a program has
@@ -315,24 +326,7 @@ fn work() {
     }
     let run = |cli: Cli| {
         let cwd = env::current_dir()?;
-        let here = cli.command.local_files(&cwd);
-        limits(&cli.limits)
-            .and_then(|limits| cli.command.execute(&cwd, limits, cli.json))
-            .map_err(|mut e| {
-                if e.name == "bad-lock"
-                    && let Some(top) = cwd.ancestors().find(|dir| dir.join(".dvn").is_dir())
-                {
-                    git::way_out(top, &mut e)
-                }
-                if !here
-                    && let Some(root) = root(&cwd)
-                    && e.next.iter().any(|(_, command)| command.contains(" -- "))
-                {
-                    let root = dvn_core::word(&root.display().to_string());
-                    e.next.insert(0, ("first go to", format!("cd {root}")))
-                }
-                e
-            })
+        cli.command.execute(&cwd, limits(&cli.limits)?, cli.json)
     };
     let code = match parse(json) {
         Err(code) => code,

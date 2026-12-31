@@ -149,17 +149,14 @@ pub(super) enum Command {
 }
 
 impl Command {
-    /// These name files from here and not from the root.
-    pub(super) fn local_files(&self, cwd: &Path) -> bool {
-        match self {
+    pub(super) fn execute(self, cwd: &Path, limits: Limits, json: bool) -> Result<i32> {
+        let cx = Context { cwd, limits, json };
+        // Use the same decision for the operation and any paths in its advice.
+        let local = match &self {
             Self::Show(args) => cwd.join(&args.file).exists(),
             Self::Diff(args) => args.files.is_some(),
             _ => false,
-        }
-    }
-
-    pub(super) fn execute(self, cwd: &Path, limits: Limits, json: bool) -> Result<i32> {
-        let cx = Context { cwd, limits, json };
+        };
         match self {
             Command::Init(args) => project::init(cx, args),
             Command::Clone(args) => project::clone(cx, args),
@@ -168,7 +165,7 @@ impl Command {
             Command::Status(args) => inspect::status(cx, args),
             Command::Commit(args) => worktree::commit(cx, args),
             Command::Log(args) => history::log(cx, args),
-            Command::Show(args) => inspect::show(cx, args),
+            Command::Show(args) => inspect::show(cx, args, local),
             Command::Diff(args) => inspect::diff(cx, args),
             Command::SymbolicRef(args) => history::symbolic_ref(cx, args),
             Command::Branch(args) => history::branch(cx, args),
@@ -198,6 +195,7 @@ impl Command {
             Command::Forget(args) => project::forget(cx, args),
             Command::UpdateServerInfo => project::update_server_info(cx),
         }
+        .map_err(|e| crate::advise(cwd, local, e))
     }
 }
 
